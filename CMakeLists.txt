@@ -1,0 +1,153 @@
+cmake_minimum_required(VERSION 3.25)
+project(fps_engine VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "FPS Engine requires a 64-bit toolchain. Use the x64 developer shell.")
+endif()
+
+include(CTest)
+include(cmake/BuildOptions.cmake)
+include(cmake/CompilerWarnings.cmake)
+include(cmake/Dependencies.cmake)
+
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+set(FPS_CHECKER "${CMAKE_BINARY_DIR}/assets/checker.bmp")
+add_custom_command(OUTPUT "${FPS_CHECKER}"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-checker.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/checker.json" "${FPS_CHECKER}"
+    DEPENDS scripts/build-checker.py projects/fps-sandbox/assets/checker.json
+    VERBATIM)
+set(FPS_PLAYER_CONFIG "${CMAKE_BINARY_DIR}/assets/player.cfg")
+add_custom_command(OUTPUT "${FPS_PLAYER_CONFIG}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/player.cfg" "${FPS_PLAYER_CONFIG}"
+    DEPENDS projects/fps-sandbox/assets/player.cfg VERBATIM)
+add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}")
+
+add_library(fps_core STATIC
+    engine/core/command-line.cpp
+    engine/core/camera.cpp
+    engine/core/input.cpp
+    engine/core/log.cpp
+    engine/core/timing.cpp
+)
+target_include_directories(fps_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_core PUBLIC cxx_std_20)
+set_target_properties(fps_core PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(fps_core PRIVATE spdlog::spdlog)
+fps_target_warnings(fps_core)
+
+add_library(fps_platform STATIC engine/platform/window.cpp)
+target_include_directories(fps_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_platform PUBLIC cxx_std_20)
+target_compile_definitions(fps_platform PRIVATE SDL_MAIN_HANDLED)
+target_link_libraries(fps_platform PRIVATE SDL3::SDL3-static)
+target_link_libraries(fps_platform PUBLIC fps_core)
+set_target_properties(fps_platform PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_platform)
+
+add_library(fps_resources STATIC engine/resources/image.cpp)
+target_include_directories(fps_resources PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_resources PUBLIC cxx_std_20)
+target_link_libraries(fps_resources PRIVATE SDL3::SDL3-static)
+set_target_properties(fps_resources PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_resources)
+
+find_program(FPS_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
+    "C:/VulkanSDK/1.3.296.0/Bin")
+if(NOT FPS_GLSLC)
+    message(FATAL_ERROR "glslc is required for scene shaders. Install Vulkan SDK 1.3.296.0 or set FPS_GLSLC.")
+endif()
+set(FPS_SHADER_OUTPUTS)
+foreach(stage vert frag)
+    set(output "${CMAKE_BINARY_DIR}/shaders/scene.${stage}.spv")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
+        COMMAND "${FPS_GLSLC}" --target-env=vulkan1.1 -Werror
+                "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/scene.${stage}" -o "${output}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/scene.${stage}"
+        VERBATIM)
+    list(APPEND FPS_SHADER_OUTPUTS "${output}")
+endforeach()
+add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
+add_library(fps_renderer STATIC engine/renderer/renderer.cpp)
+add_dependencies(fps_renderer fps_shaders fps_assets)
+target_include_directories(fps_renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_renderer PUBLIC cxx_std_20)
+target_compile_definitions(fps_renderer PRIVATE VK_NO_PROTOTYPES)
+target_link_libraries(fps_renderer PRIVATE fps_platform fps_core fps_resources SDL3::SDL3-static Vulkan::Headers)
+set_target_properties(fps_renderer PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_renderer)
+
+add_library(fps_physics STATIC engine/physics/world.cpp)
+target_include_directories(fps_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_physics PUBLIC cxx_std_20)
+target_link_libraries(fps_physics PUBLIC fps_core PRIVATE Jolt)
+set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_physics)
+
+add_library(fps_player STATIC gameplay/fps/player.cpp)
+target_link_libraries(fps_player PUBLIC fps_core fps_physics)
+set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_player)
+
+add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
+target_link_libraries(fps_application PUBLIC fps_core PRIVATE fps_platform fps_renderer fps_player)
+set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_application)
+
+add_executable(fps_sandbox projects/fps-sandbox/main.cpp)
+target_link_libraries(fps_sandbox PRIVATE fps_application)
+target_compile_definitions(fps_sandbox PRIVATE FPS_ENGINE_VERSION="${PROJECT_VERSION}")
+set_target_properties(fps_sandbox PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_sandbox)
+
+if(BUILD_TESTING)
+    add_executable(fps_core_tests tests/unit/core-tests.cpp)
+    target_link_libraries(fps_core_tests PRIVATE fps_core)
+    fps_target_warnings(fps_core_tests)
+    add_test(NAME core.command-line COMMAND fps_core_tests)
+    add_executable(fps_input_timing_tests tests/unit/input-timing-tests.cpp)
+    target_link_libraries(fps_input_timing_tests PRIVATE fps_core)
+    fps_target_warnings(fps_input_timing_tests)
+    add_test(NAME core.input-timing COMMAND fps_input_timing_tests)
+    add_executable(fps_camera_tests tests/unit/camera-tests.cpp)
+    target_link_libraries(fps_camera_tests PRIVATE fps_core)
+    fps_target_warnings(fps_camera_tests)
+    add_test(NAME core.camera COMMAND fps_camera_tests)
+    add_executable(fps_image_tests tests/unit/image-tests.cpp)
+    target_link_libraries(fps_image_tests PRIVATE fps_resources)
+    add_dependencies(fps_image_tests fps_assets)
+    fps_target_warnings(fps_image_tests)
+    add_test(NAME resources.image COMMAND fps_image_tests "${CMAKE_BINARY_DIR}/assets")
+    set_tests_properties(resources.image PROPERTIES TIMEOUT 30)
+    add_executable(fps_player_tests tests/integration/player-tests.cpp)
+    target_link_libraries(fps_player_tests PRIVATE fps_player)
+    add_dependencies(fps_player_tests fps_assets)
+    fps_target_warnings(fps_player_tests)
+    add_test(NAME integration.player COMMAND fps_player_tests "${CMAKE_BINARY_DIR}/assets")
+    set_tests_properties(integration.player PROPERTIES TIMEOUT 30)
+    add_test(NAME integration.application
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/application-test.py
+                $<TARGET_FILE:fps_sandbox>)
+    add_executable(fps_platform_tests tests/integration/platform-tests.cpp)
+    target_link_libraries(fps_platform_tests PRIVATE fps_application fps_platform SDL3::SDL3-static)
+    target_compile_definitions(fps_platform_tests PRIVATE SDL_MAIN_HANDLED)
+    fps_target_warnings(fps_platform_tests)
+    add_test(NAME integration.platform COMMAND fps_platform_tests)
+    add_executable(fps_renderer_tests tests/integration/renderer-tests.cpp)
+    target_link_libraries(fps_renderer_tests PRIVATE fps_renderer fps_platform fps_core SDL3::SDL3-static)
+    fps_target_warnings(fps_renderer_tests)
+    if(FPS_ENABLE_GPU_TESTS)
+        add_test(NAME integration.renderer COMMAND fps_renderer_tests --require-validation)
+        add_test(NAME integration.renderer-failures
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/renderer-failure-test.py
+                    $<TARGET_FILE:fps_sandbox>)
+        set_tests_properties(integration.renderer integration.renderer-failures
+            PROPERTIES TIMEOUT 60 LABELS "gpu")
+    endif()
+    set_tests_properties(core.command-line core.input-timing integration.application integration.platform
+        PROPERTIES TIMEOUT 30)
+    set_tests_properties(integration.platform PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+endif()

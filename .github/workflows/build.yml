@@ -1,0 +1,44 @@
+name: Windows native build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [windows-debug, windows-release]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.14'
+      - name: Install pinned formatter
+        run: python -m pip install clang-format==20.1.8
+      - name: Install pinned shader compiler SDK
+        run: winget install --id KhronosGroup.VulkanSDK --exact --version 1.3.296.0 --source winget --accept-package-agreements --disable-interactivity --silent
+      - name: Check formatting
+        run: python scripts/check-format.py
+      - name: Configure, build and test
+        shell: cmd
+        run: scripts\build.cmd ${{ matrix.preset }}
+      - name: Collect binary and test diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fps-engine-${{ matrix.preset }}
+          if-no-files-found: warn
+          path: |
+            build/${{ matrix.preset }}/fps_sandbox.exe
+            build/${{ matrix.preset }}/fps_sandbox.pdb
+            build/${{ matrix.preset }}/shaders/
+            build/${{ matrix.preset }}/assets/
+            build/${{ matrix.preset }}/Testing/Temporary/
+            build/${{ matrix.preset }}/CMakeFiles/CMakeConfigureLog.yaml

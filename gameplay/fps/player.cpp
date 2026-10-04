@@ -1,0 +1,194 @@
+#include "gameplay/fps/player.hpp"
+#include "engine/core/timing.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace fps::gameplay {
+namespace {
+
+[[noreturn]] void fail(const std::string &reason) {
+    throw std::runtime_error("player configuration failed: " + reason +
+                             "; correct assets/player.cfg or rebuild fps_assets");
+}
+
+void validate(const PlayerConfig &config) {
+    const auto inRange = [](float number, float low, float high) {
+        return std::isfinite(number) && number >= low && number <= high;
+    };
+    if (!inRange(config.speed, .1f, 10) || !inRange(config.sprintSpeed, config.speed, 20) ||
+        !inRange(config.jumpSpeed, 1, 10) || !inRange(config.gravity, 1, 50) ||
+        !inRange(config.sensitivity, .0001f, .02f)) {
+        fail("speed/sprint/jump/gravity/sensitivity are outside supported finite ranges");
+    }
+}
+
+std::string_view trim(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+}
+
+} // namespace
+
+PlayerConfig loadPlayerConfig(const std::filesystem::path &root) {
+    std::filesystem::path path;
+    try {
+        const auto canonicalRoot = std::filesystem::canonical(root);
+        path = std::filesystem::canonical(canonicalRoot / "player.cfg");
+        if (path.parent_path() != canonicalRoot || !std::filesystem::is_regular_file(path)) {
+            fail("file must remain inside the asset root");
+        }
+        if (std::filesystem::file_size(path) > 4096) {
+            fail("file exceeds 4096 bytes");
+        }
+    } catch (const std::filesystem::filesystem_error &) {
+        fail("missing or inaccessible player.cfg");
+    }
+    std::ifstream file(path);
+    if (!file) {
+        fail("player.cfg could not be read");
+    }
+    PlayerConfig config;
+    constexpr std::array keys{"version", "speed",       "sprint-speed", "jump-speed",
+                              "gravity", "sensitivity", "invert-look"};
+    std::array<bool, keys.size()> seen{};
+    std::string line;
+    while (std::getline(file, line)) {
+        const auto text = trim(line);
+        if (text.empty() || text.front() == '#') {
+            continue;
+        }
+        const auto equals = text.find('=');
+        if (equals == std::string_view::npos) {
+            fail("expected key=value");
+        }
+        const auto key = trim(text.substr(0, equals));
+        const auto value = trim(text.substr(equals + 1));
+        std::size_t index = 0;
+        while (index < keys.size() && key != keys[index]) {
+            ++index;
+        }
+        if (index == keys.size() || seen[index]) {
+            fail("unknown or duplicate tuning key");
+        }
+        seen[index] = true;
+        if (index == 0) {
+            if (value != "1") {
+                fail("unsupported version; expected 1");
+            }
+        } else if (index == 6) {
+            if (value != "0" && value != "1") {
+                fail("invert-look must be 0 or 1");
+            }
+            config.invertLook = value == "1";
+        } else {
+            float number = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+                fail("invalid numeric tuning value");
+            }
+            const std::array<float *, 5> fields{&config.speed, &config.sprintSpeed,
+                                                &config.jumpSpeed, &config.gravity,
+                                                &config.sensitivity};
+            *fields[index - 1] = number;
+        }
+    }
+    if (file.bad()) {
+        fail("player.cfg read failed");
+    }
+    for (const auto found : seen) {
+        if (!found) {
+            fail("missing required tuning field");
+        }
+    }
+    validate(config);
+    return config;
+}
+
+struct Player::Impl {
+    PlayerConfig config;
+    physics::World world;
+    core::FixedStepper stepper;
+    core::Camera camera;
+    core::Vec3 previous;
+    std::uint64_t ticks = 0;
+    bool jump = false;
+    bool reset = false;
+
+    explicit Impl(const PlayerConfig &config)
+        : config(config), world({{0, 0, 3}, config.gravity, config.jumpSpeed}) {
+        previous = world.state().feet;
+        camera.position = {previous.x, previous.y + 1.6f, previous.z};
+    }
+
+    PlayerFrame advance(const core::InputState &input, double seconds) {
+        // Validate/plan before consuming look or commands; invalid time cannot partly advance
+        // state.
+        const auto plan = stepper.advance(seconds);
+        core::CameraControls look;
+        look.speed = config.speed;
+        look.sprintSpeed = config.sprintSpeed;
+        look.radiansPerMouseCount = config.sensitivity;
+        const auto oldPitch = camera.pitch;
+        core::updateCamera(camera, input, 0, look);
+        if (config.invertLook && input.focused()) {
+            camera.pitch = std::clamp(oldPitch + input.mouseY() * config.sensitivity, -1.5f, 1.5f);
+        }
+        if (!input.focused()) {
+            jump = false;
+            reset = false;
+        } else {
+            jump = jump || input.action(core::InputAction::Jump).pressed;
+            reset = reset || input.action(core::InputAction::Reset).pressed;
+        }
+        const float x = static_cast<float>(input.moveX());
+        const float forward = static_cast<float>(input.moveY());
+        const float length = std::max(1.0f, std::sqrt(x * x + forward * forward));
+        const float speed =
+            input.action(core::InputAction::Sprint).held ? config.sprintSpeed : config.speed;
+        const core::Vec3 horizontal{
+            (x * std::cos(camera.yaw) - forward * std::sin(camera.yaw)) * speed / length, 0,
+            (-x * std::sin(camera.yaw) - forward * std::cos(camera.yaw)) * speed / length};
+        for (unsigned tick = 0; tick < plan.count; ++tick) {
+            previous = world.state().feet;
+            if (reset || previous.y < -20) {
+                world.reset();
+                previous = world.state().feet;
+                camera.yaw = 0;
+                camera.pitch = -.12f;
+                reset = false;
+                jump = false;
+            } else {
+                world.step(horizontal, jump);
+                jump = false; // airborne attempts are consumed too; held Space cannot auto-jump.
+            }
+            ++ticks;
+        }
+        const auto state = world.state();
+        const auto alpha = static_cast<float>(plan.alpha);
+        camera.position = {previous.x + (state.feet.x - previous.x) * alpha,
+                           previous.y + (state.feet.y - previous.y) * alpha + 1.6f,
+                           previous.z + (state.feet.z - previous.z) * alpha};
+        return {camera, state, ticks, plan.droppedSeconds};
+    }
+};
+
+Player::Player(const PlayerConfig &config) {
+    validate(config);
+    impl = std::make_unique<Impl>(config);
+}
+Player::~Player() = default;
+PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {
+    return impl->advance(input, clampedSeconds);
+}
+
+} // namespace fps::gameplay
