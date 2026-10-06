@@ -105,3 +105,13 @@ project-owned resources before a scene references them.
 - Project-root resources and their current glTF buffer/material dependencies are revision-checked.
   External linked-source folders are not watched automatically; Refresh/reimport uses the existing
   importer, records the new source provenance, and leaves old content-addressed references intact.
+
+## M4.2 game-object resource extension
+
+The existing manager now also caches bounded `.fpsobj` source snapshots under
+`gameobject://<normalized-relative-path>`. It retains the same project scope, stable ID, lifecycle,
+revision, cache bounds, reload and diagnostic contract. `engine/scene::GameObjectBlueprint` parses
+the snapshot into closed, typed components and reports malformed documents or invalid referenced
+resources back to the manager's Failed state. Blueprint-to-image/mesh edges use the same persisted
+resource dependency index; there is no parallel Blueprint registry or asset cache. See
+`docs/architecture/game-object-composition.md` for the component/instance boundary.

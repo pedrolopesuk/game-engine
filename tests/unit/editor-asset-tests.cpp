@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
         editor::AssetBrowser built(argv[1], &builtResources);
         built.refresh();
         require(built.scanError().empty(), "built asset scan must succeed");
-        for (const auto *path : {"checker.bmp", "player.cfg", "weapon.cfg"}) {
+        for (const auto *path : {"checker.bmp", "player.cfg", "weapon.cfg", "test-rifle.fpsobj"}) {
             const auto index = indexOf(built, path);
             require(built.entries()[index].status == editor::AssetStatus::Unchecked,
                     "listing must not silently import or claim readiness");
@@ -300,8 +300,8 @@ int main(int argc, char **argv) {
         resources::ResourceManager fixtureResources(fixture.path);
         editor::AssetBrowser browser(fixture.path, &fixtureResources);
         browser.refresh();
-        require(browser.entries().size() == 3 && browser.scanError().empty(),
-                "empty asset root must show required missing assets");
+        require(browser.entries().size() == 4 && browser.scanError().empty(),
+                "empty asset root must show all required missing assets");
         require(browser.entries()[indexOf(browser, "weapon.cfg")].status ==
                     editor::AssetStatus::Missing,
                 "required missing weapon must be identifiable");
@@ -418,7 +418,7 @@ int main(int argc, char **argv) {
         }
         editor::AssetBrowser bounded(crowded.path);
         bounded.refresh();
-        require(bounded.entries().size() <= 515 &&
+        require(bounded.entries().size() <= 516 &&
                     bounded.scanError().find("limit") != std::string::npos,
                 "large listings must stop at a bounded size and identify truncation");
         std::cout

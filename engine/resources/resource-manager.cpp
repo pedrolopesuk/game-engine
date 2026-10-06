@@ -65,12 +65,33 @@ std::size_t meshBytes(const Mesh &mesh) {
     return mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
 }
 
+GameObjectSource loadGameObjectSource(const std::filesystem::path &root,
+                                      const std::string &relative) {
+    const auto path = root / relative;
+    const auto size = std::filesystem::file_size(path);
+    if (size > 256 * 1024)
+        throw std::runtime_error("game-object document exceeds the 256 KiB limit");
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("game-object document could not be read");
+    GameObjectSource result;
+    result.contents.resize(static_cast<std::size_t>(size));
+    input.read(result.contents.data(), static_cast<std::streamsize>(result.contents.size()));
+    if (!input || input.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("game-object document read was incomplete or changed size");
+    return result;
+}
+
 std::size_t resourceBytes(const Image &image) {
     return imageBytes(image);
 }
 
 std::size_t resourceBytes(const Mesh &mesh) {
     return meshBytes(mesh);
+}
+
+std::size_t resourceBytes(const GameObjectSource &source) {
+    return source.contents.size();
 }
 
 } // namespace
@@ -81,6 +102,8 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Image";
     case ResourceKind::Mesh:
         return "Static Mesh";
+    case ResourceKind::GameObject:
+        return "Game Object";
     }
     return "Unknown";
 }
@@ -133,6 +156,7 @@ struct ResourceManager::Impl {
         std::uint64_t lastUse = 0;
         std::shared_ptr<const Image> image;
         std::shared_ptr<const Mesh> mesh;
+        std::shared_ptr<const GameObjectSource> gameObject;
     };
 
     struct ResolvedPath {
@@ -205,20 +229,28 @@ struct ResourceManager::Impl {
         ResourceId id;
         id.kind = kind;
         id.relativePath = normalize(relative);
-        id.value =
-            std::string(kind == ResourceKind::Image ? "image://" : "mesh://") + id.relativePath;
+        const auto prefix = kind == ResourceKind::Image  ? "image://"
+                            : kind == ResourceKind::Mesh ? "mesh://"
+                                                         : "gameobject://";
+        id.value = std::string(prefix) + id.relativePath;
         return id;
     }
 
     ResourceId parseId(const std::string &value) const {
         constexpr std::string_view imagePrefix = "image://";
         constexpr std::string_view meshPrefix = "mesh://";
+        constexpr std::string_view gameObjectPrefix = "gameobject://";
         if (value.starts_with(imagePrefix)) {
             const auto id = identify(ResourceKind::Image, value.substr(imagePrefix.size()));
             if (id.value == value)
                 return id;
         } else if (value.starts_with(meshPrefix)) {
             const auto id = identify(ResourceKind::Mesh, value.substr(meshPrefix.size()));
+            if (id.value == value)
+                return id;
+        } else if (value.starts_with(gameObjectPrefix)) {
+            const auto id =
+                identify(ResourceKind::GameObject, value.substr(gameObjectPrefix.size()));
             if (id.value == value)
                 return id;
         }
@@ -407,10 +439,11 @@ struct ResourceManager::Impl {
         const auto extension =
             lowerAscii(std::filesystem::path(result.relative).extension().string());
         const bool supported =
-            kind == ResourceKind::Image
-                ? (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
-                   extension == ".jpeg")
-                : (extension == ".fpsmesh" || extension == ".gltf" || extension == ".glb");
+            kind == ResourceKind::Image ? (extension == ".bmp" || extension == ".png" ||
+                                           extension == ".jpg" || extension == ".jpeg")
+            : kind == ResourceKind::Mesh
+                ? (extension == ".fpsmesh" || extension == ".gltf" || extension == ".glb")
+                : extension == ".fpsobj";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,
                                   std::string("unsupported ") + resourceKindName(kind) +
@@ -503,6 +536,7 @@ struct ResourceManager::Impl {
         record.info.residentBytes = 0;
         record.image.reset();
         record.mesh.reset();
+        record.gameObject.reset();
         record.info.diagnostic = {error, operation, message, action};
     }
 
@@ -617,10 +651,13 @@ struct ResourceManager::Impl {
             residentBytes -= std::min(residentBytes, record.info.residentBytes);
             record.image.reset();
             record.mesh.reset();
+            record.gameObject.reset();
             if constexpr (std::is_same_v<T, Image>)
                 record.image = loaded;
-            else
+            else if constexpr (std::is_same_v<T, Mesh>)
                 record.mesh = loaded;
+            else
+                record.gameObject = loaded;
             record.info.sourceDependencies = std::move(sourceDependencies);
             record.dependencyStamps = std::move(sourceDependencyStamps);
             record.stamp = currentStamp;
@@ -636,6 +673,7 @@ struct ResourceManager::Impl {
             residentBytes -= std::min(residentBytes, record.info.residentBytes);
             record.image.reset();
             record.mesh.reset();
+            record.gameObject.reset();
             record.info.residentBytes = 0;
             record.stamp = currentStamp;
             record.hasStamp = true;
@@ -680,8 +718,10 @@ struct ResourceManager::Impl {
             result.info.dependents = dependents->second;
         if constexpr (std::is_same_v<T, Image>)
             result.data = record.image;
-        else
+        else if constexpr (std::is_same_v<T, Mesh>)
             result.data = record.mesh;
+        else
+            result.data = record.gameObject;
         return result;
     }
 
@@ -690,8 +730,10 @@ struct ResourceManager::Impl {
             throw std::invalid_argument("resource id is empty");
         if (id.kind == ResourceKind::Image)
             (void)load<Image>(id, true, fps::resources::loadImage, propagate);
-        else
+        else if (id.kind == ResourceKind::Mesh)
             (void)load<Mesh>(id, true, fps::resources::loadMesh, propagate);
+        else
+            (void)load<GameObjectSource>(id, true, loadGameObjectSource, propagate);
         return infoFor(id);
     }
 
@@ -716,8 +758,10 @@ struct ResourceManager::Impl {
             return; // An explicitly unloaded/evicted dependent will reload on its next request.
         if (id.kind == ResourceKind::Image)
             (void)load<Image>(id, true, fps::resources::loadImage, false);
-        else
+        else if (id.kind == ResourceKind::Mesh)
             (void)load<Mesh>(id, true, fps::resources::loadMesh, false);
+        else
+            (void)load<GameObjectSource>(id, true, loadGameObjectSource, false);
         const auto dependencies = dependencyMap.find(id.value);
         if (dependencies != dependencyMap.end()) {
             for (const auto &dependency : dependencies->second) {
@@ -794,6 +838,23 @@ ResourceSnapshot<Mesh> ResourceManager::loadMesh(const std::filesystem::path &re
     }
 }
 
+ResourceSnapshot<GameObjectSource>
+ResourceManager::loadGameObject(const std::filesystem::path &relativePath) {
+    try {
+        return impl->load<GameObjectSource>(identify(ResourceKind::GameObject, relativePath), false,
+                                            loadGameObjectSource);
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<GameObjectSource> result;
+        result.info.state = error.code == ResourceError::MissingFile ? ResourceState::Missing
+                                                                     : ResourceState::Failed;
+        result.info.diagnostic = {error.code, "load game-object resource", error.what(),
+                                  "Use a project-relative .fpsobj file under the asset root."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   result.info.state};
+        return result;
+    }
+}
+
 ResourceSnapshot<Image> ResourceManager::reloadImage(const std::filesystem::path &relativePath) {
     try {
         return impl->load<Image>(identify(ResourceKind::Image, relativePath), true,
@@ -824,10 +885,38 @@ ResourceSnapshot<Mesh> ResourceManager::reloadMesh(const std::filesystem::path &
     }
 }
 
+ResourceSnapshot<GameObjectSource>
+ResourceManager::reloadGameObject(const std::filesystem::path &relativePath) {
+    try {
+        return impl->load<GameObjectSource>(identify(ResourceKind::GameObject, relativePath), true,
+                                            loadGameObjectSource);
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<GameObjectSource> result;
+        result.info.state = ResourceState::Failed;
+        result.info.diagnostic = {error.code, "reload game-object resource", error.what(),
+                                  "Repair the path under the project asset root."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   ResourceState::Failed};
+        return result;
+    }
+}
+
 ResourceInfo ResourceManager::reload(const ResourceId &id) {
     if (id.value.empty())
         throw std::invalid_argument("resource id is empty");
     return impl->reloadId(id);
+}
+
+ResourceInfo ResourceManager::reportFailure(const ResourceId &id, std::string operation,
+                                            std::string message, std::string nextAction,
+                                            ResourceError code) {
+    const auto normalized = identify(id.kind, id.relativePath);
+    if (normalized != id)
+        throw std::invalid_argument("resource failure requires a normalized project resource id");
+    auto &record = impl->recordFor(id);
+    impl->clearData(record, code, operation, message, nextAction);
+    Impl::transition(record, ResourceState::Failed);
+    return impl->infoFor(id);
 }
 
 ResourceInfo ResourceManager::invalidate(const ResourceId &id) {
@@ -876,6 +965,8 @@ std::vector<ResourceInfo> ResourceManager::refresh() {
             (void)impl->load<Image>(id, false, fps::resources::loadImage);
         else if (id.kind == ResourceKind::Mesh)
             (void)impl->load<Mesh>(id, false, fps::resources::loadMesh);
+        else
+            (void)impl->load<GameObjectSource>(id, false, loadGameObjectSource);
     }
     return resources();
 }
@@ -933,12 +1024,17 @@ void ResourceManager::registerImportSource(const ResourceId &runtimeResource,
 
 void ResourceManager::registerImportDependency(const ResourceId &runtimeResource,
                                                const ResourceId &dependency) {
+    registerDependency(runtimeResource, dependency);
+}
+
+void ResourceManager::registerDependency(const ResourceId &runtimeResource,
+                                         const ResourceId &dependency) {
     const auto normalizedRuntime = identify(runtimeResource.kind, runtimeResource.relativePath);
     const auto normalizedDependency = identify(dependency.kind, dependency.relativePath);
     if (normalizedRuntime != runtimeResource || normalizedDependency != dependency ||
         runtimeResource == dependency)
         throw std::invalid_argument(
-            "import dependency ids must be normalized project resource ids");
+            "resource dependency ids must be normalized project resource ids");
     auto next = impl->importDependencies;
     auto &edges = next[runtimeResource.value];
     if (std::find(edges.begin(), edges.end(), dependency) != edges.end())

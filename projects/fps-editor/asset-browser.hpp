@@ -3,6 +3,7 @@
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/resources/resource-manager.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -72,7 +73,7 @@ class AssetBrowser {
     resources::ResourceInfo resourceInfo(std::size_t index) const {
         const auto &entry = items.at(index);
         if (!resourceManager || entry.source != 0 ||
-            (entry.type != "Image" && entry.type != "3D Model"))
+            (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -238,7 +239,8 @@ class AssetBrowser {
                 }
             }
             // Required runtime files remain visible even when absent from the directory listing.
-            for (const auto *required : {"checker.bmp", "player.cfg", "weapon.cfg"}) {
+            for (const auto *required :
+                 {"checker.bmp", "player.cfg", "weapon.cfg", "test-rifle.fpsobj"}) {
                 if (std::none_of(items.begin(), items.end(), [&](const AssetEntry &entry) {
                         return entry.source == 0 && entry.relativePath == required;
                     })) {
@@ -315,6 +317,18 @@ class AssetBrowser {
                 }
                 return;
             }
+            if (entry.source == 0 && resourceManager && entry.type == "Game Object") {
+                const auto resolved =
+                    scene::resolveGameObjectInstance(*resourceManager, entry.relativePath);
+                const auto id = resourceManager->identify(resources::ResourceKind::GameObject,
+                                                          entry.relativePath);
+                entry.resourceId = id.value;
+                entry.detail = "Ready: " + resolved.displayName + "; " +
+                               std::to_string(resolved.components.size()) +
+                               " typed components; resource references validated.";
+                entry.status = AssetStatus::Ready;
+                return;
+            }
             const auto path = resolve(roots.at(entry.source).path, entry.relativePath);
             if ((name == "player.cfg" || name == "weapon.cfg") &&
                 lower(path.filename().string()) != name) {
@@ -334,7 +348,7 @@ class AssetBrowser {
                                " m/s; sprint " + std::to_string(config.sprintSpeed) + " m/s.";
             } else if (name == "weapon.cfg") {
                 const auto config = gameplay::loadWeaponConfig(path.parent_path());
-                entry.detail = "Ready: " + config.name + "; damage " +
+                entry.detail = "Ready: " + config.displayName + "; damage " +
                                std::to_string(config.damage) + "; magazine " +
                                std::to_string(config.magazine) + "; reload " +
                                std::to_string(config.reloadSeconds) + " s.";
@@ -358,7 +372,8 @@ class AssetBrowser {
             } else {
                 entry.status = AssetStatus::Unsupported;
                 entry.detail = "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
-                               "static triangle GLB/glTF, player.cfg, weapon.cfg and .fps scenes.";
+                               "static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
+                               "weapon.cfg and .fps scenes.";
                 return;
             }
             entry.status = AssetStatus::Ready;
@@ -416,6 +431,9 @@ class AssetBrowser {
             return resourceManager->identify(resources::ResourceKind::Image, entry.relativePath);
         if (entry.type == "3D Model")
             return resourceManager->identify(resources::ResourceKind::Mesh, entry.relativePath);
+        if (entry.type == "Game Object")
+            return resourceManager->identify(resources::ResourceKind::GameObject,
+                                             entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -428,6 +446,10 @@ class AssetBrowser {
                 .value;
         if (resourceManager && entry.type == "3D Model")
             return resourceManager->identify(resources::ResourceKind::Mesh, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Game Object")
+            return resourceManager
+                ->identify(resources::ResourceKind::GameObject, entry.relativePath)
                 .value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
@@ -598,6 +620,8 @@ class AssetBrowser {
             return "Image";
         if (extension == ".gltf" || extension == ".glb" || extension == ".fpsmesh")
             return "3D Model";
+        if (extension == ".fpsobj")
+            return "Game Object";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

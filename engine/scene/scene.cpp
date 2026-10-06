@@ -10,6 +10,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace fps::scene {
@@ -48,6 +49,22 @@ void validateTextureAsset(const std::string &asset) {
         return;
     }
     fail("texture asset must be a relative BMP, PNG or JPEG reference");
+}
+
+void validateGameObjectOverrides(const GameObjectOverrides &overrides) {
+    if (!overrides.weapon)
+        return;
+    const auto &weapon = *overrides.weapon;
+    const auto validNumber = [](const std::optional<float> &value, float minimum, float maximum) {
+        return !value || (std::isfinite(*value) && *value >= minimum && *value <= maximum);
+    };
+    if (!validNumber(weapon.damage, std::numeric_limits<float>::min(), 1000) ||
+        !validNumber(weapon.fireInterval, std::numeric_limits<float>::min(), 10) ||
+        (weapon.magazine && (*weapon.magazine <= 0 || *weapon.magazine > 100000)) ||
+        (weapon.reserve && (*weapon.reserve < 0 || *weapon.reserve > 100000)) ||
+        !validNumber(weapon.reloadSeconds, std::numeric_limits<float>::min(), 60) ||
+        !validNumber(weapon.range, std::numeric_limits<float>::min(), 1000))
+        fail("weapon instance overrides are outside supported finite ranges");
 }
 
 Transform decompose(const core::Mat4 &matrix) {
@@ -186,8 +203,8 @@ bool Scene::sameContent(const Scene &other) const {
         const auto &b = other.items[i];
         if (a.id != b.id || a.name != b.name || a.mesh != b.mesh || a.tiling != b.tiling ||
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
-            a.textureAsset != b.textureAsset || a.collider.shape != b.collider.shape ||
-            a.collider.motion != b.collider.motion ||
+            a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
+            a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
             a.collider.target != b.collider.target)
@@ -305,6 +322,21 @@ void Scene::setWorldTransform(std::uint64_t id, const Transform &transform) {
     setLocalTransform(id, local);
 }
 
+void Scene::setGameObjectInstance(std::uint64_t id, std::string resourcePath,
+                                  GameObjectOverrides overrides) {
+    auto *entity = find(id);
+    if (!entity)
+        fail("game-object instance entity does not exist");
+    validateAsset(resourcePath, ".fpsobj");
+    if (resourcePath.empty() && overrides.weapon)
+        fail("weapon component overrides require a game-object resource");
+    validateGameObjectOverrides(overrides);
+    if (resourcePath.empty())
+        entity->gameObject.reset();
+    else
+        entity->gameObject = GameObjectInstance{std::move(resourcePath), std::move(overrides)};
+}
+
 Scene Scene::defaultArena() {
     Scene scene;
     const auto add = [&](const ArenaBox &box) {
@@ -330,6 +362,9 @@ void Scene::save(const std::filesystem::path &path) const {
     for (const auto &entity : items) {
         validateAsset(entity.meshAsset, ".fpsmesh");
         validateTextureAsset(entity.textureAsset);
+        validateAsset(entity.gameObject ? entity.gameObject->blueprintResource : "", ".fpsobj");
+        if (entity.gameObject)
+            validateGameObjectOverrides(entity.gameObject->overrides);
         text << "entity " << entity.id << ' ' << entity.name << '\n';
         text << "transform " << entity.transform.position.x << ' ' << entity.transform.position.y
              << ' ' << entity.transform.position.z << ' ' << entity.transform.scale.x << ' '
@@ -346,6 +381,23 @@ void Scene::save(const std::filesystem::path &path) const {
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
+        text << "gameobject "
+             << std::quoted(entity.gameObject ? entity.gameObject->blueprintResource : "") << '\n';
+        const auto &overrides =
+            entity.gameObject ? entity.gameObject->overrides : GameObjectOverrides{};
+        text << "weapon-overrides " << static_cast<bool>(overrides.weapon);
+        if (overrides.weapon) {
+            const auto writeOptional = [&](const auto &value) {
+                text << ' ' << static_cast<bool>(value) << ' ' << value.value_or(0);
+            };
+            writeOptional(overrides.weapon->damage);
+            writeOptional(overrides.weapon->fireInterval);
+            writeOptional(overrides.weapon->magazine);
+            writeOptional(overrides.weapon->reserve);
+            writeOptional(overrides.weapon->reloadSeconds);
+            writeOptional(overrides.weapon->range);
+        }
+        text << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -430,6 +482,8 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string parentLine;
         std::string assetLine;
         std::string textureLine;
+        std::string gameObjectLine;
+        std::string overridesLine;
         std::string endLine;
         if (!std::getline(file, transformLine) || !std::getline(file, meshLine)) {
             fail("entity block is truncated");
@@ -446,6 +500,9 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("entity asset block is truncated");
         if (version >= 6 && !std::getline(file, textureLine))
             fail("entity texture block is truncated");
+        if (version >= 7 &&
+            (!std::getline(file, gameObjectLine) || !std::getline(file, overridesLine)))
+            fail("entity game-object instance block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -534,6 +591,52 @@ Scene Scene::load(const std::filesystem::path &path) {
                 fail("malformed texture line");
             validateTextureAsset(texture);
             scene.find(created)->textureAsset = texture;
+        }
+        if (version >= 7) {
+            std::istringstream gameObjectStream(gameObjectLine);
+            std::string gameObjectKeyword, gameObject;
+            if (!(gameObjectStream >> gameObjectKeyword >> std::quoted(gameObject)) ||
+                gameObjectKeyword != "gameobject" || !(gameObjectStream >> std::ws).eof())
+                fail("malformed game-object reference line");
+            validateAsset(gameObject, ".fpsobj");
+            auto *instance = scene.find(created);
+            if (!gameObject.empty())
+                instance->gameObject = GameObjectInstance{std::move(gameObject), {}};
+            std::istringstream overrideStream(overridesLine);
+            std::string overrideKeyword;
+            int hasWeapon = 0;
+            if (!(overrideStream >> overrideKeyword >> hasWeapon) ||
+                overrideKeyword != "weapon-overrides" || (hasWeapon != 0 && hasWeapon != 1))
+                fail("malformed weapon override header");
+            if (hasWeapon) {
+                WeaponComponentOverrides values;
+                const auto readOptional = [&](auto &field) {
+                    int present = 0;
+                    typename std::decay_t<decltype(field)>::value_type value{};
+                    if (!(overrideStream >> present >> value) || (present != 0 && present != 1))
+                        fail("malformed typed weapon override");
+                    if (present)
+                        field = value;
+                };
+                readOptional(values.damage);
+                readOptional(values.fireInterval);
+                readOptional(values.magazine);
+                readOptional(values.reserve);
+                readOptional(values.reloadSeconds);
+                readOptional(values.range);
+                if (!instance->gameObject)
+                    instance->gameObject = GameObjectInstance{};
+                instance->gameObject->overrides.weapon = std::move(values);
+            }
+            if (!(overrideStream >> std::ws).eof())
+                fail("unexpected trailing data in weapon overrides");
+            if (instance->gameObject && instance->gameObject->blueprintResource.empty()) {
+                if (instance->gameObject->overrides.weapon)
+                    fail("weapon overrides require a game-object resource");
+                instance->gameObject.reset();
+            }
+            if (instance->gameObject)
+                validateGameObjectOverrides(instance->gameObject->overrides);
         }
         lastId = id;
         scene.nextId = id + 1;

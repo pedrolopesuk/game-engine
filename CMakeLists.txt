@@ -28,7 +28,15 @@ add_custom_command(OUTPUT "${FPS_WEAPON_CONFIG}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/weapon.cfg" "${FPS_WEAPON_CONFIG}"
     DEPENDS projects/fps-sandbox/assets/weapon.cfg VERBATIM)
-add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}")
+set(FPS_STARTER_WEAPON "${CMAKE_BINARY_DIR}/assets/test-rifle.fpsobj")
+add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/test-rifle.fpsobj"
+            "${FPS_STARTER_WEAPON}"
+    DEPENDS projects/fps-sandbox/assets/test-rifle.fpsobj VERBATIM)
+add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}"
+    "${FPS_STARTER_WEAPON}")
 
 add_library(fps_core STATIC
     engine/core/command-line.cpp
@@ -115,6 +123,13 @@ target_link_libraries(fps_scene PUBLIC fps_core)
 set_target_properties(fps_scene PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_scene)
 
+add_library(fps_game_objects STATIC engine/scene/game-object-blueprint.cpp)
+target_include_directories(fps_game_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_game_objects PUBLIC cxx_std_20)
+target_link_libraries(fps_game_objects PUBLIC fps_scene fps_resources)
+set_target_properties(fps_game_objects PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_game_objects)
+
 add_library(fps_physics STATIC engine/physics/world.cpp)
 target_include_directories(fps_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_physics PUBLIC cxx_std_20)
@@ -123,7 +138,7 @@ set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp)
-target_link_libraries(fps_player PUBLIC fps_core fps_physics)
+target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
@@ -181,13 +196,19 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_scene_tests)
     add_test(NAME core.scene COMMAND fps_scene_tests)
     set_tests_properties(core.scene PROPERTIES TIMEOUT 30)
+    add_executable(fps_game_object_tests tests/unit/game-object-tests.cpp)
+    target_link_libraries(fps_game_object_tests PRIVATE fps_game_objects)
+    add_dependencies(fps_game_object_tests fps_assets)
+    fps_target_warnings(fps_game_object_tests)
+    add_test(NAME gameplay.game-objects COMMAND fps_game_object_tests "${CMAKE_BINARY_DIR}/assets")
+    set_tests_properties(gameplay.game-objects PROPERTIES TIMEOUT 30)
     add_executable(fps_editor_asset_tests tests/unit/editor-asset-tests.cpp)
     target_link_libraries(fps_editor_asset_tests PRIVATE fps_scene fps_player fps_resources)
     add_dependencies(fps_editor_asset_tests fps_assets)
     fps_target_warnings(fps_editor_asset_tests)
     add_test(NAME editor.assets COMMAND fps_editor_asset_tests "${CMAKE_BINARY_DIR}/assets")
     set_tests_properties(editor.assets PROPERTIES TIMEOUT 30)
-    add_executable(fps_player_tests tests/integration/player-tests.cpp)
+add_executable(fps_player_tests tests/integration/player-tests.cpp)
     target_link_libraries(fps_player_tests PRIVATE fps_player)
     add_dependencies(fps_player_tests fps_assets)
     fps_target_warnings(fps_player_tests)

@@ -98,7 +98,7 @@ end
     }
     if ($ExercisePlayTuning) {
         Set-Content "$fixture/assets/player.cfg" 'version=99' -Encoding ASCII
-        Remove-Item "$fixture/assets/weapon.cfg"
+        Remove-Item "$fixture/assets/test-rifle.fpsobj"
     }
     if ($ExerciseAssetBrowser -or $ExerciseHierarchy -or $ExerciseEditorTools) {
         $env:FPS_ENGINE_TEST_SCENE = "$fixture/editor-scene.fps"
@@ -574,17 +574,22 @@ invert-look=1
 '@ -Encoding ASCII
             Click-At 70 60
             $log = Get-Content "$image.stdout.log" -Raw
-            if ($log -notmatch 'event=play-failed detail=[^\r\n]*weapon' -or
-                $log -match 'event=play-started') { throw 'Missing weapon tuning must reject Play.' }
-            Set-Content "$fixture/assets/weapon.cfg" @'
-version=1
-name=preview
-damage=40
-fire-interval=0.2
-magazine=7
-reserve=21
-reload-seconds=0.5
-range=100
+            if ($log -notmatch 'event=play-failed detail=[^\r\n]*game-object' -or
+                $log -match 'event=play-started') { throw 'Missing game-object weapon resource must reject Play.' }
+            Set-Content "$fixture/assets/test-rifle.fpsobj" @'
+fps-game-object 1
+name "Preview"
+component weapon
+id "preview"
+name "preview"
+fire-mode 0
+damage 40
+fire-interval 0.2
+magazine 7
+reserve 21
+reload-seconds 0.5
+range 100
+endcomponent
 '@ -Encoding ASCII
             Click-At 70 60
             $log = Get-Content "$image.stdout.log" -Raw
@@ -592,8 +597,8 @@ range=100
                 throw 'Repaired tuning did not start a configured Play session.'
             }
             Tap-Key 0x79 # F10 stops Play
-            (Get-Content "$fixture/assets/weapon.cfg" -Raw).Replace('magazine=7', 'magazine=9') |
-                Set-Content "$fixture/assets/weapon.cfg" -Encoding ASCII
+            (Get-Content "$fixture/assets/test-rifle.fpsobj" -Raw).Replace('magazine 7', 'magazine 9') |
+                Set-Content "$fixture/assets/test-rifle.fpsobj" -Encoding ASCII
             Click-At 70 60
             if ((Get-Content "$image.stdout.log" -Raw) -notmatch
                 'event=play-started speed=2\.000000 weapon=preview damage=40\.000000 magazine=9') {

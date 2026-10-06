@@ -41,11 +41,11 @@ struct PlayerFrame {
 // Hitscan combat ticks on the same fixed step so cadence/ammo never depend on render rate.
 class Player {
   public:
-    explicit Player(const PlayerConfig &config = {}, const WeaponConfig &weapon = {});
+    explicit Player(const PlayerConfig &config = {}, const scene::WeaponComponent &weapon = {});
     // Runs over world-space colliders/targets instead of the built-in arena. Resolve an authored
     // hierarchy with Scene::worldEntities() before passing this standalone runtime snapshot.
     Player(std::span<const scene::Entity> entities, const PlayerConfig &config = {},
-           const WeaponConfig &weapon = {});
+           const scene::WeaponComponent &weapon = {});
     ~Player();
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;

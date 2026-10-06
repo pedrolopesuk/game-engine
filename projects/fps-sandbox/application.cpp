@@ -5,6 +5,7 @@
 #include "engine/core/timing.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -46,11 +47,12 @@ void runApplication(const ApplicationOptions &options) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
             const auto assets = platform::executableDirectory() / "assets";
             const auto tuning = gameplay::loadPlayerConfig(assets);
-            const auto weapon = gameplay::loadWeaponConfig(assets);
+            const auto weapon =
+                scene::loadWeaponComponent(renderer->resourceManager(), "test-rifle.fpsobj");
             weaponReloadSeconds = weapon.reloadSeconds;
             player = std::make_unique<gameplay::Player>(tuning, weapon);
             log.info("subsystem=physics event=initialized library=Jolt-5.3.0 bodies=13 tick-hz=60");
-            log.info("subsystem=weapon event=initialized name=" + weapon.name +
+            log.info("subsystem=weapon event=initialized name=" + weapon.displayName +
                      " damage=" + std::to_string(weapon.damage) +
                      " magazine=" + std::to_string(weapon.magazine) +
                      " reserve=" + std::to_string(weapon.reserve) +

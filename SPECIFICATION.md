@@ -587,10 +587,13 @@ Requirements:
 - future server authority can validate shots;
 - cosmetic effects can be predicted locally without granting authoritative damage.
 
-M4.2 formalizes the existing validated `weapon.cfg` consumer as an engine-owned, data-driven
-`WeaponDefinition` (or the narrowest equivalent needed by the real consumers). It must support a
-tested gameplay variation from data without recompiling gameplay code. Do not introduce a generic
-configuration framework or duplicate the existing loader without a concrete boundary need.
+M4.2 formalizes reusable game-object composition through a validated, engine-owned
+`GameObjectBlueprint` and strongly typed components. The current weapon variation is a
+`WeaponComponent` within that composition; `WeaponSystem`/`Combat` remains responsible for behavior.
+The existing version-1 `weapon.cfg` may remain as a migration adapter, but is not a parallel runtime
+definition model. The system must support a tested gameplay variation from data without recompiling
+gameplay code. Do not introduce arbitrary configuration, reflection-heavy schemas or a second asset
+registry.
 
 Acceptance:
 - holding fire respects configured cadence;
@@ -840,9 +843,9 @@ A feature is done only when:
 
 Milestones are dependency ordered. Dates are intentionally omitted because duration depends on the
 developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
-2026): M0–M3 are complete, including the professional M3 editor UI pass. M4 is active; M4.1 is
-complete and M4.2 is next. M5 is intentionally deferred until M4 establishes the engine concepts
-and runtime consumers it will use.**
+2026): M0–M3 are complete, including the professional M3 editor UI pass. M4 is active; M4.1 and
+M4.2 are complete, and M4.3 is next. M5 is intentionally deferred until M4 establishes the engine
+concepts and runtime consumers it will use.**
 
 ## M0 — Repository and build foundation — COMPLETE
 
@@ -952,10 +955,20 @@ Acceptance:
 ### M4.2 — Data-Driven Gameplay
 
 Deliver:
-- a validated engine-owned `WeaponDefinition` consumed by the working weapon runtime;
+- a validated, versioned engine-owned `GameObjectBlueprint` resource with stable ResourceManager
+  identity, typed component schemas, serialization, lifecycle and dependency tracking;
+- scene-owned `GameObjectInstance` references and sparse typed overrides where needed, with Transform
+  retained as instance state and runtime resolution into existing entity consumers;
+- a `WeaponComponent` composed by a game-object Blueprint and consumed by the working weapon runtime;
 - a `PlayerDefinition` only if it gives player composition a real consumer beyond current tuning;
-- `DamageDefinition`, `GameModeDefinition`, and `BotDefinition` only alongside their real M4 consumers;
+- damage, game-mode or bot components only alongside their real M4 consumers;
 - runtime gameplay consumes definitions through existing interfaces, not editor widgets.
+
+The Blueprint/component model is a small typed composition system, not visual scripting, a generic
+property bag or a full ECS conversion. Weapon firing/damage behavior remains in gameplay systems.
+Blueprint creation/editing UI and broad instance-authoring workflows are M4.3 scope. Design and
+verification are recorded in `docs/architecture/game-object-composition.md`, ADR 0013, and
+`docs/agent/status.md`.
 
 Acceptance:
 - create and run a second weapon or gameplay variation by changing validated data, without

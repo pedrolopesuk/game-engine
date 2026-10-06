@@ -200,9 +200,11 @@ Static triangle GLB/glTF geometry is imported by the editor's M3 model workflow 
 
 ## Hitscan weapon and targets
 
-`assets/weapon.cfg` (version 1) sets `name`, `damage`, `fire-interval` (seconds), `magazine`,
-`reserve`, `reload-seconds` and `range`. All fields are required; unknown versions/keys, non-finite
-or out-of-range values and files over 4096 bytes fail with correction guidance. Fire cadence, ammo
+The sandbox weapon is the version-1 `assets/test-rifle.fpsobj` GameObjectBlueprint with a typed
+`WeaponComponent`: weapon ID/name, hitscan mode, damage, fire interval, magazine, reserve, reload
+duration and range. Blueprint components are validated typed data; `Combat` remains the behavior
+consumer. The older version-1 `assets/weapon.cfg` is accepted only through a compatibility reader
+that maps its values to the same `WeaponComponent`. Fire cadence, ammo
 and reload are advanced on the same fixed 60 Hz ticks as movement, so they never depend on render
 rate. **LMB** fires while held, **R** reloads (also automatic when firing an empty magazine). Shots
 are Jolt raycasts: the nearest hit wins, so world geometry blocks a target behind it. Each target
@@ -266,9 +268,11 @@ children under nonuniform parent scales is rejected with an Output Log message.
 Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, toolbar buttons) covers inspector edit transactions, gizmo drags,
 parent changes and Add/Delete. Inspector drags commit once on release; returning exactly to the saved
 scene clears `* Unsaved`.
-Play reloads `assets/player.cfg` and `assets/weapon.cfg` beside the EXE every session, including HUD
-reload timing. Missing/invalid configs reject Play with an error; fix the asset and retry. Edit
-the source tuning and rebuild to copy it, or edit built tuning between Play sessions for a local test.
+Play reloads `assets/player.cfg` and resolves `assets/test-rifle.fpsobj` through ResourceManager every
+session, including HUD reload timing. Missing/invalid data rejects Play with an actionable error;
+repair the source asset and retry. Edit Blueprint data and start another Play session to test changed
+weapon values without recompiling gameplay. `weapon.cfg` remains a version-1 compatibility input,
+not the sandbox runtime definition.
 **File...** opens project/scene actions. Use **Create Project... / Open Project...**, **Open Scene...**,
 and **Save Scene As...** (shortcuts Ctrl+O, Ctrl+Shift+O, Ctrl+Shift+S; Ctrl+Shift+N creates a project).
 Versioned `.fpsproj` files
@@ -276,7 +280,7 @@ store project-relative asset-root/startup-scene paths. Scene Open, project switc
 Save/Discard/Cancel protection. **Content Drawer** (toolbar/footer or **Ctrl+Space**) opens an
 Unreal-style bottom panel over the active project's asset root: folders left, asset tiles center, details right.
 The viewport resizes above it. Search paths, Refresh the list, and Validate one file or Validate All.
-BMP/PNG/JPEG images, player/weapon tuning and `.fps` scenes use
+BMP/PNG/JPEG images, player/weapon compatibility tuning, `.fpsobj` game objects and `.fps` scenes use
 their real loaders; corrupt/missing files report errors, and formats without an importer are marked
 Unsupported. Repair a file and Validate again. Right-click a source folder to unlink it. Drag a
 static triangle GLB/glTF from the drawer onto the viewport to cook it under `assets/imports/` and
@@ -296,6 +300,12 @@ remain unsupported and report errors/status rather than silent success.
 M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
 state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous
 reload through the same manager used by renderer uploads. See `docs/architecture/resources.md`.
+
+M4.2 adds versioned `.fpsobj` Game Object resources composed from typed mesh, collider and weapon
+components. Scene entities retain their own Transform and identity; Blueprint defaults and sparse typed
+instance overrides resolve at runtime. The Content Drawer validates `.fpsobj` assets, but Blueprint
+creation/editing workflows are deferred to M4.3. See
+[`docs/architecture/game-object-composition.md`](docs/architecture/game-object-composition.md).
 
 ## Project context
 

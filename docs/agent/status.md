@@ -4,11 +4,43 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 Resource / Content Foundation is complete;
-  M4.2 Data-Driven Gameplay is next and has not started. Follow the eight slices and sixteen exit
-  criteria in `SPECIFICATION.md` §11.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 Resource / Content Foundation and M4.2
+  Data-Driven Gameplay are complete; M4.3 Prefabs/Reusables is next. Follow the eight slices and
+  sixteen exit criteria in `SPECIFICATION.md` §11.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## M4.2 Data-Driven Gameplay — implementation complete
+
+`scene::GameObjectBlueprint` stores reusable typed composition in version-1 `.fpsobj` resources.
+The closed initial component set is `MeshComponent`, `ColliderComponent` and `WeaponComponent`;
+each has explicit fields and validation. Scene v7 entities can hold a `GameObjectInstance` reference
+and sparse, typed `WeaponComponent` overrides. Transform, scene-local entity ID and hierarchy remain
+instance state. Scene v1–v6 files continue loading as legacy inline entities. Scene-backed runtime
+resolution adapts mesh/collider values onto the runtime Entity copy consumed by renderer/physics;
+weapon values remain typed composition consumed by Combat.
+
+`ResourceManager` owns bounded `.fpsobj` source snapshots at stable `gameobject://` IDs and shares
+its lifecycle, cache, diagnostics, reload and dependency persistence with image/mesh resources.
+Blueprint parsing/validation stays in `engine/scene`; malformed documents and missing/unavailable
+component resources become Failed manager resources. Mesh/image references resolve through the same
+manager and register Blueprint dependency edges. No separate object registry or editor authoring UI
+was added.
+
+The sandbox and editor Play paths resolve `projects/fps-sandbox/assets/test-rifle.fpsobj` to a typed
+`WeaponComponent`. `Combat` continues to implement cadence, firing, ammunition, reload and damage.
+Version-1 `weapon.cfg` remains a compatibility loader to that same component; it is no longer the
+sandbox runtime definition. Validation, Save/Load round-trip, unknown versions/components, missing
+dependencies/recovery, scene instance serialization/overrides, explicit reload and two runtime weapon
+variants are covered by `gameplay.game-objects`, `integration.player` and `editor.assets`.
+
+Verification: Debug and Release builds and CTest **12/12 each** passed. Native editor PlayTuning
+passed in Debug and Release: invalid player data rejection, missing Blueprint rejection, repaired
+data, a second-session component reload, Pause/Resume/Stop. `python scripts/check-format.py` and
+`git diff --check` pass. Strict renderer `--gpu-tests` were not run: renderer/GPU behavior was not
+changed; the editor’s existing Vulkan window path was exercised by PlayTuning. Blueprint creation
+and broad instance editing UI remain M4.3 scope. Design is in
+`docs/architecture/game-object-composition.md` and ADR 0013.
 
 ## M4.1 Resource / Content Foundation — implementation complete
 

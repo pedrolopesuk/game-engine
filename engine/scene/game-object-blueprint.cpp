@@ -1,0 +1,466 @@
+#include "engine/scene/game-object-blueprint.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <type_traits>
+
+namespace fps::scene {
+namespace {
+
+constexpr ComponentFieldSchema meshFields[]{{"mesh", ComponentPropertyType::Resource, false},
+                                            {"texture", ComponentPropertyType::Resource, false},
+                                            {"tint", ComponentPropertyType::Number, true},
+                                            {"tiling", ComponentPropertyType::Number, true}};
+constexpr ComponentFieldSchema colliderFields[]{{"shape", ComponentPropertyType::Enum, true},
+                                                {"motion", ComponentPropertyType::Enum, true},
+                                                {"collision", ComponentPropertyType::Boolean, true},
+                                                {"query", ComponentPropertyType::Boolean, true}};
+constexpr ComponentFieldSchema weaponFields[]{
+    {"id", ComponentPropertyType::String, true},
+    {"name", ComponentPropertyType::String, true},
+    {"fire-mode", ComponentPropertyType::Enum, true},
+    {"damage", ComponentPropertyType::Number, true},
+    {"fire-interval", ComponentPropertyType::Number, true},
+    {"magazine", ComponentPropertyType::Integer, true},
+    {"reserve", ComponentPropertyType::Integer, true},
+    {"reload-seconds", ComponentPropertyType::Number, true},
+    {"range", ComponentPropertyType::Number, true}};
+
+[[noreturn]] void fail(const std::string &message) {
+    throw std::runtime_error("game-object blueprint invalid: " + message);
+}
+
+std::string_view trim(std::string_view value) {
+    const auto first = value.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos)
+        return {};
+    return value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+}
+
+bool validResourcePath(const std::string &value, std::string_view extension) {
+    if (value.empty())
+        return true;
+    const std::filesystem::path path(value);
+    if (value.size() > 256 || path.is_absolute() || path.has_root_path() ||
+        path.extension() != extension || value.find_first_of("\\\r\n") != std::string::npos)
+        return false;
+    for (const auto &part : path)
+        if (part == "..")
+            return false;
+    return true;
+}
+
+template <typename T> void expectEnd(T &stream, const std::string &what) {
+    if (!(stream >> std::ws).eof())
+        fail("unexpected trailing data in " + what);
+}
+
+std::string line(std::istringstream &source, const std::string &what) {
+    std::string value;
+    if (!std::getline(source, value))
+        fail("truncated " + what);
+    return std::string(trim(value));
+}
+
+std::string readQuotedLine(std::istringstream &source, const char *expected) {
+    std::istringstream input(line(source, expected));
+    std::string keyword, value;
+    if (!(input >> keyword >> std::quoted(value)) || keyword != expected)
+        fail(std::string("malformed ") + expected + " field");
+    expectEnd(input, expected);
+    return value;
+}
+
+float readFloatLine(std::istringstream &source, const char *expected) {
+    std::istringstream input(line(source, expected));
+    std::string keyword;
+    float value = 0;
+    if (!(input >> keyword >> value) || keyword != expected)
+        fail(std::string("malformed ") + expected + " field");
+    expectEnd(input, expected);
+    return value;
+}
+
+int readIntLine(std::istringstream &source, const char *expected) {
+    std::istringstream input(line(source, expected));
+    std::string keyword;
+    int value = 0;
+    if (!(input >> keyword >> value) || keyword != expected)
+        fail(std::string("malformed ") + expected + " field");
+    expectEnd(input, expected);
+    return value;
+}
+
+void applyOverrides(WeaponComponent &weapon, const WeaponComponentOverrides &overrides) {
+    if (overrides.damage)
+        weapon.damage = *overrides.damage;
+    if (overrides.fireInterval)
+        weapon.fireInterval = *overrides.fireInterval;
+    if (overrides.magazine)
+        weapon.magazine = *overrides.magazine;
+    if (overrides.reserve)
+        weapon.reserve = *overrides.reserve;
+    if (overrides.reloadSeconds)
+        weapon.reloadSeconds = *overrides.reloadSeconds;
+    if (overrides.range)
+        weapon.range = *overrides.range;
+}
+
+} // namespace
+
+const std::vector<ComponentSchema> &gameObjectComponentSchemas() {
+    static const std::vector<ComponentSchema> schemas{
+        {"mesh", meshFields, std::size(meshFields)},
+        {"collider", colliderFields, std::size(colliderFields)},
+        {"weapon", weaponFields, std::size(weaponFields)}};
+    return schemas;
+}
+
+std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint) {
+    std::vector<GameObjectDiagnostic> errors;
+    const auto add = [&](std::string code, std::string message) {
+        errors.push_back({std::move(code), std::move(message)});
+    };
+    if (blueprint.displayName.empty() || blueprint.displayName.size() > 64 ||
+        trim(blueprint.displayName) != blueprint.displayName ||
+        blueprint.displayName.find_first_of("\r\n") != std::string::npos)
+        add("gameobject.name", "display name must contain 1..64 single-line characters");
+    if (blueprint.components.size() > 32)
+        add("gameobject.components", "a game object may contain at most 32 components");
+    unsigned meshCount = 0, colliderCount = 0, weaponCount = 0;
+    for (const auto &component : blueprint.components) {
+        std::visit(
+            [&](const auto &value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, MeshComponent>) {
+                    ++meshCount;
+                    if (!validResourcePath(value.meshResource, ".fpsmesh"))
+                        add("mesh.resource", "mesh reference must be a project-relative .fpsmesh");
+                    const auto textureExtension =
+                        std::filesystem::path(value.textureResource).extension().string();
+                    if (!value.textureResource.empty() &&
+                        (textureExtension != ".bmp" && textureExtension != ".png" &&
+                         textureExtension != ".jpg" && textureExtension != ".jpeg"))
+                        add("mesh.texture", "texture reference must be a relative BMP/PNG/JPEG");
+                    if (!validResourcePath(value.textureResource, textureExtension))
+                        add("mesh.texture", "texture reference must remain inside the project");
+                    for (const auto channel : value.tint)
+                        if (!std::isfinite(channel) || channel < 0 || channel > 1) {
+                            add("mesh.tint", "tint channels must be finite and within 0..1");
+                            break;
+                        }
+                    if (!std::isfinite(value.tiling) || value.tiling <= 0 || value.tiling > 64)
+                        add("mesh.tiling", "tiling must be finite and within (0, 64]");
+                } else if constexpr (std::is_same_v<T, ColliderComponent>) {
+                    ++colliderCount;
+                    if (static_cast<unsigned>(value.shape) >
+                            static_cast<unsigned>(ColliderShape::Capsule) ||
+                        static_cast<unsigned>(value.motion) >
+                            static_cast<unsigned>(ColliderMotion::Dynamic))
+                        add("collider.enum", "collider shape or motion is unsupported");
+                } else if constexpr (std::is_same_v<T, WeaponComponent>) {
+                    ++weaponCount;
+                    if (value.weaponId.empty() || value.weaponId.size() > 48 ||
+                        value.weaponId.find_first_not_of(
+                            "abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+                        add("weapon.id", "id must use 1..48 lowercase letters, digits, '-' or '_'");
+                    if (value.displayName.empty() || value.displayName.size() > 64 ||
+                        trim(value.displayName) != value.displayName ||
+                        value.displayName.find_first_of("\r\n") != std::string::npos)
+                        add("weapon.name",
+                            "display name must contain 1..64 single-line characters");
+                    if (value.fireMode != WeaponFireMode::Hitscan)
+                        add("weapon.fire-mode", "fire mode is not supported by the runtime");
+                    if (!std::isfinite(value.damage) || value.damage <= 0 || value.damage > 1000)
+                        add("weapon.damage", "damage must be finite and within (0, 1000]");
+                    if (!std::isfinite(value.fireInterval) || value.fireInterval <= 0 ||
+                        value.fireInterval > 10)
+                        add("weapon.fire-interval", "interval must be finite and within (0, 10]");
+                    if (value.magazine <= 0 || value.magazine > 100000)
+                        add("weapon.magazine", "magazine must be within 1..100000 rounds");
+                    if (value.reserve < 0 || value.reserve > 100000)
+                        add("weapon.reserve", "reserve must be within 0..100000 rounds");
+                    if (!std::isfinite(value.reloadSeconds) || value.reloadSeconds <= 0 ||
+                        value.reloadSeconds > 60)
+                        add("weapon.reload", "reload time must be finite and within (0, 60]");
+                    if (!std::isfinite(value.range) || value.range <= 0 || value.range > 1000)
+                        add("weapon.range", "range must be finite and within (0, 1000]");
+                }
+            },
+            component);
+    }
+    if (meshCount > 1)
+        add("component.mesh", "only one mesh component is currently supported");
+    if (colliderCount > 1)
+        add("component.collider", "only one collider component is currently supported");
+    if (weaponCount > 1)
+        add("component.weapon", "only one weapon component is currently supported");
+    return errors;
+}
+
+void saveGameObjectBlueprint(const std::filesystem::path &path,
+                             const GameObjectBlueprint &blueprint) {
+    const auto errors = validate(blueprint);
+    if (!errors.empty())
+        throw std::invalid_argument("cannot save game object: " + errors.front().code + ": " +
+                                    errors.front().message);
+    std::ostringstream text;
+    text << std::setprecision(std::numeric_limits<float>::max_digits10);
+    text << "fps-game-object 1\nname " << std::quoted(blueprint.displayName) << '\n';
+    for (const auto &component : blueprint.components) {
+        std::visit(
+            [&](const auto &value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, MeshComponent>) {
+                    text << "component mesh\nmesh " << std::quoted(value.meshResource)
+                         << "\ntexture " << std::quoted(value.textureResource) << "\ntint "
+                         << value.tint[0] << ' ' << value.tint[1] << ' ' << value.tint[2] << ' '
+                         << value.tint[3] << "\ntiling " << value.tiling << "\nendcomponent\n";
+                } else if constexpr (std::is_same_v<T, ColliderComponent>) {
+                    text << "component collider\nshape " << static_cast<unsigned>(value.shape)
+                         << "\nmotion " << static_cast<unsigned>(value.motion) << "\ncollision "
+                         << (value.collisionEnabled ? 1 : 0) << "\nquery "
+                         << (value.queryEnabled ? 1 : 0) << "\nendcomponent\n";
+                } else if constexpr (std::is_same_v<T, WeaponComponent>) {
+                    text << "component weapon\nid " << std::quoted(value.weaponId) << "\nname "
+                         << std::quoted(value.displayName) << "\nfire-mode "
+                         << static_cast<unsigned>(value.fireMode) << "\ndamage " << value.damage
+                         << "\nfire-interval " << value.fireInterval << "\nmagazine "
+                         << value.magazine << "\nreserve " << value.reserve << "\nreload-seconds "
+                         << value.reloadSeconds << "\nrange " << value.range << "\nendcomponent\n";
+                }
+            },
+            component);
+    }
+    static std::atomic<std::uint64_t> nextSaveId{0};
+    const auto saveId = std::chrono::steady_clock::now().time_since_epoch().count() ^
+                        nextSaveId.fetch_add(1, std::memory_order_relaxed);
+    auto temporary = path;
+    temporary += ".tmp-" + std::to_string(saveId);
+    auto backup = path;
+    backup += ".bak-" + std::to_string(saveId);
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output || !(output << text.str()))
+            throw std::runtime_error("could not write temporary game-object asset");
+    }
+    std::error_code error;
+    const bool existed = std::filesystem::exists(path);
+    if (existed) {
+        std::filesystem::rename(path, backup, error);
+        if (error) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            throw std::runtime_error("could not preserve existing game-object asset");
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        if (existed) {
+            std::error_code restoreError;
+            std::filesystem::rename(backup, path, restoreError);
+        }
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw std::runtime_error("could not atomically replace game-object asset");
+    }
+    if (existed)
+        std::filesystem::remove(backup, error);
+}
+
+GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resources,
+                                            const std::filesystem::path &relativePath) {
+    auto source = resources.loadGameObject(relativePath);
+    if (!source && source.info.state == resources::ResourceState::Failed)
+        source = resources.reloadGameObject(relativePath);
+    if (!source)
+        throw std::runtime_error("game-object resource '" + source.info.id.value +
+                                 "': " + source.info.diagnostic.describe());
+    try {
+        std::istringstream input(source.data->contents);
+        const auto header = line(input, "header");
+        std::istringstream headerInput(header);
+        std::string signature;
+        unsigned version = 0;
+        if (!(headerInput >> signature >> version) || signature != "fps-game-object" ||
+            version != 1)
+            fail("unsupported or malformed header; expected fps-game-object version 1");
+        expectEnd(headerInput, "header");
+        GameObjectBlueprint result;
+        result.displayName = readQuotedLine(input, "name");
+        for (std::string record; std::getline(input, record);) {
+            if (trim(record).empty())
+                continue;
+            std::istringstream componentHeader(record);
+            std::string keyword, type;
+            if (!(componentHeader >> keyword >> type) || keyword != "component")
+                fail("expected component record");
+            expectEnd(componentHeader, "component header");
+            if (type == "mesh") {
+                MeshComponent value;
+                value.meshResource = readQuotedLine(input, "mesh");
+                value.textureResource = readQuotedLine(input, "texture");
+                std::istringstream tint(line(input, "tint"));
+                std::string tintKeyword;
+                if (!(tint >> tintKeyword >> value.tint[0] >> value.tint[1] >> value.tint[2] >>
+                      value.tint[3]) ||
+                    tintKeyword != "tint")
+                    fail("malformed tint field");
+                expectEnd(tint, "tint");
+                value.tiling = readFloatLine(input, "tiling");
+                if (line(input, "component terminator") != "endcomponent")
+                    fail("missing mesh component terminator");
+                result.components.emplace_back(std::move(value));
+            } else if (type == "collider") {
+                const int shape = readIntLine(input, "shape");
+                const int motion = readIntLine(input, "motion");
+                const int collision = readIntLine(input, "collision");
+                const int query = readIntLine(input, "query");
+                if (shape < 0 || shape > static_cast<int>(ColliderShape::Capsule) || motion < 0 ||
+                    motion > static_cast<int>(ColliderMotion::Dynamic) ||
+                    (collision != 0 && collision != 1) || (query != 0 && query != 1) ||
+                    line(input, "component terminator") != "endcomponent")
+                    fail("invalid collider component fields");
+                result.components.emplace_back(ColliderComponent{
+                    static_cast<ColliderShape>(shape), static_cast<ColliderMotion>(motion),
+                    collision == 1, query == 1});
+            } else if (type == "weapon") {
+                WeaponComponent value;
+                value.weaponId = readQuotedLine(input, "id");
+                value.displayName = readQuotedLine(input, "name");
+                const int mode = readIntLine(input, "fire-mode");
+                if (mode < 0 || mode > static_cast<int>(WeaponFireMode::Hitscan))
+                    fail("unknown weapon fire mode");
+                value.fireMode = static_cast<WeaponFireMode>(mode);
+                value.damage = readFloatLine(input, "damage");
+                value.fireInterval = readFloatLine(input, "fire-interval");
+                value.magazine = readIntLine(input, "magazine");
+                value.reserve = readIntLine(input, "reserve");
+                value.reloadSeconds = readFloatLine(input, "reload-seconds");
+                value.range = readFloatLine(input, "range");
+                if (line(input, "component terminator") != "endcomponent")
+                    fail("missing weapon component terminator");
+                result.components.emplace_back(std::move(value));
+            } else {
+                fail("unknown component type '" + type + "'");
+            }
+        }
+        if (input.bad())
+            fail("document read failed");
+        const auto errors = validate(result);
+        if (!errors.empty())
+            fail(errors.front().code + ": " + errors.front().message);
+        return result;
+    } catch (const std::exception &error) {
+        resources.reportFailure(source.info.id, "validate game-object blueprint", error.what(),
+                                "Repair the .fpsobj asset, then explicitly Reload it.");
+        throw std::runtime_error("game-object resource '" + source.info.id.value +
+                                 "': " + error.what());
+    }
+}
+
+ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resources,
+                                             const std::filesystem::path &relativePath,
+                                             const GameObjectOverrides &overrides) {
+    auto blueprint = loadGameObjectBlueprint(resources, relativePath);
+    const auto blueprintId = resources.identify(resources::ResourceKind::GameObject, relativePath);
+    ResolvedGameObject resolved{blueprintId, blueprint.displayName, blueprint.components};
+    auto weapon = std::find_if(
+        resolved.components.begin(), resolved.components.end(),
+        [](const auto &component) { return std::holds_alternative<WeaponComponent>(component); });
+    if (overrides.weapon) {
+        if (weapon == resolved.components.end())
+            throw std::runtime_error("game-object instance overrides a missing WeaponComponent");
+        applyOverrides(std::get<WeaponComponent>(*weapon), *overrides.weapon);
+    }
+    GameObjectBlueprint composed{resolved.displayName, resolved.components};
+    const auto errors = validate(composed);
+    if (!errors.empty())
+        throw std::runtime_error("game-object instance override invalid: " + errors.front().code +
+                                 ": " + errors.front().message);
+
+    try {
+        std::vector<resources::ResourceId> dependencies;
+        for (const auto &component : resolved.components) {
+            if (const auto *mesh = std::get_if<MeshComponent>(&component)) {
+                if (!mesh->meshResource.empty()) {
+                    const auto resource = resources.loadMesh(mesh->meshResource);
+                    if (!resource)
+                        throw std::runtime_error("mesh dependency unavailable: " +
+                                                 resource.info.diagnostic.describe());
+                    dependencies.push_back(resource.info.id);
+                }
+                if (!mesh->textureResource.empty()) {
+                    const auto resource = resources.loadImage(mesh->textureResource);
+                    if (!resource)
+                        throw std::runtime_error("texture dependency unavailable: " +
+                                                 resource.info.diagnostic.describe());
+                    dependencies.push_back(resource.info.id);
+                }
+            }
+        }
+        for (const auto &dependency : dependencies)
+            resources.registerDependency(blueprintId, dependency);
+    } catch (const std::exception &error) {
+        resources.reportFailure(blueprintId, "resolve game-object dependencies", error.what(),
+                                "Restore the referenced asset, then Reload the game object.",
+                                resources::ResourceError::DependencyMissing);
+        throw std::runtime_error("game-object resource '" + blueprintId.value +
+                                 "' dependency failure: " + error.what());
+    }
+    return resolved;
+}
+
+ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager &resources,
+                                                     const Entity &instance) {
+    if (!instance.gameObject || instance.gameObject->blueprintResource.empty())
+        throw std::invalid_argument("scene entity has no game-object resource reference");
+    auto composition = resolveGameObjectInstance(resources, instance.gameObject->blueprintResource,
+                                                 instance.gameObject->overrides);
+    auto resolvedEntity = instance;
+    resolvedEntity.mesh = false;
+    resolvedEntity.meshAsset.clear();
+    resolvedEntity.textureAsset.clear();
+    resolvedEntity.tint = {1, 1, 1, 1};
+    resolvedEntity.tiling = 1;
+    resolvedEntity.collider = disabledCollider();
+    resolvedEntity.collider.target = instance.collider.target;
+    for (const auto &component : composition.components) {
+        if (const auto *mesh = std::get_if<MeshComponent>(&component)) {
+            resolvedEntity.mesh = true;
+            resolvedEntity.meshAsset = mesh->meshResource;
+            resolvedEntity.textureAsset = mesh->textureResource;
+            resolvedEntity.tint = mesh->tint;
+            resolvedEntity.tiling = mesh->tiling;
+        } else if (const auto *collider = std::get_if<ColliderComponent>(&component)) {
+            resolvedEntity.collider.shape = collider->shape;
+            resolvedEntity.collider.motion = collider->motion;
+            resolvedEntity.collider.collisionEnabled = collider->collisionEnabled;
+            resolvedEntity.collider.queryEnabled = collider->queryEnabled;
+        }
+    }
+    return {std::move(resolvedEntity), std::move(composition)};
+}
+
+WeaponComponent loadWeaponComponent(resources::ResourceManager &resources,
+                                    const std::filesystem::path &relativePath,
+                                    const GameObjectOverrides &overrides) {
+    const auto resolved = resolveGameObjectInstance(resources, relativePath, overrides);
+    const auto found = std::find_if(
+        resolved.components.begin(), resolved.components.end(),
+        [](const auto &component) { return std::holds_alternative<WeaponComponent>(component); });
+    if (found == resolved.components.end())
+        throw std::runtime_error("game-object resource has no WeaponComponent");
+    return std::get<WeaponComponent>(*found);
+}
+
+} // namespace fps::scene

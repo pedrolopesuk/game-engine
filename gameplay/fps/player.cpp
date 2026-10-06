@@ -142,7 +142,7 @@ struct Player::Impl {
     bool reset = false;
     bool reload = false;
 
-    explicit Impl(const PlayerConfig &config, const WeaponConfig &weapon)
+    explicit Impl(const PlayerConfig &config, const scene::WeaponComponent &weapon)
         : config(config), world({{0, 0, 3}, config.gravity, config.jumpSpeed}),
           combat(weapon, std::vector<float>(scene::arenaTargets.size(), 100.0f)) {
         previous = world.state().feet;
@@ -150,7 +150,7 @@ struct Player::Impl {
     }
 
     Impl(std::span<const scene::Entity> entities, const PlayerConfig &config,
-         const WeaponConfig &weapon)
+         const scene::WeaponComponent &weapon)
         : config(config), world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed}) {
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
@@ -236,12 +236,12 @@ struct Player::Impl {
     }
 };
 
-Player::Player(const PlayerConfig &config, const WeaponConfig &weapon) {
+Player::Player(const PlayerConfig &config, const scene::WeaponComponent &weapon) {
     validate(config);
     impl = std::make_unique<Impl>(config, weapon);
 }
 Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &config,
-               const WeaponConfig &weapon) {
+               const scene::WeaponComponent &weapon) {
     validate(config);
     impl = std::make_unique<Impl>(entities, config, weapon);
 }

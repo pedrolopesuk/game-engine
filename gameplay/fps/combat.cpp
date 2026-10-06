@@ -27,7 +27,7 @@ std::string_view trim(std::string_view text) {
 
 } // namespace
 
-WeaponConfig loadWeaponConfig(const std::filesystem::path &root) {
+scene::WeaponComponent loadWeaponConfig(const std::filesystem::path &root) {
     std::filesystem::path path;
     try {
         const auto canonicalRoot = std::filesystem::canonical(root);
@@ -52,7 +52,7 @@ WeaponConfig loadWeaponConfig(const std::filesystem::path &root) {
     }
     std::istringstream contents(
         std::string(buffer.data(), static_cast<std::size_t>(file.gcount())));
-    WeaponConfig config;
+    scene::WeaponComponent config;
     constexpr std::array keys{"version",  "name",    "damage",         "fire-interval",
                               "magazine", "reserve", "reload-seconds", "range"};
     std::array<bool, keys.size()> seen{};
@@ -84,7 +84,8 @@ WeaponConfig loadWeaponConfig(const std::filesystem::path &root) {
             if (value.empty() || value.size() > 32) {
                 fail("name must be 1..32 characters");
             }
-            config.name = std::string(value);
+            config.weaponId = std::string(value);
+            config.displayName = std::string(value);
         } else {
             float number = 0;
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
@@ -123,7 +124,8 @@ WeaponConfig loadWeaponConfig(const std::filesystem::path &root) {
     return config;
 }
 
-Combat::Combat(const WeaponConfig &config, std::vector<float> targetHealth) : config(config) {
+Combat::Combat(const scene::WeaponComponent &config, std::vector<float> targetHealth)
+    : config(config) {
     if (targetHealth.empty()) {
         throw std::invalid_argument("combat requires at least one target");
     }
@@ -136,7 +138,7 @@ Combat::Combat(const WeaponConfig &config, std::vector<float> targetHealth) : co
     reset();
 }
 
-Combat::Combat(const WeaponConfig &config, std::vector<TargetState> targets)
+Combat::Combat(const scene::WeaponComponent &config, std::vector<TargetState> targets)
     : config(config), targetList(std::move(targets)) {
     if (targetList.empty()) {
         throw std::invalid_argument("combat requires at least one target");

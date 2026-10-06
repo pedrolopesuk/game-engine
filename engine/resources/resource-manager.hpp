@@ -13,7 +13,7 @@
 
 namespace fps::resources {
 
-enum class ResourceKind : std::uint8_t { Image, Mesh };
+enum class ResourceKind : std::uint8_t { Image, Mesh, GameObject };
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
 enum class ResourceError : std::uint8_t {
@@ -50,6 +50,12 @@ struct ResourceDiagnostic {
     std::string nextAction;
 
     std::string describe() const;
+};
+
+// Source bytes for a typed game-object document. Parsing and component validation stay above
+// ResourceManager; this cache owns its stable identity, lifecycle, reload and diagnostics.
+struct GameObjectSource {
+    std::string contents;
 };
 
 struct ResourceInfo {
@@ -100,19 +106,25 @@ class ResourceManager {
 
     ResourceSnapshot<Image> loadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> loadMesh(const std::filesystem::path &relativePath);
+    ResourceSnapshot<GameObjectSource> loadGameObject(const std::filesystem::path &relativePath);
     ResourceSnapshot<Image> reloadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> reloadMesh(const std::filesystem::path &relativePath);
+    ResourceSnapshot<GameObjectSource> reloadGameObject(const std::filesystem::path &relativePath);
     ResourceInfo reload(const ResourceId &id);
+    ResourceInfo reportFailure(const ResourceId &id, std::string operation, std::string message,
+                               std::string nextAction,
+                               ResourceError code = ResourceError::ImportFailed);
     ResourceInfo invalidate(const ResourceId &id);
     ResourceInfo unload(const ResourceId &id);
     ResourceInfo inspect(const ResourceId &id) const;
     std::vector<ResourceInfo> resources() const;
     std::vector<ResourceInfo> refresh();
 
-    // Record project-owned importer output and its source provenance/dependencies in the
-    // versioned project-local resource index. Source references must be project:// or source://.
+    // Record project-owned importer provenance. Source references must be project:// or source://.
     void registerImportSource(const ResourceId &runtimeResource, std::string sourceReference);
     void registerImportDependency(const ResourceId &runtimeResource, const ResourceId &dependency);
+    // Record a persistent resource dependency, including authored game-object references.
+    void registerDependency(const ResourceId &resource, const ResourceId &dependency);
 
     // Replaces active-scene dependency edges, e.g. a placed mesh/material image pair. Persistent
     // import dependencies are retained; the combined graph is cycle-checked on every replacement.

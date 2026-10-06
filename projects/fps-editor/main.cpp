@@ -3,6 +3,7 @@
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -1490,7 +1491,7 @@ int main() {
 
         auto scene = fps::scene::Scene::defaultArena();
         auto savedScene = scene;
-        fps::gameplay::WeaponConfig weapon;
+        fps::scene::WeaponComponent weapon;
         auto assets = fps::platform::executableDirectory() / "assets";
         fps::scene::Scene runtimeScene;
         bool playing = false;
@@ -1919,8 +1920,18 @@ int main() {
             const auto startPlaying = [&] {
                 try {
                     const auto tuning = fps::gameplay::loadPlayerConfig(assets);
-                    const auto loadedWeapon = fps::gameplay::loadWeaponConfig(assets);
+                    const auto loadedWeapon = fps::scene::loadWeaponComponent(
+                        renderer.resourceManager(), "test-rifle.fpsobj");
                     auto candidateScene = scene;
+                    std::vector<std::uint64_t> blueprintInstances;
+                    for (const auto &entity : candidateScene.entities())
+                        if (entity.gameObject)
+                            blueprintInstances.push_back(entity.id);
+                    for (const auto entityId : blueprintInstances) {
+                        const auto resolved = fps::scene::resolveGameObjectInstance(
+                            renderer.resourceManager(), *candidateScene.find(entityId));
+                        *candidateScene.find(entityId) = resolved.entity;
+                    }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon);
                     const auto initialFrame = candidatePlayer->advance(window.input(), 0);
@@ -1934,9 +1945,9 @@ int main() {
                     playing = true;
                     if (layoutSettings.bottomTab == 0)
                         layoutSettings.dockExpanded = false;
-                    status = "Playing with assets/player.cfg and assets/weapon.cfg";
+                    status = "Playing with assets/player.cfg and assets/test-rifle.fpsobj";
                     log.info("subsystem=editor event=play-started speed=" +
-                             std::to_string(tuning.speed) + " weapon=" + weapon.name +
+                             std::to_string(tuning.speed) + " weapon=" + weapon.displayName +
                              " damage=" + std::to_string(weapon.damage) +
                              " magazine=" + std::to_string(initialFrame.weapon.magazine) +
                              " reserve=" + std::to_string(initialFrame.weapon.reserve) +

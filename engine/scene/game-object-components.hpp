@@ -1,0 +1,104 @@
+#pragma once
+
+#include "engine/core/camera.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace fps::scene {
+
+enum class ColliderMotion : std::uint8_t { Static = 0, Kinematic = 1, Dynamic = 2 };
+enum class ColliderShape : std::uint8_t { None = 0, Box = 1, Sphere = 2, Capsule = 3 };
+
+struct Collider {
+    ColliderShape shape = ColliderShape::Box;
+    ColliderMotion motion = ColliderMotion::Static;
+    bool collisionEnabled = true;
+    bool queryEnabled = true;
+    std::uint32_t target = 0;
+};
+
+inline Collider disabledCollider() {
+    return {ColliderShape::None, ColliderMotion::Static, false, false, 0};
+}
+
+// Reusable render data. Empty resource paths select the engine's existing built-in fallback.
+struct MeshComponent {
+    std::string meshResource;
+    std::string textureResource;
+    std::array<float, 4> tint{1, 1, 1, 1};
+    float tiling = 1;
+};
+
+struct ColliderComponent {
+    ColliderShape shape = ColliderShape::Box;
+    ColliderMotion motion = ColliderMotion::Static;
+    bool collisionEnabled = true;
+    bool queryEnabled = true;
+};
+
+enum class WeaponFireMode : std::uint8_t { Hitscan = 0 };
+
+// Weapon configuration only. Combat owns firing, ammunition, reload and damage behavior.
+struct WeaponComponent {
+    std::string weaponId = "test-rifle";
+    std::string displayName = "Test Rifle";
+    WeaponFireMode fireMode = WeaponFireMode::Hitscan;
+    float damage = 25;
+    float fireInterval = .1f;
+    int magazine = 30;
+    int reserve = 90;
+    float reloadSeconds = 2;
+    float range = 100;
+};
+
+struct WeaponComponentOverrides {
+    std::optional<float> damage;
+    std::optional<float> fireInterval;
+    std::optional<int> magazine;
+    std::optional<int> reserve;
+    std::optional<float> reloadSeconds;
+    std::optional<float> range;
+    bool operator==(const WeaponComponentOverrides &) const = default;
+};
+
+struct GameObjectOverrides {
+    std::optional<WeaponComponentOverrides> weapon;
+    bool operator==(const GameObjectOverrides &) const = default;
+};
+
+// Scene-owned reference and sparse values for one instance of a reusable game object.
+struct GameObjectInstance {
+    std::string blueprintResource;
+    GameObjectOverrides overrides;
+    bool operator==(const GameObjectInstance &) const = default;
+};
+
+using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent>;
+
+enum class ComponentPropertyType : std::uint8_t {
+    Boolean,
+    Integer,
+    Number,
+    String,
+    Enum,
+    Resource
+};
+struct ComponentFieldSchema {
+    const char *name;
+    ComponentPropertyType type;
+    bool required;
+};
+struct ComponentSchema {
+    const char *name;
+    const ComponentFieldSchema *fields;
+    std::size_t fieldCount;
+};
+
+const std::vector<ComponentSchema> &gameObjectComponentSchemas();
+
+} // namespace fps::scene

@@ -1,5 +1,7 @@
 #include "engine/core/timing.hpp"
 #include "engine/physics/world.hpp"
+#include "engine/resources/resource-manager.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -237,9 +239,13 @@ int main(int argc, char **argv) {
         invalid.gravity = std::numeric_limits<float>::infinity();
         rejects([&] { gameplay::Player rejected(invalid); }, "finite ranges");
 
-        const auto weapon = gameplay::loadWeaponConfig(argv[1]);
+        resources::ResourceManager weaponResources(argv[1]);
+        const auto weapon = scene::loadWeaponComponent(weaponResources, "test-rifle.fpsobj");
+        const auto legacyWeapon = gameplay::loadWeaponConfig(argv[1]);
         require(weapon.magazine == 30 && weapon.damage == 25,
-                "built weapon tuning must be consumed");
+                "Blueprint WeaponComponent must supply the built weapon tuning");
+        require(legacyWeapon.magazine == weapon.magazine && legacyWeapon.damage == weapon.damage,
+                "legacy weapon.cfg compatibility must map to the same typed component");
         rejects([&] { gameplay::Combat bad(weapon, std::vector<float>{}); }, "at least one target");
         {
             gameplay::Player shooter({}, weapon);
@@ -405,13 +411,22 @@ int main(int argc, char **argv) {
                 std::ofstream file(fixture.path / "player.cfg");
                 file << "version=1\nspeed=2\nsprint-speed=6\njump-speed=5\ngravity=9.81\n"
                         "sensitivity=0.005\ninvert-look=1\n";
-                std::ofstream rifle(fixture.path / "weapon.cfg");
-                rifle << "version=1\nname=preview\ndamage=40\nfire-interval=0.2\nmagazine=7\n"
-                         "reserve=21\nreload-seconds=0.5\nrange=100\n";
             }
+            scene::WeaponComponent previewWeapon;
+            previewWeapon.weaponId = "preview";
+            previewWeapon.displayName = "Preview";
+            previewWeapon.damage = 40;
+            previewWeapon.fireInterval = .2f;
+            previewWeapon.magazine = 7;
+            previewWeapon.reserve = 21;
+            previewWeapon.reloadSeconds = .5f;
+            scene::saveGameObjectBlueprint(fixture.path / "preview.fpsobj",
+                                           {"Preview", {previewWeapon}});
+            resources::ResourceManager previewResources(fixture.path);
             auto authored = scene::Scene::defaultArena();
             const auto loadedPlayer = gameplay::loadPlayerConfig(fixture.path);
-            const auto loadedWeapon = gameplay::loadWeaponConfig(fixture.path);
+            const auto loadedWeapon =
+                scene::loadWeaponComponent(previewResources, "preview.fpsobj");
             gameplay::Player preview(authored.entities(), loadedPlayer, loadedWeapon);
             core::InputState in;
             in.setFocused(true);
