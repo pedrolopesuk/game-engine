@@ -5,6 +5,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
+#include "engine/resources/resource-manager.hpp"
 #include "engine/scene/scene.hpp"
 
 #include <SDL3/SDL.h>
@@ -99,6 +100,28 @@ std::string makeGpuPng(const std::filesystem::path &assets) {
     return reference;
 }
 
+void modifyBitmapAndAdvanceStamp(const std::filesystem::path &path) {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    if (!file)
+        throw std::runtime_error("could not open cached imported bitmap for reload test");
+    file.seekg(54);
+    char pixel = 0;
+    if (!file.read(&pixel, 1))
+        throw std::runtime_error("could not read cached imported bitmap pixel");
+    pixel ^= 0x7f;
+    file.seekp(54);
+    if (!file.write(&pixel, 1))
+        throw std::runtime_error("could not change cached imported bitmap pixel");
+    file.close();
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(path, error);
+    if (error)
+        throw std::runtime_error("could not read cached imported bitmap timestamp");
+    std::filesystem::last_write_time(path, stamp + std::chrono::seconds(3), error);
+    if (error)
+        throw std::runtime_error("could not advance cached imported bitmap timestamp");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -142,6 +165,21 @@ int main(int argc, char **argv) {
             renderFrames(window, renderer, 8);
             require(renderer.statistics().drawCalls == 14,
                     "scenario must draw meshes plus selected hull");
+            auto missingResourceScene = scenario;
+            const auto missingActor = missingResourceScene.entities().front().id;
+            missingResourceScene.find(missingActor)->textureAsset = "imports/missing-texture.bmp";
+            renderer.setScenario(missingResourceScene.entities());
+            renderFrames(window, renderer, 2);
+            const auto missingResource =
+                renderer.resourceManager().inspect(renderer.resourceManager().identify(
+                    fps::resources::ResourceKind::Image, "imports/missing-texture.bmp"));
+            require(missingResource.state == fps::resources::ResourceState::Missing &&
+                        renderer.statistics().drawCalls == 12,
+                    "a missing scene resource must be diagnosed and skip only its actor draw");
+            renderer.setScenario(scenario.entities());
+            renderFrames(window, renderer, 2);
+            require(renderer.statistics().drawCalls == 14,
+                    "restoring a valid scenario must recover other scene rendering");
             if (cycle == 0) {
                 gpuMeshReference = makeGpuTriangle(fps::platform::executableDirectory() / "assets");
                 auto importedScenario = scenario;
@@ -162,11 +200,18 @@ int main(int argc, char **argv) {
                 renderFrames(window, renderer, 8);
                 require(renderer.statistics().textureUploads == 2,
                         "BMP scene texture assignment must upload one cached image material");
+                modifyBitmapAndAdvanceStamp(fps::platform::executableDirectory() / "assets" /
+                                            gpuTextureReference);
+                renderer.setScenario(importedScenario.entities());
+                renderFrames(window, renderer, 8);
+                require(
+                    renderer.statistics().textureUploads == 3,
+                    "editing a cached source in place must reload the CPU resource and GPU image");
                 gpuPngReference = makeGpuPng(fps::platform::executableDirectory() / "assets");
                 importedScenario.find(model)->textureAsset = gpuPngReference;
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
-                require(renderer.statistics().textureUploads == 3,
+                require(renderer.statistics().textureUploads == 4,
                         "PNG scene texture assignment must upload one cached image material");
                 require(renderer.statistics().validationErrors == 0 &&
                             renderer.statistics().validationWarnings == 0,
@@ -216,8 +261,9 @@ int main(int argc, char **argv) {
                     "restored window must resume presentation");
             require(final.validationErrors == 0 && final.validationWarnings == 0,
                     "GPU scenario reported validation errors/warnings");
-            require(final.textureUploads == (cycle == 0 ? 3u : 1u),
-                    "frames and resize must not re-upload built or scene-assigned textures");
+            require(
+                final.textureUploads == (cycle == 0 ? 4u : 1u),
+                "only resource revisions may upload textures; frames and resize must reuse cache");
         }
         std::cout << "GPU clear/resize/minimize/restore/reinitialization checks passed\n";
         return 0;

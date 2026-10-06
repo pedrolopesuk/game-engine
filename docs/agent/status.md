@@ -1,5 +1,32 @@
 # Current implementation status
 
+## Roadmap status — 2026-10-06
+
+- **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
+  CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 Resource / Content Foundation is complete;
+  M4.2 Data-Driven Gameplay is next and has not started. Follow the eight slices and sixteen exit
+  criteria in `SPECIFICATION.md` §11.
+- **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
+  gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## M4.1 Resource / Content Foundation — implementation complete
+
+`engine/resources::ResourceManager` supplies project-scoped stable IDs (`kind://normalized/path`),
+explicit Missing/Loading/Ready/Failed transitions, bounded synchronous CPU caching, immutable
+snapshots, revision-aware reload/invalidation, diagnostics and dependency tracking. IDs are rebuilt
+from existing scene paths, so Scene/project serialization did not change. The versioned
+`.fps-resource-index` persists relative importer provenance and imported dependency edges; linked
+folder paths remain in editor preferences only. Static glTF external buffer paths are revision
+dependencies, and active scene mesh/image pairs rebuild dependencies after project/scene load.
+
+The renderer consumes manager snapshots and refreshes bounded GPU caches by resource revision before
+recording frame commands. Resource failures log actionable errors and omit only the failed actor.
+Content Drawer validation/details show stable IDs, origin/provenance, state and errors; Reload invokes
+the same engine manager. Detailed design, ADR 0012 and checks are recorded in
+`docs/architecture/resources.md`, `docs/decisions/0012-resource-identity-and-lifecycle.md`, and
+`docs/agent/validation-resource-foundation.md`.
+
 ## M3 polish audit and implementation — 2026-10-05
 
 The previous M3 implementation already had scene snapshots for toolbar/gizmo/structural edits, per-actor
@@ -28,8 +55,8 @@ Final verification recorded after this slice: Debug and Release GPU CTest suites
 Inspector transaction, unsaved scene/project, project creation/open, Save As, Open Scene/reload,
 Hierarchy, Play tuning, Editor tools and GLTF-model/JPEG-texture drag workflows passed in the tested
 configurations. Native asset previews/PNG/JPEG validation and invalid/unsupported diagnostics passed;
-GPU image upload had zero validation messages. `SPECIFICATION.md` M3 criteria are mapped below. M4 has
-not started.
+GPU image upload had zero validation messages. `SPECIFICATION.md` M3 criteria are mapped below. M4.1
+resource-foundation progress and evidence are recorded in `validation-resource-foundation.md`.
 
 ## Current slice: hierarchy/parenting and configured Play — 2026-10-05
 
@@ -51,20 +78,14 @@ Remaining limitations: non-static glTF features and advanced PBR maps/materials 
 hierarchy resolution is intended for small scenes and is not cached.
 See `validation-editor-m3.md` and ADR 0009 for checks and transform/serialization boundaries.
 
-## Current UI slice: Unreal-inspired workspace
+## M3 editor UI and interaction
 
-The editor now uses a charcoal theme, installed Segoe UI font (default-font fallback), top
-Play/Add/Save/Load toolbar, viewport header, right-hand World Outliner and Details panels, and
-bottom scene-operation output/status strips. Controls keep their existing behavior. ImGui command
-clip rectangles are respected by CPU triangle clipping; UI sRGB colors are decoded for the sRGB
-swapchain. This is a visual/layout pass, not a delivery of docking, gizmos or a content browser.
-M3 unsaved-change protection, texture assignment, thumbnails and Inspector-field Undo/Redo were added
-in later polish slices. Final M3 certification status is summarized at the end of this document.
-
-Edit-mode viewport interaction provides nearest-surface box picking and a depth-tested GPU silhouette
-outline for built-in cubes and imported static meshes. Selection syncs with Outliner/Details; release
-commits, Esc/focus loss cancels. Picking and editing are disabled in Play, and frame submission
-follows edits so geometry/outline agree. Occlusion of hidden Outliner selections remains a limitation.
+The professional editor workspace and its final visual verification are summarized in
+`docs/agent/validation-editor-ui-visual.md`. The native Win32 menu, shared style/icon system,
+responsive Outliner/Inspector/Content Drawer, panel persistence, viewport tools, and bottom dock are
+implemented. Viewport and Outliner selection remain synchronized with the Inspector; edits preserve
+M3 transaction history and authored-scene behavior. The validation report records remaining editor
+limitations; the next milestone does not include another visual redesign.
 
 Editor camera navigation and transform tools: RMB fly (WASD, Q/E, Shift), MMB pan, wheel zoom,
 Alt+LMB orbit, F frame; W/E/R select Move/Rotate/Scale with world-axis arrows, world-axis rotation
@@ -199,14 +220,10 @@ tests remain clean, including corrupt/future/non-finite player tuning recovery. 
 arena screenshot from the player eye was inspected; texture/depth/core/synchronization passed.
 See `validation-physics-player.md` and ADR 0007 for exact evidence and dependency/build review.
 
-**Open acceptance:** native input automation stops at the unchanged Windows foreground-focus gate;
-it has not passed for the physics slice. Owner manual walking/collision/jump/reset/feel confirmation
-is required before marking Task 6 fully accepted or starting combat. No production focus bypass or
-global OS policy change was introduced to hide this restriction.
-
-After that confirmation, Task 7 combat was implemented (see below). Full M2, physics debug
-drawing/raycast API/dynamics, scene/editor workflows and multiplayer are not complete. No M3 editor
-work before the playable M2 loop is stable.
+**Resolved M2 acceptance:** the automated native input check remained blocked by Windows
+foreground-focus policy, so no test bypass was added. The owner manually confirmed movement,
+collision, jump/reset, and combat/reload; `validation-m2-signoff.md` records the evidence and M2
+exit sign-off. This historical slice is complete and M3 work proceeded after that sign-off.
 
 ## Current slice: M2 / Task 7 hitscan combat
 
@@ -292,14 +309,21 @@ Content Drawer. Final verification: Debug and Release builds, CTest 10/10 each, 
 9/9 modes on Debug and 9/9 on Release, clang-format and `git diff --check` pass. Renderer, physics
 and gameplay are unchanged. Details and intentional limits: `docs/agent/validation-editor-ui-visual.md`.
 
-## Roadmap after this slice
+## Revised roadmap after M3
 
-- **M3 closeout:** complete and locally certified against `SPECIFICATION.md`; no M4 work has started.
-- **M4 — AI development loop:** plans, reviewable patches, build/test execution, diagnostics and
-  rollback. No provider is required by runtime.
-- **M5 — Content/gameplay foundations:** asset pipeline, materials, animation/audio proof-of-concepts,
-  configurable weapons, prefabs, bots/navigation and packaged sandbox.
-- **M6 — Multiplayer vertical slice:** dedicated server, authoritative combat, replication,
+- **M0 — Foundation:** complete.
+- **M1 — Renderer / 3D:** complete.
+- **M2 — Playable FPS:** complete; owner manual confirmation is recorded in
+  `validation-m2-signoff.md`.
+- **M3 — Editor + professional UI:** complete; see `validation-editor-m3.md` and
+  `validation-editor-ui-visual.md`.
+- **M4 — Content & Gameplay Foundation:** active. M4.1 is complete; M4.2 Data-Driven Gameplay is
+  next. M4.3–M4.8 remain not started. Implement the specified slices in order; do not substitute
+  empty subsystem scaffolding.
+- **M5 — AI-Native Development System:** after M4; not started. It operates on the engine primitives
+  established by M4.
+- **M6 — Multiplayer Vertical Slice:** dedicated server, authoritative combat, replication,
   interpolation/prediction and latency/loss/disconnect tests.
-- **M7–M8:** advanced rendering/content/streaming, profiling, deployment, operations and production
-  readiness. See the contract for complete deliverables/exit criteria.
+- **M7 — Production Rendering & Content:** measured visual quality, performance, and content scale.
+- **M8 — Production / Competitive Readiness:** deployment, operations, accessibility, validation,
+  and release criteria. See the specification for full deliverables and exit criteria.

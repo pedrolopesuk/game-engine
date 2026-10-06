@@ -20,13 +20,14 @@ absolute path is written to the scene. The actor's `textureAsset` stores this pr
 path in **scene v6**. Older v1–v5 scenes migrate with an empty reference (the existing checker default).
 Drop assignment commits to scene Undo/Redo.
 
-The renderer decodes the cooked/project BMP through the existing confined image loader, uploads one
-sRGB sampled image, allocates a descriptor from the bounded material pool and caches it by relative
-asset path. Per-entity draws bind the relevant descriptor; actor tint and tiling continue through
-the shared material/shader interface. Cached imported textures are capped at 128 entries/256 MiB.
-No graphics-library types enter scene/resource public data. This is a scene-assigned single image
-material, not a general material graph. A limited shared glTF base-color factor/external image may be
-imported with geometry, subject to ADR 0010 restrictions.
+The renderer consumes an engine-owned `ResourceManager` image snapshot, uploads one sRGB sampled
+image, allocates a descriptor from the bounded material pool and caches the GPU entry by stable
+resource ID and revision. Per-entity draws bind the relevant descriptor; actor tint and tiling continue
+through the shared material/shader interface. Cached imported textures are capped at 128 entries/256
+MiB. M4.1 replaces the M3 path-only cache lookup with revision-aware reload while preserving the
+renderer's private GPU ownership. No graphics-library types enter scene/resource public data. This is
+a scene-assigned single image material, not a general material graph. A limited shared glTF base-color
+factor/external image may be imported with geometry, subject to ADR 0010 restrictions.
 
 ## Alternatives and consequences
 
@@ -34,10 +35,13 @@ imported with geometry, subject to ADR 0010 restrictions.
   project assets preserves portable scene files at the cost of generated asset storage.
 - Treating an image tile as actor tint or marking a reference without sampling it would not be a real
   texture assignment. The renderer receives a separate GPU image/descriptor and actual draw binding.
-- A generalized material/texture registry is broader than this first consumer. Current renderer cache
-  is path-keyed, in-memory and synchronous; packaged projects must include `assets/imports`.
-- Mipmaps, material graphs, normal maps, embedded/multiple glTF images/materials and live hot reload
-  remain later work. Unsupported formats/features produce explicit validation/import failures.
+- A generalized material graph is broader than this consumer. The M4.1 resource index persists only
+  source provenance/dependency edges needed by the current image/mesh path; packaged projects must
+  include `assets/imports` and `.fps-resource-index`.
+- Mipmaps, normal maps, embedded/multiple glTF images/materials, and automatic reimport of changed
+  external linked-source files remain later work. Same-path project resource revisions reload; explicit
+  reimport of changed linked content creates a new immutable ID. Unsupported formats/features produce
+  explicit validation/import failures.
 
 ## Verification
 

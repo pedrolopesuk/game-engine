@@ -2,10 +2,10 @@
 ## Product Scope, Technical Architecture & AI Implementation Contract
 
 **Document type:** Normative product and engineering specification  
-**Version:** 1.0  
-**Date:** 3 October 2026  
+**Version:** 1.1
+**Date:** 6 October 2026
 **Audience:** AI coding agents, technical contributors, project owner, future engine users  
-**Status:** Initial source of truth
+**Status:** Revised roadmap; authoritative source of truth
 
 ---
 
@@ -430,6 +430,14 @@ Requirements:
 - no dangling pointers when resources reload;
 - clear distinction between missing, loading, ready, and failed resources.
 
+The current M3 Content Drawer and importers are the base for **M4.1 Resource / Content
+Foundation**; they do not by themselves satisfy the stable engine-owned resource model. M4.1
+establishes stable resource IDs and references, source-versus-imported identity, dependency
+tracking, state transitions, cache invalidation, and reload semantics behind engine-owned APIs.
+Path validation remains project-root confined. Reload must either preserve reference identity or
+make invalidation explicit to consumers. Implement synchronous loading/reload first; do not build
+large asynchronous streaming infrastructure in M4.
+
 Initial scope can load assets synchronously during project startup. Asynchronous streaming is a later feature, but the API should not make it impossible.
 
 Acceptance:
@@ -493,33 +501,33 @@ Acceptance:
 
 ## 6.7 Audio
 
-Do not block the first playable slice on a full audio engine. Initially, use a maintained audio library behind an engine facade.
+Do not block the first playable slice on a full audio engine. M4.5 adds a minimal working audio
+path using a maintained library behind an engine-owned interface. Keep the library types private;
+the existing sandbox must continue to work when audio is unavailable or disabled.
 
-Later requirements:
+M4.5 capabilities:
 - sound effect playback;
-- listener attached to the camera/player;
+- listener attached to the active camera/player;
 - spatial attenuation;
-- loops and stop/fade behavior;
-- asset import and streaming where appropriate;
-- concurrency limits and voice prioritization;
-- device loss/reinitialization handling.
+- explicit play/stop for a source;
+- sound resources flowing through the M4.1 resource model.
 
-First milestone may use minimal or placeholder audio, but firing/reloading sound hooks should be represented cleanly.
+The first slice does not require a production mixer, streaming, voice prioritization, or advanced
+effects. Firing/reloading must have a real consumer when connected; hooks without audible playback do
+not count as the M4 audio slice.
 
 ## 6.8 Animation
 
-Animation is a later subsystem, but its intended scope is:
+M4.4 establishes a bounded skeletal-animation proof of concept through the actual resource, editor,
+and runtime paths. Its initial capabilities are:
 - skeletal mesh import;
-- skeleton and skinning data;
-- clips and playback;
-- blend spaces or equivalent parameterized blending;
-- state machine/animation graph;
-- additive animation where needed;
-- root-motion policy;
-- first-person arms/weapons and third-person body animation;
-- network-relevant animation state separated from cosmetic details.
+- validated skeleton and skinning data;
+- animation clip loading and playback on an instantiated scene entity;
+- one basic blend or state transition only where needed by the working proof of concept.
 
-Do not implement an advanced animation graph before the engine can reliably import and render static meshes. Begin with an animation playback proof-of-concept when the asset pipeline is ready.
+This is not a full animation authoring package. Advanced graphs, blend spaces, additive layers,
+root-motion authoring, first-person arms packages, and network animation policy remain later work.
+Do not add placeholder animation APIs without a loaded asset and visible runtime consumer.
 
 ---
 
@@ -579,6 +587,11 @@ Requirements:
 - future server authority can validate shots;
 - cosmetic effects can be predicted locally without granting authoritative damage.
 
+M4.2 formalizes the existing validated `weapon.cfg` consumer as an engine-owned, data-driven
+`WeaponDefinition` (or the narrowest equivalent needed by the real consumers). It must support a
+tested gameplay variation from data without recompiling gameplay code. Do not introduce a generic
+configuration framework or duplicate the existing loader without a concrete boundary need.
+
 Acceptance:
 - holding fire respects configured cadence;
 - ammunition decreases exactly as expected;
@@ -618,14 +631,18 @@ HUD must read game state through clear interfaces and must not become the owner 
 
 ## 7.5 Bots, navigation and game modes
 
-Later phases:
-- navigation mesh or another validated navigation solution;
-- pathfinding and local movement;
-- bot perception (line of sight, distance, sound cues where implemented);
-- decision logic/state machines or behavior trees;
-- aim error and reaction time configurable for difficulty;
-- objective logic and round lifecycle;
-- team assignment and spawn selection.
+M4.6 establishes a navigation representation, generation or loading path, path queries, path
+following, and debug visualization for the sandbox. Prefer a maintained navigation dependency when
+one fits; review and pin it under the dependency policy rather than writing a custom pathfinding
+algorithm for ownership.
+
+M4.7 uses that path for a first real FPS bot with simple state/decision logic, line-of-sight
+perception, configurable reaction time and aim error, weapon use, and existing health/damage
+integration. The bot must not receive privileged information unless explicitly configured. This is
+a testable gameplay foundation, not a claim of human-like behavior.
+
+Objectives, round lifecycle, team assignment, spawn selection, sophisticated behavior trees, and
+advanced crowd navigation remain later work.
 
 Bots must not use privileged information unless that is an explicitly configured behavior. Difficulty should be adjustable without editing code. Avoid claiming “human-like AI” merely because a bot can aim and move.
 
@@ -682,6 +699,10 @@ Any intentional “apply runtime changes to scene” feature is later work and m
 
 # 9. AI-native engineering system
 
+This section specifies **M5 — AI-Native Development System** and enduring safety boundaries. It is
+not the next implementation milestone: M4 first establishes the content and gameplay primitives
+that the single-agent workflow will operate on.
+
 ## 9.1 AI development agent vs in-game AI
 
 These are separate concepts.
@@ -735,6 +756,8 @@ The repository should include:
 Keep agent context accurate and concise. Update it when architecture changes. Do not maintain contradictory duplicate instructions.
 
 ## 9.5 AI editor features, in priority order
+
+These are staged for M5 after M4 establishes real engine primitives; their order does not expand M4.
 
 1. Explain selected object/system.
 2. Search project assets and code.
@@ -815,9 +838,13 @@ A feature is done only when:
 
 # 11. Milestone roadmap
 
-Milestones are dependency ordered. Dates are intentionally omitted because duration depends on the developer's available time, AI tool effectiveness, hardware, and debugging complexity.
+Milestones are dependency ordered. Dates are intentionally omitted because duration depends on the
+developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
+2026): M0–M3 are complete, including the professional M3 editor UI pass. M4 is active; M4.1 is
+complete and M4.2 is next. M5 is intentionally deferred until M4 establishes the engine concepts
+and runtime consumers it will use.**
 
-## M0 — Repository and build foundation
+## M0 — Repository and build foundation — COMPLETE
 
 Deliver:
 - repository skeleton;
@@ -834,7 +861,7 @@ Exit criteria:
 - invalid setup produces a useful error;
 - no empty fake subsystems are counted as delivered features.
 
-## M1 — First rendered 3D scene
+## M1 — Renderer / 3D — COMPLETE
 
 Deliver:
 - SDL3 window/input;
@@ -853,7 +880,7 @@ Exit criteria:
 - renderer errors are visible;
 - clean shutdown.
 
-## M2 — Playable FPS loop
+## M2 — Playable FPS — COMPLETE
 
 Deliver:
 - physics integration;
@@ -870,61 +897,210 @@ Exit criteria:
 - gameplay timing does not depend on render FPS;
 - core state transitions have automated tests.
 
-**This is the first major product proof.** Do not begin large editor or multiplayer work before it is stable.
+**This remains the first major product proof.** Its completion is a prerequisite for the subsequent
+editor and content/gameplay tooling, not permission to skip their separate acceptance criteria.
 
-## M3 — Usable scene/editor workflow
+## M3 — Editor + professional UI — COMPLETE
 
 Deliver:
 - editor application;
-- hierarchy;
-- selection;
+- hierarchy and synchronized selection;
 - transform editing;
 - entity creation/deletion;
-- save/load;
+- scene/project save/load and unsaved-change protection;
 - asset browser/import diagnostics;
-- play/stop mode separation.
+- play/pause/stop separation;
+- professional, responsive editor workspace and documented visual system.
 
 Exit criteria:
 - user can create and save a simple arena without editing scene data by hand;
 - stopping play does not corrupt the authored scene;
-- malformed scenes fail gracefully.
+- malformed scenes fail gracefully;
+- Debug and Release builds, CTest, native GUI workflows, formatting and diff checks pass.
 
-## M4 — AI development loop
+The final visual pass evidence is recorded in `docs/agent/validation-editor-ui-visual.md`. M4 must
+preserve the editor workflows and visual system; editor redesign is not part of M4.
 
-Deliver:
-- repository context;
-- agent task plan;
-- reviewable patch workflow;
-- build/test execution;
-- error summarization;
-- acceptance checklist;
-- rollback path;
-- a small set of supported AI commands.
+## M4 — Content & Gameplay Foundation — ACTIVE
 
-Exit criteria:
-- an agent can add a small tested feature without bypassing architecture conventions;
-- failed changes can be rejected/reverted;
-- all tool actions and results are visible to the user;
-- the project works without AI credentials.
+**Purpose:** build the minimum coherent content/gameplay primitives that make AI-driven game
+creation practical. M4 is bounded by the vertical slices below; it is not a general “build everything
+needed for an FPS” milestone. Prefer the current engine and M3 asset/project systems. Keep new types
+narrow, engine-owned and backed by actual consumers. Do not introduce a generic configuration or
+plugin framework without a concrete use case.
 
-## M5 — Content and gameplay foundations
+### M4.1 — Resource / Content Foundation — COMPLETE
 
 Deliver:
-- improved asset import;
-- materials;
-- skeletal mesh/animation proof-of-concept;
-- audio integration;
-- configurable weapons;
-- reusable prefabs/templates;
-- basic bot/navigation proof-of-concept;
-- packaging of the local sandbox.
+- stable engine-owned resource IDs and project-relative source/imported references;
+- explicit resource states: Missing, Loading, Ready, Failed;
+- source-to-imported dependency tracking and versioned import metadata;
+- cache invalidation and reload semantics that avoid dangling references;
+- root-confined paths, actionable importer diagnostics, and clear asset dependencies;
+- synchronous loading/reload where sufficient; no large asynchronous streaming system.
+
+Verification and intentional limits are recorded in `docs/agent/validation-resource-foundation.md`
+and ADR 0012.
+
+Acceptance:
+- repeated references resolve to one stable resource identity rather than uncontrolled copies;
+- changing a source invalidates/reimports dependents predictably;
+- consumers receive a valid resource after reload or an explicit invalid state;
+- missing, corrupt, unsupported, and out-of-root assets are distinguishable and actionable;
+- focused resource lifecycle, dependency, invalidation, and path tests pass.
+
+### M4.2 — Data-Driven Gameplay
+
+Deliver:
+- a validated engine-owned `WeaponDefinition` consumed by the working weapon runtime;
+- a `PlayerDefinition` only if it gives player composition a real consumer beyond current tuning;
+- `DamageDefinition`, `GameModeDefinition`, and `BotDefinition` only alongside their real M4 consumers;
+- runtime gameplay consumes definitions through existing interfaces, not editor widgets.
+
+Acceptance:
+- create and run a second weapon or gameplay variation by changing validated data, without
+  recompiling gameplay code;
+- malformed/unknown versions and invalid ranges fail with useful diagnostics;
+- tests cover loading, validation, and runtime behavior for the changed definition;
+- no monolithic generic config framework or duplicate unused schema exists.
+
+### M4.3 — Prefabs / Reusable Game Objects
+
+Deliver:
+- versioned reusable groups of entities and supported components with resource references;
+- create, save, instantiate, edit, and apply explicit instance overrides in the existing editor;
+- validation and graceful handling of missing or incompatible references.
+
+Acceptance:
+- author a reusable gameplay object once, instantiate it at least twice, and preserve per-instance
+  overrides through save/load;
+- prefab edits have defined propagation behavior and do not silently overwrite overrides;
+- invalid versions, components, or asset references fail safely with actionable diagnostics;
+- serialization and editor workflows have automated/native coverage.
+
+### M4.4 — Animation Foundation
+
+Deliver:
+- skeletal mesh import with validated skeleton and skinning data;
+- versioned/imported animation clips and playback on a scene entity;
+- a real, visible sandbox/runtime consumer;
+- a basic blend or state transition only when required to demonstrate the working path.
+
+Acceptance:
+- import and render a licensed/original skeletal test asset with a playing clip;
+- validate skeleton, indices/weights, clip data, and unsupported features;
+- Debug/Release tests cover import failures and deterministic playback state;
+- no empty animation API or full authoring graph is claimed complete.
+
+### M4.5 — Audio Foundation
+
+Deliver:
+- a maintained audio dependency selected and reviewed under §3.1;
+- engine-owned sound resource, source, and listener interfaces;
+- play/stop, spatial position, and basic distance attenuation through the M4.1 resource path;
+- one sandbox consumer, such as firing or impact feedback.
+
+Acceptance:
+- a real sound asset loads and plays in the sandbox, can be stopped, and changes level with
+  listener/source distance;
+- missing device/resource and invalid asset errors are actionable;
+- unit/integration tests cover state and resource errors without requiring audible assertions;
+- existing no-audio/headless behavior remains safe; no full mixer is required.
+
+### M4.6 — Navigation Foundation
+
+Deliver:
+- select and pin a maintained navigation solution if it materially fits the sandbox;
+- generate or load a navigation representation from the test arena;
+- path query and path-following interfaces with validated failure states;
+- editor/runtime debug visualization for the navigation result.
+
+Acceptance:
+- a test query finds a valid route around blocking geometry, rejects unreachable destinations,
+  and path following reaches its destination within a defined tolerance;
+- generated/loaded data is versioned and reports stale or invalid inputs;
+- tests cover route correctness and failure cases; visualization is manually inspected.
+
+### M4.7 — Basic Bot Foundation
+
+Deliver:
+- one FPS bot using M4.2 definitions and M4.6 navigation;
+- movement, line-of-sight perception, target selection, reaction time, and configurable aim error;
+- existing weapon, health, damage, and scene systems;
+- small explicit decision/state logic (for example idle, navigate, engage, defeated).
+
+Acceptance:
+- in a repeatable sandbox test, the bot navigates around an obstacle, does not perceive through
+  blocking geometry, and can engage a valid target after its configured reaction delay;
+- aim error and reaction time affect behavior through data;
+- tests exercise movement/perception/engagement and invalid configuration;
+- the bot receives no privileged target state unless an explicit mode/config grants it;
+- make no “human-like AI” or advanced behavior-tree claim.
+
+### M4.8 — Packaged Sandbox
+
+Deliver:
+- a reproducible package command for the current Windows sandbox project;
+- project/scene, required runtime assets, shaders, and required runtime binaries in the package;
+- startup outside the editor with useful missing-file/dependency diagnostics.
+
+Acceptance:
+- package from a clean build output and launch it outside the editor;
+- open the packaged project/scene and exercise the playable FPS loop;
+- validate on a clean supported Windows environment or a documented clean-machine image;
+- verify the package does not rely on editor-only libraries, source-tree paths, developer preferences,
+  or credentials.
+
+### M4 exit criteria
+
+M4 is complete only when all of the following pass:
+1. Resources have stable IDs and validated lifecycle/state.
+2. Gameplay configuration is sufficiently data-driven for a real gameplay variation.
+3. Reusable prefabs can be authored and instantiated with validated overrides.
+4. A real skeletal animation proof of concept works through the resource/editor/runtime path.
+5. A real minimal audio path works.
+6. Navigation works in the sandbox.
+7. A basic bot can navigate, perceive, and engage targets.
+8. The sandbox can be packaged and run outside the editor.
+9. Existing M0–M3 functionality remains intact.
+10. Debug and Release builds pass with project warnings treated as errors.
+11. Relevant unit and integration tests pass.
+12. GUI/editor tests pass; required visual checks are manually inspected.
+13. Formatting and diff checks pass.
+14. Documentation and applicable ADRs are updated.
+15. No placeholder subsystem is counted as complete.
+16. Performance/resource implications are recorded at the implemented scale.
+
+Do not start M5 AI-system implementation until M4 exit criteria are satisfied. M4 is not a reason to
+add multiplayer, matchmaking, advanced networking, AAA rendering, advanced AI orchestration,
+procedural worlds, full visual scripting, or massive open worlds.
+
+## M5 — AI-Native Development System
+
+M5 is the next major capability after M4. The agent operates on the M4 engine vocabulary and real
+resource, gameplay, prefab, animation, audio, navigation, bot, and packaging workflows. The product
+goal is reliable AI-assisted game creation, not merely a chat panel inside the editor.
+
+Deliver:
+- repository/project and engine-aware context with bounded, inspectable access;
+- natural-language task understanding and clarification when architectural choices materially matter;
+- plans that name scope, files, dependencies, tests, acceptance criteria, and risks;
+- reviewable source/config/scene/prefab changes;
+- supported commands for project/asset search, gameplay definition/config generation, scene/prefab
+  changes, build/test, diagnostics, error analysis, preview, acceptance, and rollback;
+- explicit permissions, visible tool actions/results, auditable task history, and safe revert;
+- one reliable agent and controlled tool interface first; no autonomous multi-agent system initially.
 
 Exit criteria:
-- a second weapon or gameplay variation is created mainly through data;
-- imported assets have useful validation errors;
-- the packaged sandbox works on a clean supported machine.
+- one agent can create a small data-driven gameplay variation using M4 primitives, include tests,
+  build/package/preview it, and present the exact changes for review;
+- architecture-sensitive actions require explicit review/permission;
+- failed or rejected work can be rolled back without losing unrelated user changes;
+- all tools and results are visible and auditable;
+- the engine and editor continue to work without provider credentials or network access;
+- provider integration, if added, stays development-only and replaceable; it is not a runtime dependency.
 
-## M6 — Multiplayer vertical slice
+## M6 — Multiplayer Vertical Slice
 
 Deliver:
 - dedicated server process;
@@ -945,17 +1121,18 @@ Exit criteria:
 - tests cover latency, packet loss, malformed messages and disconnects;
 - security assumptions and known limitations are documented.
 
-Do not add ranked matchmaking, global server fleets, voice chat, or complex anti-cheat until this slice is reliable.
+Do not add ranked matchmaking, global server fleets, voice chat, or complex anti-cheat until this
+slice is reliable.
 
-## M7 — Production-quality rendering and content
+## M7 — Production Rendering & Content
 
 Deliver incrementally:
-- physically based materials;
+- physically based material refinement and import coverage;
 - shadow quality improvements;
 - post-processing;
 - temporal anti-aliasing or suitable upscaling integration;
-- improved animation blending;
-- particles and audio polish;
+- animation blending/authoring improvements beyond the M4 proof of concept;
+- particles and audio polish beyond the M4 minimal audio path;
 - world/asset streaming;
 - level design workflows;
 - profiling and quality scalability.
@@ -965,7 +1142,7 @@ Exit criteria:
 - performance regressions are measurable;
 - quality settings have predictable resource costs.
 
-## M8 — Competitive and production readiness
+## M8 — Production / Competitive Readiness
 
 Deliver incrementally:
 - robust network simulation;
@@ -975,7 +1152,7 @@ Deliver incrementally:
 - anti-cheat integration and threat modeling;
 - patching and version compatibility;
 - crash reports and opt-in telemetry;
-- packaging and update workflow;
+- production packaging and update workflow;
 - accessibility and control settings;
 - load/stress tests;
 - documented supported platforms/hardware.
@@ -989,7 +1166,9 @@ Exit criteria:
 
 # 12. First sprint: exact implementation sequence
 
-Do these in order. Do not parallelize dependent tasks until their interfaces exist.
+This records the original foundation sprint sequence. Its acceptance is historical; current work
+must follow §11 and the live state in `docs/agent/status.md`. Do not replay completed tasks. Do not
+parallelize dependent work until its interfaces exist.
 
 ## Task 1 — Verify development environment
 
@@ -1071,7 +1250,8 @@ Do these in order. Do not parallelize dependent tasks until their interfaces exi
 
 **Acceptance:** the demo is reproducible and all applicable tests pass.
 
-Do not start M3 editor work until Tasks 1–8 are stable enough to serve as a reference project.
+Historical gate: M3 editor work was to start only after Tasks 1–8 were stable. M0–M3 are now
+complete; M4 is the next milestone under §11.
 
 ---
 
@@ -1271,8 +1451,13 @@ The first meaningful release is not a screenshot, a code skeleton, or a rendered
 9. exit and relaunch without state corruption;
 10. run the relevant automated tests successfully.
 
-The next release adds the ability to author and save scenes through the editor. The next major capability adds a reliable AI-assisted implementation loop. Multiplayer and high-fidelity production features follow only after the preceding foundations are stable.
+M0–M3 establish the playable sandbox and professional scene-authoring editor. The next release
+establishes the M4 content/gameplay foundations; the following major capability is the M5
+AI-native development system that uses those proven engine primitives. Multiplayer and production
+rendering/content follow only after the preceding foundations are stable.
 
 The long-term ambition is a serious, extensible FPS engine with a high technical ceiling. The way to reach it is disciplined sequencing, explicit interfaces, measurable acceptance criteria, and AI agents constrained by a coherent engineering contract.
 
-**Final instruction:** start with M0 and implement only the next smallest verifiable task. Do not attempt to build the entire roadmap in one generation or one pull request.
+**Final instruction:** identify the next unfinished milestone from §11 and `docs/agent/status.md`,
+then implement only its next smallest verifiable task. Do not attempt to build the entire roadmap in
+one generation or one pull request.

@@ -2,6 +2,7 @@
 
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
+#include "engine/resources/resource-manager.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -25,13 +26,14 @@
 
 namespace fps::editor {
 
-enum class AssetStatus { Unchecked, Ready, Failed, Unsupported, Missing };
+enum class AssetStatus { Unchecked, Loading, Ready, Failed, Unsupported, Missing };
 
 struct AssetEntry {
     // Project-relative path is the browser identity; never serialize developer-specific paths.
     std::filesystem::path relativePath;
     std::size_t source = 0;
     std::string type;
+    std::string resourceId;
     AssetStatus status = AssetStatus::Unchecked;
     std::string detail = "Not validated. Select Validate to check this asset.";
     // Last write time at scan; lets a rescan keep results for files that did not change.
@@ -53,13 +55,26 @@ class AssetBrowser {
     };
 
   public:
-    explicit AssetBrowser(std::filesystem::path root) : roots{{std::move(root), "assets"}} {}
+    explicit AssetBrowser(std::filesystem::path root, resources::ResourceManager *manager = nullptr)
+        : roots{{std::move(root), "assets"}}, resourceManager(manager) {}
+
+    void setResourceManager(resources::ResourceManager &manager) {
+        resourceManager = &manager;
+        refresh();
+    }
 
     const std::vector<AssetEntry> &entries() const {
         return items;
     }
     const std::string &scanError() const {
         return error;
+    }
+    resources::ResourceInfo resourceInfo(std::size_t index) const {
+        const auto &entry = items.at(index);
+        if (!resourceManager || entry.source != 0 ||
+            (entry.type != "Image" && entry.type != "3D Model"))
+            return {};
+        return resourceManager->inspect(resourceIdFor(entry));
     }
     const AssetThumbnail *thumbnail(std::size_t index) {
         pollThumbnails();
@@ -120,8 +135,23 @@ class AssetBrowser {
         const auto extension = lower(entry.relativePath.extension().string());
         if (extension != ".glb" && extension != ".gltf" && extension != ".fpsmesh")
             throw std::runtime_error("only static GLB/glTF models can be dragged into the scene");
-        return resources::importModel(roots.at(entry.source).path, entry.relativePath,
-                                      projectAssets);
+        auto imported =
+            resources::importModel(roots.at(entry.source).path, entry.relativePath, projectAssets);
+        if (resourceManager &&
+            std::filesystem::equivalent(projectAssets, resourceManager->projectRoot())) {
+            const auto meshId =
+                resourceManager->identify(resources::ResourceKind::Mesh, imported.meshAsset);
+            resourceManager->registerImportSource(meshId, sourceReference(entry));
+            if (!imported.baseColorTexture.empty()) {
+                const auto textureId = resourceManager->identify(resources::ResourceKind::Image,
+                                                                 imported.baseColorTexture);
+                auto source = entry;
+                source.relativePath = imported.baseColorSource;
+                resourceManager->registerImportSource(textureId, sourceReference(source));
+                resourceManager->registerImportDependency(meshId, textureId);
+            }
+        }
+        return imported;
     }
     std::string importTexture(std::size_t index, const std::filesystem::path &projectAssets) const {
         const auto &entry = items.at(index);
@@ -129,11 +159,19 @@ class AssetBrowser {
         if (extension != ".bmp" && extension != ".png" && extension != ".jpg" &&
             extension != ".jpeg")
             throw std::runtime_error("texture drop supports validated BMP, PNG and JPEG images");
-        return resources::importImage(roots.at(entry.source).path, entry.relativePath,
-                                      projectAssets);
+        const auto imported =
+            resources::importImage(roots.at(entry.source).path, entry.relativePath, projectAssets);
+        if (resourceManager &&
+            std::filesystem::equivalent(projectAssets, resourceManager->projectRoot())) {
+            const auto id = resourceManager->identify(resources::ResourceKind::Image, imported);
+            resourceManager->registerImportSource(id, sourceReference(entry));
+        }
+        return imported;
     }
 
     void refresh() {
+        if (resourceManager)
+            (void)resourceManager->refresh();
         // Rescans keep validation results for unchanged files (same source, path and write time),
         // so reopening the drawer or refreshing does not discard work already done.
         auto previous = std::move(items);
@@ -154,6 +192,11 @@ class AssetBrowser {
                     }
                     const auto &file = *iterator;
                     const bool link = file.is_symlink();
+                    const auto relative = file.path().lexically_relative(root);
+                    if (source == 0 && (relative == ".fps-resource-index" ||
+                                        relative == ".fps-resource-index.tmp" ||
+                                        relative == ".fps-resource-index.bak"))
+                        continue;
                     if (file.is_directory()) {
                         if (link)
                             iterator.disable_recursion_pending();
@@ -161,8 +204,8 @@ class AssetBrowser {
                     }
                     if (!file.is_regular_file() && !link)
                         continue;
-                    const auto relative = file.path().lexically_relative(root);
                     AssetEntry asset{relative, source, typeFor(relative)};
+                    asset.resourceId = resourceIdentity(asset);
                     std::error_code timeError;
                     asset.modified = std::filesystem::last_write_time(file.path(), timeError);
                     try {
@@ -177,6 +220,16 @@ class AssetBrowser {
                             asset.status = prior->status;
                             asset.detail = prior->detail;
                         }
+                        if (source == 0 && resourceManager &&
+                            (asset.type == "Image" || asset.type == "3D Model")) {
+                            const auto info = resourceManager->inspect(resourceIdFor(asset));
+                            if (info.diagnostic.code != resources::ResourceError::NotResident) {
+                                asset.status = statusFor(info.state);
+                                asset.detail = info.state == resources::ResourceState::Ready
+                                                   ? "Resource " + info.id.value + " is ready."
+                                                   : info.diagnostic.describe();
+                            }
+                        }
                     } catch (const std::exception &reason) {
                         asset.status = AssetStatus::Failed;
                         asset.detail = reason.what();
@@ -189,9 +242,31 @@ class AssetBrowser {
                 if (std::none_of(items.begin(), items.end(), [&](const AssetEntry &entry) {
                         return entry.source == 0 && entry.relativePath == required;
                     })) {
-                    items.push_back({required, 0, typeFor(required), AssetStatus::Missing,
-                                     "Missing required asset. Rebuild fps_assets and keep assets "
-                                     "beside the executable."});
+                    AssetEntry missing{required, 0, typeFor(required)};
+                    missing.resourceId = resourceIdentity(missing);
+                    missing.status = AssetStatus::Missing;
+                    missing.detail =
+                        "Missing required asset. Rebuild fps_assets and keep assets beside the "
+                        "executable.";
+                    items.push_back(std::move(missing));
+                }
+            }
+            if (resourceManager) {
+                for (const auto &resource : resourceManager->resources()) {
+                    if (resource.diagnostic.code != resources::ResourceError::MissingFile)
+                        continue;
+                    const auto relative = std::filesystem::path(resource.id.relativePath);
+                    const auto listed =
+                        std::any_of(items.begin(), items.end(), [&](const AssetEntry &entry) {
+                            return entry.source == 0 && entry.relativePath == relative;
+                        });
+                    if (listed)
+                        continue;
+                    AssetEntry missing{relative, 0, typeFor(relative)};
+                    missing.resourceId = resource.id.value;
+                    missing.status = AssetStatus::Missing;
+                    missing.detail = resource.diagnostic.describe();
+                    items.push_back(std::move(missing));
                 }
             }
             std::sort(items.begin(), items.end(), [](const AssetEntry &a, const AssetEntry &b) {
@@ -211,9 +286,36 @@ class AssetBrowser {
     void validate(std::size_t index) {
         auto &entry = items.at(index);
         try {
-            const auto path = resolve(roots.at(entry.source).path, entry.relativePath);
             const auto extension = lower(entry.relativePath.extension().string());
             const auto name = lower(entry.relativePath.filename().string());
+            if (entry.source == 0 && resourceManager &&
+                (entry.type == "Image" || entry.type == "3D Model")) {
+                if (entry.type == "Image") {
+                    const auto resource = resourceManager->loadImage(entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource)
+                        entry.detail = "Resource " + entry.resourceId + ": RGBA8 image " +
+                                       std::to_string(resource.data->width) + " x " +
+                                       std::to_string(resource.data->height) + ". Ready.";
+                    else
+                        entry.detail = resource.info.diagnostic.describe();
+                } else {
+                    const auto resource = resourceManager->loadMesh(entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource)
+                        entry.detail = "Resource " + entry.resourceId + ": static triangle mesh, " +
+                                       std::to_string(resource.data->vertices.size()) +
+                                       " vertices / " +
+                                       std::to_string(resource.data->indices.size() / 3) +
+                                       " triangles; Ready.";
+                    else
+                        entry.detail = resource.info.diagnostic.describe();
+                }
+                return;
+            }
+            const auto path = resolve(roots.at(entry.source).path, entry.relativePath);
             if ((name == "player.cfg" || name == "weapon.cfg") &&
                 lower(path.filename().string()) != name) {
                 throw std::runtime_error(
@@ -270,10 +372,27 @@ class AssetBrowser {
         }
     }
 
+    void reload(std::size_t index) {
+        auto &entry = items.at(index);
+        if (resourceManager && entry.source == 0 &&
+            (entry.type == "Image" || entry.type == "3D Model")) {
+            const auto id = resourceIdFor(entry);
+            const auto info = resourceManager->reload(id);
+            entry.resourceId = info.id.value;
+            entry.status = statusFor(info.state);
+            entry.detail = info.state == resources::ResourceState::Ready
+                               ? "Resource " + info.id.value + " reloaded successfully."
+                               : info.diagnostic.describe();
+            return;
+        }
+        validate(index);
+    }
+
   private:
     std::vector<Root> roots;
     std::vector<AssetEntry> items;
     std::string error;
+    resources::ResourceManager *resourceManager = nullptr;
     using ThumbnailMap = std::unordered_map<std::string, AssetThumbnail>;
     std::jthread thumbnailWorker;
     std::future<std::pair<std::uint64_t, ThumbnailMap>> thumbnailResult;
@@ -282,6 +401,53 @@ class AssetBrowser {
 
     static std::string identity(const AssetEntry &entry) {
         return std::to_string(entry.source) + ":" + entry.relativePath.generic_string();
+    }
+
+    std::string sourceReference(const AssetEntry &entry) const {
+        const auto kind = entry.source == 0 ? "project://" : "source://";
+        const auto path = entry.source == 0 ? entry.relativePath.generic_string()
+                                            : roots.at(entry.source).label + "/" +
+                                                  entry.relativePath.generic_string();
+        return kind + path;
+    }
+
+    resources::ResourceId resourceIdFor(const AssetEntry &entry) const {
+        if (entry.type == "Image")
+            return resourceManager->identify(resources::ResourceKind::Image, entry.relativePath);
+        if (entry.type == "3D Model")
+            return resourceManager->identify(resources::ResourceKind::Mesh, entry.relativePath);
+        throw std::runtime_error("asset type has no runtime resource identity");
+    }
+
+    std::string resourceIdentity(const AssetEntry &entry) const {
+        if (entry.source != 0)
+            return "source://" + roots.at(entry.source).label + "/" +
+                   entry.relativePath.generic_string();
+        if (resourceManager && entry.type == "Image")
+            return resourceManager->identify(resources::ResourceKind::Image, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "3D Model")
+            return resourceManager->identify(resources::ResourceKind::Mesh, entry.relativePath)
+                .value;
+        if (entry.type == "Scene")
+            return "scene://" + entry.relativePath.generic_string();
+        if (entry.type == "Player tuning" || entry.type == "Weapon tuning")
+            return "config://" + entry.relativePath.generic_string();
+        return {};
+    }
+
+    static AssetStatus statusFor(resources::ResourceState state) {
+        switch (state) {
+        case resources::ResourceState::Missing:
+            return AssetStatus::Missing;
+        case resources::ResourceState::Loading:
+            return AssetStatus::Loading;
+        case resources::ResourceState::Ready:
+            return AssetStatus::Ready;
+        case resources::ResourceState::Failed:
+            return AssetStatus::Failed;
+        }
+        return AssetStatus::Failed;
     }
 
     void pollThumbnails() {
@@ -464,6 +630,8 @@ inline const char *assetStatusName(AssetStatus status) {
     switch (status) {
     case AssetStatus::Unchecked:
         return "Unchecked";
+    case AssetStatus::Loading:
+        return "Loading";
     case AssetStatus::Ready:
         return "Ready";
     case AssetStatus::Failed:

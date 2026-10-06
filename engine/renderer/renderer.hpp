@@ -16,6 +16,9 @@ struct Camera;
 namespace fps::platform {
 class Window;
 }
+namespace fps::resources {
+class ResourceManager;
+}
 
 namespace fps::renderer {
 
@@ -79,6 +82,9 @@ class Renderer {
     void setHud(const HudState &hud);
     // Project-owned asset root used for imported meshes and material textures.
     void setAssetRoot(const std::filesystem::path &assetRoot);
+    // Engine-owned CPU resource cache shared with editor diagnostics. Renderer uploads remain
+    // GPU-owned.
+    resources::ResourceManager &resourceManager();
     // Editor-only UI geometry. Uploads a straight-alpha RGBA font/UI atlas and submits indexed
     // triangles for the next render; no per-frame GPU allocation beyond a bounded dynamic buffer.
     void setUiTexture(std::uint32_t width, std::uint32_t height,

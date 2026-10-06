@@ -18,10 +18,14 @@ struct Mesh {
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
     core::Vec3 authoredSize{1, 1, 1};
+    // Project/source-relative files consumed by the importer (for example a glTF .bin buffer).
+    // Cooked .fpsmesh resources have no external source dependencies.
+    std::vector<std::filesystem::path> sourceDependencies;
 };
 struct ImportedModel {
     std::string meshAsset;
     std::string baseColorTexture;
+    std::filesystem::path baseColorSource;
     std::array<float, 4> baseColor{.85f, .85f, .9f, 1};
     bool hasBaseColorMaterial = false;
 };

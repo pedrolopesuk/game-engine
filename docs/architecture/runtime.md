@@ -84,7 +84,8 @@ bounded to 16 MiB and dimensions inspected before SDL allocates, capped at 2048 
 format is uncompressed 24/32-bit BMP with Windows DIB headers; SDL decodes and converts pixels to
 owned top-down RGBA8 sRGB data with tightly packed rows. File bytes and SDL surfaces are temporary.
 The OS resolves case/normalization through canonical paths; component comparison is conservative
-and can reject differently cased aliases. General project manifests/caches/reload handles are deferred.
+and can reject differently cased aliases. General project manifests/caches/reload handles were
+outside the original M1 texture slice; M3 introduced `.fpsproj` and M4.1 adds the resource manager.
 
 The renderer stages pixels in coherent host memory, copies once into an optimal/device-local
 RGBA8 sRGB image, and barriers UNDEFINED → TRANSFER_DST → SHADER_READ_ONLY on the graphics queue.
@@ -206,29 +207,96 @@ Authored-scene dirty tracking is separate from the Play runtime copy. A dirty Lo
 through Save/Discard/Cancel; Save commits before continuing, Discard continues without writing, and
 Cancel retains the document. Runtime Play/Stop never dirties or overwrites authored state.
 
-## M3 runtime-asset browser boundary
+## M3 asset pipeline and M4.1 resource lifecycle
 
-The Content Drawer model is editor-only (`projects/fps-editor/asset-browser.hpp`). It browses runtime
-assets and linked roots; canonical-path checks reject external file symlinks, directory symlinks are
-not followed and scans are bounded. Linked folders persist in editor preferences, never in scenes.
-BMP/PNG/JPEG, scene, player/weapon configuration and static glTF/GLB validation use the real loaders; corrupt
-or unsupported formats never claim success.
+The Content Drawer model is editor-only (`projects/fps-editor/asset-browser.hpp`). It browses project
+assets and explicitly linked import-source folders; canonical-path checks reject external file
+symlinks, directory symlinks are not followed and scans are bounded. Linked folders persist in editor
+preferences, never in project/scene resource identity. BMP/PNG/JPEG, scene, player/weapon
+configuration and static glTF/GLB validation use the real loaders; corrupt or unsupported formats
+never claim success.
 
 cgltf is private to `fps_resources`. The importer confines external buffers to the selected source
 root, bakes active-scene node transforms and converts static triangle geometry into engine-owned
 vertices/indices. It cooks to a deterministic versioned `.fpsmesh` under project assets; Scene v5
-stores only a project-relative reference. Renderer PImpl reads/validates that cooked asset and caches
-GPU vertex/index buffers (64 MiB per mesh, 256 MiB total cache limit), including a reversed triangle
-index list for selected open/thin model hulls. No cgltf/Vulkan types cross renderer, scene or gameplay
-APIs. The Player consumes authored bounding-box colliders, not exact imported triangles. BMP/PNG/JPEG
-textures can be content-address copied into project imports, assigned to an Entity (scene v6), and
-uploaded into a cached sRGB image/descriptor material. The current material pipeline applies actor tint
-and UV tiling. One shared opaque glTF base-color factor/external image is imported when possible;
-embedded/multiple/advanced materials and animated/skinned assets remain unsupported. The editor's
-24×24 image/model previews are CPU-generated on a cancellable worker; GPU texture ownership remains in
-the renderer.
+stores only a project-relative reference. BMP/PNG/JPEG textures can be content-address copied into
+project imports, assigned to an Entity (scene v6), and rendered through the existing sRGB
+texture/descriptor path. The current material pipeline applies actor tint and UV tiling. One shared
+opaque glTF base-color factor/external image is imported when possible; embedded/multiple/advanced
+materials and animated/skinned assets remain unsupported. The Player consumes authored
+bounding-box colliders, not exact imported triangles. The editor's 24×24 image/model previews are
+CPU-generated on a cancellable worker; previews do not become runtime resources.
+
+`engine/resources/resource-manager.*` is the M4.1 engine-owned CPU resource boundary for real image
+and static-mesh consumers. Each manager is scoped to one canonical project asset root. A stable ID is
+the resource kind plus a normalized project-relative path (`image://...` or `mesh://...`); the
+absolute root is manager context, not serialized identity. Scene v6 continues to serialize the
+project-relative runtime path, from which the manager reconstructs the same ID after application
+restart. Source files in `assets/` and imported/runtime outputs in `assets/imports/` therefore have
+separate path identities. Linked folders remain explicit editor import sources; their absolute paths
+are preferences only. Importing an identical source through the content-addressed importer reuses the
+same imported path/ID. Changed bytes produce a new imported ID while existing scene references keep
+resolving to their immutable prior output.
+
+The manager exposes Missing, Loading, Ready and Failed transitions with operation-specific
+diagnostics, revision numbers and immutable shared snapshots. A caller may keep an old snapshot while
+the manager reloads; it remains valid and is never a borrowed pointer into the cache. Image/mesh CPU
+data is cached once per manager/ID, with a 256 MiB/512-resident-entry manager bound; explicit unload
+drops the manager's ownership while existing snapshots remain alive. Requests compare file size and
+last-write time; Reload forces a read when a tool needs to detect edits that preserve both metadata
+values. Synchronous loading keeps current editor/runtime startup behavior and does not add streaming.
+
+The active scene resource graph links an entity's mesh resource to its assigned material texture.
+`Renderer::setScenario` rebuilds those edges after scene/project changes; reloading a texture
+invalidates/reloads its dependents, and cycles are rejected. Static glTF source meshes expose
+root-relative external buffer dependencies, whose stamps also participate in reload detection. The
+renderer keeps separate bounded GPU caches (64 MiB per mesh, 256 MiB/128 textures); each GPU entry
+tracks the CPU resource revision. On a revision change the renderer waits for in-flight work, replaces
+the corresponding GPU buffers/image, and preserves the resource ID and existing scene references.
+Changing project root clears old-project GPU caches and resets the manager scope. Vulkan and cgltf
+types remain private to their current modules.
 
 The editor's version-1 `.fpsproj` manifest records project-relative asset and startup-scene paths.
 Opening a project validates its scene and asset root before switching renderer/browser roots. Save As
 updates the active project's scene reference. Dirty scene switches/exits use Save/Discard/Cancel, and
 Inspector edits use actual scene snapshots for Undo/Redo and saved-state comparison.
+
+## M4.1 project resource identity and lifecycle
+
+`engine/resources/resource-manager.*` supplies the synchronous CPU resource cache used by the renderer
+and editor. A `ResourceId` is the resource kind plus a normalized project-relative asset path, for
+example `image://imports/texture-<content-hash>.png` or
+`mesh://imports/model-<content-hash>.fpsmesh`. IDs are scoped to the manager's canonical project
+asset root; the absolute root is not part of serialized identity. Existing scene formats continue
+storing relative asset paths and reconstruct the same ID after scene reload, application restart, or
+project relocation.
+
+M3 importers remain the source-to-runtime boundary. Resources outside `imports/` are project source
+files; cooked `.fpsmesh` and content-addressed imported images are runtime resources. Identical
+reimports reuse the same content-addressed path. Different bytes create a new runtime ID without
+overwriting the previous asset, so existing scenes keep a valid reference until explicitly updated.
+The version-1 `.fps-resource-index` stores importer provenance and persistent imported dependencies;
+source references use project-relative `project://` URIs or a linked-folder alias plus relative path
+(`source://`), never an absolute machine path. M3 linked-folder preferences continue to hold the
+user-selected source root separately from project/scene references.
+
+The manager exposes Missing, Loading, Ready and Failed states, revision numbers, structured failure
+codes/actions, and a bounded transition history. Loading is synchronous in this slice, so the
+Loading transition is observable in the recorded transition sequence while callers receive the
+completed state. `ResourceSnapshot<T>` owns `shared_ptr<const T>` data: reloading or evicting the
+manager's entry cannot dangle an outstanding view. The cache is capped at 256 MiB and 512 resident
+resources; unload drops the manager's ownership while retaining the stable ID for a later request.
+
+File size and modification time are checked on requests/Refresh; explicit Reload forces an importer
+read when a source tool preserves both metadata values. A successful revision change propagates
+through dependency edges. The persistent graph records importer dependencies, while scene mesh/image
+pairs rebuild active material dependencies on scenario/project load. Static glTF mesh resources also
+report root-relative external buffer files, so their changes invalidate the mesh. Cycles are rejected.
+The current real dependency consumers are static meshes and their material images; this is not a
+general material graph or streaming scheduler.
+
+The Renderer consumes ResourceManager snapshots for CPU mesh/image data and keeps a separate bounded
+GPU cache. Each GPU entry records the CPU revision. A changed revision waits for in-flight GPU use,
+replaces that entry and reuses the same stable ID; changing project roots clears the previous
+project's GPU cache. Vulkan handles remain renderer-private. External linked sources are imported by
+the existing AssetBrowser path before runtime use; runtime resources remain inside the project root.

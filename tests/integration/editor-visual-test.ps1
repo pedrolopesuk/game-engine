@@ -772,9 +772,26 @@ range=100
         $log = Get-Content "$image.stdout.log" -Raw
         foreach ($entry in @('path=textures/sample.png status=Ready',
                              'path=textures/sample.jpg status=Ready',
+                             'path=checker.bmp status=Ready detail=Resource image://checker.bmp',
                              'path=broken.bmp status=Failed',
                              'path=unsupported.fbx status=Unsupported')) {
             if (-not $log.Contains($entry)) { throw "Asset browser validation missing: $entry" }
+        }
+        Click-At 75 584 # project asset source
+        Click-At 370 610 # checker.bmp project resource
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.resource-details.png", [Drawing.Imaging.ImageFormat]::Png)
+        Move-Pointer 1120 650
+        for ($scroll = 0; $scroll -lt 5; $scroll++) {
+            [EditorWindow]::mouse_event(0x0800, 0, 0, [UInt32]::MaxValue - 119, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+        }
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.resource-details-reload.png", [Drawing.Imaging.ImageFormat]::Png)
+        Click-At 1120 622 # Details > Reload Resource
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch
+            'event=resource-reloaded id=image://checker\.bmp state=Ready revision=[0-9]+') {
+            throw 'Content Drawer Reload Resource did not reload the stable checker identity.'
         }
         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
         $bitmap.Save("$image.asset-thumbnails.png", [Drawing.Imaging.ImageFormat]::Png)

@@ -1,6 +1,7 @@
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/project.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -108,7 +109,8 @@ int main(int argc, char **argv) {
     try {
         require(argc == 2, "Usage: fps_editor_asset_tests <built-assets-root>");
         using namespace fps;
-        editor::AssetBrowser built(argv[1]);
+        resources::ResourceManager builtResources(argv[1]);
+        editor::AssetBrowser built(argv[1], &builtResources);
         built.refresh();
         require(built.scanError().empty(), "built asset scan must succeed");
         for (const auto *path : {"checker.bmp", "player.cfg", "weapon.cfg"}) {
@@ -120,6 +122,8 @@ int main(int argc, char **argv) {
                     "required runtime assets must pass their real importers");
         }
         const auto checkerIndex = indexOf(built, "checker.bmp");
+        require(built.entries()[checkerIndex].resourceId == "image://checker.bmp",
+                "project image entries must expose a stable resource identity");
         const auto thumbnailDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         const editor::AssetThumbnail *checkerThumbnail = nullptr;
         while (!checkerThumbnail && std::chrono::steady_clock::now() < thumbnailDeadline) {
@@ -239,7 +243,8 @@ int main(int argc, char **argv) {
         rejects([&] { resources::loadMesh(modelSource.path, "bad.gltf"); }, "invalid glTF/GLB");
         std::filesystem::copy_file(std::filesystem::path(argv[1]) / "checker.bmp",
                                    modelSource.path / "source.bmp");
-        auto linked = editor::AssetBrowser(project.path / "assets");
+        resources::ResourceManager linkedResources(project.path / "assets");
+        auto linked = editor::AssetBrowser(project.path / "assets", &linkedResources);
         linked.addLinkedFolder(modelSource.path);
         linked.refresh();
         linked.refresh(); // cancel/supersede an in-flight preview generation safely
@@ -252,6 +257,19 @@ int main(int argc, char **argv) {
                 "linked model source must use the actual static glTF importer");
         require(linked.importModel(linkedModel, project.path / "assets") == importedReference,
                 "drag import from linked folder must produce a project-owned portable reference");
+        const auto importedModelId =
+            linkedResources.identify(resources::ResourceKind::Mesh, importedReference);
+        const auto importedProvenance = linkedResources.inspect(importedModelId).sourceReferences;
+        require(std::find(importedProvenance.begin(), importedProvenance.end(),
+                          "source://" + linked.sourceName(1) + "/triangle.gltf") !=
+                        importedProvenance.end() &&
+                    linked.entries()[linkedModel].resourceId ==
+                        "source://" + linked.sourceName(1) + "/triangle.gltf",
+                "linked source identity and project import provenance must be visible without an "
+                "absolute path");
+        require(linkedResources.loadMesh(importedReference).info.state ==
+                    resources::ResourceState::Ready,
+                "cooked linked mesh must enter the project resource system");
         const auto modelThumbnailDeadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(5);
         const editor::AssetThumbnail *modelThumbnail = nullptr;
@@ -273,7 +291,14 @@ int main(int argc, char **argv) {
                     linked.importTexture(sourceBitmap, project.path / "assets") == textureReference,
                 "linked BMP texture must validate and cook into project-owned content-addressed "
                 "assets");
-        editor::AssetBrowser browser(fixture.path);
+        linked.refresh();
+        require(std::none_of(linked.entries().begin(), linked.entries().end(),
+                             [](const editor::AssetEntry &entry) {
+                                 return entry.relativePath == ".fps-resource-index";
+                             }),
+                "the internal provenance/dependency index must not appear as a user asset");
+        resources::ResourceManager fixtureResources(fixture.path);
+        editor::AssetBrowser browser(fixture.path, &fixtureResources);
         browser.refresh();
         require(browser.entries().size() == 3 && browser.scanError().empty(),
                 "empty asset root must show required missing assets");
@@ -305,6 +330,20 @@ int main(int argc, char **argv) {
                         browser.entries()[index].detail.find("failed") != std::string::npos,
                     "corrupt assets must show actionable importer errors");
         }
+        std::filesystem::copy_file(source / "checker.bmp", fixture.path / "loose.bmp");
+        browser.refresh();
+        const auto loose = indexOf(browser, "loose.bmp");
+        browser.validate(loose);
+        require(browser.entries()[loose].status == editor::AssetStatus::Ready &&
+                    browser.entries()[loose].resourceId == "image://loose.bmp",
+                "Content Drawer validation must expose the manager identity and Ready state");
+        std::filesystem::remove(fixture.path / "loose.bmp");
+        browser.refresh();
+        const auto missingLoose = indexOf(browser, "loose.bmp");
+        require(
+            browser.entries()[missingLoose].status == editor::AssetStatus::Missing &&
+                browser.entries()[missingLoose].resourceId == "image://loose.bmp",
+            "deleted project resources must remain visible as Missing under the same stable ID");
         browser.refresh();
         require(browser.entries()[indexOf(browser, "arena.fps")].status ==
                         editor::AssetStatus::Ready &&

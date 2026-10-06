@@ -3,7 +3,7 @@
 A Windows-first, C++20, AI-assisted FPS engine built in small, tested vertical slices.
 The authoritative roadmap is [the implementation contract](SPECIFICATION.md).
 
-## Current capability: movement plus hitscan combat (M2 / Tasks 6–7)
+## Current capability: playable FPS sandbox and scene editor (M0–M3 complete)
 
 The executable renders a green checker floor, five textured objects and four arena walls with
 directional/ambient lighting and depth testing. WASD walks a Jolt-backed standing character;
@@ -11,9 +11,10 @@ Space jumps, Shift sprints and F resets to spawn. Captured mouse input looks aro
 fires a hitscan rifle with a crosshair, ammo/reload and three damageable targets; the title shows
 magazine/reserve, per-target health and kills, and hits flash the crosshair and tint the target.
 Resize recreates color/depth/pipeline resources; minimize pauses GPU work; restore resumes it.
-Player collision/gravity/jump are implemented and tested. Combat is the next slice. Native input
-automation for this physics slice is currently blocked by Windows foreground focus; manual controller
-confirmation is still required before Task 6 is marked fully accepted.
+Player movement, collision, combat, and scene-authoring workflows are implemented. The M3 editor
+includes a responsive professional workspace, project/scene operations, Outliner/Inspector,
+transform tools, Content Drawer, and isolated Play/Pause/Stop. Milestone evidence and known limits
+are recorded in `docs/agent/status.md` and the linked validation reports.
 
 ## Build and test on Windows x64
 
@@ -241,8 +242,9 @@ compiler versions. No production performance guarantee is made by this bootstrap
 .\build\windows-debug\fps_editor.exe
 ```
 
-Layout: Unreal-inspired charcoal workspace with a top action toolbar, a contained 3D viewport,
-World Outliner and Details stacked on the right, and Output Log/status strips below. Click an actor
+Layout: a professional native dark workspace with File/Edit/View/Play/Tools/Help menus, compact
+toolbars, a narrow tool rail, a dominant 3D viewport, Outliner and Inspector stacked on the right,
+and a resizable Content Drawer/Output Log/Console/Diagnostics dock above the status bar. Click an actor
 in the Outliner or directly in the viewport to select (outlined). In Edit mode, `W`/`E`/`R` switch
 the Move / Rotate / Scale gizmo: drag the axis arrows, rotation rings or scale boxes; release to
 commit or Esc to cancel. Navigate with RMB+WASD (fly), MMB (pan), wheel (zoom), Alt+LMB (orbit) and
@@ -252,7 +254,7 @@ and Save/Load a versioned scene file. **Play** runs the real first-person contro
 (WASD/mouse/Space/LMB, R reload, F reset) over a runtime copy; **Stop**/**F10** restores the authored
 scene and **Esc**/**F10** release the mouse. The editor uses Dear ImGui (editor-only dependency; see
 `LICENSES.md`) and never links it into the game runtime. Builds require the same pinned toolchain
-plus the ImGui fetch.
+plus the ImGui fetch. See `docs/agent/validation-editor-ui-visual.md` for the UI pass verification.
 
 The Outliner shows a collapsible parent/child tree. Set **Details > Parent** to attach an actor while
 keeping its world pose; **None (root)** detaches. Details transforms are local; viewport gizmos use
@@ -290,6 +292,10 @@ Current importer limits: static triangle GLB/glTF; one shared opaque base-color 
 external BMP/PNG/JPEG; no embedded glTF images, multiple materials, texture transforms, normal/emissive
 maps, or non-default metallic/roughness. GIF/TIFF/WebP, animation/skinning and exact triangle collision
 remain unsupported and report errors/status rather than silent success.
+
+M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
+state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous
+reload through the same manager used by renderer uploads. See `docs/architecture/resources.md`.
 
 ## Project context
 

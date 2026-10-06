@@ -6,6 +6,7 @@
 #include "engine/renderer/hud-font.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
+#include "engine/resources/resource-manager.hpp"
 #include "engine/scene/arena.hpp"
 
 #include <SDL3/SDL.h>
@@ -25,6 +26,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fps::renderer {
@@ -139,6 +141,7 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
     X(vkCreateDescriptorPool)                                                                      \
     X(vkDestroyDescriptorPool)                                                                     \
     X(vkAllocateDescriptorSets)                                                                    \
+    X(vkFreeDescriptorSets)                                                                        \
     X(vkUpdateDescriptorSets)                                                                      \
     X(vkCmdBindDescriptorSets)                                                                     \
     X(vkCmdDraw)
@@ -149,6 +152,7 @@ struct Renderer::Impl {
     SDL_Window *window;
     core::Log &log;
     std::filesystem::path assetRoot;
+    resources::ResourceManager resourceManager;
     RendererStats stats;
     std::atomic<std::uint32_t> errors{0};
     std::atomic<std::uint32_t> warnings{0};
@@ -213,9 +217,11 @@ struct Renderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
         VkDescriptorSet descriptor = VK_NULL_HANDLE;
         VkDeviceSize bytes = 0;
+        std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuTexture> importedTextures;
     VkDeviceSize importedTextureBytes = 0;
+    std::unordered_map<std::string, std::string> reportedAssetFailures;
     // Owned during initialization too, so a failed upload unwinds after device completion.
     VkBuffer uploadBuffer = VK_NULL_HANDLE;
     VkDeviceMemory uploadMemory = VK_NULL_HANDLE;
@@ -266,8 +272,10 @@ struct Renderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize indexOffset = 0;
         VkDeviceSize hullOffset = 0;
+        VkDeviceSize bytes = 0;
         std::uint32_t indices = 0;
         std::uint32_t hullIndices = 0;
+        std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuMesh> importedMeshes;
     VkDeviceSize importedMeshBytes = 0;
@@ -283,10 +291,47 @@ struct Renderer::Impl {
 
     Impl(platform::Window &owner, core::Log &log)
         : window(platform::detail::WindowAccess::sdlWindow(owner)), log(log),
-          assetRoot(platform::executableDirectory() / "assets") {}
+          assetRoot(platform::executableDirectory() / "assets"), resourceManager(assetRoot) {}
 
-    std::string resourceKey(const std::string &asset) const {
-        return assetRoot.generic_string() + "|" + asset;
+    void clearImportedResources() {
+        reportedAssetFailures.clear();
+        if (!device || (importedMeshes.empty() && importedTextures.empty()))
+            return;
+        check(vkDeviceWaitIdle(device), "wait before clearing project resource cache");
+        for (const auto &[key, mesh] : importedMeshes) {
+            (void)key;
+            if (mesh.buffer)
+                vkDestroyBuffer(device, mesh.buffer, nullptr);
+            if (mesh.memory)
+                vkFreeMemory(device, mesh.memory, nullptr);
+        }
+        importedMeshes.clear();
+        importedMeshBytes = 0;
+        for (const auto &[key, cachedTexture] : importedTextures) {
+            (void)key;
+            if (cachedTexture.descriptor)
+                check(vkFreeDescriptorSets(device, materialPool, 1, &cachedTexture.descriptor),
+                      "free project texture descriptor");
+            if (cachedTexture.view)
+                vkDestroyImageView(device, cachedTexture.view, nullptr);
+            if (cachedTexture.image)
+                vkDestroyImage(device, cachedTexture.image, nullptr);
+            if (cachedTexture.memory)
+                vkFreeMemory(device, cachedTexture.memory, nullptr);
+        }
+        importedTextures.clear();
+        importedTextureBytes = 0;
+    }
+
+    void reportAssetFailure(const std::string &key, const std::exception &error) {
+        const auto detail = error.what();
+        const auto previous = reportedAssetFailures.find(key);
+        if (previous != reportedAssetFailures.end() && previous->second == detail)
+            return;
+        reportedAssetFailures[key] = detail;
+        log.warning("subsystem=renderer event=resource-failed resource=" + quoted(key) +
+                    " detail=" + quoted(detail));
+        log.flush();
     }
 
     ~Impl() {
@@ -581,16 +626,29 @@ struct Renderer::Impl {
     }
 
     GpuMesh &importedMesh(const std::string &asset) {
+        const auto failureKey = assetRoot.generic_string() + "|mesh|" + asset;
         if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
             std::filesystem::path(asset).is_absolute()) {
             throw std::runtime_error(
                 "renderer mesh reference must be a project-relative cooked asset");
         }
-        const auto key = resourceKey(asset);
+        const auto resource = resourceManager.loadMesh(asset);
+        if (!resource)
+            throw std::runtime_error(resource.info.diagnostic.describe());
+        reportedAssetFailures.erase(failureKey);
+        const auto key = resource.info.id.value;
         if (const auto found = importedMeshes.find(key); found != importedMeshes.end()) {
-            return found->second;
+            if (found->second.revision == resource.info.revision)
+                return found->second;
+            check(vkDeviceWaitIdle(device), "wait before reloading imported mesh");
+            importedMeshBytes -= found->second.bytes;
+            if (found->second.buffer)
+                vkDestroyBuffer(device, found->second.buffer, nullptr);
+            if (found->second.memory)
+                vkFreeMemory(device, found->second.memory, nullptr);
+            importedMeshes.erase(found);
         }
-        const auto mesh = resources::loadMesh(assetRoot, asset);
+        const auto &mesh = *resource.data;
         const VkDeviceSize vertexBytes = mesh.vertices.size() * sizeof(Vertex);
         const VkDeviceSize indexBytes = mesh.indices.size() * sizeof(std::uint32_t);
         const VkDeviceSize hullBytes = indexBytes;
@@ -629,12 +687,14 @@ struct Renderer::Impl {
             vkUnmapMemory(device, gpu.memory);
             gpu.indexOffset = vertexBytes;
             gpu.hullOffset = vertexBytes + indexBytes;
+            gpu.bytes = vertexBytes + indexBytes + hullBytes;
             gpu.indices = static_cast<std::uint32_t>(mesh.indices.size());
             gpu.hullIndices = static_cast<std::uint32_t>(reversed.size());
+            gpu.revision = resource.info.revision;
             const auto [inserted, fresh] = importedMeshes.emplace(key, gpu);
             if (!fresh)
                 throw std::runtime_error("renderer imported-mesh cache key collision");
-            importedMeshBytes += vertexBytes + indexBytes + hullBytes;
+            importedMeshBytes += gpu.bytes;
             return inserted->second;
         } catch (...) {
             if (gpu.buffer)
@@ -805,6 +865,7 @@ struct Renderer::Impl {
                                             maxMaterials};
         VkDescriptorPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
         pool.maxSets = maxMaterials;
         pool.poolSizeCount = 1;
         pool.pPoolSizes = &poolSize;
@@ -832,17 +893,27 @@ struct Renderer::Impl {
     }
 
     VkDescriptorSet importedTexture(const std::string &asset) {
+        const auto failureKey = assetRoot.generic_string() + "|image|" + asset;
         if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
             std::filesystem::path(asset).is_absolute())
             throw std::runtime_error("renderer texture reference must be project-relative");
-        const auto key = resourceKey(asset);
-        if (const auto found = importedTextures.find(key); found != importedTextures.end())
+        const auto resource = resourceManager.loadImage(asset);
+        if (!resource)
+            throw std::runtime_error(resource.info.diagnostic.describe());
+        reportedAssetFailures.erase(failureKey);
+        const auto key = resource.info.id.value;
+        auto found = importedTextures.find(key);
+        const bool replacing = found != importedTextures.end();
+        if (replacing && found->second.revision == resource.info.revision)
             return found->second.descriptor;
-        if (importedTextures.size() >= 128)
+        if (replacing)
+            check(vkDeviceWaitIdle(device), "wait before reloading imported texture");
+        if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
-        const auto pixels = resources::loadImage(assetRoot, asset);
+        const auto &pixels = *resource.data;
         const VkDeviceSize byteCount = pixels.pixels.size();
-        if (importedTextureBytes + byteCount > 256 * 1024 * 1024)
+        const auto previousBytes = replacing ? found->second.bytes : 0;
+        if (importedTextureBytes - previousBytes + byteCount > 256 * 1024 * 1024)
             throw std::runtime_error("renderer imported-texture cache limit is 256 MiB");
         constexpr VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
         VkFormatProperties properties{};
@@ -853,6 +924,7 @@ struct Renderer::Impl {
             throw std::runtime_error("renderer GPU cannot sample uploaded sRGB bitmaps");
 
         GpuTexture gpu;
+        gpu.revision = resource.info.revision;
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
@@ -977,14 +1049,28 @@ struct Renderer::Impl {
             write.pImageInfo = &imageInfo;
             vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             gpu.bytes = byteCount;
-            const auto [entry, inserted] = importedTextures.emplace(key, gpu);
-            if (!inserted)
-                throw std::runtime_error("imported texture cache key collision");
-            importedTextureBytes += byteCount;
+            if (replacing) {
+                const auto previous = found->second;
+                check(vkFreeDescriptorSets(device, materialPool, 1, &previous.descriptor),
+                      "free stale imported texture descriptor");
+                found->second = gpu;
+                importedTextureBytes = importedTextureBytes - previous.bytes + byteCount;
+                if (previous.view)
+                    vkDestroyImageView(device, previous.view, nullptr);
+                if (previous.image)
+                    vkDestroyImage(device, previous.image, nullptr);
+                if (previous.memory)
+                    vkFreeMemory(device, previous.memory, nullptr);
+            } else {
+                const auto [entry, inserted] = importedTextures.emplace(key, gpu);
+                if (!inserted)
+                    throw std::runtime_error("imported texture cache key collision");
+                importedTextureBytes += byteCount;
+            }
             ++stats.textureUploads;
             log.info("subsystem=renderer event=texture-imported asset=" + asset + " width=" +
                      std::to_string(pixels.width) + " height=" + std::to_string(pixels.height));
-            return entry->second.descriptor;
+            return importedTextures.at(key).descriptor;
         } catch (...) {
             if (fence) {
                 (void)vkDeviceWaitIdle(device);
@@ -1002,12 +1088,57 @@ struct Renderer::Impl {
                 vkDestroyImage(device, gpu.image, nullptr);
             if (gpu.memory)
                 vkFreeMemory(device, gpu.memory, nullptr);
+            if (gpu.descriptor)
+                (void)vkFreeDescriptorSets(device, materialPool, 1, &gpu.descriptor);
             throw;
         }
     }
 
     VkDescriptorSet materialFor(const scene::Entity &entity) {
-        return entity.textureAsset.empty() ? material : importedTexture(entity.textureAsset);
+        if (entity.textureAsset.empty())
+            return material;
+        if (entity.textureAsset.size() > 256)
+            throw std::runtime_error("renderer texture reference exceeds the path limit");
+        const auto id =
+            resourceManager.identify(resources::ResourceKind::Image, entity.textureAsset);
+        const auto found = importedTextures.find(id.value);
+        if (found == importedTextures.end())
+            throw std::runtime_error("renderer texture resource was not prepared before drawing: " +
+                                     id.value);
+        return found->second.descriptor;
+    }
+
+    const GpuMesh &cachedMesh(const std::string &asset) const {
+        if (asset.empty() || asset.size() > 256)
+            throw std::runtime_error("renderer mesh reference is empty or exceeds the path limit");
+        const auto id = resourceManager.identify(resources::ResourceKind::Mesh, asset);
+        const auto found = importedMeshes.find(id.value);
+        if (found == importedMeshes.end())
+            throw std::runtime_error("renderer mesh resource was not prepared before drawing: " +
+                                     id.value);
+        return found->second;
+    }
+
+    void prepareScenarioResources() {
+        for (const auto &entity : scenario) {
+            if (!entity.mesh || entity.textureAsset.empty())
+                continue;
+            try {
+                (void)importedTexture(entity.textureAsset);
+            } catch (const std::exception &error) {
+                reportAssetFailure(assetRoot.generic_string() + "|image|" + entity.textureAsset,
+                                   error);
+            }
+        }
+        for (const auto &entity : scenario) {
+            if (!entity.mesh || entity.meshAsset.empty())
+                continue;
+            try {
+                (void)importedMesh(entity.meshAsset);
+            } catch (const std::exception &error) {
+                reportAssetFailure(assetRoot.generic_string() + "|mesh|" + entity.meshAsset, error);
+            }
+        }
     }
 
     void createUiDescriptors() {
@@ -1523,29 +1654,43 @@ struct Renderer::Impl {
         };
         if (useScenario) {
             std::uint32_t count = 0;
+            std::unordered_set<std::uint64_t> failedEntities;
             for (const auto &entity : scenario) {
                 if (!entity.mesh) {
                     continue;
                 }
-                if (entity.meshAsset.empty()) {
-                    draw(materialFor(entity), meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
-                         entity.transform.position, entity.transform.scale, entity.tint,
-                         entity.tiling, entity.transform.rotation);
-                } else {
-                    const auto &mesh = importedMesh(entity.meshAsset);
-                    draw(materialFor(entity), mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32,
-                         mesh.indices, entity.transform.position, entity.transform.scale,
-                         entity.tint, entity.tiling, entity.transform.rotation);
+                try {
+                    if (entity.meshAsset.empty()) {
+                        draw(materialFor(entity), meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                             entity.transform.position, entity.transform.scale, entity.tint,
+                             entity.tiling, entity.transform.rotation);
+                    } else {
+                        const auto &mesh = cachedMesh(entity.meshAsset);
+                        draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
+                             VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
+                             entity.transform.scale, entity.tint, entity.tiling,
+                             entity.transform.rotation);
+                    }
+                    ++count;
+                } catch (const std::exception &error) {
+                    failedEntities.insert(entity.id);
+                    (void)error;
                 }
-                ++count;
             }
             // Inverted hull, drawn after scene depth: only the expanded silhouette survives.
             for (const auto &entity : scenario) {
-                if (!entity.mesh || entity.id != selectedEntity) {
+                if (!entity.mesh || entity.id != selectedEntity ||
+                    failedEntities.contains(entity.id)) {
                     continue;
                 }
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, selectionPipeline);
-                const auto selectedMaterial = materialFor(entity);
+                VkDescriptorSet selectedMaterial = material;
+                try {
+                    selectedMaterial = materialFor(entity);
+                } catch (const std::exception &error) {
+                    (void)error;
+                    break;
+                }
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                                         0, 1, &selectedMaterial, 0, nullptr);
                 VkBuffer selectedBuffer = meshBuffer;
@@ -1553,7 +1698,7 @@ struct Renderer::Impl {
                 VkIndexType selectedIndexType = VK_INDEX_TYPE_UINT16;
                 std::uint32_t selectedIndexCount = 36;
                 if (!entity.meshAsset.empty()) {
-                    const auto &mesh = importedMesh(entity.meshAsset);
+                    const auto &mesh = cachedMesh(entity.meshAsset);
                     selectedBuffer = mesh.buffer;
                     selectedIndexOffset = mesh.hullOffset;
                     selectedIndexType = VK_INDEX_TYPE_UINT32;
@@ -1954,6 +2099,9 @@ struct Renderer::Impl {
         if ((resizeRequested || !swapchain) && !recreateSwapchain()) {
             return false;
         }
+        // Detect/reload file revisions before recording commands. Replacing a GPU resource while a
+        // frame command buffer refers to its old buffer/image would violate Vulkan lifetimes.
+        prepareScenarioResources();
         auto &frame = frames[currentFrame];
         constexpr std::uint64_t timeout = 5'000'000'000ULL;
         check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, timeout), "wait for frame fence");
@@ -2243,7 +2391,15 @@ void Renderer::setAssetRoot(const std::filesystem::path &assetRoot) {
     const auto canonical = std::filesystem::canonical(assetRoot);
     if (!std::filesystem::is_directory(canonical))
         throw std::runtime_error("renderer asset root must be an existing directory");
+    if (canonical == impl->assetRoot)
+        return;
+    impl->clearImportedResources();
+    impl->resourceManager.setProjectRoot(canonical);
     impl->assetRoot = canonical;
+}
+
+resources::ResourceManager &Renderer::resourceManager() {
+    return impl->resourceManager;
 }
 
 void Renderer::setUiTexture(std::uint32_t width, std::uint32_t height,
@@ -2257,10 +2413,15 @@ void Renderer::drawUi(std::span<const UiVertex> vertices, std::span<const std::u
 }
 
 void Renderer::setScenario(std::span<const scene::Entity> entities) {
+    std::vector<std::pair<resources::ResourceId, resources::ResourceId>> dependencies;
     for (const auto &entity : entities) {
-        if (!entity.textureAsset.empty())
-            (void)impl->importedTexture(entity.textureAsset);
+        if (!entity.meshAsset.empty() && !entity.textureAsset.empty())
+            dependencies.emplace_back(
+                impl->resourceManager.identify(resources::ResourceKind::Mesh, entity.meshAsset),
+                impl->resourceManager.identify(resources::ResourceKind::Image,
+                                               entity.textureAsset));
     }
+    impl->resourceManager.replaceDependencies(dependencies);
     impl->scenario.assign(entities.begin(), entities.end());
     impl->useScenario = !impl->scenario.empty();
 }

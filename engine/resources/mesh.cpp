@@ -148,6 +148,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
         data->skins_count || data->animations_count || data->extensions_required_count)
         fail("unsupported animated/skinned/required-extension model or document limits");
     std::vector<std::vector<std::uint8_t>> external(data->buffers_count);
+    std::vector<std::filesystem::path> sourceDependencies;
     std::size_t total = bytes.size();
     for (std::size_t i = 0; i < data->buffers_count; ++i) {
         auto &buffer = data->buffers[i];
@@ -165,7 +166,16 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
             uri8.reserve(uri.size());
             for (const auto character : uri)
                 uri8.push_back(static_cast<char8_t>(character));
-            external[i] = read(resolve(root, relative.parent_path() / std::filesystem::path(uri8)));
+            auto dependency =
+                (relative.parent_path() / std::filesystem::path(uri8)).lexically_normal();
+            const auto dependencyPath = resolve(root, dependency);
+            dependency = dependency.lexically_normal();
+            if (dependency.is_absolute() || dependency.has_root_path() ||
+                std::any_of(dependency.begin(), dependency.end(),
+                            [](const auto &part) { return part == ".."; }))
+                fail("external buffer reference is not project-relative");
+            sourceDependencies.push_back(std::move(dependency));
+            external[i] = read(dependencyPath);
             total += external[i].size();
             if (total > maxBytes || external[i].size() < buffer.size)
                 fail("aggregate buffer limit or truncated external buffer");
@@ -185,6 +195,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
     if (cgltf_validate(data.get()) != cgltf_result_success)
         fail("invalid accessor/buffer/node data");
     Mesh mesh;
+    mesh.sourceDependencies = std::move(sourceDependencies);
     // Bake each mesh node in the active scene (or the sole root hierarchy when no scene is
     // declared).
     for (std::size_t n = 0; n < data->nodes_count; ++n) {
@@ -449,8 +460,10 @@ ImportedModel importModel(const std::filesystem::path &sourceRoot,
     const auto material = sourceMaterial(sourceRoot, relativePath, read(source));
     model.baseColor = material.factor;
     model.hasBaseColorMaterial = material.present;
-    if (!material.texture.empty())
+    if (!material.texture.empty()) {
+        model.baseColorSource = material.texture;
         model.baseColorTexture = importImage(sourceRoot, material.texture, projectAssets);
+    }
     return model;
 }
 } // namespace fps::resources

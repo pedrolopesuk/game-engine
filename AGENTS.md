@@ -3,6 +3,10 @@
 Read `SPECIFICATION.md` before planning or changing code.
 It is authoritative. Then read `docs/agent/status.md` and relevant implementation files.
 
+Current roadmap state: M0–M3 are complete; M4 Content & Gameplay Foundation is active; M4.1 Resource /
+Content Foundation is complete and M4.2 Data-Driven Gameplay is next. M5 AI-Native Development
+System follows M4. Follow `SPECIFICATION.md` §11. Do not start M4.2 or M5 unless the task requests it.
+
 - Work in milestone order and small testable vertical slices. No fake/empty subsystem delivery.
 - Inspect Git status; preserve user-authored files and unrelated changes. Never commit without a request.
 - Build/test: `scripts\build.cmd windows-debug`; optimized check: `scripts\build.cmd windows-release`.

@@ -819,6 +819,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (asset.status == fps::editor::AssetStatus::Failed ||
             asset.status == fps::editor::AssetStatus::Missing)
             return ui::color::error;
+        if (asset.status == fps::editor::AssetStatus::Loading)
+            return ui::color::warning;
         if (asset.type == "Image")
             return IM_COL32(196, 92, 92, 255); // texture red, as engine browsers use
         if (asset.type == "3D Model")
@@ -842,6 +844,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         switch (asset.status) {
         case fps::editor::AssetStatus::Ready:
             return ui::color::success;
+        case fps::editor::AssetStatus::Loading:
+            return ui::color::warning;
         case fps::editor::AssetStatus::Failed:
         case fps::editor::AssetStatus::Missing:
             return ui::color::error;
@@ -1172,11 +1176,48 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         row("Source", browser.sourceName(found->source).c_str(), ui::color::textPrimary);
         row("Path", found->relativePath.generic_string().c_str(), ui::color::textPrimary);
         row("Type", found->type.c_str(), typeColor(*found));
+        if (!found->resourceId.empty())
+            row("Resource ID", found->resourceId.c_str(), ui::color::textPrimary);
+        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model")) {
+            const auto info =
+                browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
+            if (!info.sourceReferences.empty()) {
+                std::string provenance;
+                for (const auto &source : info.sourceReferences) {
+                    if (!provenance.empty())
+                        provenance += ", ";
+                    provenance += source;
+                }
+                row("Source Ref", provenance.c_str(), ui::color::textPrimary);
+            }
+            if (!info.dependencies.empty()) {
+                std::string dependencies;
+                for (const auto &dependency : info.dependencies) {
+                    if (!dependencies.empty())
+                        dependencies += ", ";
+                    dependencies += dependency.value;
+                }
+                row("Depends On", dependencies.c_str(), ui::color::textPrimary);
+            }
+        }
         row("Status", fps::editor::assetStatusName(found->status), statusColor(*found));
         ImGui::Dummy({0, 6});
         ImGui::BeginDisabled(batch.has_value());
         if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
+        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model") &&
+            ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
+            const auto index = static_cast<std::size_t>(found - browser.entries().begin());
+            browser.reload(index);
+            const auto &reloaded = browser.entries()[index];
+            const auto info = browser.resourceInfo(index);
+            status = std::string("Resource ") + fps::editor::assetStatusName(reloaded.status) +
+                     ": " + reloaded.relativePath.generic_string();
+            log.info("subsystem=editor event=resource-reloaded id=" + info.id.value +
+                     " state=" + fps::resources::resourceStateName(info.state) +
+                     " revision=" + std::to_string(info.revision));
+            log.flush();
+        }
         ImGui::EndDisabled();
         if (!found->detail.empty()) {
             ImGui::Dummy({0, 6});
@@ -1515,7 +1556,7 @@ int main() {
         float snapStep = 0.5f;
         float lastSnapStep = snapStep;
         int navigation = 0;
-        fps::editor::AssetBrowser assetBrowser(assets);
+        fps::editor::AssetBrowser assetBrowser(assets, &renderer.resourceManager());
         loadLinkedFolders(assetBrowser);
         fps::editor::EditorLayoutSettings layoutSettings;
         const auto layoutPath = editorLayoutFile();
@@ -1568,8 +1609,8 @@ int main() {
             auto loaded = fps::scene::Scene::load(candidate.sceneFile());
             const auto candidateAssets = std::filesystem::canonical(candidate.assetRoot());
             // Validate both roots before switching the active document/project state.
-            assetBrowser.setProjectRoot(candidateAssets);
             renderer.setAssetRoot(candidateAssets);
+            assetBrowser.setProjectRoot(candidateAssets);
             assets = candidateAssets;
             scenePath = candidate.sceneFile();
             scene = std::move(loaded);
