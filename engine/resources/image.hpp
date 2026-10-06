@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace fps::resources {
@@ -18,5 +19,16 @@ struct Image {
 // resolves symlinks and rejects paths outside the supplied existing project root.
 // Throws an actionable runtime_error; no placeholder pixels or silent fallback.
 Image loadBitmap(const std::filesystem::path &root, const std::filesystem::path &relativePath);
+// Decode bounded BMP, PNG or JPEG data to owned top-down RGBA8 pixels.
+Image loadImage(const std::filesystem::path &root, const std::filesystem::path &relativePath);
+// Validate and copy a source BMP into project assets/imports as a content-addressed relative file.
+// The returned reference contains no linked-source or machine-specific absolute path.
+std::string importBitmap(const std::filesystem::path &sourceRoot,
+                         const std::filesystem::path &relativePath,
+                         const std::filesystem::path &projectAssets);
+// Validate and copy a supported source image into project assets/imports, content-addressed.
+std::string importImage(const std::filesystem::path &sourceRoot,
+                        const std::filesystem::path &relativePath,
+                        const std::filesystem::path &projectAssets);
 
 } // namespace fps::resources

@@ -1,0 +1,380 @@
+#include "engine/scene/scene.hpp"
+#include "projects/fps-editor/viewport-tools.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void require(bool condition, const char *message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+template <typename Function> void rejects(Function function, const char *cause) {
+    try {
+        function();
+    } catch (const std::exception &error) {
+        require(
+            std::string(error.what()).find(cause) != std::string::npos,
+            (std::string("rejection did not identify the cause; wanted '") + cause + "'").c_str());
+        return;
+    }
+    throw std::runtime_error(std::string("invalid scene data was accepted; expected ") + cause);
+}
+
+struct TemporaryRoot {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("fps-scene-tests-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    TemporaryRoot() {
+        require(std::filesystem::create_directory(path), "new fixture root required");
+    }
+    ~TemporaryRoot() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+} // namespace
+
+int main() {
+    try {
+        using namespace fps;
+        auto transformed =
+            editor::applyDrag({}, editor::TransformTool::Rotate, 2, {0, 0, 1}, 1.5707963f, 1);
+        const auto rotatedX = editor::transformDirection(
+            core::modelMatrix({}, {1, 1, 1}, transformed.rotation), {1, 0, 0});
+        require(std::abs(rotatedX.x) < .001f && std::abs(rotatedX.y - 1) < .001f,
+                "rotation must affect the actual model matrix");
+        const auto enlarged =
+            editor::applyDrag({}, editor::TransformTool::Scale, 0, {1, 0, 0}, 1, 1);
+        require(enlarged.scale.x > 2.7f && enlarged.scale.y == 1 && enlarged.scale.z == 1,
+                "scale handle must change only its local axis");
+        const auto uniform =
+            editor::applyDrag({}, editor::TransformTool::Scale, 0, {1, 0, 0}, 1, 1, true);
+        require(uniform.scale.x == uniform.scale.y && uniform.scale.y == uniform.scale.z,
+                "shift-scale must be uniform");
+        const auto tiny =
+            editor::applyDrag({}, editor::TransformTool::Scale, 0, {1, 0, 0}, -100, 1);
+        require(tiny.scale.x == .01f, "scale must stay positive during large drags");
+        const auto snapped =
+            editor::applyDrag({}, editor::TransformTool::Move, 0, {1, 0, 0}, 1.24f, 1, false, .5f);
+        require(std::abs(snapped.position.x - 1.0f) < .001f && snapped.position.y == 0,
+                "snapping must round the moved axis and leave other axes untouched");
+        const auto freeMove =
+            editor::applyDrag({}, editor::TransformTool::Move, 0, {1, 0, 0}, 1.24f, 1, false, 0);
+        require(std::abs(freeMove.position.x - 1.24f) < .001f,
+                "snapStep 0 must keep free movement");
+        const auto rayHit =
+            editor::intersectBox({{0, 0, 5}, {0, 0, -1}}, {{0, 0, 0}, {2, 2, 2}}, .1f);
+        require(
+            rayHit && std::abs(rayHit->distance - 4) < .001f && rayHit->normal.z > .99f,
+            "viewport model drop ray must hit nearest box surface and return its outward normal");
+        require(!editor::intersectBox({{3, 0, 5}, {0, 0, -1}}, {{0, 0, 0}, {2, 2, 2}}, .1f),
+                "viewport model drop ray must reject box misses");
+        scene::Transform spun;
+        spun.rotation = {0, 0, 1.5707963f};
+        const auto worldX = editor::gizmoAxis(spun, editor::TransformTool::Move, 0, false);
+        const auto localX = editor::gizmoAxis(spun, editor::TransformTool::Move, 0, true);
+        require(worldX.x == 1 && localX.y > .99f && std::abs(localX.x) < .01f,
+                "local gizmo axes must rotate with the entity while world axes stay fixed");
+        core::Camera flight;
+        flight.position = {};
+        flight.pitch = 0;
+        editor::flyCamera(flight, {}, {0, 0, 1}, .5f, false);
+        require(std::abs(flight.position.z + 2) < .001f, "editor flight must move forward");
+        editor::flyCamera(flight, {30, 20}, {}, 0, false);
+        require(flight.yaw < 0 && flight.pitch < 0,
+                "editor mouse look must follow engine conventions");
+        core::Camera camera;
+        camera.position = {0, 0, 5};
+        camera.pitch = 0;
+        const editor::Viewport viewport{30, 100, 800, 400};
+        const editor::Point center{430, 300};
+        scene::Scene rotatedScene;
+        const auto rotatedId = rotatedScene.create(
+            "rotated", {{0, 0, 0}, {4, .4f, .4f}, {0, 0, 1.5707963f}}, true, {1, 1, 1, 1}, 1, 0);
+        const auto upper = editor::project(camera, viewport, {0, 1, 0});
+        const auto rightPoint = editor::project(camera, viewport, {1, 0, 0});
+        require(upper && rightPoint &&
+                    editor::pick(rotatedScene.entities(), camera, viewport, *upper) == rotatedId &&
+                    editor::pick(rotatedScene.entities(), camera, viewport, *rightPoint) == 0,
+                "picking must intersect the rotated box, not its unrotated bounds");
+        const auto angleA =
+            editor::rotationAngle(editor::viewportRay(camera, viewport, *upper), {}, {0, 0, 1});
+        const auto angleB = editor::rotationAngle(
+            editor::viewportRay(camera, viewport, *rightPoint), {}, {0, 0, 1});
+        require(angleA && angleB && std::abs(std::abs(*angleB - *angleA) - 1.5707963f) < .001f,
+                "rotation-ring drag must measure the angle in its plane");
+        scene::Scene pickScene;
+        const auto rear =
+            pickScene.create("rear", {{0, 0, -3}, {2, 2, 2}}, true, {1, 1, 1, 1}, 1, 0);
+        const auto front =
+            pickScene.create("front", {{0, 0, 0}, {2, 2, 2}}, true, {1, 1, 1, 1}, 1, 0);
+        require(editor::pick(pickScene.entities(), camera, viewport, center) == front,
+                "viewport pick must choose nearest surface, not entity order");
+        require(editor::pick(pickScene.entities(), camera, viewport, {31, 101}) == 0,
+                "empty viewport click must clear selection");
+        const auto projection = editor::project(camera, viewport, {0, 0, 0});
+        require(projection && std::abs(projection->x - center.x) < .001f &&
+                    std::abs(projection->y - center.y) < .001f,
+                "projection must honor viewport offsets and aspect");
+        require(!editor::project(camera, viewport, {0, 0, 6}),
+                "behind-camera point must be rejected");
+        require(std::abs(editor::segmentDistance({5, 3}, {0, 0}, {10, 0}) - 3) < .001f,
+                "move-handle picking must measure perpendicular pixel distance");
+        const auto hull = editor::outline(*pickScene.find(front), camera, viewport);
+        require(hull.size() == 4, "front-facing cube outline must be its four-edge silhouette");
+        for (const auto point : hull) {
+            require(point.x != center.x && point.y != center.y,
+                    "outline must surround object rather than brighten its surface");
+        }
+        const auto axisStart = editor::axisCoordinate(editor::viewportRay(camera, viewport, center),
+                                                      {0, 0, 0}, {1, 0, 0});
+        const auto axisEnd = editor::axisCoordinate(
+            editor::viewportRay(camera, viewport, {500, 300}), {0, 0, 0}, {1, 0, 0});
+        require(axisStart && axisEnd && std::abs(*axisStart) < .001f && *axisEnd > .9f,
+                "dragging X handle right must move actor in positive world X");
+        require(!editor::axisCoordinate(editor::viewportRay(camera, viewport, center), {0, 0, 0},
+                                        {0, 0, 1}),
+                "end-on axis must be rejected rather than producing extreme movement");
+        pickScene.find(front)->transform.position.x = 4;
+        require(editor::pick(pickScene.entities(), camera, viewport, center) == rear,
+                "picking must follow edited transforms");
+        pickScene.find(rear)->mesh = false;
+        require(editor::pick(pickScene.entities(), camera, viewport, center) == 0,
+                "hidden mesh must not be selectable");
+        auto clippedEntity = *pickScene.find(front);
+        clippedEntity.transform = {{0, 0, 5}, {2, 2, 2}};
+        require(!editor::outline(clippedEntity, camera, viewport).empty(),
+                "box crossing the near plane must retain a clipped outline");
+        clippedEntity.transform.position.z = 200;
+        require(editor::outline(clippedEntity, camera, viewport).empty(),
+                "behind-camera box must not produce an outline");
+        camera.yaw = .4f;
+        camera.pitch = -.2f;
+        const auto visiblePoint =
+            editor::add(camera.position, editor::scale(editor::forward(camera), 6));
+        const auto rotatedProjection = editor::project(camera, viewport, visiblePoint);
+        require(rotatedProjection && std::abs(rotatedProjection->x - center.x) < .001f &&
+                    std::abs(rotatedProjection->y - center.y) < .001f,
+                "picking and projection must agree with camera yaw/pitch");
+        const auto ray = editor::viewportRay(camera, viewport, {620, 220});
+        const auto rayProjection = editor::project(
+            camera, viewport, editor::add(ray.origin, editor::scale(ray.direction, 5)));
+        require(rayProjection && std::abs(rayProjection->x - 620) < .001f &&
+                    std::abs(rayProjection->y - 220) < .001f,
+                "off-center ray must reproject to the pointer after yaw/pitch");
+        auto scene = scene::Scene::defaultArena();
+        require(scene.entities().size() == 13, "default arena must expose 13 entities");
+        require(std::count_if(scene.entities().begin(), scene.entities().end(),
+                              [](const scene::Entity &e) { return e.target != 0; }) == 3,
+                "three entities must be flagged as targets");
+        const auto id = scene.create("extra", {{1, 2, 3}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+        require(scene.entities().size() == 14 && scene.find(id) != nullptr, "create/find failed");
+        require(scene.destroy(id) && !scene.destroy(id),
+                "destroy must succeed once then report missing");
+        require(scene.find(id) == nullptr, "destroyed entity must not be found");
+        rejects([&] { scene.create("", {}, true, {1, 1, 1, 1}, 1, 0); }, "name/transform");
+        rejects([&] { scene.create("bad", {{0, 0, 0}, {0, 1, 1}}, true, {1, 1, 1, 1}, 1, 0); },
+                "positive scale");
+        rejects([&] { scene.create("bad", {{0, 0, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 0, 0); },
+                "tiling");
+
+        TemporaryRoot root;
+        const auto file = root.path / "arena.fps";
+        {
+            scene::Scene hierarchy;
+            const auto parent = hierarchy.create(
+                "parent", {{3, 0, 0}, {2, 2, 2}, {0, 0, 1.5707963f}}, true, {1, 1, 1, 1}, 1, 0);
+            const auto child =
+                hierarchy.create("child", {{1, 0, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+            hierarchy.setParent(child, parent, false);
+            auto world = hierarchy.worldTransform(child);
+            require(std::abs(world.position.x - 3) < .001f &&
+                        std::abs(world.position.y - 2) < .001f && world.scale.x == 2,
+                    "child must inherit parent translation, rotation and scale");
+            const auto grandchild =
+                hierarchy.create("grandchild", {{0, 1, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+            hierarchy.setParent(grandchild, child, false);
+            const auto inherited = hierarchy.worldTransform(grandchild);
+            require(std::abs(inherited.position.x - 1) < .001f &&
+                        std::abs(inherited.position.y - 2) < .001f,
+                    "nested hierarchy must compose all ancestor transforms");
+            rejects([&] { hierarchy.setParent(parent, grandchild); }, "cycle");
+            rejects([&] { hierarchy.setParent(child, child); }, "cycle");
+            rejects([&] { hierarchy.setParent(child, 999); }, "does not exist");
+            require(hierarchy.find(parent)->parent == 0 && hierarchy.find(child)->parent == parent,
+                    "rejected reparent must preserve original hierarchy");
+            world.position = {7, 4, 0};
+            hierarchy.setWorldTransform(child, world);
+            require(std::abs(hierarchy.worldTransform(child).position.x - 7) < .001f,
+                    "viewport world edits must convert back to local transforms");
+            hierarchy.setParent(child, 0);
+            require(hierarchy.find(child)->parent == 0 &&
+                        std::abs(hierarchy.worldTransform(child).position.y - 4) < .001f,
+                    "detach must preserve world pose");
+            hierarchy.setParent(child, parent);
+            hierarchy.save(root.path / "hierarchy.fps");
+            const auto reloaded = scene::Scene::load(root.path / "hierarchy.fps");
+            require(reloaded.find(child)->parent == parent &&
+                        reloaded.find(grandchild)->parent == child &&
+                        std::abs(reloaded.worldTransform(child).position.x - 7) < .001f,
+                    "version-4 save/load must preserve parent ids and world poses");
+            const auto grandchildBefore = hierarchy.worldTransform(grandchild);
+            require(hierarchy.destroy(child), "parent deletion must succeed");
+            require(hierarchy.find(grandchild)->parent == 0 &&
+                        std::abs(hierarchy.worldTransform(grandchild).position.x -
+                                 grandchildBefore.position.x) < .001f,
+                    "parent deletion must detach surviving children at their world poses");
+            // A rotated child under nonuniform scale can create shear. Reject rather than
+            // approximating a different shape in rendering or physics.
+            hierarchy.setParent(grandchild, parent, false);
+            auto rotated = hierarchy.find(grandchild)->transform;
+            rotated.rotation.y = .4f;
+            rotated.rotation.z = .3f;
+            hierarchy.setLocalTransform(grandchild, rotated);
+            auto stretched = hierarchy.find(parent)->transform;
+            stretched.scale = {2, 1, 1};
+            rejects([&] { hierarchy.setLocalTransform(parent, stretched); }, "shear");
+            require(hierarchy.find(parent)->transform.scale.y == 2,
+                    "invalid parent scaling must roll back");
+            const auto flattened = hierarchy.worldEntities();
+            require(std::all_of(flattened.begin(), flattened.end(),
+                                [](const scene::Entity &entity) { return entity.parent == 0; }),
+                    "runtime world copies must retain ids but clear parent references");
+            // Check composed/reparented orientations by geometry, including Euler gimbal lock.
+            for (const auto pitch : {.4f, 1.5707963f, -1.5707963f, 1.5707f}) {
+                scene::Scene poses;
+                const scene::Transform a{{2, 3, 4}, {2, 2, 2}, {.2f, -.3f, .7f}};
+                const scene::Transform b{{1, 2, 3}, {1, 2, 3}, {.6f, pitch, -.8f}};
+                const auto p = poses.create("p", a, true, {1, 1, 1, 1}, 1, 0);
+                const auto c = poses.create("c", b, true, {1, 1, 1, 1}, 1, 0);
+                poses.setParent(c, p, false);
+                const auto expected =
+                    core::multiply(core::modelMatrix(a.position, a.scale, a.rotation),
+                                   core::modelMatrix(b.position, b.scale, b.rotation));
+                poses.setParent(c, 0);
+                const auto detached = poses.worldTransform(c);
+                const auto actual =
+                    core::modelMatrix(detached.position, detached.scale, detached.rotation);
+                for (std::size_t index = 0; index < actual.values.size(); ++index) {
+                    require(std::abs(actual.values[index] - expected.values[index]) < .0001f,
+                            "keep-world detach must preserve full model matrix, not Euler values");
+                }
+            }
+        }
+        const auto modelId =
+            scene.create("model", {{0, 0, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+        scene.find(modelId)->meshAsset = "imports/model-0123456789abcdef.fpsmesh";
+        scene.find(modelId)->textureAsset = "imports/texture-0123456789abcdef.bmp";
+        scene.find(scene.entities()[1].id)->transform.rotation = {.1f, .2f, .3f};
+        scene.save(file);
+        scene.save(file);
+        require(!std::filesystem::exists(root.path / "arena.fps.tmp"),
+                "save must not leave a temp file");
+        const auto loaded = scene::Scene::load(file);
+        require(loaded.sameContent(scene), "scene content equality must survive save/load");
+        auto changed = loaded;
+        changed.find(changed.entities().front().id)->tint[0] *= .5f;
+        require(!changed.sameContent(loaded),
+                "authored changes must differ from the saved baseline");
+        require(loaded.entities().size() == scene.entities().size(), "round-trip lost entities");
+        require(loaded.entities()[1].transform.rotation.y == .2f,
+                "version-2 scenes must preserve rotation without float precision loss");
+        require(loaded.entities().front().id == scene.entities().front().id,
+                "round-trip changed entity ids");
+        require(loaded.entities().back().target == scene.entities().back().target,
+                "round-trip changed target flags");
+        require(loaded.find(modelId)->meshAsset == "imports/model-0123456789abcdef.fpsmesh",
+                "scene v5 must preserve portable cooked mesh references");
+        require(loaded.find(modelId)->textureAsset == "imports/texture-0123456789abcdef.bmp",
+                "scene v6 must preserve portable texture assignments");
+        require(loaded.entities()[1].collider.shape == scene::ColliderShape::Box &&
+                    loaded.entities()[1].collider.target == scene.entities()[1].collider.target,
+                "collider settings must survive a version-3 save/load round-trip");
+        const auto copy = loaded;
+        auto mutableCopy = copy;
+        mutableCopy.destroy(mutableCopy.entities().front().id);
+        require(copy.entities().size() == loaded.entities().size(),
+                "value copy must not share entity storage");
+
+        auto write = [&](const std::string &text) {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << text;
+        };
+        write("fps-scene 99\n");
+        rejects([&] { scene::Scene::load(file); }, "unsupported version");
+        write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
+        const auto legacy = scene::Scene::load(file);
+        require(legacy.entities().front().transform.rotation.x == 0,
+                "version-1 scene migration must supply zero rotation");
+        require(legacy.entities().front().collider.shape == scene::ColliderShape::Box &&
+                    legacy.entities().front().collider.target == 7,
+                "version-1/2 target must migrate to a matching static box collider");
+        write("fps-scene 2\nentity 1 bad\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed transform");
+        write("fps-scene 3\nentity 1 bad\ntransform 0 0 0 1 1 1 0 0 0\nmesh 1 1 1 1 1 1 0\n"
+              "collider 9 0 1 1 0\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed collider");
+        write("fps-scene 3\nentity 1 nocoll\ntransform 0 0 0 1 1 1 0 0 0\nmesh 1 1 1 1 1 1 0\n"
+              "collider 0 2 0 0 0\nend\n");
+        const auto authored = scene::Scene::load(file);
+        require(authored.entities().front().collider.shape == scene::ColliderShape::None &&
+                    authored.entities().front().collider.motion == scene::ColliderMotion::Dynamic &&
+                    !authored.entities().front().collider.collisionEnabled,
+                "version-3 collider settings must round-trip exactly");
+        require(authored.entities().front().parent == 0 && legacy.entities().front().parent == 0,
+                "version-1/2/3 scenes must migrate to root entities");
+        const std::string v4Entity = "entity 1 child\ntransform 0 0 0 1 1 1 0 0 0\n"
+                                     "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\n";
+        write("fps-scene 4\n" + v4Entity + "parent 9\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "parent does not exist");
+        write("fps-scene 4\n" + v4Entity + "parent 1\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "cycle");
+        write("fps-scene 4\n" + v4Entity + "parent nope\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed parent");
+        write("fps-scene 4\n" + v4Entity +
+              "parent 2\nend\n"
+              "entity 2 parent\ntransform 3 0 0 1 1 1 0 0 0\nmesh 1 1 1 1 1 1 0\n"
+              "collider 1 0 1 1 0\nparent 0\nend\n");
+        require(scene::Scene::load(file).worldTransform(1).position.x == 3,
+                "forward parent references must resolve after load");
+        write("fps-scene 5\nentity 1 model\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
+              "asset \"../outside.fpsmesh\"\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "outside project root");
+        write("fps-scene 5\nentity 1 model\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
+              "asset \"imports/model.fpsmesh\"\nend\n");
+        require(scene::Scene::load(file).find(1)->meshAsset == "imports/model.fpsmesh",
+                "scene v5 mesh paths must validate and load");
+        write("fps-scene 6\nentity 1 model\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
+              "asset \"imports/model.fpsmesh\"\ntexture \"../outside.bmp\"\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "outside project root");
+        write("not-a-scene 1\n");
+        rejects([&] { scene::Scene::load(file); }, "fps-scene header");
+        write("fps-scene 1\nentity 1 a\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n"
+              "entity 1 b\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "unique and increasing");
+        write("fps-scene 1\nentity 1 a\ntransform 0 0 0 0 1 1\nmesh 1 1 1 1 1 1 0\nend\n");
+        rejects([&] { scene::Scene::load(file); }, "positive scale");
+        rejects([&] { scene::Scene::load(root.path / "missing.fps"); }, "could not be opened");
+
+        std::cout << "Scene create/destroy/find, versioned atomic save/load, corruption rejection "
+                     "and independence checks passed\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

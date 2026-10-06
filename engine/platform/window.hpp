@@ -2,6 +2,7 @@
 
 #include "engine/core/input.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -32,13 +33,16 @@ enum class WindowEventType {
     Minimized,
     Restored,
     CaptureChanged,
-    CaptureUnavailable
+    CaptureUnavailable,
+    MouseWheel
 };
 
 struct WindowEvent {
     WindowEventType type;
     int width = 0;
     int height = 0;
+    float wheelX = 0;
+    float wheelY = 0;
 };
 
 // Single application window/event-queue owner. Construct, poll, and destroy on the main thread.
@@ -63,6 +67,10 @@ class Window {
     bool mouseCaptured() const;
     void setTitle(std::string_view title);
     void idle();
+    // Editor/tooling hook for raw SDL key events (keycode, pressed). Cleared by passing nullptr.
+    // State (InputState) remains engine-typed; this only exposes key transitions for UI plumbing.
+    using KeySink = void (*)(void *context, std::uint32_t keycode, bool pressed);
+    void setKeySink(KeySink sink, void *context);
 
   private:
     friend struct detail::WindowAccess;

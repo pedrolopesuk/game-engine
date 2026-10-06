@@ -1,0 +1,36 @@
+# Editor workspace UI architecture
+
+## Topology
+
+The editor is a native Dear ImGui workspace rendered through the existing engine-owned UI draw path. It uses a manually composed dock layout rather than ImGui's docking branch, which is not part of the pinned dependency. The menu and action toolbar span the window. The work area is a narrow left tool rail, a dominant 3D viewport, and a right column split between Outliner and Inspector. A tabbed dock spans the window above a compact status bar.
+
+## Sizing and resizing
+
+`EditorLayout` derives rectangles from the current client size. The left rail and chrome rows stay compact; right-column width, Outliner height, and expanded bottom-dock height are preferred proportions clamped by viewport/panel minimums. Three draggable splitters adjust those dimensions. The dock can collapse to its tab strip, leaving the viewport dominant. Layout preferences are versioned and stored beside editor source-folder preferences; invalid or stale values fall back to defaults.
+
+At 1280×720 the preferred proportions are: 44 px tool rail, 26% right column, 34% Outliner within the right column, and a collapsed 32 px dock tab strip. The menu is part of the native window frame, so the client body starts below the 40 px toolbar. Expanding the dock defaults to 30% of the window height, enough for one full row of Content Drawer cards. All rectangles recompute on resize and clamp to keep the viewport usable.
+
+## Visual system
+
+`projects/fps-editor/editor-style.hpp` is the only place that defines editor colors, metrics, fonts and chrome primitives; `main.cpp` composes them and does not hard-code its own palette. Direction: Unreal-style workspace topology and finish — neutral dark surfaces, soft 3 px control rounding, native Windows menu/title bar, system icon glyphs, whole-pixel geometry and color reserved for state. (An earlier square, Carbon-inspired pass was replaced after review; see `docs/agent/validation-editor-ui-visual.md`.)
+
+- **Tokens:** `ui::color` holds surfaces (`field`, `background`, `panel`, `panelRaised`, `border`, `separator`), interaction states (`hover`, `pressed`, `active`, `selected`), text hierarchy (`textPrimary/Secondary/Tertiary/Disabled`) and semantic colors (`accent`, `success`, `warning`, `error`, axis X/Y/Z). Disabled chrome dims through ImGui's disabled alpha (`ui::tone`).
+- **Metrics:** main toolbar 40 px with 32 px tool buttons, viewport toolbar 34 px with 28 px buttons, 44 px tool rail with 34 px buttons, 30 px panel headers, 28 px section headers, 32 px dock tabs, 26 px status bar. Controls use a 3 px corner radius; panels are square and separated by one 1 px seam each (`panelEdges`), never by ImGui window borders.
+- **Typography:** Segoe UI 15 px regular, Segoe UI Semibold 15 px for titles/section headers, Segoe UI 13 px for status/metadata; each falls back to the embedded ImGui font. No font asset is redistributed.
+- **Icons:** glyphs from the installed Windows icon font (Segoe Fluent Icons, else Segoe MDL2 Assets) via `ui::drawIcon`; a stroke-drawn fallback is used when neither font exists. Every icon command has a tooltip with its shortcut.
+- **Primitives:** `toolButton` (flat at rest, neutral hover/press, tinted fill plus accent edge when on), `toolbarSeparator`, `panelHeader`, `section`, `propertyLabel`, `vectorField` (axis-colored X/Y/Z drags), `searchField`, `menuItem`/`menuToggle`, `dockTab`, `statusItem`.
+
+Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs with mnemonics, shortcut text and enabled/checked state, painted dark through the UAH menu-bar messages, dark popups and title bar where the OS supports it; F10 stays the Stop key) and the document name plus unsaved `*` in the native title bar; icon toolbar for Save, Reload, Undo/Redo and Add Actor with centered Play/Pause/Stop whose active state shows runtime; viewport bar with view label, World/Local, snap toggle plus step and collision overlay; Outliner as a two-column hierarchy table with type glyphs and guide lines; Inspector with full-bleed collapsible sections and an aligned label column; flat dock tabs with an accent underline; status bar with a state dot, document, unsaved marker, last operation and frame timing. Splitters highlight in the accent color on hover/drag and use a 1 px minimum window size so their hit area stays 5 px.
+
+## Interaction and state
+
+- Viewport, Outliner, and Inspector share the existing stable entity id. Outliner filtering preserves matching ancestors; selecting a row changes viewport highlight and Inspector target.
+- Move/Rotate/Scale and Select mode share one active tool state; viewport gizmo edits and Inspector fields continue through the existing scene history and dirty-state transactions.
+- Play (toolbar, Play menu or Alt+P) creates the current M3 runtime copy; Pause gates simulation/input without discarding the copy; Stop destroys it and restores the authored scene.
+- Content Drawer, Output Log, Console, and Diagnostics are explicit bottom tabs. Content uses the existing `AssetBrowser` and drag/drop path. Console commands call implemented editor actions only. Diagnostics display live scene/session/frame values.
+- The status bar reports active project/scene, dirty state, editor/play state, and frame time. No source-control or build status is fabricated.
+- Save/Load, Save As, project switching, and unsaved-change decisions remain routed through existing document operations.
+
+## Persistence and verification
+
+Panel dimensions, dock expansion, and selected tab are persisted as editor preferences. The native integration harness continues to exercise project, scene, asset, transform, hierarchy, and play behavior after topology changes; pure layout tests cover minimum, reference, and wide desktop sizes. Visual verification requires launching the editor and inspecting the captured workspace.

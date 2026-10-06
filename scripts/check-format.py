@@ -14,7 +14,7 @@ if "version 20.1.8" not in version:
     sys.exit("Expected clang-format 20.1.8; found: " + version.strip())
 files = sorted(
     path
-    for directory in ["engine", "projects", "tests"]
+    for directory in ["engine", "gameplay", "projects", "tests"]
     for path in (root / directory).rglob("*")
     if path.suffix in {".cpp", ".hpp"}
 )

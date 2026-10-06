@@ -23,7 +23,12 @@ add_custom_command(OUTPUT "${FPS_PLAYER_CONFIG}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/player.cfg" "${FPS_PLAYER_CONFIG}"
     DEPENDS projects/fps-sandbox/assets/player.cfg VERBATIM)
-add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}")
+set(FPS_WEAPON_CONFIG "${CMAKE_BINARY_DIR}/assets/weapon.cfg")
+add_custom_command(OUTPUT "${FPS_WEAPON_CONFIG}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/weapon.cfg" "${FPS_WEAPON_CONFIG}"
+    DEPENDS projects/fps-sandbox/assets/weapon.cfg VERBATIM)
+add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}")
 
 add_library(fps_core STATIC
     engine/core/command-line.cpp
@@ -47,12 +52,32 @@ target_link_libraries(fps_platform PUBLIC fps_core)
 set_target_properties(fps_platform PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_platform)
 
-add_library(fps_resources STATIC engine/resources/image.cpp)
+add_library(fps_cgltf STATIC engine/resources/cgltf-implementation.cpp)
+target_include_directories(fps_cgltf SYSTEM PUBLIC ${cgltf_SOURCE_DIR})
+target_compile_features(fps_cgltf PUBLIC cxx_std_20)
+add_library(fps_stb_image STATIC engine/resources/stb-image-implementation.cpp)
+target_include_directories(fps_stb_image SYSTEM PUBLIC ${stb_SOURCE_DIR})
+target_compile_features(fps_stb_image PUBLIC cxx_std_20)
+set_target_properties(fps_stb_image PROPERTIES CXX_EXTENSIONS OFF)
+
+add_library(fps_resources STATIC engine/resources/image.cpp engine/resources/mesh.cpp)
 target_include_directories(fps_resources PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_resources PUBLIC cxx_std_20)
-target_link_libraries(fps_resources PRIVATE SDL3::SDL3-static)
+target_link_libraries(fps_resources PRIVATE SDL3::SDL3-static fps_cgltf fps_stb_image PUBLIC fps_core)
 set_target_properties(fps_resources PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_resources)
+
+# Editor-only Dear ImGui core (private). No SDL/Vulkan backend is compiled: the editor converts
+# ImGui draw data into the renderer's engine-typed UI geometry, so Vulkan stays private.
+add_library(fps_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+)
+target_include_directories(fps_imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR})
+target_compile_features(fps_imgui PUBLIC cxx_std_20)
+set_target_properties(fps_imgui PROPERTIES CXX_EXTENSIONS OFF)
 
 find_program(FPS_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
     "C:/VulkanSDK/1.3.296.0/Bin")
@@ -60,15 +85,17 @@ if(NOT FPS_GLSLC)
     message(FATAL_ERROR "glslc is required for scene shaders. Install Vulkan SDK 1.3.296.0 or set FPS_GLSLC.")
 endif()
 set(FPS_SHADER_OUTPUTS)
-foreach(stage vert frag)
-    set(output "${CMAKE_BINARY_DIR}/shaders/scene.${stage}.spv")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
-        COMMAND "${FPS_GLSLC}" --target-env=vulkan1.1 -Werror
-                "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/scene.${stage}" -o "${output}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/scene.${stage}"
-        VERBATIM)
-    list(APPEND FPS_SHADER_OUTPUTS "${output}")
+foreach(shader scene overlay ui)
+    foreach(stage vert frag)
+        set(output "${CMAKE_BINARY_DIR}/shaders/${shader}.${stage}.spv")
+        add_custom_command(OUTPUT "${output}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
+            COMMAND "${FPS_GLSLC}" --target-env=vulkan1.1 -Werror
+                    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/${shader}.${stage}" -o "${output}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/${shader}.${stage}"
+            VERBATIM)
+        list(APPEND FPS_SHADER_OUTPUTS "${output}")
+    endforeach()
 endforeach()
 add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
 add_library(fps_renderer STATIC engine/renderer/renderer.cpp)
@@ -76,24 +103,31 @@ add_dependencies(fps_renderer fps_shaders fps_assets)
 target_include_directories(fps_renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_renderer PUBLIC cxx_std_20)
 target_compile_definitions(fps_renderer PRIVATE VK_NO_PROTOTYPES)
-target_link_libraries(fps_renderer PRIVATE fps_platform fps_core fps_resources SDL3::SDL3-static Vulkan::Headers)
+target_link_libraries(fps_renderer PRIVATE fps_platform fps_core fps_resources fps_scene SDL3::SDL3-static Vulkan::Headers)
 set_target_properties(fps_renderer PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_renderer)
+
+add_library(fps_scene STATIC engine/scene/scene.cpp)
+target_include_directories(fps_scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_scene PUBLIC cxx_std_20)
+target_link_libraries(fps_scene PUBLIC fps_core)
+set_target_properties(fps_scene PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_scene)
 
 add_library(fps_physics STATIC engine/physics/world.cpp)
 target_include_directories(fps_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_physics PUBLIC cxx_std_20)
-target_link_libraries(fps_physics PUBLIC fps_core PRIVATE Jolt)
+target_link_libraries(fps_physics PUBLIC fps_core fps_scene PRIVATE Jolt)
 set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
-add_library(fps_player STATIC gameplay/fps/player.cpp)
+add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
 add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
-target_link_libraries(fps_application PUBLIC fps_core PRIVATE fps_platform fps_renderer fps_player)
+target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
 
@@ -103,7 +137,21 @@ target_compile_definitions(fps_sandbox PRIVATE FPS_ENGINE_VERSION="${PROJECT_VER
 set_target_properties(fps_sandbox PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_sandbox)
 
+add_executable(fps_editor projects/fps-editor/main.cpp)
+target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
+    fps_resources fps_imgui SDL3::SDL3-static)
+target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
+set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_editor)
+
 if(BUILD_TESTING)
+    add_executable(fps_editor_layout_tests tests/unit/editor-layout-tests.cpp)
+    target_include_directories(fps_editor_layout_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(fps_editor_layout_tests PRIVATE cxx_std_20)
+    set_target_properties(fps_editor_layout_tests PROPERTIES CXX_EXTENSIONS OFF)
+    fps_target_warnings(fps_editor_layout_tests)
+    add_test(NAME editor.layout COMMAND fps_editor_layout_tests)
+
     add_executable(fps_core_tests tests/unit/core-tests.cpp)
     target_link_libraries(fps_core_tests PRIVATE fps_core)
     fps_target_warnings(fps_core_tests)
@@ -122,6 +170,17 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_image_tests)
     add_test(NAME resources.image COMMAND fps_image_tests "${CMAKE_BINARY_DIR}/assets")
     set_tests_properties(resources.image PROPERTIES TIMEOUT 30)
+    add_executable(fps_scene_tests tests/unit/scene-tests.cpp)
+    target_link_libraries(fps_scene_tests PRIVATE fps_scene)
+    fps_target_warnings(fps_scene_tests)
+    add_test(NAME core.scene COMMAND fps_scene_tests)
+    set_tests_properties(core.scene PROPERTIES TIMEOUT 30)
+    add_executable(fps_editor_asset_tests tests/unit/editor-asset-tests.cpp)
+    target_link_libraries(fps_editor_asset_tests PRIVATE fps_scene fps_player fps_resources)
+    add_dependencies(fps_editor_asset_tests fps_assets)
+    fps_target_warnings(fps_editor_asset_tests)
+    add_test(NAME editor.assets COMMAND fps_editor_asset_tests "${CMAKE_BINARY_DIR}/assets")
+    set_tests_properties(editor.assets PROPERTIES TIMEOUT 30)
     add_executable(fps_player_tests tests/integration/player-tests.cpp)
     target_link_libraries(fps_player_tests PRIVATE fps_player)
     add_dependencies(fps_player_tests fps_assets)

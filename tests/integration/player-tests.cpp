@@ -1,5 +1,6 @@
 #include "engine/core/timing.hpp"
 #include "engine/physics/world.hpp"
+#include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -65,7 +66,14 @@ int main(int argc, char **argv) {
         require(argc == 2, "Usage: fps_player_tests <built-assets-root>");
         using namespace fps;
         const auto tuning = gameplay::loadPlayerConfig(argv[1]);
-        require(tuning.speed == 4 && tuning.jumpSpeed == 5, "built tuning must be used");
+        // User-authored tuning may change without recompiling; golden movement tests below
+        // use explicit default configs, while this verifies the built asset's actual consumer.
+        {
+            gameplay::Player configured(tuning);
+            core::InputState inactive;
+            require(configured.advance(inactive, 0).ticks == 0,
+                    "configured player must initialize without advancing a zero-delta frame");
+        }
         core::FixedStepper budget;
         const auto stalled = budget.advance(.25);
         require(stalled.count == 8 && std::abs(stalled.droppedSeconds - 7.0 / 60) < 1e-8 &&
@@ -110,7 +118,43 @@ int main(int argc, char **argv) {
                     "player must collide with perimeter wall, not leave arena");
             rejects([&] { world.step({0, 1, 0}, false); }, "horizontal velocity");
         }
-        gameplay::Player player(tuning);
+        {
+            gameplay::Player heading;
+            core::InputState pointing;
+            pointing.setFocused(true);
+            pointing.setButton(core::InputButton::W, true);
+            pointing.addMouseMotion(628.3185f, 0);
+            const auto looked = heading.advance(pointing, 0);
+            require(std::abs(looked.camera.yaw + 1.5707963f) < 1e-5f,
+                    "look must use counts/sensitivity even without a tick");
+            gameplay::PlayerFrame frame;
+            for (int i = 0; i < 30; ++i) {
+                pointing.beginFrame();
+                frame = heading.advance(pointing, 1.0 / 60);
+            }
+            require(std::abs(frame.state.feet.x - 2) < .02f &&
+                        std::abs(frame.state.feet.z - 3) < .02f,
+                    "physical W movement must follow camera yaw");
+            gameplay::PlayerConfig invertedConfig;
+            invertedConfig.invertLook = true;
+            gameplay::Player inverted(invertedConfig);
+            pointing.beginFrame();
+            pointing.addMouseMotion(0, 100);
+            require(std::abs(inverted.advance(pointing, 0).camera.pitch - .13f) < 1e-5f,
+                    "inversion must reverse vertical look without delta scaling");
+            gameplay::Player sprinting;
+            pointing.setFocused(false);
+            pointing.setFocused(true);
+            pointing.beginFrame();
+            pointing.setButton(core::InputButton::A, true);
+            pointing.setButton(core::InputButton::LeftShift, true);
+            for (int i = 0; i < 30; ++i) {
+                pointing.beginFrame();
+                frame = sprinting.advance(pointing, 1.0 / 60);
+            }
+            require(std::abs(frame.state.feet.x + 4) < .02f, "sprint must use configured speed");
+        }
+        gameplay::Player player;
         core::InputState input;
         input.setFocused(true);
         player.advance(input, 1.0 / 60);
@@ -170,10 +214,12 @@ int main(int argc, char **argv) {
         require(std::abs(reset.state.feet.x) < .01f && reset.state.feet.z == 3,
                 "reset action must restore spawn on a tick");
         TemporaryRoot fixture;
+        rejects([&] { gameplay::loadPlayerConfig(fixture.path); }, "missing or inaccessible");
         const std::string valid = "version=1\nspeed=4\nsprint-speed=8\njump-speed=5\ngravity=9."
                                   "81\nsensitivity=0.0025\ninvert-look=0\n";
-        for (const auto &invalid : {std::string("version=2\n"), valid + "speed=3\n",
-                                    valid + "unknown=2\n", std::string("version=1\nspeed=nan\n")}) {
+        for (const auto &invalid :
+             {std::string("version=2\n"), valid + std::string(4096, '#'), valid + "speed=3\n",
+              valid + "unknown=2\n", std::string("version=1\nspeed=nan\n")}) {
             {
                 std::ofstream file(fixture.path / "player.cfg");
                 file << invalid;
@@ -190,8 +236,229 @@ int main(int argc, char **argv) {
         auto invalid = tuning;
         invalid.gravity = std::numeric_limits<float>::infinity();
         rejects([&] { gameplay::Player rejected(invalid); }, "finite ranges");
-        std::cout << "Actual Jolt floor/wall/gravity/jump, fixed-step equivalence, input/reset and "
-                     "tuning checks passed\n";
+
+        const auto weapon = gameplay::loadWeaponConfig(argv[1]);
+        require(weapon.magazine == 30 && weapon.damage == 25,
+                "built weapon tuning must be consumed");
+        rejects([&] { gameplay::Combat bad(weapon, std::vector<float>{}); }, "at least one target");
+        {
+            gameplay::Player shooter({}, weapon);
+            core::InputState in;
+            in.setFocused(true);
+            in.addMouseMotion(0, -101); // raise the default pitch onto the elevated center target
+            auto frame = shooter.advance(in, 0);
+            require(frame.targets.size() == 3 && frame.weapon.magazine == 30,
+                    "spawn must have three living targets and a full magazine");
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, true);
+            frame = shooter.advance(in, 1.0 / 60);
+            require(frame.combat.shots == 1 && frame.combat.hits == 1 &&
+                        frame.targets[1].health == 75,
+                    "one shot must hit the center target exactly once");
+            int kills = frame.combat.kills;
+            for (int i = 0; i < 60; ++i) {
+                in.beginFrame();
+                frame = shooter.advance(in, 1.0 / 60);
+                kills += frame.combat.kills;
+            }
+            require(frame.targets[1].alive == false && frame.targets[1].health == 0,
+                    "sustained fire must destroy the target");
+            require(kills == 1, "a destroyed target must die exactly once");
+            require(frame.weapon.magazine >= 15 && frame.weapon.magazine <= 25,
+                    "one second of cadence must consume about ten rounds");
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, false);
+            in.setButton(core::InputButton::R, true);
+            frame = shooter.advance(in, 1.0 / 60);
+            require(frame.weapon.reloading, "R must start a reload on the next tick");
+            const int reserveBefore = frame.weapon.reserve;
+            in.beginFrame();
+            in.setButton(core::InputButton::R, false);
+            for (int i = 0; i < 130; ++i) {
+                in.beginFrame();
+                frame = shooter.advance(in, 1.0 / 60);
+            }
+            require(!frame.weapon.reloading && frame.weapon.magazine == 30 &&
+                        frame.weapon.reserve < reserveBefore,
+                    "reload must refill the magazine from reserve");
+            for (int i = 0; i < 280; ++i) {
+                in.beginFrame();
+                in.setButton(core::InputButton::MouseLeft, true);
+                frame = shooter.advance(in, 1.0 / 60);
+            }
+            require(frame.weapon.reloading,
+                    "emptying the magazine must trigger an automatic reload");
+            for (int i = 0; i < 130; ++i) {
+                in.beginFrame();
+                in.setButton(core::InputButton::MouseLeft, false);
+                frame = shooter.advance(in, 1.0 / 60);
+            }
+            require(!frame.weapon.reloading && frame.weapon.magazine == 30,
+                    "an empty magazine must refill without a manual reload press");
+        }
+        {
+            gameplay::Player blocked({}, weapon);
+            core::InputState in;
+            in.setFocused(true);
+            in.addMouseMotion(0, 5000); // clamp pitch fully down onto the floor
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, true);
+            const auto frame = blocked.advance(in, 1.0 / 60);
+            require(frame.combat.shots == 1 && frame.combat.hits == 0,
+                    "world geometry must block shots from damaging targets");
+        }
+        TemporaryRoot weaponFixture;
+        rejects([&] { gameplay::loadWeaponConfig(weaponFixture.path); }, "missing or inaccessible");
+        const std::string validWeapon =
+            "version=1\nname=rifle\ndamage=25\nfire-interval=0.1\nmagazine=30\nreserve=90\n"
+            "reload-seconds=2\nrange=100\n";
+        for (const auto &bad :
+             {std::string("version=9\n"), validWeapon + "damage=0\n", validWeapon + "extra=1\n"}) {
+            {
+                std::ofstream file(weaponFixture.path / "weapon.cfg");
+                file << bad;
+            }
+            rejects([&] { gameplay::loadWeaponConfig(weaponFixture.path); },
+                    "weapon configuration failed");
+        }
+        {
+            // Scene-authored world: entities become colliders; raycast reports world vs target.
+            auto authored = scene::Scene::defaultArena();
+            physics::World world(authored.entities());
+            physics::World same(authored.entities());
+            for (int tick = 0; tick < 60; ++tick) {
+                world.step({}, false);
+                same.step({}, false);
+            }
+            require(world.state().grounded && std::abs(world.state().feet.y) < .05f,
+                    "scene floor collider must support the character");
+            // A shot from the walkway toward the middle target board must report that
+            // entity/target.
+            const auto from = core::Vec3{0, 3.2f, 0};
+            const auto toward = core::Vec3{0, 0, -1};
+            const auto hit = world.raycast(from, toward, 100);
+            require(hit && hit->target != 0 && hit->entity != 0,
+                    "scene raycast must report the damageable target's entity and id");
+            // An entity with no collider must not block or be hit.
+            scene::Scene sparse;
+            const auto floor = sparse.create(
+                "floor", {{0, -.1f, 0}, {20, .2f, 20}}, true, {.2f, .2f, .2f, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 0});
+            sparse.create("ghost", {{0, 1, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0,
+                          scene::disabledCollider());
+            physics::World sparseWorld(sparse.entities());
+            for (int tick = 0; tick < 90; ++tick) {
+                sparseWorld.step({}, false);
+            }
+            const auto above = sparseWorld.state();
+            require(above.grounded && std::abs(above.feet.y) < .05f,
+                    "a collider-less actor must neither block nor support the player");
+            require(!sparseWorld.raycast({0, 1, 3}, {0, 0, -1}, 10),
+                    "a collider-less actor must not be hit by raycasts");
+            require(sparse.find(floor)->collider.shape == scene::ColliderShape::Box,
+                    "explicit collider must be stored on the entity");
+        }
+        {
+            // Play over the authored scene: targets keep their scene ids and board positions.
+            auto authored = scene::Scene::defaultArena();
+            gameplay::Player scenePlayer(authored.entities(), {}, weapon);
+            core::InputState in;
+            in.setFocused(true);
+            in.addMouseMotion(0, -101); // raise pitch onto the elevated center target
+            auto frame = scenePlayer.advance(in, 0);
+            require(frame.targets.size() == 3, "scene play must report its three targets");
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, true);
+            frame = scenePlayer.advance(in, 1.0 / 60);
+            require(frame.combat.shots == 1 && frame.combat.hits == 1,
+                    "scene-driven play must hit its authored target boards");
+            const auto damaged = std::count_if(frame.targets.begin(), frame.targets.end(),
+                                               [](const gameplay::TargetState &t) {
+                                                   return t.maxHealth == 100 && t.health == 75;
+                                               });
+            require(damaged == 1, "scene play must damage exactly one authored target by 25");
+        }
+        {
+            auto authored = scene::Scene::defaultArena();
+            const auto group =
+                authored.create("group", {}, false, {1, 1, 1, 1}, 1, 0, scene::disabledCollider());
+            const auto target = std::find_if(
+                authored.entities().begin(), authored.entities().end(),
+                [](const scene::Entity &entity) { return entity.collider.target == 2; });
+            require(target != authored.entities().end(), "center target fixture must exist");
+            const auto targetEntity = target->id;
+            authored.setParent(targetEntity, group);
+            auto moved = authored.find(group)->transform;
+            moved.position.x = 4;
+            authored.setLocalTransform(group, moved);
+            physics::World world(authored.worldEntities());
+            const auto hit = world.raycast({4, 3.2f, 0}, {0, 0, -1}, 100);
+            require(hit && hit->entity == targetEntity && hit->target == 2,
+                    "Play colliders must inherit hierarchy world poses and retain authored ids");
+            const auto oldLocation = world.raycast({0, 3.2f, 0}, {0, 0, -1}, 100);
+            require(!oldLocation || oldLocation->target != 2,
+                    "parented target must not leave a collider at its old local pose");
+        }
+        {
+            // Editor Play uses both loaded configs with scene-authored colliders.
+            {
+                std::ofstream file(fixture.path / "player.cfg");
+                file << "version=1\nspeed=2\nsprint-speed=6\njump-speed=5\ngravity=9.81\n"
+                        "sensitivity=0.005\ninvert-look=1\n";
+                std::ofstream rifle(fixture.path / "weapon.cfg");
+                rifle << "version=1\nname=preview\ndamage=40\nfire-interval=0.2\nmagazine=7\n"
+                         "reserve=21\nreload-seconds=0.5\nrange=100\n";
+            }
+            auto authored = scene::Scene::defaultArena();
+            const auto loadedPlayer = gameplay::loadPlayerConfig(fixture.path);
+            const auto loadedWeapon = gameplay::loadWeaponConfig(fixture.path);
+            gameplay::Player preview(authored.entities(), loadedPlayer, loadedWeapon);
+            core::InputState in;
+            in.setFocused(true);
+            auto frame = preview.advance(in, 0);
+            require(frame.weapon.magazine == 7 && frame.weapon.reserve == 21,
+                    "scene preview must use loaded ammunition settings");
+            in.setButton(core::InputButton::A, true);
+            for (int tick = 0; tick < 30; ++tick) {
+                in.beginFrame();
+                frame = preview.advance(in, 1.0 / 60);
+            }
+            require(std::abs(frame.state.feet.x + 1) < .02f,
+                    "scene preview must move at the loaded two-meter speed");
+            // Fresh session fires at the center board with loaded sensitivity/inversion.
+            gameplay::Player shooter(authored.entities(), loadedPlayer, loadedWeapon);
+            in.setFocused(false);
+            in.setFocused(true);
+            in.addMouseMotion(0, 50.5f);
+            frame = shooter.advance(in, 0);
+            require(std::abs(frame.camera.pitch - .1325f) < 1e-5f,
+                    "scene preview must apply loaded sensitivity and inversion");
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, true);
+            frame = shooter.advance(in, 1.0 / 60);
+            require(frame.combat.hits == 1 && frame.weapon.magazine == 6,
+                    "configured preview must fire once and consume one loaded round");
+            require(std::count_if(frame.targets.begin(), frame.targets.end(),
+                                  [](const gameplay::TargetState &target) {
+                                      return target.health == 60;
+                                  }) == 1,
+                    "scene preview must apply loaded forty-point damage");
+            in.beginFrame();
+            in.setButton(core::InputButton::MouseLeft, false);
+            in.setButton(core::InputButton::R, true);
+            frame = shooter.advance(in, 1.0 / 60);
+            require(frame.weapon.reloading, "configured preview reload must start");
+            for (int tick = 0; tick < 32; ++tick) {
+                in.beginFrame();
+                frame = shooter.advance(in, 1.0 / 60);
+            }
+            require(!frame.weapon.reloading && frame.weapon.magazine == 7 &&
+                        frame.weapon.reserve == 20,
+                    "scene preview must finish the loaded half-second reload");
+        }
+        std::cout << "Actual Jolt floor/wall/gravity/jump, fixed-step equivalence, input/reset, "
+                     "tuning, scene-authored colliders and hitscan/ammo/reload/health checks "
+                     "passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

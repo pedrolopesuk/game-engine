@@ -3,9 +3,13 @@
 #include "engine/core/camera.hpp"
 #include "engine/core/input.hpp"
 #include "engine/physics/world.hpp"
+#include "engine/scene/scene.hpp"
+#include "gameplay/fps/combat.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
+#include <vector>
 
 namespace fps::gameplay {
 
@@ -25,15 +29,23 @@ PlayerConfig loadPlayerConfig(const std::filesystem::path &root);
 struct PlayerFrame {
     core::Camera camera;
     physics::CharacterState state;
+    WeaponState weapon;
+    std::vector<TargetState> targets;
+    CombatEvents combat;
     std::uint64_t ticks = 0;
     double droppedSeconds = 0;
 };
 
 // Presentation look consumes each mouse count once. Simulation buffers jump/reset press
 // commands until a tick, clears pending intent on focus loss, and interpolates feet for camera.
+// Hitscan combat ticks on the same fixed step so cadence/ammo never depend on render rate.
 class Player {
   public:
-    explicit Player(const PlayerConfig &config = {});
+    explicit Player(const PlayerConfig &config = {}, const WeaponConfig &weapon = {});
+    // Runs over world-space colliders/targets instead of the built-in arena. Resolve an authored
+    // hierarchy with Scene::worldEntities() before passing this standalone runtime snapshot.
+    Player(std::span<const scene::Entity> entities, const PlayerConfig &config = {},
+           const WeaponConfig &weapon = {});
     ~Player();
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;

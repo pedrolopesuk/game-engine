@@ -69,8 +69,6 @@ before distribution. Original scope documents remain owner-authored content.
 - **Testing/upgrades:** headless failure paths plus opt-in GPU clear/resize/minimize/reinitialize checks.
   Validate with Khronos layers and inspect the actual image; repeat Debug/Release builds on upgrades.
 
-## Development tools
-
 ## Jolt Physics 5.3.0
 
 - **Capability:** maintained capsule-character collision and physics stepping behind engine-owned
@@ -94,6 +92,67 @@ before distribution. Original scope documents remain owner-authored content.
 - **Testing/upgrades:** headless actual-Jolt floor/wall/jump/landing/lifecycle tests, fixed-step
   render-rate equivalence, input-focus/reset and real native/GPU scene checks. Review release notes,
   CMake/ABI/license/source changes before changing the full pin; clean-build both configurations.
+
+## Dear ImGui 1.91.9b
+
+- **Capability:** immediate-mode editor UI (hierarchy, inspector, transform editing, content drawer)
+  for the M3 developer/editor application only.
+- **Source/pin:** https://github.com/ocornut/imgui, immutable commit
+  `f5befd2d29e66809cd1110a152e375a7f1981f06` (`v1.91.9b`).
+- **License:** MIT, copyright 2014-2025 Omar Cornut. Retain the upstream `LICENSE.txt` notice with
+  source/binary distributions. Only core ImGui sources are compiled; official platform/renderer
+  backends are not built or linked.
+- **Compatibility:** portable C++; the selected MSVC/C++20 x64 build is the check. The editor's
+  engine-owned SDL input bridge and Vulkan UI pipeline consume ImGui draw data.
+- **Health:** very widely used, actively maintained, releases and docking branch available. This
+  reviewed release is a deliberate baseline, not a claim to be latest or vulnerability-free.
+- **Cost:** several core source files compiled into an editor-only static library;
+  runtime cost is a font atlas texture and per-frame UI vertex/index buffers. Not linked into
+  `fps_core`, `fps_renderer`'s gameplay path, or the sandbox runtime; no network/provider dependency.
+- **Overlap:** no existing dependency provides UI widgets. No second UI library is added.
+- **Admission review:** MIT license and repository layout inspected before fetch; no upstream CMake,
+  so we define the target and disable strict project warnings for third-party code. Upstream demos are
+  not compiled. Editor build errors remain visible build failures.
+- **Testing/upgrades:** editor initialization/resize/shutdown and scene/asset workflows; review
+  release notes/ABI/backend changes before changing the full pin; rebuild Debug and Release.
+
+## cgltf 1.15
+
+- **Capability:** glTF 2.0/GLB parsing for the static-model import boundary. Engine-owned vertices,
+  indices and cooked mesh paths cross the boundary; no cgltf types enter editor/gameplay interfaces.
+- **Source/pin:** https://github.com/jkuhlmann/cgltf, commit
+  `360db1a95480fe102ae9c69b27c5d101167ff5ba` (dereferenced annotated `v1.15` tag).
+- **License:** MIT, copyright 2018–2021 Johannes Kuhlmann. Retain fetched `LICENSE` and embedded
+  notices (including the embedded MIT JSMN parser) with source/binary distributions.
+- **Admission review:** pinned README and LICENSE inspected. No root upstream CMake file;
+  FetchContent populates headers only through an unused SOURCE_SUBDIR. No upstream scripts,
+  samples, asset downloads or writers are executed/bundled.
+- **Compatibility/health:** portable C99 single-header library, used by bgfx/Filament/gltfpack/raylib;
+  upstream tests/fuzz harness are available. Compile its implementation as a private C++20/MSVC
+  translation unit; other compiler/platform certification remains open.
+- **Cost/overlap:** one small parser implementation, no transitive dependencies/runtime DLL/network.
+  SDL decodes BMP but no current dependency parses glTF. Source/model buffers and emitted geometry
+  are bounded by the engine; imports are synchronous, cached GPU buffers are not reallocated each frame.
+- **Testing/upgrades:** original model fixtures, malformed/bounds/path/unsupported-feature failures,
+  cooked round-trip and actual GPU mesh/outline/lifecycle checks. Review upstream header/license/API
+  changes before changing the full pin; rebuild Debug/Release and repeat native placement checks.
+
+## stb_image
+
+- **Capability:** bounded in-memory PNG/JPEG decode to engine-owned RGBA8 pixels; BMP continues
+  through the existing validated SDL path.
+- **Source/pin:** https://github.com/nothings/stb, immutable commit
+  `2c980bb59875b0d32144a71867fbdebb2f77cd20`.
+- **License:** upstream offers MIT or public domain; use MIT and preserve its license notice.
+- **Admission:** only `stb_image.h` is compiled; `STBI_ONLY_PNG`, `STBI_ONLY_JPEG` and
+  `STBI_NO_STDIO` limit the implementation to this consumer. No upstream build scripts or writers
+  are used.
+- **Compatibility/cost:** portable C, verified by the Windows x64 MSVC C++20 build. One compiled
+  implementation adds no runtime DLL or network dependency; decoder allocation is bounded by
+  prevalidated file/dimension limits.
+- **Overlap/testing:** SDL's existing BMP decoder remains in use; no existing dependency decodes
+  PNG/JPEG. Test valid/invalid files, bounds, root confinement, import deduplication, material upload
+  and renderer lifetime in Debug and Release before upgrades.
 
 ## Development tools
 

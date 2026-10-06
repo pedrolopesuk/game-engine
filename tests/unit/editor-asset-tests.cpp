@@ -1,0 +1,393 @@
+#include "projects/fps-editor/asset-browser.hpp"
+#include "projects/fps-editor/project.hpp"
+
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+template <typename Function> void rejects(Function function, const char *text) {
+    try {
+        function();
+    } catch (const std::exception &error) {
+        require(std::string(error.what()).find(text) != std::string::npos,
+                (std::string("wrong importer failure; expected ") + text).c_str());
+        return;
+    }
+    throw std::runtime_error("invalid model import was accepted");
+}
+struct TemporaryRoot {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("fps-editor-assets-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    TemporaryRoot() {
+        require(std::filesystem::create_directory(path), "fixture directory required");
+    }
+    ~TemporaryRoot() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+std::size_t indexOf(const fps::editor::AssetBrowser &browser, const std::string &path) {
+    const auto &entries = browser.entries();
+    const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto &entry) {
+        return entry.relativePath.generic_string() == path;
+    });
+    require(found != entries.end(), ("missing browser entry " + path).c_str());
+    return static_cast<std::size_t>(found - entries.begin());
+}
+void write(const std::filesystem::path &path, const std::string &text) {
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    require(static_cast<bool>(file), "fixture write failed");
+}
+void writeBytes(const std::filesystem::path &path, const std::vector<std::uint8_t> &bytes) {
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    require(static_cast<bool>(file), "binary image fixture write failed");
+}
+void appendU32(std::vector<std::uint8_t> &bytes, std::uint32_t value) {
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+void makeTriangleModel(const std::filesystem::path &root) {
+    std::vector<std::uint8_t> binary;
+    for (const float value : {-1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+        appendU32(binary, std::bit_cast<std::uint32_t>(value));
+    binary.insert(binary.end(), {0, 0, 1, 0, 2, 0});
+    {
+        std::ofstream file(root / "triangle.bin", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(binary.data()),
+                   static_cast<std::streamsize>(binary.size()));
+    }
+    const std::string json =
+        "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+        "\"indices\":1}]}],"
+        "\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":42}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+        "\"min\":[-1,0,0],\"max\":[1,1,0]},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]} ";
+    write(root / "triangle.gltf", json);
+    auto glbJson = json;
+    const auto uri = glbJson.find("\"uri\":\"triangle.bin\",");
+    glbJson.erase(uri, std::string("\"uri\":\"triangle.bin\",").size());
+    while (glbJson.size() % 4)
+        glbJson.push_back(' ');
+    std::vector<std::uint8_t> glb;
+    appendU32(glb, 0x46546c67);
+    appendU32(glb, 2);
+    const auto binaryPadded = (binary.size() + 3) & ~std::size_t(3);
+    appendU32(glb, static_cast<std::uint32_t>(12 + 8 + glbJson.size() + 8 + binaryPadded));
+    appendU32(glb, static_cast<std::uint32_t>(glbJson.size()));
+    appendU32(glb, 0x4e4f534a);
+    glb.insert(glb.end(), glbJson.begin(), glbJson.end());
+    appendU32(glb, static_cast<std::uint32_t>(binaryPadded));
+    appendU32(glb, 0x004e4942);
+    glb.insert(glb.end(), binary.begin(), binary.end());
+    while (glb.size() % 4)
+        glb.push_back(0);
+    write(root / "triangle.glb",
+          std::string(reinterpret_cast<const char *>(glb.data()), glb.size()));
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        require(argc == 2, "Usage: fps_editor_asset_tests <built-assets-root>");
+        using namespace fps;
+        editor::AssetBrowser built(argv[1]);
+        built.refresh();
+        require(built.scanError().empty(), "built asset scan must succeed");
+        for (const auto *path : {"checker.bmp", "player.cfg", "weapon.cfg"}) {
+            const auto index = indexOf(built, path);
+            require(built.entries()[index].status == editor::AssetStatus::Unchecked,
+                    "listing must not silently import or claim readiness");
+            built.validate(index);
+            require(built.entries()[index].status == editor::AssetStatus::Ready,
+                    "required runtime assets must pass their real importers");
+        }
+        const auto checkerIndex = indexOf(built, "checker.bmp");
+        const auto thumbnailDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const editor::AssetThumbnail *checkerThumbnail = nullptr;
+        while (!checkerThumbnail && std::chrono::steady_clock::now() < thumbnailDeadline) {
+            checkerThumbnail = built.thumbnail(checkerIndex);
+            if (!checkerThumbnail)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        require(checkerThumbnail && checkerThumbnail->rgba.size() == 24 * 24 * 4,
+                "asset previews must be generated asynchronously and cached");
+        require(built.thumbnail(checkerIndex) == checkerThumbnail,
+                "repeated thumbnail requests must reuse the cached preview");
+        TemporaryRoot fixture;
+        TemporaryRoot modelSource;
+        TemporaryRoot project;
+        std::filesystem::create_directories(project.path / "assets");
+        const std::vector<std::uint8_t> onePixelPng{
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+            0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+        writeBytes(modelSource.path / "pixel.png", onePixelPng);
+        const auto decodedPng = resources::loadImage(modelSource.path, "pixel.png");
+        require(decodedPng.width == 1 && decodedPng.height == 1 &&
+                    decodedPng.pixels == std::vector<std::uint8_t>{255, 0, 0, 255},
+                "PNG decoding must produce the expected owned RGBA8 pixel");
+        const auto pngReference =
+            resources::importImage(modelSource.path, "pixel.png", project.path / "assets");
+        require(pngReference.ends_with(".png") &&
+                    resources::loadImage(project.path / "assets", pngReference).pixels ==
+                        decodedPng.pixels &&
+                    resources::importImage(modelSource.path, "pixel.png",
+                                           project.path / "assets") == pngReference,
+                "PNG material import must preserve pixels and deduplicate by source bytes");
+        write(modelSource.path / "broken.jpg", "invalid jpeg");
+        rejects([&] { resources::loadImage(modelSource.path, "broken.jpg"); },
+                "invalid or oversized image");
+        auto newProject = editor::ProjectDocument::create(project.path / "Demo.fpsproj");
+        const auto loadedProject = editor::ProjectDocument::load(newProject.file);
+        require(loadedProject.assetRoot() == project.path / "assets" &&
+                    loadedProject.startupScene == std::filesystem::path("scenes/main.fps") &&
+                    scene::Scene::load(loadedProject.sceneFile()).entities().size() ==
+                        scene::Scene::defaultArena().entities().size(),
+                "new/open project must persist asset and startup-scene paths");
+        auto saveAsScene = scene::Scene::defaultArena();
+        saveAsScene.create("saved_as_actor", {}, true, {1, 1, 1, 1}, 1, 0);
+        saveAsScene.save(project.path / "scenes" / "saved-as.fps");
+        newProject.startupScene = "scenes/saved-as.fps";
+        newProject.save();
+        const auto reopenedProject = editor::ProjectDocument::load(newProject.file);
+        require(reopenedProject.startupScene == std::filesystem::path("scenes/saved-as.fps") &&
+                    scene::Scene::load(reopenedProject.sceneFile()).entities().size() ==
+                        scene::Scene::defaultArena().entities().size() + 1,
+                "Save As project metadata must reopen the newly saved startup scene");
+        const auto textureReference =
+            resources::importBitmap(argv[1], "checker.bmp", project.path / "assets");
+        require(textureReference.starts_with("imports/texture-") &&
+                    textureReference.ends_with(".bmp") &&
+                    resources::loadBitmap(project.path / "assets", textureReference).pixels ==
+                        resources::loadBitmap(argv[1], "checker.bmp").pixels,
+                "BMP texture import must copy validated pixels into a portable project asset");
+        require(resources::importBitmap(argv[1], "checker.bmp", project.path / "assets") ==
+                    textureReference,
+                "reimporting identical pixels must reuse the content-addressed texture");
+        makeTriangleModel(modelSource.path);
+        const auto importedReference =
+            resources::importMesh(modelSource.path, "triangle.gltf", project.path / "assets");
+        require(importedReference.starts_with("imports/model-") &&
+                    importedReference.ends_with(".fpsmesh") &&
+                    !std::filesystem::path(importedReference).is_absolute(),
+                "model import must return a portable project-relative cooked path");
+        const auto cooked = resources::loadMesh(project.path / "assets", importedReference);
+        require(cooked.vertices.size() == 3 &&
+                    cooked.indices == std::vector<std::uint32_t>{0, 1, 2} &&
+                    std::abs(cooked.authoredSize.x - 2) < .001f &&
+                    std::abs(cooked.authoredSize.y - 1) < .001f,
+                "GLTF geometry and source dimensions must survive cook/reload");
+        write(modelSource.path / "triangle-material.gltf",
+              "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+              "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+              "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+              "\"indices\":1,\"material\":0}]}],"
+              "\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":42}],"
+              "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,"
+              "\"byteOffset\":36,\"byteLength\":6}],"
+              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+              "\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,"
+              "\"count\":3,\"type\":\"SCALAR\"}],\"images\":[{\"uri\":\"pixel.png\"}],"
+              "\"textures\":[{\"source\":0}],\"materials\":[{\"pbrMetallicRoughness\":{"
+              "\"baseColorFactor\":[0.5,1,1,1],\"baseColorTexture\":{\"index\":0}}}]} ");
+        const auto modelWithMaterial = resources::importModel(
+            modelSource.path, "triangle-material.gltf", project.path / "assets");
+        require(modelWithMaterial.meshAsset.ends_with(".fpsmesh") &&
+                    modelWithMaterial.baseColorTexture == pngReference &&
+                    modelWithMaterial.hasBaseColorMaterial &&
+                    modelWithMaterial.baseColor[0] == .5f && modelWithMaterial.baseColor[3] == 1,
+                "glTF external base-color texture and factor must become the scene material");
+        require(resources::importMesh(modelSource.path, "triangle.gltf", project.path / "assets") ==
+                    importedReference,
+                "reimport must reuse content-addressed cooked output");
+        const auto binaryModel = resources::loadMesh(modelSource.path, "triangle.glb");
+        require(binaryModel.vertices.size() == 3 && binaryModel.indices.size() == 3,
+                "binary GLB buffers must use the real static geometry importer");
+        auto modelScene = scene::Scene{};
+        const auto modelActor = modelScene.create("triangle", {}, true, {1, 1, 1, 1}, 1, 0);
+        modelScene.find(modelActor)->meshAsset = importedReference;
+        modelScene.find(modelActor)->textureAsset = textureReference;
+        modelScene.save(project.path / "assets" / "model-scene.fps");
+        const auto loadedScene = scene::Scene::load(project.path / "assets" / "model-scene.fps");
+        require(loadedScene.find(modelActor)->meshAsset == importedReference,
+                "scene format must store only the project-relative cooked mesh path");
+        require(loadedScene.find(modelActor)->textureAsset == textureReference,
+                "scene v6 must round-trip a project-relative texture assignment");
+        rejects([&] { resources::loadMesh(modelSource.path, "../outside.glb"); },
+                "outside source/project root");
+        write(modelSource.path / "bad.gltf", "{not gltf");
+        rejects([&] { resources::loadMesh(modelSource.path, "bad.gltf"); }, "invalid glTF/GLB");
+        std::filesystem::copy_file(std::filesystem::path(argv[1]) / "checker.bmp",
+                                   modelSource.path / "source.bmp");
+        auto linked = editor::AssetBrowser(project.path / "assets");
+        linked.addLinkedFolder(modelSource.path);
+        linked.refresh();
+        linked.refresh(); // cancel/supersede an in-flight preview generation safely
+        require(linked.sourceCount() == 2 &&
+                    linked.entries()[indexOf(linked, "triangle.gltf")].source == 1,
+                "linked source folders must appear as separately addressable roots");
+        const auto linkedModel = indexOf(linked, "triangle.gltf");
+        linked.validate(linkedModel);
+        require(linked.entries()[linkedModel].status == editor::AssetStatus::Ready,
+                "linked model source must use the actual static glTF importer");
+        require(linked.importModel(linkedModel, project.path / "assets") == importedReference,
+                "drag import from linked folder must produce a project-owned portable reference");
+        const auto modelThumbnailDeadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const editor::AssetThumbnail *modelThumbnail = nullptr;
+        while (!modelThumbnail && std::chrono::steady_clock::now() < modelThumbnailDeadline) {
+            modelThumbnail = linked.thumbnail(linkedModel);
+            if (!modelThumbnail)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        bool hasMeshPreview = false;
+        if (modelThumbnail) {
+            for (std::size_t alpha = 3; alpha < modelThumbnail->rgba.size(); alpha += 4)
+                hasMeshPreview = hasMeshPreview || modelThumbnail->rgba[alpha] != 0;
+        }
+        require(hasMeshPreview,
+                "static mesh thumbnails must rasterize source geometry asynchronously");
+        const auto sourceBitmap = indexOf(linked, "source.bmp");
+        linked.validate(sourceBitmap);
+        require(linked.entries()[sourceBitmap].status == editor::AssetStatus::Ready &&
+                    linked.importTexture(sourceBitmap, project.path / "assets") == textureReference,
+                "linked BMP texture must validate and cook into project-owned content-addressed "
+                "assets");
+        editor::AssetBrowser browser(fixture.path);
+        browser.refresh();
+        require(browser.entries().size() == 3 && browser.scanError().empty(),
+                "empty asset root must show required missing assets");
+        require(browser.entries()[indexOf(browser, "weapon.cfg")].status ==
+                    editor::AssetStatus::Missing,
+                "required missing weapon must be identifiable");
+        const auto source = std::filesystem::path(argv[1]);
+        std::filesystem::copy_file(source / "checker.bmp", fixture.path / "checker.bmp");
+        std::filesystem::copy_file(source / "player.cfg", fixture.path / "player.cfg");
+        std::filesystem::copy_file(source / "weapon.cfg", fixture.path / "weapon.cfg");
+        std::filesystem::create_directory(fixture.path / "nested");
+        std::filesystem::copy_file(source / "checker.bmp", fixture.path / "nested" / "image.BMP");
+        scene::Scene::defaultArena().save(fixture.path / "arena.fps");
+        write(fixture.path / "broken.bmp", "bad BMP");
+        write(fixture.path / "broken.fps", "fps-scene 99\n");
+        write(fixture.path / "mesh.fbx", "unsupported mesh");
+        browser.refresh();
+        require(browser.scanError().empty(), "nested asset scan must succeed");
+        for (const auto *path : {"nested/image.BMP", "arena.fps"}) {
+            const auto index = indexOf(browser, path);
+            browser.validate(index);
+            require(browser.entries()[index].status == editor::AssetStatus::Ready,
+                    "nested/case-normalized BMP and versioned scene must validate");
+        }
+        for (const auto *path : {"broken.bmp", "broken.fps"}) {
+            const auto index = indexOf(browser, path);
+            browser.validate(index);
+            require(browser.entries()[index].status == editor::AssetStatus::Failed &&
+                        browser.entries()[index].detail.find("failed") != std::string::npos,
+                    "corrupt assets must show actionable importer errors");
+        }
+        browser.refresh();
+        require(browser.entries()[indexOf(browser, "arena.fps")].status ==
+                        editor::AssetStatus::Ready &&
+                    browser.entries()[indexOf(browser, "broken.bmp")].status ==
+                        editor::AssetStatus::Failed,
+                "a rescan must keep validation results for unchanged files");
+        write(fixture.path / "arena.fps", "fps-scene 99\n");
+        std::filesystem::last_write_time(
+            fixture.path / "arena.fps",
+            std::filesystem::last_write_time(fixture.path / "arena.fps") + std::chrono::seconds(2));
+        browser.refresh();
+        require(browser.entries()[indexOf(browser, "arena.fps")].status ==
+                    editor::AssetStatus::Unchecked,
+                "a rescan must reset the result of a file that changed");
+        scene::Scene::defaultArena().save(fixture.path / "arena.fps");
+        const auto unsupported = indexOf(browser, "mesh.fbx");
+        browser.validate(unsupported);
+        require(browser.entries()[unsupported].status == editor::AssetStatus::Unsupported,
+                "no fake success for an unimplemented mesh importer");
+        const auto config = indexOf(browser, "player.cfg");
+        write(fixture.path / "player.cfg", "version=99\n");
+        browser.validate(config);
+        require(browser.entries()[config].status == editor::AssetStatus::Failed &&
+                    browser.entries()[config].detail.find("correct assets/player.cfg") !=
+                        std::string::npos,
+                "player failure must retain asset correction guidance");
+        std::filesystem::copy_file(source / "player.cfg", fixture.path / "player.cfg",
+                                   std::filesystem::copy_options::overwrite_existing);
+        browser.validate(config);
+        require(browser.entries()[config].status == editor::AssetStatus::Ready,
+                "repair and revalidate must recover without restarting");
+        std::filesystem::remove(fixture.path / "player.cfg");
+        browser.validate(config);
+        require(browser.entries()[config].status == editor::AssetStatus::Missing,
+                "deletion between scan and validation must be safe");
+        // A symlink must never permit the importer to read outside the selected root.
+        TemporaryRoot outside;
+        write(outside.path / "weapon.cfg", "version=1\n");
+        std::error_code linkError;
+        std::filesystem::create_symlink(outside.path / "weapon.cfg", fixture.path / "escape.cfg",
+                                        linkError);
+        if (!linkError) {
+            browser.refresh();
+            const auto escape = indexOf(browser, "escape.cfg");
+            browser.validate(escape);
+            require(browser.entries()[escape].status == editor::AssetStatus::Failed &&
+                        browser.entries()[escape].detail.find("outside project root") !=
+                            std::string::npos,
+                    "external symlink must be rejected before loading");
+            std::filesystem::copy_file(source / "player.cfg", fixture.path / "player.cfg");
+            std::filesystem::create_symlink(fixture.path / "weapon.cfg",
+                                            fixture.path / "nested" / "player.cfg");
+            browser.refresh();
+            const auto alias = indexOf(browser, "nested/player.cfg");
+            browser.validate(alias);
+            require(browser.entries()[alias].status == editor::AssetStatus::Failed &&
+                        browser.entries()[alias].detail.find("renamed alias") != std::string::npos,
+                    "renamed tuning symlink must not validate another unrelated config");
+        } else {
+            std::cout << "Symlink fixture unavailable: " << linkError.message() << '\n';
+        }
+        browser.refresh();
+        const auto readyAgain = indexOf(browser, "checker.bmp");
+        require(browser.entries()[readyAgain].status == editor::AssetStatus::Unchecked,
+                "Refresh must discard stale validation results");
+        editor::AssetBrowser missing(fixture.path / "missing");
+        missing.refresh();
+        require(!missing.scanError().empty(), "missing root must surface a scan error");
+        TemporaryRoot crowded;
+        for (int file = 0; file < 520; ++file) {
+            write(crowded.path / (std::to_string(file) + ".txt"), "data");
+        }
+        editor::AssetBrowser bounded(crowded.path);
+        bounded.refresh();
+        require(bounded.entries().size() <= 515 &&
+                    bounded.scanError().find("limit") != std::string::npos,
+                "large listings must stop at a bounded size and identify truncation");
+        std::cout
+            << "Editor asset listing, real importer validation, failure/recovery, nested paths, "
+               "missing assets, unsupported formats and scan bounds passed\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

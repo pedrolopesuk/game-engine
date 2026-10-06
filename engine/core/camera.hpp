@@ -21,7 +21,8 @@ struct Mat4 {
 
 Mat4 identity();
 Mat4 multiply(const Mat4 &left, const Mat4 &right);
-Mat4 modelMatrix(Vec3 translation, Vec3 scale);
+// Euler rotation in radians, applied X then Y then Z (Rz * Ry * Rx).
+Mat4 modelMatrix(Vec3 translation, Vec3 scale, Vec3 rotation = {});
 
 struct Camera {
     Vec3 position{0, 2.2f, 6};

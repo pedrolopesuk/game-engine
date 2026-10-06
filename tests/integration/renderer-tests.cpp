@@ -3,10 +3,17 @@
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/resources/image.hpp"
+#include "engine/resources/mesh.hpp"
+#include "engine/scene/scene.hpp"
 
 #include <SDL3/SDL.h>
 
+#include <bit>
+#include <chrono>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -31,6 +38,67 @@ void renderFrames(fps::platform::Window &window, fps::renderer::Renderer &render
     }
 }
 
+void put32(std::vector<std::uint8_t> &bytes, std::uint32_t value) {
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        bytes.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+
+std::string makeGpuTriangle(const std::filesystem::path &assets) {
+    const auto source =
+        std::filesystem::temp_directory_path() /
+        ("fps-renderer-model-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directory(source);
+    std::vector<std::uint8_t> binary;
+    for (const float value : {-1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+        put32(binary, std::bit_cast<std::uint32_t>(value));
+    binary.insert(binary.end(), {0, 0, 1, 0, 2, 0});
+    {
+        std::ofstream file(source / "triangle.bin", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(binary.data()),
+                   static_cast<std::streamsize>(binary.size()));
+    }
+    {
+        std::ofstream file(source / "triangle.gltf", std::ios::binary);
+        file << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+                "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{"
+                "\"POSITION\":0},\"indices\":1}]}],"
+                "\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":42}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,"
+                "\"byteOffset\":36,\"byteLength\":6}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":"
+                "\"VEC3\",\"min\":[-1,0,0],\"max\":[1,1,0]},{\"bufferView\":1,\"componentType\":"
+                "5123,\"count\":3,\"type\":\"SCALAR\"}]} ";
+    }
+    const auto reference = fps::resources::importMesh(source, "triangle.gltf", assets);
+    std::error_code error;
+    std::filesystem::remove_all(source, error);
+    return reference;
+}
+
+std::string makeGpuPng(const std::filesystem::path &assets) {
+    const auto source =
+        std::filesystem::temp_directory_path() /
+        ("fps-renderer-image-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directory(source);
+    const std::vector<std::uint8_t> png{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+        0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    {
+        std::ofstream file(source / "pixel.png", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(png.data()),
+                   static_cast<std::streamsize>(png.size()));
+    }
+    const auto reference = fps::resources::importImage(source, "pixel.png", assets);
+    std::error_code error;
+    std::filesystem::remove_all(source, error);
+    return reference;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -45,14 +113,79 @@ int main(int argc, char **argv) {
         config.vulkan = true;
         fps::platform::Window window(config);
         auto *native = fps::platform::detail::WindowAccess::sdlWindow(window);
+        std::string gpuMeshReference;
+        std::string gpuTextureReference;
+        std::string gpuPngReference;
         for (int cycle = 0; cycle < 2; ++cycle) {
             fps::renderer::Renderer renderer(window, log, strict);
             renderFrames(window, renderer, 120);
             const auto original = renderer.statistics();
             require(original.presentedFrames >= 100, "clear frames were not presented");
-            require(original.drawCalls == 10,
-                    "scene must submit floor, five objects and four walls");
+            require(original.drawCalls == 13,
+                    "scene must submit floor, five objects, four walls and three targets");
             require(original.textureUploads == 1, "scene must upload one shared texture");
+            std::vector<std::uint8_t> uiPixels(4 * 4 * 4, 255);
+            renderer.setUiTexture(4, 4, uiPixels);
+            const std::vector<fps::renderer::UiVertex> uiVertices{{-0.4f, -0.4f, 0, 0, 1, 1, 1, 1},
+                                                                  {0.4f, -0.4f, 1, 0, 1, 1, 1, 1},
+                                                                  {0.4f, 0.4f, 1, 1, 1, 1, 1, 1},
+                                                                  {-0.4f, 0.4f, 0, 1, 1, 1, 1, 1}};
+            const std::vector<std::uint32_t> uiIndices{0, 1, 2, 2, 3, 0};
+            renderer.drawUi(uiVertices, uiIndices);
+            renderFrames(window, renderer, 8);
+            // Editor scenario path: a selected entity draws with a highlight; a constrained
+            // viewport must not trip synchronization validation.
+            auto scenario = fps::scene::Scene::defaultArena();
+            renderer.setScenario(scenario.entities());
+            renderer.setSelectedEntity(scenario.entities().front().id);
+            renderer.setViewportRect(200, 10, 600, 400);
+            renderFrames(window, renderer, 8);
+            require(renderer.statistics().drawCalls == 14,
+                    "scenario must draw meshes plus selected hull");
+            if (cycle == 0) {
+                gpuMeshReference = makeGpuTriangle(fps::platform::executableDirectory() / "assets");
+                auto importedScenario = scenario;
+                const auto model = importedScenario.create("gpu_model", {{3, 1, 0}, {2, 1, .01f}},
+                                                           true, {.8f, .9f, 1, 1}, 1, 0);
+                importedScenario.find(model)->meshAsset = gpuMeshReference;
+                renderer.setScenario(importedScenario.entities());
+                renderer.setSelectedEntity(model);
+                renderFrames(window, renderer, 8);
+                require(renderer.statistics().drawCalls == 15,
+                        "static imported geometry and its selected outline must use actual GPU "
+                        "indexed draws");
+                gpuTextureReference = fps::resources::importBitmap(
+                    fps::platform::executableDirectory() / "assets", "checker.bmp",
+                    fps::platform::executableDirectory() / "assets");
+                importedScenario.find(model)->textureAsset = gpuTextureReference;
+                renderer.setScenario(importedScenario.entities());
+                renderFrames(window, renderer, 8);
+                require(renderer.statistics().textureUploads == 2,
+                        "BMP scene texture assignment must upload one cached image material");
+                gpuPngReference = makeGpuPng(fps::platform::executableDirectory() / "assets");
+                importedScenario.find(model)->textureAsset = gpuPngReference;
+                renderer.setScenario(importedScenario.entities());
+                renderFrames(window, renderer, 8);
+                require(renderer.statistics().textureUploads == 3,
+                        "PNG scene texture assignment must upload one cached image material");
+                require(renderer.statistics().validationErrors == 0 &&
+                            renderer.statistics().validationWarnings == 0,
+                        "imported mesh vertex/index buffers must be valid under Vulkan "
+                        "synchronization validation");
+            }
+            renderer.setSelectedEntity(0);
+            renderer.setScenario({});
+            renderer.setViewportRect(0, 0, 0, 0);
+            renderFrames(window, renderer, 4);
+            if (cycle == 0) {
+                std::error_code ignored;
+                std::filesystem::remove(
+                    fps::platform::executableDirectory() / "assets" / gpuMeshReference, ignored);
+                std::filesystem::remove(
+                    fps::platform::executableDirectory() / "assets" / gpuTextureReference, ignored);
+                std::filesystem::remove(
+                    fps::platform::executableDirectory() / "assets" / gpuPngReference, ignored);
+            }
             fps::core::Camera camera;
             camera.position.x = 2;
             camera.yaw = 0.3f;
@@ -83,7 +216,8 @@ int main(int argc, char **argv) {
                     "restored window must resume presentation");
             require(final.validationErrors == 0 && final.validationWarnings == 0,
                     "GPU scenario reported validation errors/warnings");
-            require(final.textureUploads == 1, "frames and resize must not re-upload the texture");
+            require(final.textureUploads == (cycle == 0 ? 3u : 1u),
+                    "frames and resize must not re-upload built or scene-assigned textures");
         }
         std::cout << "GPU clear/resize/minimize/restore/reinitialization checks passed\n";
         return 0;

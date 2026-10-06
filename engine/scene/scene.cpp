@@ -1,0 +1,548 @@
+#include "engine/scene/scene.hpp"
+#include "engine/scene/arena.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+namespace fps::scene {
+namespace {
+
+[[noreturn]] void fail(const std::string &reason) {
+    throw std::runtime_error("scene document invalid: " + reason);
+}
+
+bool finite(const core::Vec3 &v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+bool validName(const std::string &name) {
+    return !name.empty() && name.size() <= 64 && name.find_first_of(" \t\r\n") == std::string::npos;
+}
+
+void validateAsset(const std::string &asset, const char *extension) {
+    if (asset.empty())
+        return;
+    const std::filesystem::path path(asset);
+    if (asset.size() > 256 || path.has_root_path() || path.extension() != extension ||
+        asset.find_first_of("\r\n\\") != std::string::npos)
+        fail(std::string("asset must be a relative ") + extension + " reference");
+    for (const auto &part : path)
+        if (part == "..")
+            fail("mesh asset path outside project root");
+}
+
+void validateTextureAsset(const std::string &asset) {
+    if (asset.empty())
+        return;
+    const auto extension = std::filesystem::path(asset).extension().string();
+    if (extension == ".bmp" || extension == ".png" || extension == ".jpg" || extension == ".jpeg") {
+        validateAsset(asset, extension.c_str());
+        return;
+    }
+    fail("texture asset must be a relative BMP, PNG or JPEG reference");
+}
+
+Transform decompose(const core::Mat4 &matrix) {
+    Transform result;
+    result.position = {matrix.at(0, 3), matrix.at(1, 3), matrix.at(2, 3)};
+    core::Mat4 rotation = core::identity();
+    std::array<float, 3> scales{};
+    for (int column = 0; column < 3; ++column) {
+        float length = 0;
+        for (int row = 0; row < 3; ++row) {
+            length += matrix.at(row, column) * matrix.at(row, column);
+        }
+        scales[column] = std::sqrt(length);
+        if (!std::isfinite(scales[column]) || scales[column] <= 0) {
+            fail("hierarchy world scale must be positive and finite");
+        }
+        for (int row = 0; row < 3; ++row) {
+            rotation.at(row, column) = matrix.at(row, column) / scales[column];
+        }
+    }
+    for (int a = 0; a < 3; ++a) {
+        for (int b = a + 1; b < 3; ++b) {
+            float dot = 0;
+            for (int row = 0; row < 3; ++row) {
+                dot += rotation.at(row, a) * rotation.at(row, b);
+            }
+            if (std::abs(dot) > .0001f) {
+                fail("hierarchy produces shear; use uniform parent scale or aligned rotations");
+            }
+        }
+    }
+    result.scale = {scales[0], scales[1], scales[2]};
+    const float horizontal = std::hypot(rotation.at(0, 0), rotation.at(1, 0));
+    result.rotation.y = std::atan2(-rotation.at(2, 0), horizontal);
+    if (horizontal > .000001f) {
+        result.rotation.x = std::atan2(rotation.at(2, 1), rotation.at(2, 2));
+        result.rotation.z = std::atan2(rotation.at(1, 0), rotation.at(0, 0));
+    } else {
+        result.rotation.x = 0;
+        result.rotation.z = std::atan2(-rotation.at(0, 1), rotation.at(1, 1));
+    }
+    if (!finite(result.position)) {
+        fail("hierarchy world position must be finite");
+    }
+    return result;
+}
+
+core::Mat4 inverse(const Transform &transform) {
+    const auto rotation = core::modelMatrix({}, {1, 1, 1}, transform.rotation);
+    auto inverseRotation = core::identity();
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            inverseRotation.at(row, column) = rotation.at(column, row);
+        }
+    }
+    return core::multiply(core::modelMatrix({}, {1 / transform.scale.x, 1 / transform.scale.y,
+                                                 1 / transform.scale.z}),
+                          core::multiply(inverseRotation, core::modelMatrix({-transform.position.x,
+                                                                             -transform.position.y,
+                                                                             -transform.position.z},
+                                                                            {1, 1, 1})));
+}
+
+} // namespace
+
+std::uint64_t Scene::create(std::string name, const Transform &transform, bool mesh,
+                            std::array<float, 4> tint, float tiling, std::uint32_t target,
+                            Collider collider) {
+    if (!validName(name) || !finite(transform.position) || !finite(transform.scale) ||
+        !finite(transform.rotation) || transform.scale.x <= 0 || transform.scale.y <= 0 ||
+        transform.scale.z <= 0) {
+        fail("entity name/transform must be valid with positive scale");
+    }
+    if (!std::isfinite(tiling) || tiling <= 0 || tiling > 64) {
+        fail("entity tiling must be in 0..64");
+    }
+    for (const auto channel : tint) {
+        if (!std::isfinite(channel) || channel < 0 || channel > 1) {
+            fail("entity tint channels must be in 0..1");
+        }
+    }
+    if (static_cast<int>(collider.shape) > static_cast<int>(ColliderShape::Capsule) ||
+        static_cast<int>(collider.motion) > static_cast<int>(ColliderMotion::Dynamic)) {
+        fail("entity collider has an unknown shape or motion");
+    }
+    // The legacy `target` shortcut, when set, drives the collider so both agree.
+    if (target != 0) {
+        collider.target = target;
+    }
+    const std::uint64_t id = nextId++;
+    items.push_back(
+        {id, std::move(name), transform, mesh, tint, tiling, collider.target, collider});
+    return id;
+}
+
+bool Scene::destroy(std::uint64_t id) {
+    const auto found =
+        std::find_if(items.begin(), items.end(), [&](const Entity &e) { return e.id == id; });
+    if (found == items.end()) {
+        return false;
+    }
+    // Keep children alive at their world poses; no dangling parent references or surprise deletion.
+    std::vector<std::pair<std::uint64_t, Transform>> children;
+    for (const auto &entity : items) {
+        if (entity.parent == id) {
+            children.emplace_back(entity.id, worldTransform(entity.id));
+        }
+    }
+    for (const auto &[child, transform] : children) {
+        find(child)->transform = transform;
+        find(child)->parent = 0;
+    }
+    items.erase(found);
+    return true;
+}
+
+Entity *Scene::find(std::uint64_t id) {
+    const auto found =
+        std::find_if(items.begin(), items.end(), [&](const Entity &e) { return e.id == id; });
+    return found == items.end() ? nullptr : &*found;
+}
+
+const Entity *Scene::find(std::uint64_t id) const {
+    return const_cast<Scene *>(this)->find(id);
+}
+
+const std::vector<Entity> &Scene::entities() const {
+    return items;
+}
+
+bool Scene::sameContent(const Scene &other) const {
+    if (items.size() != other.items.size())
+        return false;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto &a = items[i];
+        const auto &b = other.items[i];
+        if (a.id != b.id || a.name != b.name || a.mesh != b.mesh || a.tiling != b.tiling ||
+            a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
+            a.textureAsset != b.textureAsset || a.collider.shape != b.collider.shape ||
+            a.collider.motion != b.collider.motion ||
+            a.collider.collisionEnabled != b.collider.collisionEnabled ||
+            a.collider.queryEnabled != b.collider.queryEnabled ||
+            a.collider.target != b.collider.target)
+            return false;
+        if (a.transform.position.x != b.transform.position.x ||
+            a.transform.position.y != b.transform.position.y ||
+            a.transform.position.z != b.transform.position.z ||
+            a.transform.scale.x != b.transform.scale.x ||
+            a.transform.scale.y != b.transform.scale.y ||
+            a.transform.scale.z != b.transform.scale.z ||
+            a.transform.rotation.x != b.transform.rotation.x ||
+            a.transform.rotation.y != b.transform.rotation.y ||
+            a.transform.rotation.z != b.transform.rotation.z || a.tint != b.tint)
+            return false;
+    }
+    return true;
+}
+
+Transform Scene::worldTransform(std::uint64_t id) const {
+    const auto *entity = find(id);
+    if (!entity) {
+        fail("hierarchy entity does not exist");
+    }
+    auto matrix = core::modelMatrix(entity->transform.position, entity->transform.scale,
+                                    entity->transform.rotation);
+    std::size_t depth = 0;
+    while (entity->parent != 0) {
+        entity = find(entity->parent);
+        if (!entity) {
+            fail("hierarchy parent does not exist");
+        }
+        if (++depth >= items.size()) {
+            fail("hierarchy cycle detected");
+        }
+        matrix =
+            core::multiply(core::modelMatrix(entity->transform.position, entity->transform.scale,
+                                             entity->transform.rotation),
+                           matrix);
+    }
+    return decompose(matrix);
+}
+
+std::vector<Entity> Scene::worldEntities() const {
+    auto result = items;
+    for (auto &entity : result) {
+        entity.transform = worldTransform(entity.id);
+        entity.parent = 0;
+    }
+    return result;
+}
+
+void Scene::setParent(std::uint64_t id, std::uint64_t parent, bool keepWorld) {
+    auto *entity = find(id);
+    if (!entity || (parent != 0 && !find(parent))) {
+        fail("hierarchy entity or parent does not exist");
+    }
+    // Check before touching the document, including cycles through descendants.
+    auto ancestor = parent;
+    std::size_t depth = 0;
+    while (ancestor != 0) {
+        if (ancestor == id || ++depth > items.size()) {
+            fail("hierarchy cycle detected");
+        }
+        const auto *node = find(ancestor);
+        if (!node) {
+            fail("hierarchy parent does not exist");
+        }
+        ancestor = node->parent;
+    }
+    auto local = entity->transform;
+    if (keepWorld) {
+        const auto world = worldTransform(id);
+        local = parent == 0 ? world
+                            : decompose(core::multiply(
+                                  inverse(worldTransform(parent)),
+                                  core::modelMatrix(world.position, world.scale, world.rotation)));
+    }
+    const auto before = *entity;
+    entity->parent = parent;
+    entity->transform = local;
+    try {
+        (void)worldEntities();
+    } catch (...) {
+        *entity = before;
+        throw;
+    }
+}
+
+void Scene::setLocalTransform(std::uint64_t id, const Transform &transform) {
+    auto *entity = find(id);
+    if (!entity) {
+        fail("hierarchy entity does not exist");
+    }
+    const auto before = entity->transform;
+    entity->transform = transform;
+    try {
+        (void)worldEntities();
+    } catch (...) {
+        entity->transform = before;
+        throw;
+    }
+}
+
+void Scene::setWorldTransform(std::uint64_t id, const Transform &transform) {
+    const auto *entity = find(id);
+    if (!entity) {
+        fail("hierarchy entity does not exist");
+    }
+    const auto local =
+        entity->parent == 0
+            ? transform
+            : decompose(core::multiply(
+                  inverse(worldTransform(entity->parent)),
+                  core::modelMatrix(transform.position, transform.scale, transform.rotation)));
+    setLocalTransform(id, local);
+}
+
+Scene Scene::defaultArena() {
+    Scene scene;
+    const auto add = [&](const ArenaBox &box) {
+        scene.create(box.target != 0 ? "target" : "box",
+                     {{box.position.x, box.position.y, box.position.z}, box.scale}, true, box.tint,
+                     box.tiling, box.target,
+                     {ColliderShape::Box, ColliderMotion::Static, true, true, box.target});
+    };
+    for (const auto &box : arenaBoxes) {
+        add(box);
+    }
+    for (const auto &target : arenaTargets) {
+        add(target);
+    }
+    return scene;
+}
+
+void Scene::save(const std::filesystem::path &path) const {
+    (void)worldEntities(); // Validate hierarchy before writing or replacing any file.
+    std::ostringstream text;
+    text << std::setprecision(std::numeric_limits<float>::max_digits10);
+    text << "fps-scene " << formatVersion << '\n';
+    for (const auto &entity : items) {
+        validateAsset(entity.meshAsset, ".fpsmesh");
+        validateTextureAsset(entity.textureAsset);
+        text << "entity " << entity.id << ' ' << entity.name << '\n';
+        text << "transform " << entity.transform.position.x << ' ' << entity.transform.position.y
+             << ' ' << entity.transform.position.z << ' ' << entity.transform.scale.x << ' '
+             << entity.transform.scale.y << ' ' << entity.transform.scale.z << ' '
+             << entity.transform.rotation.x << ' ' << entity.transform.rotation.y << ' '
+             << entity.transform.rotation.z << '\n';
+        text << "mesh " << (entity.mesh ? 1 : 0) << ' ' << entity.tint[0] << ' ' << entity.tint[1]
+             << ' ' << entity.tint[2] << ' ' << entity.tint[3] << ' ' << entity.tiling << ' '
+             << entity.target << '\n';
+        text << "collider " << static_cast<int>(entity.collider.shape) << ' '
+             << static_cast<int>(entity.collider.motion) << ' '
+             << (entity.collider.collisionEnabled ? 1 : 0) << ' '
+             << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << '\n';
+        text << "parent " << entity.parent << '\n';
+        text << "asset " << std::quoted(entity.meshAsset) << '\n';
+        text << "texture " << std::quoted(entity.textureAsset) << '\n';
+        text << "end\n";
+    }
+    static std::atomic<std::uint64_t> nextSaveId{0};
+    const auto saveId = std::chrono::steady_clock::now().time_since_epoch().count() ^
+                        nextSaveId.fetch_add(1, std::memory_order_relaxed);
+    const auto suffix = ".tmp-" + std::to_string(saveId);
+    auto temporary = path;
+    temporary += suffix;
+    auto backup = path;
+    backup += ".bak-" + std::to_string(saveId);
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        if (!file || !(file << text.str())) {
+            fail("could not write scene file");
+        }
+    }
+    std::error_code error;
+    const bool existed = std::filesystem::exists(path);
+    if (existed) {
+        std::filesystem::rename(path, backup, error);
+        if (error) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            fail("could not preserve the existing scene file");
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        if (existed) {
+            std::error_code restoreError;
+            std::filesystem::rename(backup, path, restoreError);
+        }
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        fail("could not atomically replace scene file");
+    }
+    if (existed)
+        std::filesystem::remove(backup, error);
+}
+
+Scene Scene::load(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        fail("scene file could not be opened");
+    }
+    std::string line;
+    if (!std::getline(file, line)) {
+        fail("scene file is empty");
+    }
+    std::istringstream header(line);
+    std::string magic;
+    std::uint32_t version = 0;
+    if (!(header >> magic >> version) || magic != "fps-scene") {
+        fail("expected an fps-scene header");
+    }
+    if (version < 1 || version > formatVersion) {
+        fail("unsupported version " + std::to_string(version) + "; expected 1.." +
+             std::to_string(formatVersion));
+    }
+    Scene scene;
+    std::uint64_t lastId = 0;
+    while (std::getline(file, line)) {
+        std::istringstream entityLine(line);
+        std::string keyword;
+        if (!(entityLine >> keyword)) {
+            continue;
+        }
+        if (keyword != "entity") {
+            fail("unexpected keyword " + keyword);
+        }
+        std::uint64_t id = 0;
+        std::string name;
+        if (!(entityLine >> id >> name)) {
+            fail("malformed entity header");
+        }
+        if (id == 0 || id <= lastId) {
+            fail("entity ids must be unique and increasing");
+        }
+        std::string transformLine;
+        std::string meshLine;
+        std::string colliderLine;
+        std::string parentLine;
+        std::string assetLine;
+        std::string textureLine;
+        std::string endLine;
+        if (!std::getline(file, transformLine) || !std::getline(file, meshLine)) {
+            fail("entity block is truncated");
+        }
+        if (version >= 3) {
+            if (!std::getline(file, colliderLine)) {
+                fail("entity collider block is truncated");
+            }
+        }
+        if (version >= 4 && !std::getline(file, parentLine)) {
+            fail("entity parent block is truncated");
+        }
+        if (version >= 5 && !std::getline(file, assetLine))
+            fail("entity asset block is truncated");
+        if (version >= 6 && !std::getline(file, textureLine))
+            fail("entity texture block is truncated");
+        if (!std::getline(file, endLine)) {
+            fail("entity block is truncated");
+        }
+        Transform transform;
+        std::istringstream transformStream(transformLine);
+        std::string transformKeyword;
+        transformStream >> transformKeyword >> transform.position.x >> transform.position.y >>
+            transform.position.z >> transform.scale.x >> transform.scale.y >> transform.scale.z;
+        if (version >= 2) {
+            transformStream >> transform.rotation.x >> transform.rotation.y >> transform.rotation.z;
+        }
+        if (transformKeyword != "transform" || !transformStream) {
+            fail("malformed transform line");
+        }
+        int mesh = 0;
+        std::array<float, 4> tint{};
+        float tiling = 0;
+        std::uint32_t target = 0;
+        std::istringstream meshStream(meshLine);
+        std::string meshKeyword;
+        meshStream >> meshKeyword >> mesh >> tint[0] >> tint[1] >> tint[2] >> tint[3] >> tiling >>
+            target;
+        if (meshKeyword != "mesh" || !meshStream || (mesh != 0 && mesh != 1) ||
+            endLine.find("end") != 0) {
+            fail("malformed mesh line");
+        }
+        Collider collider;
+        if (version >= 3) {
+            int shape = 0;
+            int motion = 0;
+            int collisionEnabled = 0;
+            int queryEnabled = 0;
+            std::uint32_t colliderTarget = 0;
+            std::istringstream colliderStream(colliderLine);
+            std::string colliderKeyword;
+            colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >>
+                queryEnabled >> colliderTarget;
+            if (colliderKeyword != "collider" || !colliderStream ||
+                shape < static_cast<int>(ColliderShape::None) ||
+                shape > static_cast<int>(ColliderShape::Capsule) ||
+                motion < static_cast<int>(ColliderMotion::Static) ||
+                motion > static_cast<int>(ColliderMotion::Dynamic) ||
+                (collisionEnabled != 0 && collisionEnabled != 1) ||
+                (queryEnabled != 0 && queryEnabled != 1)) {
+                fail("malformed collider line");
+            }
+            collider.shape = static_cast<ColliderShape>(shape);
+            collider.motion = static_cast<ColliderMotion>(motion);
+            collider.collisionEnabled = collisionEnabled == 1;
+            collider.queryEnabled = queryEnabled == 1;
+            collider.target = colliderTarget;
+        } else {
+            // Version 1/2 stored only a damageable-target id; migrate to a static box collider.
+            collider = {ColliderShape::Box, ColliderMotion::Static, true, true, target};
+        }
+        scene.nextId = id;
+        const auto created =
+            scene.create(name, transform, mesh == 1, tint, tiling, target, collider);
+        if (created != id) {
+            fail("internal id mismatch");
+        }
+        if (version >= 4) {
+            std::istringstream parentStream(parentLine);
+            std::string parentKeyword;
+            std::uint64_t parent = 0;
+            if (!(parentStream >> parentKeyword >> parent) || parentKeyword != "parent" ||
+                !(parentStream >> std::ws).eof()) {
+                fail("malformed parent line");
+            }
+            scene.find(created)->parent = parent;
+        }
+        if (version >= 5) {
+            std::istringstream assetStream(assetLine);
+            std::string assetKeyword, asset;
+            if (!(assetStream >> assetKeyword >> std::quoted(asset)) || assetKeyword != "asset" ||
+                !(assetStream >> std::ws).eof())
+                fail("malformed asset line");
+            validateAsset(asset, ".fpsmesh");
+            scene.find(created)->meshAsset = asset;
+        }
+        if (version >= 6) {
+            std::istringstream textureStream(textureLine);
+            std::string textureKeyword, texture;
+            if (!(textureStream >> textureKeyword >> std::quoted(texture)) ||
+                textureKeyword != "texture" || !(textureStream >> std::ws).eof())
+                fail("malformed texture line");
+            validateTextureAsset(texture);
+            scene.find(created)->textureAsset = texture;
+        }
+        lastId = id;
+        scene.nextId = id + 1;
+    }
+    if (file.bad()) {
+        fail("scene file read failed");
+    }
+    (void)scene.worldEntities(); // Forward references resolve only after every entity is loaded.
+    return scene;
+}
+
+} // namespace fps::scene

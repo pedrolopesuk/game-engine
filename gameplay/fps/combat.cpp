@@ -1,0 +1,240 @@
+#include "gameplay/fps/combat.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+
+namespace fps::gameplay {
+namespace {
+
+[[noreturn]] void fail(const std::string &reason) {
+    throw std::runtime_error("weapon configuration failed: " + reason +
+                             "; correct assets/weapon.cfg or rebuild fps_assets");
+}
+
+std::string_view trim(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) {
+        return {};
+    }
+    return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+}
+
+} // namespace
+
+WeaponConfig loadWeaponConfig(const std::filesystem::path &root) {
+    std::filesystem::path path;
+    try {
+        const auto canonicalRoot = std::filesystem::canonical(root);
+        path = std::filesystem::canonical(canonicalRoot / "weapon.cfg");
+        if (path.parent_path() != canonicalRoot || !std::filesystem::is_regular_file(path)) {
+            fail("file must remain inside the asset root");
+        }
+        if (std::filesystem::file_size(path) > 4096) {
+            fail("file exceeds 4096 bytes");
+        }
+    } catch (const std::filesystem::filesystem_error &) {
+        fail("missing or inaccessible weapon.cfg");
+    }
+    std::ifstream file(path);
+    if (!file) {
+        fail("weapon.cfg could not be read");
+    }
+    std::array<char, 4097> buffer{};
+    file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    if (file.bad() || file.gcount() > 4096) {
+        fail("weapon.cfg read failed or exceeds 4096 bytes");
+    }
+    std::istringstream contents(
+        std::string(buffer.data(), static_cast<std::size_t>(file.gcount())));
+    WeaponConfig config;
+    constexpr std::array keys{"version",  "name",    "damage",         "fire-interval",
+                              "magazine", "reserve", "reload-seconds", "range"};
+    std::array<bool, keys.size()> seen{};
+    std::string line;
+    while (std::getline(contents, line)) {
+        const auto text = trim(line);
+        if (text.empty() || text.front() == '#') {
+            continue;
+        }
+        const auto equals = text.find('=');
+        if (equals == std::string_view::npos) {
+            fail("expected key=value");
+        }
+        const auto key = trim(text.substr(0, equals));
+        const auto value = trim(text.substr(equals + 1));
+        std::size_t index = 0;
+        while (index < keys.size() && key != keys[index]) {
+            ++index;
+        }
+        if (index == keys.size() || seen[index]) {
+            fail("unknown or duplicate tuning key");
+        }
+        seen[index] = true;
+        if (index == 0) {
+            if (value != "1") {
+                fail("unsupported version; expected 1");
+            }
+        } else if (index == 1) {
+            if (value.empty() || value.size() > 32) {
+                fail("name must be 1..32 characters");
+            }
+            config.name = std::string(value);
+        } else {
+            float number = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+                fail("invalid numeric tuning value");
+            }
+            if (index == 3) {
+                config.fireInterval = number;
+            } else if (index == 6) {
+                config.reloadSeconds = number;
+            } else if (index == 7) {
+                config.range = number;
+            } else if (index == 2) {
+                config.damage = number;
+            } else {
+                if (number != std::floor(number) || number < 0 || number > 100000) {
+                    fail("magazine/reserve must be whole counts in 0..100000");
+                }
+                (index == 4 ? config.magazine : config.reserve) = static_cast<int>(number);
+            }
+        }
+    }
+    for (const auto found : seen) {
+        if (!found) {
+            fail("missing required tuning field");
+        }
+    }
+    if (!std::isfinite(config.damage) || config.damage <= 0 || config.damage > 1000 ||
+        !std::isfinite(config.fireInterval) || config.fireInterval <= 0 ||
+        config.fireInterval > 10 || config.magazine <= 0 || config.reserve < 0 ||
+        !std::isfinite(config.reloadSeconds) || config.reloadSeconds <= 0 ||
+        config.reloadSeconds > 60 || !std::isfinite(config.range) || config.range <= 0 ||
+        config.range > 1000) {
+        fail("damage/interval/magazine/reserve/reload/range are outside supported ranges");
+    }
+    return config;
+}
+
+Combat::Combat(const WeaponConfig &config, std::vector<float> targetHealth) : config(config) {
+    if (targetHealth.empty()) {
+        throw std::invalid_argument("combat requires at least one target");
+    }
+    for (std::uint32_t i = 0; i < targetHealth.size(); ++i) {
+        if (!std::isfinite(targetHealth[i]) || targetHealth[i] <= 0 || targetHealth[i] > 100000) {
+            throw std::invalid_argument("target health must be finite and positive");
+        }
+        targetList.push_back({i + 1, targetHealth[i], targetHealth[i], true});
+    }
+    reset();
+}
+
+Combat::Combat(const WeaponConfig &config, std::vector<TargetState> targets)
+    : config(config), targetList(std::move(targets)) {
+    if (targetList.empty()) {
+        throw std::invalid_argument("combat requires at least one target");
+    }
+    for (const auto &target : targetList) {
+        if (target.id == 0 || !std::isfinite(target.maxHealth) || target.maxHealth <= 0 ||
+            target.maxHealth > 100000) {
+            throw std::invalid_argument("target id/health must be finite and positive");
+        }
+    }
+    reset();
+}
+
+Combat::Combat() : targetList({{1, 100, 100, true}}) {
+    reset();
+}
+
+void Combat::reset() {
+    state = {config.magazine, config.reserve, false, 0, 0};
+    for (auto &target : targetList) {
+        target.health = target.maxHealth;
+        target.alive = true;
+    }
+}
+
+CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::Vec3 forward,
+                          bool fireHeld, bool reloadPressed, float seconds) {
+    if (!std::isfinite(seconds) || seconds <= 0 || seconds > .25) {
+        throw std::invalid_argument("combat requires a finite positive fixed tick");
+    }
+    CombatEvents events;
+    const auto beginReload = [&]() -> bool {
+        if (state.reloading || state.reserve <= 0 || state.magazine >= config.magazine) {
+            return false;
+        }
+        state.reloading = true;
+        state.reloadRemaining = config.reloadSeconds;
+        events.startedReload = true;
+        return true;
+    };
+    if (state.reloading) {
+        state.reloadRemaining -= seconds;
+        if (state.reloadRemaining <= 0) {
+            const int needed = config.magazine - state.magazine;
+            const int taken = std::min(needed, state.reserve);
+            state.magazine += taken;
+            state.reserve -= taken;
+            state.reloading = false;
+            state.reloadRemaining = 0;
+            // Ready immediately: a finished reload must not inherit a stale shot cooldown.
+            state.cooldownRemaining = 0;
+        }
+    } else {
+        state.cooldownRemaining = std::max(0.0f, state.cooldownRemaining - seconds);
+        while (fireHeld && state.magazine > 0 && state.cooldownRemaining <= 0) {
+            state.magazine -= 1;
+            state.cooldownRemaining = config.fireInterval;
+            ++events.shots;
+            const auto hit = world.raycast(origin, forward, config.range);
+            if (!hit) {
+                continue;
+            }
+            events.lastHitDistance = hit->distance;
+            if (hit->target == 0) {
+                continue;
+            }
+            const auto found =
+                std::find_if(targetList.begin(), targetList.end(),
+                             [&](const TargetState &t) { return t.id == hit->target; });
+            if (found == targetList.end() || !found->alive) {
+                continue;
+            }
+            ++events.hits;
+            found->health -= config.damage;
+            if (found->health <= 0) {
+                found->health = 0;
+                found->alive = false;
+                ++events.kills;
+            }
+        }
+        // Deterministic empty-reload: an emptied magazine always reloads when reserve remains,
+        // whether the player held or tapped fire to empty it.
+        if (state.magazine == 0 && state.reserve > 0) {
+            beginReload();
+        }
+    }
+    if (reloadPressed) {
+        beginReload();
+    }
+    return events;
+}
+
+const WeaponState &Combat::weapon() const {
+    return state;
+}
+
+const std::vector<TargetState> &Combat::targets() const {
+    return targetList;
+}
+
+} // namespace fps::gameplay

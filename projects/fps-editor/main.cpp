@@ -1,0 +1,3264 @@
+#include "engine/core/camera.hpp"
+#include "engine/core/log.hpp"
+#include "engine/platform/window-native.hpp"
+#include "engine/platform/window.hpp"
+#include "engine/renderer/renderer.hpp"
+#include "engine/scene/scene.hpp"
+#include "gameplay/fps/player.hpp"
+#include "projects/fps-editor/asset-browser.hpp"
+#include "projects/fps-editor/editor-layout.hpp"
+#include "projects/fps-editor/editor-style.hpp"
+#include "projects/fps-editor/project.hpp"
+#include "projects/fps-editor/viewport-tools.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Last: pulls in <windows.h> on Windows.
+#include "projects/fps-editor/native-menu.hpp"
+
+namespace {
+
+// Native menu command ids (WM_COMMAND identifiers).
+enum MenuCommand : int {
+    MenuNewProject = 100,
+    MenuOpenProject,
+    MenuOpenScene,
+    MenuSaveScene,
+    MenuSaveSceneAs,
+    MenuReloadScene,
+    MenuExit,
+    MenuUndo,
+    MenuRedo,
+    MenuAddActor,
+    MenuDeleteSelected,
+    MenuContentDrawer,
+    MenuBottomDock,
+    MenuCollision,
+    MenuLocalSpace,
+    MenuFrameSelected,
+    MenuPlay,
+    MenuPause,
+    MenuStop,
+    MenuValidateAssets,
+    MenuShortcuts,
+    MenuAbout,
+};
+
+std::vector<fps::editor::NativeMenuColumn> editorMenuColumns() {
+    return {
+        {"&File",
+         {{MenuNewProject, "&New Project...\tCtrl+Shift+N"},
+          {MenuOpenProject, "&Open Project...\tCtrl+O"},
+          {0, nullptr},
+          {MenuOpenScene, "Open &Scene...\tCtrl+Shift+O"},
+          {MenuSaveScene, "Save Scene\tCtrl+S"},
+          {MenuSaveSceneAs, "Save Scene &As...\tCtrl+Shift+S"},
+          {MenuReloadScene, "&Reload Scene"},
+          {0, nullptr},
+          {MenuExit, "E&xit\tAlt+F4"}}},
+        {"&Edit",
+         {{MenuUndo, "&Undo\tCtrl+Z"},
+          {MenuRedo, "&Redo\tCtrl+Y"},
+          {0, nullptr},
+          {MenuAddActor, "&Add Actor\tCtrl+Shift+A"},
+          {MenuDeleteSelected, "&Delete\tDel"}}},
+        {"&View",
+         {{MenuContentDrawer, "&Content Drawer\tCtrl+Space"},
+          {MenuBottomDock, "&Bottom Dock"},
+          {0, nullptr},
+          {MenuCollision, "C&ollision Overlay"},
+          {MenuLocalSpace, "&Local Transform Space\tX"},
+          {MenuFrameSelected, "&Frame Selected\tF"}}},
+        // "Pla&y" keeps Alt+P free for the editor's Play shortcut.
+        {"Pla&y",
+         {{MenuPlay, "&Play\tAlt+P"}, {MenuPause, "&Pause\tF9"}, {MenuStop, "&Stop\tF10"}}},
+        {"&Tools", {{MenuValidateAssets, "&Validate Project Assets"}}},
+        {"&Help", {{MenuShortcuts, "&Keyboard Shortcuts"}, {0, nullptr}, {MenuAbout, "&About"}}},
+    };
+}
+
+constexpr std::array<fps::core::Vec3, 3> moveAxes{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+struct ViewportDrag {
+    std::uint64_t entity = 0;
+    int axis = -1;
+    fps::scene::Transform origin;
+    float coordinate = 0;
+    fps::editor::TransformTool tool = fps::editor::TransformTool::Move;
+    fps::core::Vec3 direction;
+    float length = 1;
+    fps::scene::Scene sceneBefore;
+    bool dirtyBefore = false;
+};
+
+enum class PendingDocumentAction { None, Load, OpenScene, OpenProject, CreateProject, Exit };
+
+// Snapshot-of-the-whole-scene undo stack. Scenes are small value documents, so a full snapshot per
+// committed edit is simple and correct (selection is intentionally not part of history).
+struct EditHistory {
+    std::vector<fps::scene::Scene> undo;
+    std::vector<fps::scene::Scene> redo;
+
+    void commit(const fps::scene::Scene &before) {
+        undo.push_back(before);
+        redo.clear();
+        if (undo.size() > 128) {
+            undo.erase(undo.begin());
+        }
+    }
+    bool canUndo() const {
+        return !undo.empty();
+    }
+    bool canRedo() const {
+        return !redo.empty();
+    }
+};
+
+struct MoveHandle {
+    ImVec2 start;
+    ImVec2 end;
+    bool visible = false;
+    std::vector<ImVec2> ring;
+};
+
+std::array<MoveHandle, 3> moveHandles(const fps::scene::Entity &entity,
+                                      const fps::core::Camera &camera,
+                                      fps::editor::Viewport viewport,
+                                      fps::editor::TransformTool tool, bool local = false) {
+    std::array<MoveHandle, 3> handles{};
+    const auto origin = fps::editor::project(camera, viewport, entity.transform.position);
+    if (!origin) {
+        return handles;
+    }
+    const float depth =
+        fps::editor::dot(fps::editor::subtract(entity.transform.position, camera.position),
+                         fps::editor::forward(camera));
+    const float length = 90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height;
+    for (std::size_t axis = 0; axis < moveAxes.size(); ++axis) {
+        const auto direction =
+            fps::editor::gizmoAxis(entity.transform, tool, static_cast<int>(axis), local);
+        if (tool == fps::editor::TransformTool::Rotate) {
+            const auto basis = fps::editor::ringBasis(direction);
+            for (int step = 0; step <= 64; ++step) {
+                const float angle = static_cast<float>(step) * 6.2831853f / 64;
+                const auto point = fps::editor::project(
+                    camera, viewport,
+                    fps::editor::add(
+                        entity.transform.position,
+                        fps::editor::scale(
+                            fps::editor::add(fps::editor::scale(basis[0], std::cos(angle)),
+                                             fps::editor::scale(basis[1], std::sin(angle))),
+                            length * .72f)));
+                if (!point) {
+                    handles[axis].ring.clear();
+                    break;
+                }
+                handles[axis].ring.push_back({point->x, point->y});
+            }
+            handles[axis].visible = handles[axis].ring.size() == 65;
+            continue;
+        }
+        const auto endpoint = fps::editor::project(
+            camera, viewport,
+            fps::editor::add(entity.transform.position, fps::editor::scale(direction, length)));
+        if (!endpoint) {
+            continue;
+        }
+        const float dx = endpoint->x - origin->x;
+        const float dy = endpoint->y - origin->y;
+        const float pixels = std::hypot(dx, dy);
+        if (pixels < 18) {
+            continue;
+        }
+        handles[axis] = {{origin->x + dx * 12 / pixels, origin->y + dy * 12 / pixels},
+                         {endpoint->x, endpoint->y},
+                         true};
+    }
+    return handles;
+}
+
+int hoveredHandle(const std::array<MoveHandle, 3> &handles, fps::editor::Point pointer) {
+    int hovered = -1;
+    float nearest = 8;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto &handle = handles[axis];
+        if (!handle.visible) {
+            continue;
+        }
+        float distance = 10000;
+        if (!handle.ring.empty()) {
+            for (std::size_t i = 1; i < handle.ring.size(); ++i) {
+                distance =
+                    std::min(distance, fps::editor::segmentDistance(
+                                           pointer, {handle.ring[i - 1].x, handle.ring[i - 1].y},
+                                           {handle.ring[i].x, handle.ring[i].y}));
+            }
+        } else {
+            distance = fps::editor::segmentDistance(pointer, {handle.start.x, handle.start.y},
+                                                    {handle.end.x, handle.end.y});
+        }
+        if (distance < nearest) {
+            hovered = axis;
+            nearest = distance;
+        }
+    }
+    return hovered;
+}
+
+struct InteractOptions {
+    fps::editor::TransformTool tool = fps::editor::TransformTool::Move;
+    float snapStep = 0;
+    bool local = false;
+    bool enabled = true;
+    bool pointerOverViewport = false;
+    bool focused = false;
+    bool selectionOnly = false;
+};
+
+void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
+                      const fps::core::Camera &camera, fps::editor::Viewport viewport,
+                      ViewportDrag &drag, EditHistory &history, bool &dirty,
+                      const InteractOptions &options) {
+    const auto &io = ImGui::GetIO();
+    const fps::editor::Point pointer{io.MousePos.x, io.MousePos.y};
+    if (drag.axis >= 0) {
+        auto *entity = scene.find(drag.entity);
+        const bool cancelled = !options.enabled || !options.focused ||
+                               SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_ESCAPE];
+        if (cancelled) {
+            scene = drag.sceneBefore;
+            dirty = drag.dirtyBefore;
+            drag = {};
+            return;
+        }
+        if (!entity || entity->id != selected || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (entity && entity->id == selected) {
+                // Record the pre-drag scene so one Ctrl+Z restores the whole move/rotate/scale.
+                history.commit(drag.sceneBefore);
+                dirty = true;
+                std::cout << "editor event=transform-committed tool=" << static_cast<int>(drag.tool)
+                          << " rotation=" << entity->transform.rotation.x << ','
+                          << entity->transform.rotation.y << ',' << entity->transform.rotation.z
+                          << " scale=" << entity->transform.scale.x << ','
+                          << entity->transform.scale.y << ',' << entity->transform.scale.z << '\n'
+                          << std::flush;
+            }
+            drag = {};
+            return;
+        }
+        const auto ray = fps::editor::viewportRay(camera, viewport, pointer);
+        const auto coordinate =
+            drag.tool == fps::editor::TransformTool::Rotate
+                ? fps::editor::rotationAngle(ray, drag.origin.position, drag.direction)
+                : fps::editor::axisCoordinate(ray, drag.origin.position, drag.direction);
+        if (coordinate) {
+            const float delta = drag.tool == fps::editor::TransformTool::Rotate
+                                    ? std::remainder(*coordinate - drag.coordinate, 6.2831853f)
+                                    : *coordinate - drag.coordinate;
+            const auto *keys = SDL_GetKeyboardState(nullptr);
+            const auto transform = fps::editor::applyDrag(
+                drag.origin, drag.tool, drag.axis, drag.direction, delta, drag.length,
+                keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT], options.snapStep,
+                options.local);
+            try {
+                scene.setWorldTransform(drag.entity, transform);
+            } catch (const std::exception &error) {
+                std::cout << "editor event=transform-rejected detail=" << error.what() << '\n'
+                          << std::flush;
+            }
+        }
+        return;
+    }
+    if (!options.enabled || !options.focused || !options.pointerOverViewport ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) ||
+        !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        return;
+    }
+    if (!options.selectionOnly) {
+        if (const auto *entity = scene.find(selected)) {
+            auto worldEntity = *entity;
+            worldEntity.transform = scene.worldTransform(selected);
+            const int axis = hoveredHandle(
+                moveHandles(worldEntity, camera, viewport, options.tool, options.local), pointer);
+            if (axis >= 0) {
+                const auto direction = fps::editor::gizmoAxis(worldEntity.transform, options.tool,
+                                                              axis, options.local);
+                const auto ray = fps::editor::viewportRay(camera, viewport, pointer);
+                const auto coordinate =
+                    options.tool == fps::editor::TransformTool::Rotate
+                        ? fps::editor::rotationAngle(ray, worldEntity.transform.position, direction)
+                        : fps::editor::axisCoordinate(ray, worldEntity.transform.position,
+                                                      direction);
+                if (coordinate) {
+                    const float depth = fps::editor::dot(
+                        fps::editor::subtract(worldEntity.transform.position, camera.position),
+                        fps::editor::forward(camera));
+                    drag = {selected,
+                            axis,
+                            worldEntity.transform,
+                            *coordinate,
+                            options.tool,
+                            direction,
+                            90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height,
+                            scene,
+                            dirty};
+                    return;
+                }
+            }
+        }
+    }
+    selected = fps::editor::pick(scene.worldEntities(), camera, viewport, pointer);
+    std::cout << "editor event=selection-changed entity=" << selected << '\n' << std::flush;
+}
+
+bool outlinerSubtreeMatches(const fps::scene::Scene &scene, std::uint64_t parent,
+                            const ImGuiTextFilter &filter) {
+    for (const auto &entity : scene.entities()) {
+        if (entity.parent != parent)
+            continue;
+        const char *type = entity.meshAsset.empty() ? "Primitive" : "Static Mesh";
+        if (filter.PassFilter(entity.name.c_str()) || filter.PassFilter(type) ||
+            outlinerSubtreeMatches(scene, entity.id, filter))
+            return true;
+    }
+    return false;
+}
+
+// Draws one Outliner table row per entity. Children indent under their parent with guide lines;
+// returns the vertical middle of the last row drawn at this level so the caller can end its guide.
+float drawOutliner(const fps::scene::Scene &scene, std::uint64_t parent, std::uint64_t &selected,
+                   const ImGuiTextFilter &filter, float guideX = -1) {
+    namespace ui = fps::editor::ui;
+    float lastMiddle = -1;
+    for (const auto &entity : scene.entities()) {
+        if (entity.parent != parent) {
+            continue;
+        }
+        const bool children =
+            std::any_of(scene.entities().begin(), scene.entities().end(),
+                        [&](const fps::scene::Entity &child) { return child.parent == entity.id; });
+        const char *type = entity.meshAsset.empty() ? "Primitive" : "Static Mesh";
+        const bool matches = filter.PassFilter(entity.name.c_str()) || filter.PassFilter(type);
+        const bool descendantMatches = children && outlinerSubtreeMatches(scene, entity.id, filter);
+        if (filter.IsActive() && !matches && !descendantMatches)
+            continue;
+        auto flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAllColumns |
+                     ImGuiTreeNodeFlags_DefaultOpen;
+        if (!children) {
+            flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        }
+        const bool isSelected = selected == entity.id;
+        if (isSelected) {
+            flags |= ImGuiTreeNodeFlags_Selected;
+        }
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::PushID(std::to_string(entity.id).c_str());
+        ImGui::AlignTextToFramePadding();
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        const bool open = ImGui::TreeNodeEx("##actor", flags);
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+            selected = entity.id;
+        }
+        const ImVec2 rowMin = ImGui::GetItemRectMin();
+        const ImVec2 rowMax = ImGui::GetItemRectMax();
+        const float middle = std::floor((rowMin.y + rowMax.y) * .5f) + .5f;
+        auto *draw = ImGui::GetWindowDrawList();
+        if (guideX >= 0) {
+            draw->AddLine({guideX, middle}, {cursor.x + (children ? 1.f : 10.f), middle},
+                          ui::color::separator);
+            lastMiddle = middle;
+        }
+        const float textX = cursor.x + ImGui::GetFontSize() + 4;
+        ui::drawIcon(draw, entity.meshAsset.empty() ? ui::Icon::Primitive : ui::Icon::Mesh,
+                     {textX + 7, middle},
+                     isSelected ? ui::color::textPrimary : ui::color::textTertiary, 14);
+        const float textY = middle - ImGui::GetFontSize() * .5f;
+        draw->AddText({textX + 20, textY}, ui::color::textPrimary, entity.name.c_str());
+        const auto id = "#" + std::to_string(entity.id);
+        draw->AddText({textX + 26 + ImGui::CalcTextSize(entity.name.c_str()).x, textY},
+                      isSelected ? ui::color::textSecondary : ui::color::textTertiary, id.c_str());
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(isSelected ? ui::color::textPrimary
+                                                                       : ui::color::textTertiary));
+        ImGui::TextUnformatted(type);
+        ImGui::PopStyleColor();
+        if (children && open) {
+            const float childLast = drawOutliner(scene, entity.id, selected, filter,
+                                                 cursor.x + ImGui::GetFontSize() * .5f + 2);
+            if (childLast >= 0)
+                draw->AddLine({cursor.x + ImGui::GetFontSize() * .5f + 2, rowMax.y},
+                              {cursor.x + ImGui::GetFontSize() * .5f + 2, childLast},
+                              ui::color::separator);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    return lastMiddle;
+}
+void drawViewportSelection(const fps::scene::Entity &entity, const fps::core::Camera &camera,
+                           fps::editor::Viewport viewport, const ViewportDrag &drag,
+                           fps::editor::TransformTool tool, bool local = false) {
+    auto *draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect({viewport.x, viewport.y},
+                       {viewport.x + viewport.width, viewport.y + viewport.height});
+    const auto handles = moveHandles(entity, camera, viewport, tool, local);
+    const auto &io = ImGui::GetIO();
+    const int hovered = hoveredHandle(handles, {io.MousePos.x, io.MousePos.y});
+    constexpr ImU32 colors[]{IM_COL32(235, 70, 65, 255), IM_COL32(85, 215, 110, 255),
+                             IM_COL32(70, 145, 255, 255)};
+    constexpr const char *labels[]{"X", "Y", "Z"};
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto &handle = handles[axis];
+        if (!handle.visible) {
+            continue;
+        }
+        const auto color =
+            axis == hovered || axis == drag.axis ? IM_COL32(255, 220, 80, 255) : colors[axis];
+        if (!handle.ring.empty()) {
+            draw->AddPolyline(handle.ring.data(), static_cast<int>(handle.ring.size()), color, 0,
+                              1.8f);
+            continue;
+        }
+        draw->AddLine(handle.start, handle.end, color, 2);
+        const float dx = handle.end.x - handle.start.x;
+        const float dy = handle.end.y - handle.start.y;
+        const float length = std::hypot(dx, dy);
+        const ImVec2 base{handle.end.x - dx * 10 / length, handle.end.y - dy * 10 / length};
+        if (tool == fps::editor::TransformTool::Scale) {
+            draw->AddRectFilled({handle.end.x - 4, handle.end.y - 4},
+                                {handle.end.x + 4, handle.end.y + 4}, color);
+        } else {
+            draw->AddTriangleFilled(handle.end,
+                                    {base.x - dy * 5 / length, base.y + dx * 5 / length},
+                                    {base.x + dy * 5 / length, base.y - dx * 5 / length}, color);
+        }
+        draw->AddText({handle.end.x + 7, handle.end.y - 8}, color, labels[axis]);
+    }
+    draw->PopClipRect();
+}
+
+// Draws collider wireframes for every collider-enabled entity and dims the rest to show it is
+// non-colliding. Purely an editor overlay; the renderer/scene are untouched.
+void drawViewportCollision(std::span<const fps::scene::Entity> entities,
+                           const fps::core::Camera &camera, fps::editor::Viewport viewport) {
+    auto *draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect({viewport.x, viewport.y},
+                       {viewport.x + viewport.width, viewport.y + viewport.height});
+    for (const auto &entity : entities) {
+        const auto segments = fps::editor::colliderWireframe(entity);
+        const bool ignored = entity.collider.shape == fps::scene::ColliderShape::None ||
+                             (!entity.collider.collisionEnabled && entity.collider.target == 0);
+        const ImU32 color = ignored                       ? IM_COL32(120, 120, 130, 110)
+                            : entity.collider.target != 0 ? IM_COL32(255, 90, 90, 200)
+                                                          : IM_COL32(90, 220, 255, 200);
+        for (const auto &[a, b] : segments) {
+            const auto start = fps::editor::project(camera, viewport, a);
+            const auto end = fps::editor::project(camera, viewport, b);
+            if (start && end) {
+                draw->AddLine({start->x, start->y}, {end->x, end->y}, color, 1.4f);
+            }
+        }
+    }
+    draw->PopClipRect();
+}
+
+void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
+                      fps::editor::Viewport viewport, const fps::scene::Entity *selected,
+                      int &navigation, float wheel, float seconds, bool enabled,
+                      bool overViewport) {
+    const auto *keys = SDL_GetKeyboardState(nullptr);
+    if (!enabled || !window.input().focused() || keys[SDL_SCANCODE_ESCAPE]) {
+        if (navigation != 0 && enabled)
+            window.setMouseCaptured(false);
+        navigation = 0;
+        return;
+    }
+    if (navigation == 0 && overViewport &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            navigation = 1;
+        else if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
+            navigation = 2;
+        else if ((keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]) && selected &&
+                 ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            navigation = 3;
+        if (navigation != 0 && !window.setMouseCaptured(true))
+            navigation = 0;
+    }
+    if (navigation != 0) {
+        const int button = navigation == 1   ? ImGuiMouseButton_Right
+                           : navigation == 2 ? ImGuiMouseButton_Middle
+                                             : ImGuiMouseButton_Left;
+        if (!ImGui::IsMouseDown(button)) {
+            std::cout << "editor event=camera-navigated mode=" << navigation
+                      << " position=" << camera.position.x << ',' << camera.position.y << ','
+                      << camera.position.z << '\n'
+                      << std::flush;
+            window.setMouseCaptured(false);
+            navigation = 0;
+            return;
+        }
+        const fps::editor::Point look{window.input().mouseX(), window.input().mouseY()};
+        if (navigation == 1) {
+            const fps::core::Vec3 movement{
+                static_cast<float>(keys[SDL_SCANCODE_D]) - keys[SDL_SCANCODE_A],
+                static_cast<float>(keys[SDL_SCANCODE_E]) - keys[SDL_SCANCODE_Q],
+                static_cast<float>(keys[SDL_SCANCODE_W]) - keys[SDL_SCANCODE_S]};
+            fps::editor::flyCamera(camera, look, movement, std::min(seconds, .1f),
+                                   keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]);
+        } else if (navigation == 2) {
+            const fps::core::Vec3 right{std::cos(camera.yaw), 0, -std::sin(camera.yaw)};
+            const auto f = fps::editor::forward(camera);
+            const fps::core::Vec3 up{-right.z * f.y, right.z * f.x - right.x * f.z, right.x * f.y};
+            const auto offset =
+                selected ? fps::editor::subtract(camera.position, selected->transform.position)
+                         : fps::core::Vec3{0, 0, 5};
+            const float distance = std::sqrt(fps::editor::dot(offset, offset));
+            const float unit =
+                2 * std::max(1.f, distance) * std::tan(camera.verticalFov / 2) / viewport.height;
+            camera.position = fps::editor::add(
+                camera.position, fps::editor::add(fps::editor::scale(right, -look.x * unit),
+                                                  fps::editor::scale(up, look.y * unit)));
+        } else if (selected) {
+            const auto offset =
+                fps::editor::subtract(camera.position, selected->transform.position);
+            const float radius = std::sqrt(fps::editor::dot(offset, offset));
+            fps::editor::flyCamera(camera, look, {}, 0, false);
+            camera.position =
+                fps::editor::subtract(selected->transform.position,
+                                      fps::editor::scale(fps::editor::forward(camera), radius));
+        }
+    } else if (overViewport && wheel != 0) {
+        camera.position = fps::editor::add(
+            camera.position, fps::editor::scale(fps::editor::forward(camera), wheel * .75f));
+        std::cout << "editor event=camera-zoomed position=" << camera.position.x << ','
+                  << camera.position.y << ',' << camera.position.z << '\n'
+                  << std::flush;
+    }
+}
+
+bool drawSplitter(const char *name, fps::editor::EditorRect rect, ImGuiMouseCursor cursor,
+                  const std::function<void(ImVec2)> &drag) {
+    ImGui::SetNextWindowPos({rect.x, rect.y}, ImGuiCond_Always);
+    ImGui::SetNextWindowSize({rect.width, rect.height}, ImGuiCond_Always);
+    constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    // The default 32 px minimum window size would turn the thin splitter into a hit area that
+    // covers neighbouring tab strips and panel headers once it is focused.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1, 1});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::Begin(name, nullptr, flags);
+    ImGui::InvisibleButton("##splitter", {rect.width, rect.height});
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    if (hovered || active) {
+        ImGui::SetMouseCursor(cursor);
+        const bool horizontal = rect.width > rect.height;
+        const float middleX = std::floor(rect.x + rect.width * .5f);
+        const float middleY = std::floor(rect.y + rect.height * .5f);
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            horizontal ? ImVec2{rect.x, middleY - 1} : ImVec2{middleX - 1, rect.y},
+            horizontal ? ImVec2{rect.x + rect.width, middleY + 1}
+                       : ImVec2{middleX + 1, rect.y + rect.height},
+            fps::editor::ui::color::accent);
+    }
+    if (active)
+        drag(ImGui::GetIO().MousePos);
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+    return active;
+}
+
+struct FolderDialogState {
+    std::mutex mutex;
+    std::optional<std::string> selected;
+    std::string error;
+};
+
+enum class FileDialogPurpose { None, OpenProject, OpenScene, SaveSceneAs, CreateProject };
+struct FileDialogState {
+    std::mutex mutex;
+    FileDialogPurpose purpose = FileDialogPurpose::None;
+    bool completed = false;
+    std::optional<std::filesystem::path> selected;
+    std::string error;
+};
+
+std::filesystem::path pathFromUtf8(const std::string &text);
+
+FileDialogState &fileDialogState() {
+    static auto *state = new FileDialogState;
+    return *state;
+}
+
+void fileDialogCallback(void *context, const char *const *paths, int) {
+    auto &state = *static_cast<FileDialogState *>(context);
+    std::lock_guard lock(state.mutex);
+    state.selected.reset();
+    state.error.clear();
+    if (!paths)
+        state.error = SDL_GetError();
+    else if (paths[0])
+        state.selected = pathFromUtf8(paths[0]);
+    state.completed = true;
+}
+
+FolderDialogState &folderDialogState() {
+    // SDL file-dialog callbacks may arrive on a worker thread after the window begins shutdown.
+    static auto *state = new FolderDialogState;
+    return *state;
+}
+
+void folderDialogCallback(void *context, const char *const *paths, int) {
+    auto &state = *static_cast<FolderDialogState *>(context);
+    std::lock_guard lock(state.mutex);
+    if (!paths)
+        state.error = SDL_GetError();
+    else if (paths[0])
+        state.selected = paths[0];
+}
+
+std::filesystem::path editorPreferencesFile() {
+    if (const char *overridePath = SDL_getenv("FPS_ENGINE_TEST_PREFS")) {
+        const auto directory = std::filesystem::path(overridePath);
+        std::filesystem::create_directories(directory);
+        return directory / "source-folders.txt";
+    }
+    const char *folder = SDL_GetPrefPath("FPS Engine", "Editor");
+    if (!folder)
+        throw std::runtime_error(std::string("editor preferences path failed: ") + SDL_GetError());
+    const auto path = std::filesystem::path(folder) / "source-folders.txt";
+    SDL_free(const_cast<char *>(folder));
+    return path;
+}
+
+std::filesystem::path editorLayoutFile() {
+    auto path = editorPreferencesFile();
+    path.replace_filename("editor-layout.cfg");
+    return path;
+}
+
+void loadEditorLayout(const std::filesystem::path &path,
+                      fps::editor::EditorLayoutSettings &settings) {
+    std::ifstream file(path);
+    std::string signature;
+    int version = 0;
+    if (!(file >> signature >> version) || signature != "fps-editor-layout" || version != 1)
+        return;
+    int expanded = 0;
+    if (!(file >> settings.rightWidth >> settings.outlinerHeight >> settings.expandedDockHeight >>
+          expanded >> settings.bottomTab)) {
+        settings = {};
+        return;
+    }
+    if (!std::isfinite(settings.rightWidth) || !std::isfinite(settings.outlinerHeight) ||
+        !std::isfinite(settings.expandedDockHeight) || settings.rightWidth < 0 ||
+        settings.outlinerHeight < 0 || settings.expandedDockHeight < 0 || settings.bottomTab < 0 ||
+        settings.bottomTab > 3) {
+        settings = {};
+        return;
+    }
+    settings.dockExpanded = expanded != 0;
+}
+
+void saveEditorLayout(const std::filesystem::path &path,
+                      const fps::editor::EditorLayoutSettings &settings) {
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+        return;
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::trunc);
+    if (!file)
+        return;
+    file << "fps-editor-layout 1\n"
+         << settings.rightWidth << ' ' << settings.outlinerHeight << ' '
+         << settings.expandedDockHeight << ' ' << (settings.dockExpanded ? 1 : 0) << ' '
+         << settings.bottomTab << '\n';
+    file.close();
+    if (!file)
+        return;
+    std::filesystem::remove(path, error);
+    error.clear();
+    std::filesystem::rename(temporary, path, error);
+    if (error)
+        std::filesystem::remove(temporary, error);
+}
+
+std::string pathUtf8(const std::filesystem::path &path) {
+    const auto encoded = path.u8string();
+    return {reinterpret_cast<const char *>(encoded.data()), encoded.size()};
+}
+
+std::filesystem::path pathFromUtf8(const std::string &text) {
+    std::u8string encoded;
+    encoded.reserve(text.size());
+    for (const auto character : text)
+        encoded.push_back(static_cast<char8_t>(character));
+    return std::filesystem::path(encoded);
+}
+
+void loadLinkedFolders(fps::editor::AssetBrowser &browser) {
+    try {
+        std::ifstream file(editorPreferencesFile(), std::ios::binary);
+        std::string path;
+        while (file >> std::quoted(path)) {
+            try {
+                browser.addLinkedFolder(pathFromUtf8(path));
+            } catch (const std::exception
+                         &) { /* Stale/unavailable folders are omitted; user can relink. */
+            }
+        }
+    } catch (const std::exception &) {
+        // Preferences are optional; the project asset root remains available.
+    }
+}
+
+void saveLinkedFolders(const fps::editor::AssetBrowser &browser) {
+    const auto path = editorPreferencesFile();
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    if (!file)
+        throw std::runtime_error("could not save linked-folder preferences");
+    for (std::size_t source = 1; source < browser.sourceCount(); ++source)
+        file << std::quoted(pathUtf8(browser.sourcePath(source))) << '\n';
+    file.close();
+    if (!file)
+        throw std::runtime_error("could not write linked-folder preferences");
+    auto backup = path;
+    backup += ".bak";
+    std::error_code error;
+    const bool existed = std::filesystem::exists(path);
+    if (existed) {
+        std::filesystem::remove(backup, error);
+        error.clear();
+        std::filesystem::rename(path, backup, error);
+        if (error) {
+            std::filesystem::remove(temporary, error);
+            throw std::runtime_error("could not preserve existing linked-folder preferences");
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        if (existed) {
+            std::error_code restoreError;
+            std::filesystem::rename(backup, path, restoreError);
+        }
+        std::filesystem::remove(temporary, error);
+        throw std::runtime_error("could not replace linked-folder preferences");
+    }
+    if (existed)
+        std::filesystem::remove(backup, error);
+}
+
+std::string assetIdentity(const fps::editor::AssetEntry &asset) {
+    return std::to_string(asset.source) + ":" + asset.relativePath.generic_string();
+}
+
+void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedPath,
+                      std::size_t &selectedSource, std::string &selectedFolder,
+                      ImGuiTextFilter &filter, FolderDialogState &folderDialog, SDL_Window *native,
+                      std::optional<std::size_t> &batch, fps::core::Log &log, std::string &status) {
+    const auto validate = [&](std::size_t index) {
+        browser.validate(index);
+        const auto &asset = browser.entries()[index];
+        status = std::string("Asset ") + fps::editor::assetStatusName(asset.status) + ": " +
+                 asset.relativePath.generic_string();
+        log.info(
+            "subsystem=editor event=asset-validated path=" + asset.relativePath.generic_string() +
+            " status=" + fps::editor::assetStatusName(asset.status) + " detail=" + asset.detail);
+        log.flush();
+    };
+    if (batch) {
+        if (*batch < browser.entries().size()) {
+            validate((*batch)++); // One synchronous validation per frame, not the whole list.
+        } else {
+            batch.reset();
+        }
+    }
+    namespace ui = fps::editor::ui;
+    const auto inFolder = [&](const fps::editor::AssetEntry &entry) {
+        return entry.source == selectedSource &&
+               (selectedFolder.empty() ||
+                entry.relativePath.generic_string().starts_with(selectedFolder + "/"));
+    };
+    const auto visible =
+        std::count_if(browser.entries().begin(), browser.entries().end(),
+                      [&](const fps::editor::AssetEntry &entry) {
+                          return inFolder(entry) &&
+                                 filter.PassFilter(entry.relativePath.generic_string().c_str());
+                      });
+    const auto typeColor = [](const fps::editor::AssetEntry &asset) -> ImU32 {
+        if (asset.status == fps::editor::AssetStatus::Failed ||
+            asset.status == fps::editor::AssetStatus::Missing)
+            return ui::color::error;
+        if (asset.type == "Image")
+            return IM_COL32(196, 92, 92, 255); // texture red, as engine browsers use
+        if (asset.type == "3D Model")
+            return IM_COL32(64, 168, 222, 255);
+        if (asset.type == "Scene")
+            return IM_COL32(230, 160, 60, 255);
+        if (asset.type == "Unsupported")
+            return IM_COL32(110, 110, 110, 255);
+        return IM_COL32(110, 190, 120, 255); // tuning/config data
+    };
+    const auto typeIcon = [](const fps::editor::AssetEntry &asset) {
+        if (asset.type == "Image")
+            return ui::Icon::Image;
+        if (asset.type == "3D Model")
+            return ui::Icon::Primitive;
+        if (asset.type == "Scene")
+            return ui::Icon::Scene;
+        return ui::Icon::Document;
+    };
+    const auto statusColor = [](const fps::editor::AssetEntry &asset) -> ImU32 {
+        switch (asset.status) {
+        case fps::editor::AssetStatus::Ready:
+            return ui::color::success;
+        case fps::editor::AssetStatus::Failed:
+        case fps::editor::AssetStatus::Missing:
+            return ui::color::error;
+        default:
+            return ui::color::textTertiary;
+        }
+    };
+
+    const ImVec2 panelOrigin = ImGui::GetCursorScreenPos();
+    const ImVec2 panelSize = ImGui::GetContentRegionAvail();
+    auto *panelDraw = ImGui::GetWindowDrawList();
+
+    // Toolbar strip: commands left, breadcrumb, search and count right.
+    constexpr float stripHeight = 38;
+    panelDraw->AddRectFilled(panelOrigin,
+                             {panelOrigin.x + panelSize.x, panelOrigin.y + stripHeight},
+                             ui::color::toolbar);
+    panelDraw->AddRectFilled({panelOrigin.x, panelOrigin.y + stripHeight - 1},
+                             {panelOrigin.x + panelSize.x, panelOrigin.y + stripHeight},
+                             ui::color::border);
+    ImGui::SetCursorScreenPos({panelOrigin.x + 8, panelOrigin.y + 5});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10, 6});
+    if (ui::toolButton({.id = "add-folder",
+                        .icon = ui::Icon::NewFolder,
+                        .tooltip = "Link a source folder",
+                        .size = {28, 28}}))
+        SDL_ShowOpenFolderDialog(folderDialogCallback, &folderDialog, native, nullptr, false);
+    ImGui::SameLine();
+    if (ui::toolButton({.id = "refresh-assets",
+                        .icon = ui::Icon::Reload,
+                        .tooltip = "Refresh asset list",
+                        .size = {28, 28}})) {
+        batch.reset();
+        browser.refresh();
+        status = browser.scanError().empty() ? "Asset list refreshed" : browser.scanError();
+        log.info("subsystem=editor event=assets-refreshed count=" +
+                 std::to_string(browser.entries().size()));
+        log.flush();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(batch ? "Cancel Validation" : "Validate All", {0, 28})) {
+        if (batch)
+            batch.reset();
+        else
+            batch = 0;
+    }
+    ui::toolbarSeparator(28);
+    // Breadcrumb: each segment is a link back up the hierarchy.
+    {
+        const auto crumb = [&](const char *id, const std::string &label, bool current) {
+            const ImVec2 size{ImGui::CalcTextSize(label.c_str()).x + 12, 28};
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const bool clicked = ImGui::InvisibleButton(id, size);
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered)
+                ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + size.x, at.y + size.y},
+                                                          ui::color::hover, ui::metric::rounding);
+            ImGui::GetWindowDrawList()->AddText(
+                {at.x + 6, at.y + (size.y - ImGui::GetFontSize()) * .5f},
+                current || hovered ? ui::color::textPrimary : ui::color::textSecondary,
+                label.c_str());
+            return clicked;
+        };
+        const auto chevron = [] {
+            ImGui::SameLine();
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::Dummy({12, 28});
+            ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::ChevronRight, {at.x + 6, at.y + 14},
+                         ui::color::textTertiary, 10);
+            ImGui::SameLine();
+        };
+        ImGui::SameLine();
+        if (crumb("crumb-root", "Content", false)) {
+            selectedFolder.clear();
+            selectedPath.clear();
+        }
+        chevron();
+        if (crumb("crumb-source", browser.sourceName(selectedSource), selectedFolder.empty())) {
+            selectedFolder.clear();
+            selectedPath.clear();
+        }
+        std::string walked;
+        for (const auto &part : std::filesystem::path(selectedFolder)) {
+            walked = walked.empty() ? part.generic_string() : walked + "/" + part.generic_string();
+            chevron();
+            if (crumb(("crumb-" + walked).c_str(), part.string(), walked == selectedFolder)) {
+                selectedFolder = walked;
+                selectedPath.clear();
+            }
+        }
+    }
+    {
+        char count[48];
+        std::snprintf(count, sizeof(count), "%zu of %zu items", static_cast<std::size_t>(visible),
+                      browser.entries().size());
+        constexpr float searchWidth = 240;
+        const float countWidth = ImGui::CalcTextSize(count).x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12, ImGui::GetCursorPosX() +
+                                                                  (panelOrigin.x + panelSize.x) -
+                                                                  ImGui::GetCursorScreenPos().x -
+                                                                  searchWidth - countWidth - 24));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", count);
+        ImGui::SameLine(0, 12);
+        ImGui::SetNextItemWidth(searchWidth);
+        if (ImGui::InputTextWithHint("##asset-search", "Search assets", filter.InputBuf,
+                                     IM_ARRAYSIZE(filter.InputBuf)))
+            filter.Build();
+    }
+    ImGui::PopStyleVar(2);
+
+    // Body: Sources | Grid | Details, separated by 1 px seams.
+    const float bodyTop = panelOrigin.y + stripHeight;
+    const float bodyHeight = std::max(1.f, panelSize.y - stripHeight);
+    const float sourcesWidth = std::clamp(panelSize.x * .16f, 180.f, 260.f);
+    const float detailsWidth = std::clamp(panelSize.x * .22f, 240.f, 340.f);
+    const float gridWidth = std::max(120.f, panelSize.x - sourcesWidth - detailsWidth);
+    panelDraw->AddRectFilled({panelOrigin.x, bodyTop},
+                             {panelOrigin.x + sourcesWidth, bodyTop + bodyHeight},
+                             IM_COL32(26, 26, 26, 255));
+    panelDraw->AddRectFilled({panelOrigin.x + sourcesWidth - 1, bodyTop},
+                             {panelOrigin.x + sourcesWidth, bodyTop + bodyHeight},
+                             ui::color::border);
+    panelDraw->AddRectFilled({panelOrigin.x + sourcesWidth + gridWidth, bodyTop},
+                             {panelOrigin.x + sourcesWidth + gridWidth + 1, bodyTop + bodyHeight},
+                             ui::color::border);
+
+    // Sources: linked roots, then the selected source's folder tree.
+    ImGui::SetCursorScreenPos({panelOrigin.x, bodyTop});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 6});
+    ImGui::BeginChild("Asset folders", {sourcesWidth - 1, bodyHeight},
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
+    const auto sourceRow = [&](const char *id, const std::string &label, ui::Icon icon,
+                               float indent, bool current) {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        constexpr float rowHeight = 26;
+        const bool clicked = ImGui::InvisibleButton(id, {width, rowHeight});
+        const bool hovered = ImGui::IsItemHovered();
+        auto *draw = ImGui::GetWindowDrawList();
+        if (current || hovered)
+            draw->AddRectFilled(at, {at.x + width, at.y + rowHeight},
+                                current ? ui::color::selected : ui::color::hover);
+        ui::drawIcon(draw, icon, {at.x + 16 + indent, at.y + rowHeight * .5f},
+                     current ? ui::color::textPrimary : IM_COL32(214, 180, 96, 255), 15);
+        draw->AddText({at.x + 30 + indent, at.y + (rowHeight - ImGui::GetFontSize()) * .5f},
+                      current ? ui::color::textPrimary : ui::color::textSecondary, label.c_str());
+        return clicked;
+    };
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+    ImGui::SetCursorPosX(10);
+    ImGui::PushFont(ui::fonts().caption);
+    ImGui::TextDisabled("SOURCES");
+    ImGui::PopFont();
+    ImGui::Dummy({0, 4});
+    for (std::size_t source = 0; source < browser.sourceCount(); ++source) {
+        const auto id = "##source-" + std::to_string(source);
+        if (sourceRow(id.c_str(), browser.sourceName(source), ui::Icon::Folder, 0,
+                      selectedSource == source && selectedFolder.empty())) {
+            selectedSource = source;
+            selectedFolder.clear();
+            selectedPath.clear();
+        }
+        if (source != 0 && ImGui::BeginPopupContextItem("linked-source-context")) {
+            ImGui::TextDisabled("%s", browser.sourceName(source).c_str());
+            if (ImGui::MenuItem("Remove from Sources")) {
+                browser.removeLinkedFolder(source);
+                browser.refresh();
+                saveLinkedFolders(browser);
+                selectedSource = 0;
+                selectedFolder.clear();
+                selectedPath.clear();
+                status = "Linked source removed from navigation";
+            }
+            ImGui::EndPopup();
+        }
+        if (source != selectedSource)
+            continue;
+        std::set<std::string> folders;
+        for (const auto &entry : browser.entries()) {
+            if (entry.source != selectedSource)
+                continue;
+            auto parent = entry.relativePath.parent_path();
+            while (!parent.empty()) {
+                folders.insert(parent.generic_string());
+                parent = parent.parent_path();
+            }
+        }
+        for (const auto &folder : folders) {
+            const std::filesystem::path path(folder);
+            const float indent = static_cast<float>(std::distance(path.begin(), path.end())) * 14;
+            const auto folderId = "##folder-" + folder;
+            if (sourceRow(folderId.c_str(), path.filename().string(), ui::Icon::Folder, indent,
+                          selectedFolder == folder)) {
+                selectedFolder = folder;
+                selectedPath.clear();
+            }
+        }
+    }
+    ImGui::PopStyleVar();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+
+    // Grid: square cards, thumbnail well, type stripe, name, type and status.
+    ImGui::SetCursorScreenPos({panelOrigin.x + sourcesWidth, bodyTop});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8, 8});
+    ImGui::BeginChild("Asset tiles", {gridWidth, bodyHeight},
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
+    constexpr float cardWidth = 104;
+    constexpr float cardHeight = 128;
+    constexpr float cardGap = 8;
+    const int columns = std::max(
+        1, static_cast<int>((ImGui::GetContentRegionAvail().x + cardGap) / (cardWidth + cardGap)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {cardGap, cardGap});
+    int column = 0;
+    bool any = false;
+    for (const auto &asset : browser.entries()) {
+        const auto path = asset.relativePath.generic_string();
+        if (!inFolder(asset) || !filter.PassFilter(path.c_str()))
+            continue;
+        any = true;
+        if (column != 0)
+            ImGui::SameLine();
+        column = (column + 1) % columns;
+        const auto identity = assetIdentity(asset);
+        const bool selectedCard = selectedPath == identity;
+        const ImU32 accent = typeColor(asset);
+        const auto origin = ImGui::GetCursorScreenPos();
+        ImGui::PushID(identity.c_str());
+        if (ImGui::InvisibleButton("asset", {cardWidth, cardHeight}))
+            selectedPath = identity;
+        const bool hovered = ImGui::IsItemHovered();
+        auto *draw = ImGui::GetWindowDrawList();
+        const ImVec2 end{origin.x + cardWidth, origin.y + cardHeight};
+        draw->AddRectFilled(origin, end,
+                            selectedCard ? ui::color::selected
+                            : hovered    ? ui::color::hover
+                                         : ui::color::panelRaised,
+                            4);
+        constexpr float well = 88; // thumbnail band height; spans the full card width
+        draw->AddRectFilled(origin, {origin.x + cardWidth, origin.y + well},
+                            IM_COL32(18, 18, 18, 255), 4, ImDrawFlags_RoundCornersTop);
+        const auto assetIndex = static_cast<std::size_t>(&asset - browser.entries().data());
+        const auto *thumbnail = browser.thumbnail(assetIndex);
+        if (thumbnail && thumbnail->rgba.size() == fps::editor::AssetThumbnail::extent *
+                                                       fps::editor::AssetThumbnail::extent * 4) {
+            constexpr auto extent = fps::editor::AssetThumbnail::extent;
+            constexpr float preview = 72;
+            const float pixel = preview / extent;
+            const float left = origin.x + (cardWidth - preview) * .5f;
+            const float top = origin.y + (well - preview) * .5f;
+            for (std::uint32_t y = 0; y < extent; ++y) {
+                for (std::uint32_t x = 0; x < extent; ++x) {
+                    const auto offset = (static_cast<std::size_t>(y) * extent + x) * 4;
+                    draw->AddRectFilled(
+                        {left + x * pixel, top + y * pixel},
+                        {left + (x + 1) * pixel, top + (y + 1) * pixel},
+                        IM_COL32(thumbnail->rgba[offset], thumbnail->rgba[offset + 1],
+                                 thumbnail->rgba[offset + 2], thumbnail->rgba[offset + 3]));
+                }
+            }
+        } else {
+            ui::drawIcon(draw, typeIcon(asset), {origin.x + cardWidth * .5f, origin.y + well * .5f},
+                         accent, 36);
+        }
+        draw->AddRectFilled({origin.x, origin.y + well - 2},
+                            {origin.x + cardWidth, origin.y + well}, accent);
+        const auto name = asset.relativePath.filename().string();
+        draw->PushClipRect({origin.x + 6, origin.y + well}, {end.x - 6, end.y}, true);
+        draw->AddText({origin.x + 8, origin.y + well + 4}, ui::color::textPrimary, name.c_str());
+        ImFont *caption = ui::fonts().caption;
+        draw->AddText(caption, caption->FontSize, {origin.x + 8, origin.y + well + 21},
+                      ui::color::textTertiary, asset.type.c_str());
+        draw->PopClipRect();
+        // Status dot in the thumbnail corner: green ready, red failed, grey unchecked.
+        draw->AddCircleFilled({end.x - 10, origin.y + 10}, 4, statusColor(asset));
+        if (selectedCard)
+            draw->AddRect(origin, end, ui::color::accent, 4, 0, 1.5f);
+        if (ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload("FPS_ASSET_REF", identity.c_str(), identity.size() + 1);
+            ImGui::Text("%s", name.c_str());
+            if (asset.type == "3D Model")
+                ImGui::TextDisabled("Drop into viewport to import and place");
+            else if (asset.type == "Image")
+                ImGui::TextDisabled("Drop onto a visible or selected mesh actor");
+            ImGui::EndDragDropSource();
+        }
+        if (hovered)
+            ImGui::SetTooltip("%s\n%s  -  %s", path.c_str(), asset.type.c_str(),
+                              fps::editor::assetStatusName(asset.status));
+        ImGui::PopID();
+    }
+    ImGui::PopStyleVar();
+    if (!any)
+        ImGui::TextDisabled(filter.IsActive() ? "No assets match the search."
+                                              : "This folder has no assets.");
+    if (!browser.scanError().empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
+        ImGui::TextWrapped("%s", browser.scanError().c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+
+    // Details: property rows for the selected asset.
+    ImGui::SetCursorScreenPos({panelOrigin.x + sourcesWidth + gridWidth + 1, bodyTop});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12, 10});
+    ImGui::BeginChild("Asset details", {0, bodyHeight}, ImGuiChildFlags_AlwaysUseWindowPadding);
+    const auto found = std::find_if(
+        browser.entries().begin(), browser.entries().end(),
+        [&](const fps::editor::AssetEntry &entry) { return assetIdentity(entry) == selectedPath; });
+    if (found != browser.entries().end()) {
+        ImGui::PushFont(ui::fonts().strong);
+        ImGui::TextUnformatted(found->relativePath.filename().string().c_str());
+        ImGui::PopFont();
+        ImGui::Dummy({0, 4});
+        const float labelWidth = 76;
+        const auto row = [&](const char *label, const char *value, ImU32 valueColor) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
+            ImGui::TextUnformatted(label);
+            ImGui::PopStyleColor();
+            ImGui::SameLine(labelWidth);
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(valueColor));
+            ImGui::TextWrapped("%s", value);
+            ImGui::PopStyleColor();
+        };
+        row("Source", browser.sourceName(found->source).c_str(), ui::color::textPrimary);
+        row("Path", found->relativePath.generic_string().c_str(), ui::color::textPrimary);
+        row("Type", found->type.c_str(), typeColor(*found));
+        row("Status", fps::editor::assetStatusName(found->status), statusColor(*found));
+        ImGui::Dummy({0, 6});
+        ImGui::BeginDisabled(batch.has_value());
+        if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
+            validate(static_cast<std::size_t>(found - browser.entries().begin()));
+        ImGui::EndDisabled();
+        if (!found->detail.empty()) {
+            ImGui::Dummy({0, 6});
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
+            ImGui::TextWrapped("%s", found->detail.c_str());
+            ImGui::PopStyleColor();
+        }
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textTertiary));
+        ImGui::TextWrapped("Select an asset to see its source, type and validation result.");
+        ImGui::PopStyleColor();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    {
+        std::lock_guard lock(folderDialog.mutex);
+        if (folderDialog.selected) {
+            try {
+                browser.addLinkedFolder(pathFromUtf8(*folderDialog.selected));
+                browser.refresh();
+                saveLinkedFolders(browser);
+                selectedSource = browser.sourceCount() - 1;
+                selectedFolder.clear();
+                selectedPath.clear();
+                status = "Linked source folder " + browser.sourceName(browser.sourceCount() - 1);
+                log.info("subsystem=editor event=source-folder-linked count=" +
+                         std::to_string(browser.sourceCount() - 1));
+                log.flush();
+            } catch (const std::exception &error) {
+                status = std::string("Folder link failed: ") + error.what();
+            }
+            folderDialog.selected.reset();
+        }
+        if (!folderDialog.error.empty()) {
+            status = "Folder picker failed: " + folderDialog.error;
+            folderDialog.error.clear();
+        }
+    }
+}
+
+// Maps an SDL keycode to ImGui's named key (letters/digits/punctuation/navigation/editing).
+ImGuiKey toImGuiKey(std::uint32_t keycode) {
+    if (keycode >= SDLK_A && keycode <= SDLK_Z) {
+        return static_cast<ImGuiKey>(ImGuiKey_A + (keycode - SDLK_A));
+    }
+    if (keycode >= SDLK_0 && keycode <= SDLK_9) {
+        return static_cast<ImGuiKey>(ImGuiKey_0 + (keycode - SDLK_0));
+    }
+    switch (keycode) {
+    case SDLK_TAB:
+        return ImGuiKey_Tab;
+    case SDLK_LEFT:
+        return ImGuiKey_LeftArrow;
+    case SDLK_RIGHT:
+        return ImGuiKey_RightArrow;
+    case SDLK_UP:
+        return ImGuiKey_UpArrow;
+    case SDLK_DOWN:
+        return ImGuiKey_DownArrow;
+    case SDLK_PAGEUP:
+        return ImGuiKey_PageUp;
+    case SDLK_PAGEDOWN:
+        return ImGuiKey_PageDown;
+    case SDLK_HOME:
+        return ImGuiKey_Home;
+    case SDLK_END:
+        return ImGuiKey_End;
+    case SDLK_INSERT:
+        return ImGuiKey_Insert;
+    case SDLK_DELETE:
+        return ImGuiKey_Delete;
+    case SDLK_BACKSPACE:
+        return ImGuiKey_Backspace;
+    case SDLK_SPACE:
+        return ImGuiKey_Space;
+    case SDLK_RETURN:
+        return ImGuiKey_Enter;
+    case SDLK_KP_ENTER:
+        return ImGuiKey_KeypadEnter;
+    case SDLK_ESCAPE:
+        return ImGuiKey_Escape;
+    case SDLK_LSHIFT:
+        return ImGuiKey_LeftShift;
+    case SDLK_RSHIFT:
+        return ImGuiKey_RightShift;
+    case SDLK_LCTRL:
+        return ImGuiKey_LeftCtrl;
+    case SDLK_RCTRL:
+        return ImGuiKey_RightCtrl;
+    case SDLK_MINUS:
+        return ImGuiKey_Minus;
+    case SDLK_EQUALS:
+        return ImGuiKey_Equal;
+    case SDLK_COMMA:
+        return ImGuiKey_Comma;
+    case SDLK_PERIOD:
+        return ImGuiKey_Period;
+    case SDLK_SLASH:
+        return ImGuiKey_Slash;
+    case SDLK_SEMICOLON:
+        return ImGuiKey_Semicolon;
+    case SDLK_APOSTROPHE:
+        return ImGuiKey_Apostrophe;
+    case SDLK_LEFTBRACKET:
+        return ImGuiKey_LeftBracket;
+    case SDLK_RIGHTBRACKET:
+        return ImGuiKey_RightBracket;
+    case SDLK_BACKSLASH:
+        return ImGuiKey_Backslash;
+    default:
+        return ImGuiKey_None;
+    }
+}
+
+// Bridges the platform's raw key events to ImGui only while a text field wants them.
+struct KeyRouting {
+    bool wantTextInput = false;
+    bool shift = false;
+};
+void routeKey(void *context, std::uint32_t keycode, bool pressed) {
+    auto &routing = *static_cast<KeyRouting *>(context);
+    if (keycode == SDLK_LSHIFT || keycode == SDLK_RSHIFT) {
+        routing.shift = pressed;
+    }
+    if (!routing.wantTextInput) {
+        return;
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    if (const auto key = toImGuiKey(keycode); key != ImGuiKey_None) {
+        io.AddKeyEvent(key, pressed);
+    }
+    if (!pressed) {
+        return;
+    }
+    unsigned codepoint = 0;
+    if (keycode >= SDLK_A && keycode <= SDLK_Z) {
+        codepoint = static_cast<unsigned>(routing.shift ? 'A' + (keycode - SDLK_A)
+                                                        : 'a' + (keycode - SDLK_A));
+    } else if (keycode >= SDLK_0 && keycode <= SDLK_9) {
+        constexpr char shifted[] = ")!@#$%^&*(";
+        codepoint = routing.shift ? static_cast<unsigned>(shifted[keycode - SDLK_0])
+                                  : static_cast<unsigned>('0' + (keycode - SDLK_0));
+    } else if (keycode == SDLK_SPACE) {
+        codepoint = ' ';
+    } else if (keycode == SDLK_MINUS) {
+        codepoint = routing.shift ? '_' : '-';
+    } else if (keycode == SDLK_PERIOD) {
+        codepoint = routing.shift ? '>' : '.';
+    } else if (keycode == SDLK_COMMA) {
+        codepoint = routing.shift ? '<' : ',';
+    } else if (keycode == SDLK_SLASH) {
+        codepoint = routing.shift ? '?' : '/';
+    } else if (keycode == SDLK_EQUALS) {
+        codepoint = routing.shift ? '+' : '=';
+    }
+    if (codepoint != 0) {
+        io.AddInputCharacter(codepoint);
+    }
+}
+
+} // namespace
+
+namespace {
+
+// Clip UI triangles to each ImGui command's rectangle before submitting the single-atlas batch.
+// This keeps scrolling Outliner/Details contents inside their panels without leaking GPU types.
+void convertDrawData(const ImDrawData &drawData, float width, float height,
+                     std::vector<fps::renderer::UiVertex> &vertices,
+                     std::vector<std::uint32_t> &indices) {
+    vertices.clear();
+    indices.clear();
+    for (int list = 0; list < drawData.CmdListsCount; ++list) {
+        const ImDrawList &commandList = *drawData.CmdLists[list];
+        const auto convert = [&](const ImDrawVert &vertex) {
+            const auto color = vertex.col;
+            // ImGui colors are sRGB; the swapchain encodes linear fragment output back to sRGB.
+            const auto linear = [](unsigned channel) {
+                const float value = static_cast<float>(channel) / 255;
+                return value <= .04045f ? value / 12.92f : std::pow((value + .055f) / 1.055f, 2.4f);
+            };
+            return fps::renderer::UiVertex{vertex.pos.x / width * 2 - 1,
+                                           vertex.pos.y / height * 2 - 1,
+                                           vertex.uv.x,
+                                           vertex.uv.y,
+                                           linear(color & 0xFF),
+                                           linear((color >> 8) & 0xFF),
+                                           linear((color >> 16) & 0xFF),
+                                           static_cast<float>((color >> 24) & 0xFF) / 255};
+        };
+        for (const auto &command : commandList.CmdBuffer) {
+            if (command.UserCallback) {
+                if (command.UserCallback != ImDrawCallback_ResetRenderState) {
+                    command.UserCallback(&commandList, &command);
+                }
+                continue;
+            }
+            const float bounds[]{
+                command.ClipRect.x / width * 2 - 1, command.ClipRect.y / height * 2 - 1,
+                command.ClipRect.z / width * 2 - 1, command.ClipRect.w / height * 2 - 1};
+            for (unsigned element = 0; element + 2 < command.ElemCount; element += 3) {
+                // A triangle clipped by four planes has at most seven vertices.
+                std::array<fps::renderer::UiVertex, 8> polygon{};
+                std::size_t polygonSize = 3;
+                for (unsigned corner = 0; corner < 3; ++corner) {
+                    polygon[corner] =
+                        convert(commandList.VtxBuffer[command.VtxOffset +
+                                                      commandList.IdxBuffer[command.IdxOffset +
+                                                                            element + corner]]);
+                }
+                for (int edge = 0; edge < 4 && polygonSize != 0; ++edge) {
+                    std::array<fps::renderer::UiVertex, 8> clipped{};
+                    std::size_t clippedSize = 0;
+                    const auto distance = [&](const fps::renderer::UiVertex &vertex) {
+                        const float coordinate = edge % 2 == 0 ? vertex.x : vertex.y;
+                        return edge < 2 ? coordinate - bounds[edge] : bounds[edge] - coordinate;
+                    };
+                    auto previous = polygon[polygonSize - 1];
+                    float previousDistance = distance(previous);
+                    for (std::size_t point = 0; point < polygonSize; ++point) {
+                        const auto &current = polygon[point];
+                        const float currentDistance = distance(current);
+                        if ((previousDistance >= 0) != (currentDistance >= 0)) {
+                            const float t = previousDistance / (previousDistance - currentDistance);
+                            const auto mix = [t](float a, float b) { return a + (b - a) * t; };
+                            clipped[clippedSize++] = {
+                                mix(previous.x, current.x), mix(previous.y, current.y),
+                                mix(previous.u, current.u), mix(previous.v, current.v),
+                                mix(previous.r, current.r), mix(previous.g, current.g),
+                                mix(previous.b, current.b), mix(previous.a, current.a)};
+                        }
+                        if (currentDistance >= 0) {
+                            clipped[clippedSize++] = current;
+                        }
+                        previous = current;
+                        previousDistance = currentDistance;
+                    }
+                    polygon = clipped;
+                    polygonSize = clippedSize;
+                }
+                if (polygonSize < 3) {
+                    continue;
+                }
+                const auto base = static_cast<std::uint32_t>(vertices.size());
+                for (std::size_t point = 0; point < polygonSize; ++point) {
+                    vertices.push_back(polygon[point]);
+                }
+                for (std::uint32_t corner = 1; corner + 1 < polygonSize; ++corner) {
+                    indices.insert(indices.end(), {base, base + corner, base + corner + 1});
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        fps::core::Log log(std::nullopt);
+        fps::platform::WindowConfig windowConfig;
+        windowConfig.title = "FPS Engine - Editor";
+        windowConfig.vulkan = true;
+        fps::platform::Window window(windowConfig);
+        auto *native = fps::platform::detail::WindowAccess::sdlWindow(window);
+        fps::editor::NativeMenu nativeMenu;
+        if (!nativeMenu.attach(native, editorMenuColumns()))
+            std::cout << "editor event=native-menu-unavailable\n" << std::flush;
+        std::string windowTitle;
+        fps::renderer::Renderer renderer(window, log);
+
+        auto scene = fps::scene::Scene::defaultArena();
+        auto savedScene = scene;
+        fps::gameplay::WeaponConfig weapon;
+        auto assets = fps::platform::executableDirectory() / "assets";
+        fps::scene::Scene runtimeScene;
+        bool playing = false;
+        std::unique_ptr<fps::core::Camera> playCamera;
+        std::unique_ptr<fps::gameplay::Player> player;
+        std::array<std::array<float, 4>, 3> targetTints{};
+        float hitMarker = 0;
+        std::string status = "Ready";
+        auto scenePath = SDL_getenv("FPS_ENGINE_TEST_SCENE")
+                             ? std::filesystem::path(SDL_getenv("FPS_ENGINE_TEST_SCENE"))
+                             : std::filesystem::temp_directory_path() / "fps-editor-scene.fps";
+        std::optional<fps::editor::ProjectDocument> projectSession;
+        std::filesystem::path pendingDocumentPath;
+        const auto projectRelativeScene = [&](const std::filesystem::path &path) {
+            if (!projectSession)
+                return;
+            const auto root = std::filesystem::canonical(projectSession->root());
+            const auto canonical = std::filesystem::weakly_canonical(path);
+            const auto match =
+                std::mismatch(root.begin(), root.end(), canonical.begin(), canonical.end());
+            if (match.first != root.end() || canonical.extension() != ".fps")
+                throw std::runtime_error(
+                    "active project scenes must be .fps files inside the project");
+        };
+
+        KeyRouting routing;
+        window.setKeySink(routeKey, &routing);
+
+        ImGui::CreateContext();
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        fps::editor::ui::loadFonts(
+            io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
+                    "Fonts");
+        fps::editor::ui::applyTheme();
+        unsigned char *pixels = nullptr;
+        int atlasWidth = 0;
+        int atlasHeight = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &atlasWidth, &atlasHeight);
+        renderer.setUiTexture(
+            static_cast<std::uint32_t>(atlasWidth), static_cast<std::uint32_t>(atlasHeight),
+            std::span{pixels, static_cast<std::size_t>(atlasWidth) * atlasHeight * 4});
+        io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+
+        fps::core::Camera camera;
+        camera.position = {0, 2.5f, 3};
+        camera.pitch = -0.15f;
+
+        std::uint64_t selected = scene.entities().size() > 1 ? scene.entities()[1].id : 0;
+        ViewportDrag viewportDrag;
+        EditHistory history;
+        std::optional<fps::scene::Scene> inspectorTransactionBefore;
+        bool sceneDirty = false;
+        PendingDocumentAction pendingDocumentAction = PendingDocumentAction::None;
+        std::string documentPromptError;
+        bool openDocumentPrompt = false;
+        fps::editor::TransformTool activeTool = fps::editor::TransformTool::Move;
+        bool selectionMode = false;
+        bool showCollision = false;
+        bool localSpace = false;
+        float snapStep = 0.5f;
+        float lastSnapStep = snapStep;
+        int navigation = 0;
+        fps::editor::AssetBrowser assetBrowser(assets);
+        loadLinkedFolders(assetBrowser);
+        fps::editor::EditorLayoutSettings layoutSettings;
+        const auto layoutPath = editorLayoutFile();
+        loadEditorLayout(layoutPath, layoutSettings);
+        // A drawer restored open must show its assets without a tab click first.
+        if (layoutSettings.dockExpanded && layoutSettings.bottomTab == 0)
+            assetBrowser.refresh();
+        ImGuiTextFilter outlinerFilter;
+        ImGuiTextFilter inspectorFilter;
+        std::array<char, 256> consoleInput{};
+        std::deque<std::string> consoleLines{"Type help for editor commands."};
+        std::deque<std::string> outputLines{"Editor ready"};
+        std::string previousOutputStatus = "Ready";
+        bool paused = false;
+        bool rightSplitterWasActive = false;
+        bool stackSplitterWasActive = false;
+        bool dockSplitterWasActive = false;
+        auto &folderDialog = folderDialogState();
+        auto &fileDialog = fileDialogState();
+        std::string selectedAsset;
+        std::size_t selectedAssetSource = 0;
+        std::string selectedAssetFolder;
+        ImGuiTextFilter assetFilter;
+        std::optional<std::size_t> assetValidationBatch;
+        const auto openSceneAt = [&](const std::filesystem::path &path) {
+            auto loaded = fps::scene::Scene::load(path);
+            projectRelativeScene(path);
+            if (projectSession) {
+                auto candidate = *projectSession;
+                candidate.startupScene =
+                    std::filesystem::absolute(path).lexically_normal().lexically_relative(
+                        candidate.root());
+                candidate.save();
+                projectSession = std::move(candidate);
+            }
+            scene = std::move(loaded);
+            scenePath = std::filesystem::absolute(path).lexically_normal();
+            savedScene = scene;
+            selected = 0;
+            history = {};
+            inspectorTransactionBefore.reset();
+            sceneDirty = false;
+            status = "Loaded " + scenePath.filename().string();
+            log.info("subsystem=editor event=scene-loaded actors=" +
+                     std::to_string(scene.entities().size()));
+            log.flush();
+        };
+        const auto openProjectAt = [&](const std::filesystem::path &path) {
+            auto candidate = fps::editor::ProjectDocument::load(path);
+            auto loaded = fps::scene::Scene::load(candidate.sceneFile());
+            const auto candidateAssets = std::filesystem::canonical(candidate.assetRoot());
+            // Validate both roots before switching the active document/project state.
+            assetBrowser.setProjectRoot(candidateAssets);
+            renderer.setAssetRoot(candidateAssets);
+            assets = candidateAssets;
+            scenePath = candidate.sceneFile();
+            scene = std::move(loaded);
+            savedScene = scene;
+            projectSession = std::move(candidate);
+            selected = 0;
+            history = {};
+            inspectorTransactionBefore.reset();
+            sceneDirty = false;
+            selectedAssetSource = 0;
+            selectedAssetFolder.clear();
+            selectedAsset.clear();
+            status = "Opened project " + projectSession->file.filename().string();
+            log.info("subsystem=editor event=project-opened file=" +
+                     projectSession->file.generic_string() +
+                     " scene=" + projectSession->startupScene.generic_string());
+            log.flush();
+        };
+        const auto createProjectAt = [&](const std::filesystem::path &path) {
+            const auto created = fps::editor::ProjectDocument::create(path);
+            openProjectAt(created.file);
+        };
+        const auto saveSceneAs = [&](const std::filesystem::path &path) {
+            const auto absolute = std::filesystem::absolute(path).lexically_normal();
+            if (absolute.extension() != ".fps")
+                throw std::runtime_error("scene file must use the .fps extension");
+            if (projectSession) {
+                projectRelativeScene(absolute);
+            }
+            scene.save(absolute);
+            if (projectSession) {
+                auto candidate = *projectSession;
+                candidate.startupScene = absolute.lexically_relative(candidate.root());
+                candidate.save();
+                projectSession = std::move(candidate);
+            }
+            scenePath = absolute;
+            savedScene = scene;
+            sceneDirty = false;
+            status = "Saved " + scenePath.filename().string();
+            log.info("subsystem=editor event=scene-saved-as file=" + scenePath.generic_string());
+            log.flush();
+        };
+        const auto showFileDialog = [&](FileDialogPurpose purpose, bool saveDialog) {
+            static const SDL_DialogFileFilter projectFilter{"FPS Engine Project", "fpsproj"};
+            static const SDL_DialogFileFilter sceneFilter{"FPS Engine Scene", "fps"};
+            const auto *filter = (purpose == FileDialogPurpose::OpenProject ||
+                                  purpose == FileDialogPurpose::CreateProject)
+                                     ? &projectFilter
+                                     : &sceneFilter;
+            {
+                std::lock_guard lock(fileDialog.mutex);
+                fileDialog.purpose = purpose;
+                fileDialog.selected.reset();
+                fileDialog.error.clear();
+                fileDialog.completed = false;
+            }
+            const auto location = scenePath.parent_path().string();
+            if (saveDialog)
+                SDL_ShowSaveFileDialog(fileDialogCallback, &fileDialog, native, filter, 1,
+                                       location.c_str());
+            else
+                SDL_ShowOpenFileDialog(fileDialogCallback, &fileDialog, native, filter, 1,
+                                       location.c_str(), false);
+            const char *name = purpose == FileDialogPurpose::OpenProject   ? "open-project"
+                               : purpose == FileDialogPurpose::OpenScene   ? "open-scene"
+                               : purpose == FileDialogPurpose::SaveSceneAs ? "save-scene-as"
+                                                                           : "create-project";
+            log.info(std::string("subsystem=editor event=file-dialog-requested purpose=") + name);
+            log.flush();
+        };
+        if (const char *projectOverride = SDL_getenv("FPS_ENGINE_TEST_PROJECT"))
+            openProjectAt(projectOverride);
+        const auto toggleAssetBrowser = [&] {
+            if (layoutSettings.dockExpanded && layoutSettings.bottomTab == 0) {
+                layoutSettings.dockExpanded = false;
+                assetValidationBatch.reset();
+            } else {
+                const bool wasContent = layoutSettings.bottomTab == 0;
+                layoutSettings.bottomTab = 0;
+                layoutSettings.dockExpanded = true;
+                if (!wasContent)
+                    assetBrowser.refresh();
+            }
+            log.info(std::string("subsystem=editor event=content-drawer state=") +
+                     (layoutSettings.dockExpanded ? "open" : "closed"));
+            log.flush();
+            if (layoutSettings.dockExpanded && layoutSettings.bottomTab == 0) {
+                log.info("subsystem=editor event=assets-refreshed count=" +
+                         std::to_string(assetBrowser.entries().size()));
+                log.flush();
+            }
+            saveEditorLayout(layoutPath, layoutSettings);
+        };
+        std::array<bool, SDL_SCANCODE_COUNT> previousKeys{};
+        std::uint64_t lastTick = SDL_GetPerformanceCounter();
+        bool running = true;
+        std::vector<fps::renderer::UiVertex> uiVertices;
+        std::vector<std::uint32_t> uiIndices;
+        while (running) {
+            const std::uint64_t now = SDL_GetPerformanceCounter();
+            const auto frequency = static_cast<double>(SDL_GetPerformanceFrequency());
+            io.DeltaTime =
+                std::max(static_cast<float>(static_cast<double>(now - lastTick) / frequency),
+                         1.0f / 1000.0f);
+            lastTick = now;
+            int windowWidth = 0;
+            int windowHeight = 0;
+            SDL_GetWindowSize(native, &windowWidth, &windowHeight);
+            io.DisplaySize = {static_cast<float>(windowWidth), static_cast<float>(windowHeight)};
+            // `wantTextInput` was set from the previous frame's state, before NewFrame recomputes
+            // it.
+            window.beginFrame();
+            float wheel = 0;
+            while (const auto event = window.pollEvent()) {
+                if (event->type == fps::platform::WindowEventType::Quit) {
+                    if (!sceneDirty) {
+                        running = false;
+                    } else {
+                        pendingDocumentAction = PendingDocumentAction::Exit;
+                        openDocumentPrompt = true;
+                        log.info("subsystem=editor event=unsaved-prompt action=exit");
+                        log.flush();
+                    }
+                } else if (event->type == fps::platform::WindowEventType::Resized) {
+                    renderer.requestResize();
+                } else if (event->type == fps::platform::WindowEventType::MouseWheel) {
+                    wheel += event->wheelY;
+                    io.AddMouseWheelEvent(event->wheelX, event->wheelY);
+                }
+            }
+            {
+                std::optional<std::filesystem::path> selectedFile;
+                FileDialogPurpose purpose = FileDialogPurpose::None;
+                std::string dialogError;
+                {
+                    std::lock_guard lock(fileDialog.mutex);
+                    if (fileDialog.completed) {
+                        selectedFile = std::move(fileDialog.selected);
+                        purpose = fileDialog.purpose;
+                        dialogError = std::move(fileDialog.error);
+                        fileDialog.completed = false;
+                        fileDialog.purpose = FileDialogPurpose::None;
+                    }
+                }
+                if (!dialogError.empty()) {
+                    status = "File dialog failed: " + dialogError;
+                } else if (selectedFile) {
+                    try {
+                        if (purpose == FileDialogPurpose::SaveSceneAs) {
+                            saveSceneAs(*selectedFile);
+                        } else if (purpose == FileDialogPurpose::CreateProject) {
+                            pendingDocumentPath = *selectedFile;
+                            pendingDocumentAction = PendingDocumentAction::CreateProject;
+                            if (sceneDirty) {
+                                openDocumentPrompt = true;
+                                log.info(
+                                    "subsystem=editor event=unsaved-prompt action=create-project");
+                                log.flush();
+                            } else {
+                                createProjectAt(pendingDocumentPath);
+                            }
+                        } else if (purpose == FileDialogPurpose::OpenScene ||
+                                   purpose == FileDialogPurpose::OpenProject) {
+                            pendingDocumentPath = *selectedFile;
+                            pendingDocumentAction = purpose == FileDialogPurpose::OpenProject
+                                                        ? PendingDocumentAction::OpenProject
+                                                        : PendingDocumentAction::OpenScene;
+                            if (sceneDirty) {
+                                openDocumentPrompt = true;
+                                log.info("subsystem=editor event=unsaved-prompt action=" +
+                                         std::string(purpose == FileDialogPurpose::OpenProject
+                                                         ? "open-project"
+                                                         : "open-scene"));
+                                log.flush();
+                            } else if (purpose == FileDialogPurpose::OpenProject) {
+                                openProjectAt(pendingDocumentPath);
+                            } else {
+                                openSceneAt(pendingDocumentPath);
+                            }
+                        }
+                    } catch (const std::exception &error) {
+                        status = std::string("Document operation failed: ") + error.what();
+                        pendingDocumentAction = PendingDocumentAction::None;
+                        pendingDocumentPath.clear();
+                        openDocumentPrompt = false;
+                    }
+                } else if (purpose != FileDialogPurpose::None) {
+                    const char *name = purpose == FileDialogPurpose::OpenProject ? "open-project"
+                                       : purpose == FileDialogPurpose::OpenScene ? "open-scene"
+                                       : purpose == FileDialogPurpose::SaveSceneAs
+                                           ? "save-scene-as"
+                                           : "create-project";
+                    status = "File dialog canceled";
+                    log.info(std::string("subsystem=editor event=file-dialog-canceled purpose=") +
+                             name);
+                    log.flush();
+                }
+            }
+            // SDL mouse state is refreshed by the event pump; sample it afterwards.
+            float mouseX = 0;
+            float mouseY = 0;
+            const auto buttons = SDL_GetMouseState(&mouseX, &mouseY);
+            io.MousePos = {mouseX, mouseY};
+            io.MouseDown[0] = (buttons & SDL_BUTTON_LMASK) != 0;
+            io.MouseDown[1] = (buttons & SDL_BUTTON_RMASK) != 0;
+            io.MouseDown[2] = (buttons & SDL_BUTTON_MMASK) != 0;
+            const float deltaSeconds = io.DeltaTime;
+            const auto *drawerKeys = SDL_GetKeyboardState(nullptr);
+            if (!playing && window.input().focused() && !io.WantTextInput &&
+                viewportDrag.axis < 0 && navigation == 0 &&
+                (drawerKeys[SDL_SCANCODE_LCTRL] || drawerKeys[SDL_SCANCODE_RCTRL]) &&
+                drawerKeys[SDL_SCANCODE_SPACE] && !previousKeys[SDL_SCANCODE_SPACE]) {
+                toggleAssetBrowser();
+            }
+            const auto layout = fps::editor::EditorLayout::calculate(
+                io.DisplaySize.x, io.DisplaySize.y, layoutSettings);
+            const float viewportLeft = layout.viewport.x;
+            const float viewportTop = layout.viewport.y;
+            const float viewportWidth = layout.viewport.width;
+            const float viewportHeight = layout.viewport.height;
+            const bool mouseCaptured = window.mouseCaptured();
+            const bool pointerOverViewport =
+                io.MousePos.x > viewportLeft && io.MousePos.x < viewportLeft + viewportWidth &&
+                io.MousePos.y > viewportTop && io.MousePos.y < viewportTop + viewportHeight;
+            const bool gameHasInput = playing && !paused && (mouseCaptured || pointerOverViewport);
+            const auto stopPlaying = [&] {
+                runtimeScene = fps::scene::Scene{};
+                playCamera.reset();
+                player.reset();
+                window.setMouseCaptured(false);
+                playing = false;
+                paused = false;
+                status = "Stopped; authored scene restored";
+            };
+            const auto finishInspectorTransaction = [&] {
+                if (inspectorTransactionBefore) {
+                    history.commit(*inspectorTransactionBefore);
+                    inspectorTransactionBefore.reset();
+                    sceneDirty = !scene.sameContent(savedScene);
+                    log.info("subsystem=editor event=inspector-edit-committed entity=" +
+                             std::to_string(selected) +
+                             " dirty=" + std::string(sceneDirty ? "true" : "false"));
+                    log.flush();
+                }
+            };
+            const auto saveScene = [&] {
+                try {
+                    scene.save(scenePath);
+                    savedScene = scene;
+                    sceneDirty = false;
+                    status = "Saved " + scenePath.filename().string();
+                    log.info("subsystem=editor event=scene-saved actors=" +
+                             std::to_string(scene.entities().size()));
+                    log.flush();
+                } catch (const std::exception &error) {
+                    status = std::string("Save failed: ") + error.what();
+                }
+            };
+            const auto reloadScene = [&] {
+                if (sceneDirty) {
+                    pendingDocumentAction = PendingDocumentAction::Load;
+                    openDocumentPrompt = true;
+                    log.info("subsystem=editor event=unsaved-prompt action=load");
+                    log.flush();
+                } else {
+                    try {
+                        openSceneAt(scenePath);
+                    } catch (const std::exception &error) {
+                        status = std::string("Load failed: ") + error.what();
+                    }
+                }
+            };
+            const auto addActor = [&] {
+                finishInspectorTransaction();
+                history.commit(scene);
+                selected =
+                    scene.create("box", {{0, 1, 0}, {1, 1, 1}}, true, {.8f, .8f, .8f, 1}, 1, 0);
+                sceneDirty = true;
+                status = "Added actor #" + std::to_string(selected);
+                log.info("subsystem=editor event=actor-created id=" + std::to_string(selected));
+                log.flush();
+            };
+            const auto undoScene = [&] {
+                finishInspectorTransaction();
+                if (history.canUndo()) {
+                    history.redo.push_back(scene);
+                    scene = history.undo.back();
+                    history.undo.pop_back();
+                    sceneDirty = !scene.sameContent(savedScene);
+                    if (!scene.find(selected))
+                        selected = 0;
+                    status = "Undo";
+                }
+            };
+            const auto redoScene = [&] {
+                finishInspectorTransaction();
+                if (history.canRedo()) {
+                    history.undo.push_back(scene);
+                    scene = history.redo.back();
+                    history.redo.pop_back();
+                    sceneDirty = !scene.sameContent(savedScene);
+                    status = "Redo";
+                }
+            };
+            const auto startPlaying = [&] {
+                try {
+                    const auto tuning = fps::gameplay::loadPlayerConfig(assets);
+                    const auto loadedWeapon = fps::gameplay::loadWeaponConfig(assets);
+                    auto candidateScene = scene;
+                    auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
+                        candidateScene.worldEntities(), tuning, loadedWeapon);
+                    const auto initialFrame = candidatePlayer->advance(window.input(), 0);
+                    auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
+                    runtimeScene = std::move(candidateScene);
+                    player = std::move(candidatePlayer);
+                    playCamera = std::move(candidateCamera);
+                    weapon = loadedWeapon;
+                    hitMarker = 0;
+                    paused = false;
+                    playing = true;
+                    if (layoutSettings.bottomTab == 0)
+                        layoutSettings.dockExpanded = false;
+                    status = "Playing with assets/player.cfg and assets/weapon.cfg";
+                    log.info("subsystem=editor event=play-started speed=" +
+                             std::to_string(tuning.speed) + " weapon=" + weapon.name +
+                             " damage=" + std::to_string(weapon.damage) +
+                             " magazine=" + std::to_string(initialFrame.weapon.magazine) +
+                             " reserve=" + std::to_string(initialFrame.weapon.reserve) +
+                             " reload-seconds=" + std::to_string(weapon.reloadSeconds));
+                    log.flush();
+                } catch (const std::exception &error) {
+                    stopPlaying();
+                    status = std::string("Play failed: ") + error.what();
+                    log.info("subsystem=editor event=play-failed detail=" +
+                             std::string(error.what()));
+                    log.flush();
+                }
+            };
+            const auto togglePause = [&] {
+                if (!playing) {
+                    status = "Start Play before pausing the simulation";
+                    return;
+                }
+                paused = !paused;
+                if (paused)
+                    window.setMouseCaptured(false);
+                status = paused ? "Simulation paused" : "Simulation resumed";
+                log.info(std::string("subsystem=editor event=play-") +
+                         (paused ? "paused" : "resumed"));
+                log.flush();
+            };
+            const auto executeConsoleCommand = [&] {
+                const std::string command(consoleInput.data());
+                if (command.empty())
+                    return;
+                consoleLines.push_back("> " + command);
+                if (command == "help") {
+                    consoleLines.push_back(
+                        "help save undo redo add delete select <id> play pause stop content clear");
+                } else if (command == "clear") {
+                    consoleLines.clear();
+                } else if (command == "save") {
+                    saveScene();
+                    consoleLines.push_back(status);
+                } else if (command == "undo" && !playing) {
+                    undoScene();
+                    consoleLines.push_back(status);
+                } else if (command == "redo" && !playing) {
+                    redoScene();
+                    consoleLines.push_back(status);
+                } else if (command == "add" && !playing) {
+                    addActor();
+                    consoleLines.push_back(status);
+                } else if (command == "delete" && !playing && selected != 0) {
+                    finishInspectorTransaction();
+                    history.commit(scene);
+                    scene.destroy(selected);
+                    selected = 0;
+                    sceneDirty = true;
+                    status = "Deleted selected actor";
+                    consoleLines.push_back(status);
+                } else if (command.rfind("select ", 0) == 0 && !playing) {
+                    std::uint64_t id = 0;
+                    std::istringstream parser(command.substr(7));
+                    if (parser >> id && scene.find(id)) {
+                        selected = id;
+                        consoleLines.push_back("Selected actor #" + std::to_string(id));
+                    } else {
+                        consoleLines.push_back("No actor found for " + command.substr(7));
+                    }
+                } else if (command == "play" && !playing) {
+                    startPlaying();
+                    consoleLines.push_back(status);
+                } else if (command == "pause") {
+                    togglePause();
+                    consoleLines.push_back(status);
+                } else if (command == "stop" && playing) {
+                    stopPlaying();
+                    consoleLines.push_back(status);
+                } else if (command == "content") {
+                    toggleAssetBrowser();
+                    consoleLines.push_back(
+                        "Content Drawer " +
+                        std::string(layoutSettings.dockExpanded ? "opened" : "collapsed"));
+                } else {
+                    consoleLines.push_back("Unknown command or command unavailable in this mode: " +
+                                           command);
+                }
+                while (consoleLines.size() > 80)
+                    consoleLines.pop_front();
+                consoleInput.fill('\0');
+            };
+
+            if (playing && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F10])
+                stopPlaying();
+
+            const float pixelScale =
+                io.DisplaySize.x > 0 ? static_cast<float>(windowWidth) / io.DisplaySize.x : 1.f;
+            renderer.setViewportRect(static_cast<std::uint32_t>(viewportLeft * pixelScale),
+                                     static_cast<std::uint32_t>(viewportTop * pixelScale),
+                                     static_cast<std::uint32_t>(viewportWidth * pixelScale),
+                                     static_cast<std::uint32_t>(viewportHeight * pixelScale));
+
+            ImGui::NewFrame();
+            constexpr ImGuiWindowFlags fixedPanel =
+                ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                ImGuiWindowFlags_NoTitleBar;
+            // Fixed-height chrome rows never scroll, even if content is a pixel over.
+            constexpr ImGuiWindowFlags chromeBar =
+                fixedPanel | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+            const auto projectLabel = projectSession ? projectSession->file.stem().string()
+                                                     : std::string("Standalone Session");
+            const auto sceneLabel = scenePath.filename().string();
+            namespace ui = fps::editor::ui;
+            const bool toolsLocked = playing || viewportDrag.axis >= 0 || navigation != 0;
+            const auto selectTool = [&](bool selection, fps::editor::TransformTool tool) {
+                selectionMode = selection;
+                if (!selection)
+                    activeTool = tool;
+            };
+            const auto frameSelection = [&] {
+                if (const auto *entity = scene.find(selected))
+                    fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
+                                             viewportWidth / viewportHeight);
+            };
+
+            // Native menu: keep enabled/checked state current, then run queued commands.
+            nativeMenu.setEnabled(MenuNewProject, !playing);
+            nativeMenu.setEnabled(MenuOpenProject, !playing);
+            nativeMenu.setEnabled(MenuOpenScene, !playing);
+            nativeMenu.setEnabled(MenuSaveScene, !playing);
+            nativeMenu.setEnabled(MenuSaveSceneAs, !playing);
+            nativeMenu.setEnabled(MenuReloadScene, !playing);
+            nativeMenu.setEnabled(MenuUndo, !playing && history.canUndo());
+            nativeMenu.setEnabled(MenuRedo, !playing && history.canRedo());
+            nativeMenu.setEnabled(MenuAddActor, !playing);
+            nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
+            nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
+            nativeMenu.setChecked(MenuCollision, showCollision);
+            nativeMenu.setChecked(MenuLocalSpace, localSpace);
+            nativeMenu.setEnabled(MenuFrameSelected, !playing && selected != 0);
+            nativeMenu.setEnabled(MenuPlay, !playing);
+            nativeMenu.setEnabled(MenuPause, playing);
+            nativeMenu.setLabel(MenuPause, paused ? "&Resume\tF9" : "&Pause\tF9");
+            nativeMenu.setEnabled(MenuStop, playing);
+            for (const int command : nativeMenu.takeCommands()) {
+                const bool editable = !playing;
+                switch (command) {
+                case MenuNewProject:
+                    if (editable)
+                        showFileDialog(FileDialogPurpose::CreateProject, true);
+                    break;
+                case MenuOpenProject:
+                    if (editable)
+                        showFileDialog(FileDialogPurpose::OpenProject, false);
+                    break;
+                case MenuOpenScene:
+                    if (editable)
+                        showFileDialog(FileDialogPurpose::OpenScene, false);
+                    break;
+                case MenuSaveScene:
+                    if (editable)
+                        saveScene();
+                    break;
+                case MenuSaveSceneAs:
+                    if (editable)
+                        showFileDialog(FileDialogPurpose::SaveSceneAs, true);
+                    break;
+                case MenuReloadScene:
+                    if (editable)
+                        reloadScene();
+                    break;
+                case MenuExit: {
+                    SDL_Event quit{};
+                    quit.type = SDL_EVENT_QUIT;
+                    SDL_PushEvent(&quit);
+                    break;
+                }
+                case MenuUndo:
+                    if (editable && history.canUndo())
+                        undoScene();
+                    break;
+                case MenuRedo:
+                    if (editable && history.canRedo())
+                        redoScene();
+                    break;
+                case MenuAddActor:
+                    if (editable)
+                        addActor();
+                    break;
+                case MenuDeleteSelected:
+                    if (editable && selected != 0) {
+                        finishInspectorTransaction();
+                        history.commit(scene);
+                        scene.destroy(selected);
+                        selected = 0;
+                        sceneDirty = true;
+                    }
+                    break;
+                case MenuContentDrawer:
+                    toggleAssetBrowser();
+                    break;
+                case MenuBottomDock:
+                    layoutSettings.dockExpanded = !layoutSettings.dockExpanded;
+                    if (!layoutSettings.dockExpanded)
+                        assetValidationBatch.reset();
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    break;
+                case MenuCollision:
+                    showCollision = !showCollision;
+                    break;
+                case MenuLocalSpace:
+                    localSpace = !localSpace;
+                    break;
+                case MenuFrameSelected:
+                    if (editable)
+                        frameSelection();
+                    break;
+                case MenuPlay:
+                    if (!playing)
+                        startPlaying();
+                    break;
+                case MenuPause:
+                    if (playing)
+                        togglePause();
+                    break;
+                case MenuStop:
+                    if (playing)
+                        stopPlaying();
+                    break;
+                case MenuValidateAssets:
+                    layoutSettings.bottomTab = 0;
+                    layoutSettings.dockExpanded = true;
+                    assetBrowser.refresh();
+                    assetValidationBatch = 0;
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    break;
+                case MenuShortcuts:
+                    SDL_ShowSimpleMessageBox(
+                        SDL_MESSAGEBOX_INFORMATION, "Keyboard Shortcuts",
+                        "Viewport: RMB fly (WASD/QE), MMB pan, wheel zoom, Alt+LMB orbit\n"
+                        "Tools: Q select, W move, E rotate, R scale, F frame, X space, C snap\n"
+                        "Scene: Ctrl+S save, Ctrl+Z undo, Ctrl+Y redo, Ctrl+Shift+A add actor\n"
+                        "Play: Alt+P play, F9 pause/resume, F10 stop",
+                        native);
+                    break;
+                case MenuAbout:
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "About FPS Engine",
+                                             "FPS Engine Editor " FPS_ENGINE_VERSION, native);
+                    break;
+                default:
+                    break;
+                }
+            }
+            // The native title bar carries the document identity and unsaved marker.
+            {
+                const auto title = "FPS Engine - Editor - " + projectLabel + " / " + sceneLabel +
+                                   (sceneDirty ? " *" : "");
+                if (title != windowTitle) {
+                    window.setTitle(title);
+                    windowTitle = title;
+                }
+            }
+
+            // Main toolbar: document, history and create commands left; transport centered.
+            const float toolbarPad =
+                (fps::editor::EditorLayout::toolbarHeight - ui::metric::toolButton) * .5f;
+            ImGui::SetNextWindowPos({layout.toolbar.x, layout.toolbar.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.toolbar.width, layout.toolbar.height},
+                                     ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6, toolbarPad});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ui::metric::buttonGap, 0});
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::toolbar));
+            ImGui::Begin("Main Toolbar", nullptr, chromeBar);
+            ImGui::BeginDisabled(playing);
+            if (ui::toolButton(
+                    {.id = "save", .icon = ui::Icon::Save, .tooltip = "Save Scene (Ctrl+S)"}))
+                saveScene();
+            ImGui::SameLine();
+            if (ui::toolButton({.id = "reload",
+                                .icon = ui::Icon::Reload,
+                                .tooltip = "Reload Scene from disk"}))
+                reloadScene();
+            ui::toolbarSeparator(ui::metric::toolButton);
+            ImGui::BeginDisabled(viewportDrag.axis >= 0 || !history.canUndo());
+            if (ui::toolButton({.id = "undo", .icon = ui::Icon::Undo, .tooltip = "Undo (Ctrl+Z)"}))
+                undoScene();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(viewportDrag.axis >= 0 || !history.canRedo());
+            if (ui::toolButton({.id = "redo", .icon = ui::Icon::Redo, .tooltip = "Redo (Ctrl+Y)"}))
+                redoScene();
+            ImGui::EndDisabled();
+            ui::toolbarSeparator(ui::metric::toolButton);
+            if (ui::toolButton({.id = "add-actor",
+                                .icon = ui::Icon::AddActor,
+                                .tooltip = "Add Actor (Ctrl+Shift+A)"}))
+                addActor();
+            ImGui::EndDisabled();
+
+            const float transportWidth = ui::metric::toolButton * 3 + ui::metric::buttonGap * 2;
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 24.f,
+                                     std::floor(io.DisplaySize.x * .5f - transportWidth * .5f)));
+            // Play stays at full strength while running: its active state is the runtime indicator.
+            if (ui::toolButton(
+                    {.id = "play",
+                     .icon = ui::Icon::Play,
+                     .tooltip = playing ? "Playing in viewport" : "Play in viewport (Alt+P)",
+                     .active = playing,
+                     .iconColor = ui::color::success,
+                     .activeIconColor = ui::color::success,
+                     .activeFill = IM_COL32(36, 58, 42, 255)}) &&
+                !playing)
+                startPlaying();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!playing);
+            if (ui::toolButton(
+                    {.id = "pause",
+                     .icon = ui::Icon::Pause,
+                     .tooltip = paused ? "Resume simulation (F9)" : "Pause simulation (F9)",
+                     .active = paused,
+                     .iconColor = paused ? ui::color::warning : ui::color::textPrimary,
+                     .activeIconColor = ui::color::warning,
+                     .activeFill = IM_COL32(62, 54, 30, 255)}))
+                togglePause();
+            ImGui::SameLine();
+            if (ui::toolButton({.id = "stop",
+                                .icon = ui::Icon::Stop,
+                                .tooltip = "Stop and restore the edited scene (F10)",
+                                .iconColor = playing ? ui::color::error : ui::color::textPrimary}))
+                stopPlaying();
+            ImGui::EndDisabled();
+            if (playing) {
+                ImGui::SameLine(0, 10);
+                ImGui::SetCursorPosY(
+                    (fps::editor::EditorLayout::toolbarHeight - ImGui::GetTextLineHeight()) * .5f);
+                ImGui::PushFont(ui::fonts().strong);
+                ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(paused ? ui::color::warning
+                                                                           : ui::color::success));
+                ImGui::TextUnformatted(paused ? "PAUSED" : "PLAYING");
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+            }
+            ui::panelEdges(false, false, true, false);
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            if (playing && paused && window.mouseCaptured())
+                window.setMouseCaptured(false);
+            if (playing && !paused && !window.mouseCaptured())
+                window.setMouseCaptured(true);
+
+            // Left tool rail: transform tools plus framing, icon-only with tooltips.
+            const float railPad =
+                (fps::editor::EditorLayout::toolRailWidth - ui::metric::railButton) * .5f;
+            ImGui::SetNextWindowPos({layout.toolRail.x, layout.toolRail.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.toolRail.width, layout.toolRail.height},
+                                     ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {railPad, 6});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, ui::metric::buttonGap});
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::background));
+            ImGui::Begin("Tool Rail", nullptr, chromeBar);
+            ImGui::BeginDisabled(toolsLocked);
+            struct RailTool {
+                const char *id;
+                ui::Icon icon;
+                const char *tooltip;
+                bool selection;
+                fps::editor::TransformTool tool;
+            };
+            constexpr RailTool railTools[]{
+                {"select", ui::Icon::Select, "Select (Q)", true, fps::editor::TransformTool::Move},
+                {"move", ui::Icon::Move, "Move (W)", false, fps::editor::TransformTool::Move},
+                {"rotate", ui::Icon::Rotate, "Rotate (E)", false,
+                 fps::editor::TransformTool::Rotate},
+                {"scale", ui::Icon::Scale, "Scale (R)", false, fps::editor::TransformTool::Scale}};
+            for (const auto &tool : railTools) {
+                const bool active =
+                    tool.selection ? selectionMode : !selectionMode && activeTool == tool.tool;
+                if (ui::toolButton({.id = tool.id,
+                                    .icon = tool.icon,
+                                    .tooltip = tool.tooltip,
+                                    .active = active,
+                                    .size = {ui::metric::railButton, ui::metric::railButton},
+                                    .iconSize = 18}))
+                    selectTool(tool.selection, tool.tool);
+            }
+            {
+                const ImVec2 line = ImGui::GetCursorScreenPos();
+                ImGui::Dummy({ui::metric::railButton, 5});
+                ImGui::GetWindowDrawList()->AddLine(
+                    {line.x + 5, line.y + 2.5f},
+                    {line.x + ui::metric::railButton - 5, line.y + 2.5f}, ui::color::separator);
+            }
+            ImGui::BeginDisabled(selected == 0);
+            if (ui::toolButton({.id = "frame",
+                                .icon = ui::Icon::Frame,
+                                .tooltip = "Frame Selected (F)",
+                                .size = {ui::metric::railButton, ui::metric::railButton},
+                                .iconSize = 18}))
+                frameSelection();
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ui::panelEdges(false, true, false, false);
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+
+            // Viewport toolbar: view description left; transform space, snap and overlays right.
+            ImGui::SetNextWindowPos({layout.viewportToolbar.x, layout.viewportToolbar.y},
+                                    ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.viewportToolbar.width, layout.viewportToolbar.height},
+                                     ImGuiCond_Always);
+            constexpr float viewportButton = 28;
+            const float viewportBarPad =
+                (fps::editor::EditorLayout::viewportToolbarHeight - viewportButton) * .5f;
+            // One frame padding sizes every item in the row to the button height, so text,
+            // icon buttons and the snap field share a single baseline.
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8, viewportBarPad});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ui::metric::buttonGap, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                {4, (viewportButton - ImGui::GetFontSize()) * .5f});
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::toolbar));
+            ImGui::Begin("Viewport Toolbar", nullptr, chromeBar);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Perspective");
+            ImGui::SameLine(0, 14);
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
+            ImGui::TextUnformatted("Lit");
+            ImGui::PopStyleColor();
+            constexpr float snapFieldWidth = 54;
+            const float rightGroupWidth = viewportButton * 3 + snapFieldWidth +
+                                          ui::metric::buttonGap * 2 + ui::metric::groupGap + 1;
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 16.f,
+                                     layout.viewportToolbar.width - rightGroupWidth - 8));
+            if (ui::toolButton({.id = "space",
+                                .icon = localSpace ? ui::Icon::Local : ui::Icon::World,
+                                .tooltip = localSpace ? "Transform space: Local (X)"
+                                                      : "Transform space: World (X)",
+                                .size = {viewportButton, viewportButton}}))
+                localSpace = !localSpace;
+            ImGui::SameLine();
+            if (ui::toolButton({.id = "snap",
+                                .icon = ui::Icon::Snap,
+                                .tooltip = "Snap to grid (C)",
+                                .active = snapStep > 0,
+                                .size = {viewportButton, viewportButton}})) {
+                if (snapStep > 0)
+                    lastSnapStep = snapStep;
+                snapStep = snapStep > 0 ? 0 : std::max(lastSnapStep, .05f);
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(snapFieldWidth);
+            ImGui::DragFloat("##snap", &snapStep, .05f, 0.f, 45.f, snapStep > 0 ? "%.2f" : "off");
+            ImGui::SetItemTooltip("Snap step (units / degrees)");
+            ui::toolbarSeparator(viewportButton);
+            if (ui::toolButton({.id = "collision",
+                                .icon = ui::Icon::Collision,
+                                .tooltip = "Collision overlay",
+                                .active = showCollision,
+                                .size = {viewportButton, viewportButton}}))
+                showCollision = !showCollision;
+            ui::panelEdges(false, false, true, false);
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(3);
+
+            // Outliner: title strip, search, then a two-column hierarchy table.
+            ImGui::SetNextWindowPos({layout.rightColumn.x, layout.rightColumn.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.outliner.width, layout.outliner.height},
+                                     ImGuiCond_Always);
+            ImGui::Begin("World Outliner", nullptr, fixedPanel);
+            {
+                const auto count = std::to_string(scene.entities().size()) + " actors";
+                ui::panelHeader("Outliner", count.c_str());
+            }
+            ui::searchField("##outliner-search", "Search actors", outlinerFilter);
+            ImGui::Dummy({0, 2});
+            ImGui::BeginDisabled(playing);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {2, 5});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {4, 0});
+            constexpr auto outlinerTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                                           ImGuiTableFlags_BordersInnerV |
+                                           ImGuiTableFlags_NoPadOuterX;
+            if (ImGui::BeginTable("outliner-table", 2, outlinerTable)) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Item Label", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 96);
+                // Full-height header row: same height as item rows, labels centered vertically.
+                ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ui::color::background);
+                for (int column = 0; column < 2; ++column) {
+                    ImGui::TableSetColumnIndex(column);
+                    if (column == 0) // the table has no outer padding; inset the first label
+                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
+                    ImGui::TextUnformatted(ImGui::TableGetColumnName(column));
+                    ImGui::PopStyleColor();
+                }
+                drawOutliner(scene, 0, selected, outlinerFilter);
+                ImGui::EndTable();
+            }
+            ImGui::PopStyleVar(3);
+            ImGui::EndDisabled();
+            ui::panelEdges(false, false, false, true);
+            ImGui::End();
+
+            const fps::editor::Viewport viewport{viewportLeft, viewportTop, viewportWidth,
+                                                 viewportHeight};
+            fps::scene::Entity navigationEntity;
+            if (const auto *entity = scene.find(selected)) {
+                navigationEntity = *entity;
+                navigationEntity.transform = scene.worldTransform(selected);
+            }
+            navigateViewport(window, camera, viewport,
+                             navigationEntity.id != 0 ? &navigationEntity : nullptr, navigation,
+                             wheel, deltaSeconds, !playing && viewportDrag.axis < 0,
+                             pointerOverViewport);
+            const auto *keys = SDL_GetKeyboardState(nullptr);
+            const auto pressed = [&](SDL_Scancode key) { return keys[key] && !previousKeys[key]; };
+            if (playing && pressed(SDL_SCANCODE_F9))
+                togglePause();
+            if (!playing && (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]) &&
+                pressed(SDL_SCANCODE_P) && window.input().focused() && !io.WantTextInput)
+                startPlaying();
+            if (!playing && navigation == 0 && viewportDrag.axis < 0 && pointerOverViewport &&
+                window.input().focused() && !io.WantTextInput &&
+                !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+                if (pressed(SDL_SCANCODE_Q))
+                    selectionMode = true;
+                if (pressed(SDL_SCANCODE_W)) {
+                    activeTool = fps::editor::TransformTool::Move;
+                    selectionMode = false;
+                }
+                if (pressed(SDL_SCANCODE_E)) {
+                    activeTool = fps::editor::TransformTool::Rotate;
+                    selectionMode = false;
+                }
+                if (pressed(SDL_SCANCODE_R)) {
+                    activeTool = fps::editor::TransformTool::Scale;
+                    selectionMode = false;
+                }
+                if (pressed(SDL_SCANCODE_W) || pressed(SDL_SCANCODE_E) || pressed(SDL_SCANCODE_R) ||
+                    pressed(SDL_SCANCODE_Q)) {
+                    std::cout << "editor event=tool-selected tool=" << static_cast<int>(activeTool)
+                              << '\n'
+                              << std::flush;
+                }
+                if (pressed(SDL_SCANCODE_F)) {
+                    std::cout << "editor event=camera-framed entity=" << selected << '\n'
+                              << std::flush;
+                    if (const auto *entity = scene.find(selected))
+                        fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
+                                                 viewportWidth / viewportHeight);
+                }
+                if (pressed(SDL_SCANCODE_X))
+                    localSpace = !localSpace;
+                if (pressed(SDL_SCANCODE_C))
+                    snapStep = snapStep > 0 ? 0 : 0.5f;
+            }
+            // Undo/Redo works anywhere in edit mode, except while typing into a text field.
+            if (!playing && navigation == 0 && viewportDrag.axis < 0 && window.input().focused() &&
+                !io.WantTextInput) {
+                const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+                if (ctrl && pressed(SDL_SCANCODE_O)) {
+                    showFileDialog(keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]
+                                       ? FileDialogPurpose::OpenScene
+                                       : FileDialogPurpose::OpenProject,
+                                   false);
+                }
+                if (ctrl && pressed(SDL_SCANCODE_S) &&
+                    (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]))
+                    showFileDialog(FileDialogPurpose::SaveSceneAs, true);
+                if (ctrl && (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) &&
+                    pressed(SDL_SCANCODE_N))
+                    showFileDialog(FileDialogPurpose::CreateProject, true);
+                if (ctrl && (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) &&
+                    pressed(SDL_SCANCODE_A))
+                    addActor();
+                if (ctrl && pressed(SDL_SCANCODE_S) && !keys[SDL_SCANCODE_LSHIFT] &&
+                    !keys[SDL_SCANCODE_RSHIFT])
+                    saveScene();
+                if (pressed(SDL_SCANCODE_DELETE) && selected != 0) {
+                    finishInspectorTransaction();
+                    history.commit(scene);
+                    scene.destroy(selected);
+                    selected = 0;
+                    sceneDirty = true;
+                }
+                if (ctrl && (pressed(SDL_SCANCODE_Z) || pressed(SDL_SCANCODE_Y))) {
+                    const bool redo = pressed(SDL_SCANCODE_Y) || keys[SDL_SCANCODE_LSHIFT];
+                    if (redo)
+                        redoScene();
+                    else
+                        undoScene();
+                }
+            }
+            std::copy_n(keys, SDL_SCANCODE_COUNT, previousKeys.begin());
+            const InteractOptions options{activeTool,          snapStep,
+                                          localSpace,          !playing && navigation == 0,
+                                          pointerOverViewport, window.input().focused(),
+                                          selectionMode};
+            interactViewport(scene, selected, camera, viewport, viewportDrag, history, sceneDirty,
+                             options);
+
+            ImGui::SetNextWindowPos({layout.inspector.x, layout.inspector.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
+                                     ImGuiCond_Always);
+            ImGui::Begin("Inspector", nullptr, fixedPanel);
+            ui::panelHeader("Details", selected ? "Actor" : "No selection");
+            ui::searchField("##inspector-search", "Search properties", inspectorFilter);
+            ImGui::Dummy({0, 2});
+            // The property list spans the panel edge to edge so section headers and the scrollbar
+            // sit flush with the panel, and everything is clipped to the scroll region.
+            // Inset by the 1 px left seam: child windows paint over their parent's edges.
+            ImGui::SetCursorPosX(1);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 0});
+            ImGui::BeginChild("Inspector Properties", {ImGui::GetWindowWidth() - 1, 0},
+                              ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PopStyleVar();
+            ImGui::BeginDisabled(playing);
+            const auto inspectorFrameScene = scene;
+            bool inspectorChanged = false;
+            if (auto *entity = scene.find(selected)) {
+                // Changing viewport selection must not reuse another actor's active text buffer.
+                ImGui::PushID(std::to_string(entity->id).c_str());
+                const float labelWidth = ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
+                const auto fieldLabel = [&](const char *label) {
+                    ui::propertyLabel(label, labelWidth);
+                };
+                const bool showActor =
+                    !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Actor") ||
+                    inspectorFilter.PassFilter("Name") || inspectorFilter.PassFilter("Parent");
+                if (showActor && ui::section("Actor")) {
+                    fieldLabel("Name");
+                    char name[64];
+                    std::snprintf(name, sizeof(name), "%s", entity->name.c_str());
+                    if (ImGui::InputText("##Name", name, sizeof(name),
+                                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+                        const std::string editedName(name);
+                        const bool valid = !editedName.empty() && editedName.size() <= 64 &&
+                                           std::none_of(editedName.begin(), editedName.end(),
+                                                        [](unsigned char character) {
+                                                            return std::isspace(character) != 0;
+                                                        });
+                        if (valid) {
+                            entity->name = editedName;
+                            inspectorChanged = true;
+                        } else {
+                            status = "Actor names must be 1-63 non-whitespace characters.";
+                        }
+                    }
+                    fieldLabel("Type");
+                    ImGui::TextDisabled("%s  #%llu",
+                                        entity->meshAsset.empty() ? "Primitive Actor"
+                                                                  : "Static Mesh Actor",
+                                        static_cast<unsigned long long>(entity->id));
+                    const auto *parent = scene.find(entity->parent);
+                    const auto parentLabel = parent
+                                                 ? parent->name + " #" + std::to_string(parent->id)
+                                                 : std::string("None (root)");
+                    fieldLabel("Parent");
+                    if (ui::beginCombo("##parent", parentLabel.c_str())) {
+                        const auto reparent = [&](std::uint64_t parentId) {
+                            finishInspectorTransaction();
+                            const auto before = scene;
+                            try {
+                                scene.setParent(entity->id, parentId);
+                                history.commit(before);
+                                sceneDirty = true;
+                                status = "Parent changed; world pose preserved";
+                                std::cout << "editor event=parent-changed entity=" << entity->id
+                                          << " parent=" << parentId << '\n'
+                                          << std::flush;
+                            } catch (const std::exception &error) {
+                                status = std::string("Parent change failed: ") + error.what();
+                            }
+                        };
+                        if (ImGui::Selectable("None (root)", entity->parent == 0)) {
+                            reparent(0);
+                        }
+                        for (const auto &candidate : scene.entities()) {
+                            if (candidate.id == entity->id) {
+                                continue;
+                            }
+                            const auto label = candidate.name + " #" + std::to_string(candidate.id);
+                            if (ImGui::Selectable(label.c_str(), candidate.id == entity->parent)) {
+                                reparent(candidate.id);
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                const bool showTransform =
+                    !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Transform") ||
+                    inspectorFilter.PassFilter("Location") ||
+                    inspectorFilter.PassFilter("Rotation") || inspectorFilter.PassFilter("Scale");
+                if (showTransform && ui::section("Transform")) {
+                    const auto beforeTransform = entity->transform;
+                    fieldLabel("Location");
+                    bool transformEdited =
+                        ui::vectorField("location", &entity->transform.position.x, 0.05f);
+                    auto angles = fps::editor::scale(entity->transform.rotation, 57.2957795f);
+                    fieldLabel("Rotation");
+                    if (ui::vectorField("rotation", &angles.x, .5f, 0, 0, "%.2f")) {
+                        entity->transform.rotation = fps::editor::scale(angles, .0174532925f);
+                        transformEdited = true;
+                    }
+                    fieldLabel("Scale");
+                    transformEdited |=
+                        ui::vectorField("scale", &entity->transform.scale.x, 0.05f, 0.01f, 1000);
+                    const auto editedTransform = entity->transform;
+                    entity->transform = beforeTransform;
+                    if (transformEdited) {
+                        try {
+                            scene.setLocalTransform(entity->id, editedTransform);
+                            inspectorChanged = true;
+                        } catch (const std::exception &error) {
+                            status = std::string("Transform edit failed: ") + error.what();
+                        }
+                    }
+                }
+                const bool showRendering =
+                    !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Rendering") ||
+                    inspectorFilter.PassFilter("Material") || inspectorFilter.PassFilter("Tint") ||
+                    inspectorFilter.PassFilter("Texture") || inspectorFilter.PassFilter("Mesh");
+                if (showRendering && ui::section("Rendering")) {
+                    fieldLabel("Static Mesh");
+                    ImGui::TextWrapped("%s", entity->meshAsset.empty() ? "Built-in primitive"
+                                                                       : entity->meshAsset.c_str());
+                    fieldLabel("Tint");
+                    if (ImGui::ColorEdit4("##tint", entity->tint.data(),
+                                          ImGuiColorEditFlags_NoInputs))
+                        inspectorChanged = true;
+                    fieldLabel("Texture");
+                    ImGui::TextWrapped("%s", entity->textureAsset.empty()
+                                                 ? "assets/checker.bmp"
+                                                 : entity->textureAsset.c_str());
+                }
+                const bool showPhysics =
+                    !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Physics") ||
+                    inspectorFilter.PassFilter("Collision") ||
+                    inspectorFilter.PassFilter("Shape") || inspectorFilter.PassFilter("Motion");
+                if (showPhysics && ui::section("Physics")) {
+                    static constexpr const char *shapeNames[]{"None", "Box", "Sphere", "Capsule"};
+                    static constexpr const char *motionNames[]{"Static", "Kinematic", "Dynamic"};
+                    int shape = static_cast<int>(entity->collider.shape);
+                    int motion = static_cast<int>(entity->collider.motion);
+                    fieldLabel("Shape");
+                    if (ui::combo("##shape", &shape, shapeNames, IM_ARRAYSIZE(shapeNames))) {
+                        inspectorChanged = true;
+                        entity->collider.shape = static_cast<fps::scene::ColliderShape>(shape);
+                        if (entity->collider.shape == fps::scene::ColliderShape::None) {
+                            entity->collider.collisionEnabled = false;
+                            entity->collider.queryEnabled = false;
+                        } else if (!entity->collider.collisionEnabled &&
+                                   entity->collider.target == 0) {
+                            entity->collider.collisionEnabled = true;
+                            entity->collider.queryEnabled = true;
+                        }
+                    }
+                    fieldLabel("Motion");
+                    if (ui::combo("##motion", &motion, motionNames, IM_ARRAYSIZE(motionNames))) {
+                        entity->collider.motion = static_cast<fps::scene::ColliderMotion>(motion);
+                        inspectorChanged = true;
+                    }
+                    fieldLabel("Blocks Movement");
+                    if (ImGui::Checkbox("##blocks", &entity->collider.collisionEnabled))
+                        inspectorChanged = true;
+                    fieldLabel("Hitscan Target");
+                    if (ImGui::Checkbox("##hitscan", &entity->collider.queryEnabled))
+                        inspectorChanged = true;
+                    ImGui::TextDisabled("%s",
+                                        entity->collider.shape == fps::scene::ColliderShape::None
+                                            ? "No collider"
+                                            : "Collider uses authored entity bounds.");
+                }
+                const bool showGameplay = !inspectorFilter.IsActive() ||
+                                          inspectorFilter.PassFilter("Gameplay") ||
+                                          inspectorFilter.PassFilter("Target");
+                if (showGameplay && ui::section("Gameplay")) {
+                    fieldLabel("Target Id");
+                    int targetId = static_cast<int>(entity->collider.target);
+                    if (ImGui::InputInt("##target-id", &targetId, 0, 0) && targetId >= 0) {
+                        entity->collider.target = static_cast<std::uint32_t>(targetId);
+                        entity->target = entity->collider.target; // keep the legacy mirror in sync
+                        inspectorChanged = true;
+                        if (entity->collider.target != 0) {
+                            entity->collider.queryEnabled = true;
+                        }
+                    }
+                }
+                if ((!inspectorFilter.IsActive() || inspectorFilter.PassFilter("Advanced") ||
+                     inspectorFilter.PassFilter("Id")) &&
+                    ui::section("Advanced", false)) {
+                    fieldLabel("Entity Id");
+                    ImGui::TextDisabled("%llu", static_cast<unsigned long long>(entity->id));
+                    ImGui::TextDisabled("Scene values are versioned and project-relative.");
+                }
+                ImGui::Dummy({0, 4});
+                if (ImGui::Button("Delete Actor", {ImGui::GetContentRegionAvail().x, 0})) {
+                    finishInspectorTransaction();
+                    history.commit(scene);
+                    scene.destroy(entity->id);
+                    selected = 0;
+                    sceneDirty = true;
+                }
+                ImGui::PopID();
+            } else {
+                ImGui::Dummy({0, 6});
+                ImGui::TextDisabled("Select an actor in the Outliner or viewport to edit its "
+                                    "properties.");
+            }
+            ImGui::EndDisabled();
+            {
+                // Fixed seam at the top of the scroll region: rows slide under a clear edge.
+                const ImVec2 top = ImGui::GetWindowPos();
+                auto *draw = ImGui::GetWindowDrawList();
+                draw->PushClipRect(top, {top.x + ImGui::GetWindowWidth(), top.y + 1}, false);
+                draw->AddRectFilled(top, {top.x + ImGui::GetWindowWidth(), top.y + 1},
+                                    ui::color::border);
+                draw->PopClipRect();
+            }
+            ImGui::EndChild();
+            ui::panelEdges(true, false, false, true);
+            ImGui::End();
+            if (inspectorChanged) {
+                if (!inspectorTransactionBefore)
+                    inspectorTransactionBefore = inspectorFrameScene;
+                sceneDirty = !scene.sameContent(savedScene);
+            }
+            if (inspectorTransactionBefore && !ImGui::IsAnyItemActive())
+                finishInspectorTransaction();
+
+            if (status != previousOutputStatus) {
+                outputLines.push_back(status);
+                previousOutputStatus = status;
+                while (outputLines.size() > 100)
+                    outputLines.pop_front();
+            }
+            // Bottom dock: flat tab strip integrated with the chrome; panel body below.
+            ImGui::SetNextWindowPos({layout.dock.x, layout.dock.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.dock.width, layout.dock.height}, ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+            ImGui::Begin("Bottom Dock", nullptr, fixedPanel);
+            {
+                const ImVec2 strip = ImGui::GetWindowPos();
+                auto *draw = ImGui::GetWindowDrawList();
+                draw->AddRectFilled(strip,
+                                    {strip.x + layout.dock.width, strip.y + ui::metric::dockTab},
+                                    ui::color::background);
+                // Collapsed, the status bar's top seam already separates the strip.
+                if (layoutSettings.dockExpanded)
+                    draw->AddRectFilled(
+                        {strip.x, strip.y + ui::metric::dockTab - 1},
+                        {strip.x + layout.dock.width, strip.y + ui::metric::dockTab},
+                        ui::color::border);
+            }
+            ImGui::SetCursorPos({4, 0});
+            constexpr const char *dockTabs[]{"Content Drawer", "Output Log", "Console",
+                                             "Diagnostics"};
+            for (int tab = 0; tab < 4; ++tab) {
+                if (tab != 0)
+                    ImGui::SameLine();
+                const bool current = layoutSettings.bottomTab == tab;
+                if (ui::dockTab(dockTabs[tab], current && layoutSettings.dockExpanded, current)) {
+                    layoutSettings.bottomTab = tab;
+                    layoutSettings.dockExpanded = true;
+                    if (tab == 0)
+                        assetBrowser.refresh();
+                    else
+                        assetValidationBatch.reset();
+                    saveEditorLayout(layoutPath, layoutSettings);
+                }
+            }
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.f, layout.dock.width - 34.f));
+            ImGui::SetCursorPosY(2);
+            if (ui::toolButton(
+                    {.id = "dock-toggle",
+                     .icon =
+                         layoutSettings.dockExpanded ? ui::Icon::ChevronDown : ui::Icon::ChevronUp,
+                     .tooltip = layoutSettings.dockExpanded ? "Collapse dock" : "Expand dock",
+                     .size = {28, 28},
+                     .iconColor = ui::color::textSecondary})) {
+                layoutSettings.dockExpanded = !layoutSettings.dockExpanded;
+                if (!layoutSettings.dockExpanded)
+                    assetValidationBatch.reset();
+                saveEditorLayout(layoutPath, layoutSettings);
+            }
+            ImGui::PopStyleVar();
+            if (layoutSettings.dockExpanded) {
+                ImGui::SetCursorPos({0, ui::metric::dockTab});
+                // The Content Drawer lays out its own full-bleed panes; other tabs get padding.
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                    layoutSettings.bottomTab == 0 && !playing ? ImVec2{0, 0}
+                                                                              : ImVec2{8, 6});
+                ImGui::BeginChild("Dock Panel", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
+                ImGui::PopStyleVar();
+                const auto panelCaption = [](const char *text) {
+                    ImGui::PushFont(ui::fonts().caption);
+                    ImGui::TextDisabled("%s", text);
+                    ImGui::PopFont();
+                };
+                if (layoutSettings.bottomTab == 0) {
+                    if (!playing)
+                        drawAssetBrowser(assetBrowser, selectedAsset, selectedAssetSource,
+                                         selectedAssetFolder, assetFilter, folderDialog, native,
+                                         assetValidationBatch, log, status);
+                    else
+                        ImGui::TextDisabled("Content browsing is paused during Play.");
+                } else if (layoutSettings.bottomTab == 1) {
+                    panelCaption("Editor operations, newest last");
+                    ImGui::BeginChild("Output lines", {0, 0}, ImGuiChildFlags_None);
+                    for (const auto &line : outputLines)
+                        ImGui::TextWrapped("%s", line.c_str());
+                    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
+                        ImGui::SetScrollHereY(1.f);
+                    ImGui::EndChild();
+                } else if (layoutSettings.bottomTab == 2) {
+                    panelCaption("Editor console. Type help to list supported commands.");
+                    ImGui::BeginChild("Console output", {0, -ImGui::GetFrameHeightWithSpacing()},
+                                      ImGuiChildFlags_None);
+                    for (const auto &line : consoleLines)
+                        ImGui::TextWrapped("%s", line.c_str());
+                    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
+                        ImGui::SetScrollHereY(1.f);
+                    ImGui::EndChild();
+                    ImGui::SetNextItemWidth(-1);
+                    if (ImGui::InputTextWithHint("##console-command", "Enter command",
+                                                 consoleInput.data(), consoleInput.size(),
+                                                 ImGuiInputTextFlags_EnterReturnsTrue))
+                        executeConsoleCommand();
+                } else {
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6, 4});
+                    if (ImGui::BeginTable("diagnostics", 2,
+                                          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                              ImGuiTableFlags_SizingFixedFit)) {
+                        ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthFixed, 110);
+                        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+                        const auto row = [](const char *label, const std::string &value,
+                                            ImU32 valueColor) {
+                            ImGui::TableNextRow();
+                            ImGui::TableNextColumn();
+                            ImGui::TextDisabled("%s", label);
+                            ImGui::TableNextColumn();
+                            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(valueColor));
+                            ImGui::TextUnformatted(value.c_str());
+                            ImGui::PopStyleColor();
+                        };
+                        row("Session",
+                            std::string(playing ? (paused ? "Paused" : "Playing") : "Edit") +
+                                (sceneDirty ? "  (unsaved changes)" : ""),
+                            playing ? (paused ? ui::color::warning : ui::color::success)
+                                    : ui::color::textPrimary);
+                        row("Scene",
+                            std::to_string(scene.entities().size()) + " actors, selection #" +
+                                std::to_string(selected),
+                            ui::color::textPrimary);
+                        char frame[64];
+                        std::snprintf(frame, sizeof(frame), "%.2f ms  (%.0f FPS)",
+                                      deltaSeconds * 1000,
+                                      deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f);
+                        row("Frame", frame, ui::color::textPrimary);
+                        row("Last operation", status, ui::color::textSecondary);
+                        ImGui::EndTable();
+                    }
+                    ImGui::PopStyleVar();
+                }
+                ImGui::EndChild();
+            }
+            ui::panelEdges(true, false, false, false);
+            ImGui::End();
+            ImGui::PopStyleVar();
+
+            // Status bar: session state, document, last operation; frame timing on the right.
+            ImGui::SetNextWindowPos({layout.status.x, layout.status.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.status.width, layout.status.height}, ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                {10, (fps::editor::EditorLayout::statusHeight - 15) * .5f});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::background));
+            ImGui::Begin("Status Bar", nullptr, chromeBar);
+            ImGui::PushFont(ui::fonts().caption);
+            ui::statusItem(playing ? (paused ? "Paused" : "Playing") : "Edit",
+                           ui::color::textSecondary,
+                           playing ? (paused ? ui::color::warning : ui::color::success)
+                                   : ui::color::textTertiary);
+            ui::statusSeparator();
+            ui::statusItem((projectLabel + "  /  " + sceneLabel).c_str(), ui::color::textSecondary);
+            if (sceneDirty) {
+                ImGui::SameLine(0, 8);
+                ui::statusItem("Unsaved", ui::color::warning);
+            }
+            ui::statusSeparator();
+            {
+                const float timingWidth = 120;
+                const float messageWidth =
+                    std::max(0.f, layout.status.width - ImGui::GetCursorPosX() - timingWidth - 20);
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                ImGui::PushClipRect(origin, {origin.x + messageWidth, origin.y + 20}, true);
+                ui::statusItem(status.c_str(), ui::color::textTertiary);
+                ImGui::PopClipRect();
+                char timing[48];
+                std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS", deltaSeconds * 1000,
+                              deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f);
+                ImGui::SameLine(layout.status.width - ImGui::CalcTextSize(timing).x - 10);
+                ui::statusItem(timing, ui::color::textTertiary);
+            }
+            ImGui::PopFont();
+            ui::panelEdges(true, false, false, false);
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+
+            if (!playing) {
+                if (showCollision) {
+                    drawViewportCollision(scene.worldEntities(), camera, viewport);
+                }
+                if (const auto *entity = scene.find(selected); entity && entity->mesh) {
+                    auto worldEntity = *entity;
+                    worldEntity.transform = scene.worldTransform(entity->id);
+                    drawViewportSelection(worldEntity, camera, viewport, viewportDrag, activeTool,
+                                          localSpace);
+                }
+            }
+            // A drag from an asset tile can be dropped into the unobstructed scene viewport.
+            ImGui::SetNextWindowPos({viewport.x, viewport.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({viewport.width, viewport.height}, ImGuiCond_Always);
+            ImGui::Begin("Viewport model drop target", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                             ImGuiWindowFlags_NoFocusOnAppearing);
+            ImGui::InvisibleButton("ViewportDrop", {viewport.width, viewport.height});
+            if (!playing && ImGui::BeginDragDropTarget()) {
+                if (const auto *payload = ImGui::AcceptDragDropPayload("FPS_ASSET_REF")) {
+                    const std::string identity(static_cast<const char *>(payload->Data),
+                                               static_cast<std::size_t>(payload->DataSize) - 1);
+                    const auto separator = identity.find(':');
+                    try {
+                        if (separator == std::string::npos)
+                            throw std::runtime_error("invalid asset drag payload");
+                        const auto source =
+                            static_cast<std::size_t>(std::stoull(identity.substr(0, separator)));
+                        const auto relative = identity.substr(separator + 1);
+                        const auto &entries = assetBrowser.entries();
+                        const auto entry = std::find_if(
+                            entries.begin(), entries.end(), [&](const auto &candidate) {
+                                return candidate.source == source &&
+                                       candidate.relativePath.generic_string() == relative;
+                            });
+                        if (entry == entries.end())
+                            throw std::runtime_error(
+                                "dragged asset disappeared; Refresh and try again");
+                        const auto sceneBeforeDrop = scene;
+                        const auto ray = fps::editor::viewportRay(
+                            camera, viewport,
+                            {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
+                        const auto entryIndex = static_cast<std::size_t>(entry - entries.begin());
+                        auto extension = entry->relativePath.extension().string();
+                        std::transform(extension.begin(), extension.end(), extension.begin(),
+                                       [](unsigned char value) {
+                                           return static_cast<char>(std::tolower(value));
+                                       });
+                        if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
+                            extension == ".jpeg") {
+                            const auto actorId = fps::editor::pick(
+                                scene.worldEntities(), camera, viewport,
+                                {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
+                            auto *actor = scene.find(actorId);
+                            if (!actor || !actor->mesh)
+                                throw std::runtime_error(
+                                    "drop the bitmap onto a visible mesh actor");
+                            const auto projectTexture =
+                                assetBrowser.importTexture(entryIndex, assets);
+                            actor->textureAsset = projectTexture;
+                            selected = actorId;
+                            history.commit(sceneBeforeDrop);
+                            sceneDirty = true;
+                            status = "Assigned texture " + relative + " to actor #" +
+                                     std::to_string(actorId);
+                            std::cout << "editor event=texture-dropped source=" << relative
+                                      << " asset=" << projectTexture << " entity=" << actorId
+                                      << '\n'
+                                      << std::flush;
+                            log.info("subsystem=editor event=texture-imported source=" + relative +
+                                     " asset=" + projectTexture +
+                                     " entity=" + std::to_string(actorId));
+                            log.flush();
+                            assetBrowser.refresh();
+                        } else {
+                            const auto imported =
+                                assetBrowser.importModelWithMaterial(entryIndex, assets);
+                            const auto &projectMesh = imported.meshAsset;
+                            const auto meshData = fps::resources::loadMesh(assets, projectMesh);
+                            float nearest = camera.farPlane;
+                            auto position =
+                                fps::editor::add(ray.origin, fps::editor::scale(ray.direction, 6));
+                            fps::core::Vec3 surfaceNormal{0, 1, 0};
+                            for (const auto &surface : scene.worldEntities()) {
+                                if (!surface.mesh)
+                                    continue;
+                                if (const auto hit = fps::editor::intersectBox(
+                                        ray, surface.transform, camera.nearPlane);
+                                    hit && hit->distance < nearest) {
+                                    nearest = hit->distance;
+                                    position = fps::editor::add(
+                                        ray.origin,
+                                        fps::editor::scale(ray.direction, hit->distance));
+                                    surfaceNormal = hit->normal;
+                                }
+                            }
+                            const float normalExtent =
+                                std::abs(surfaceNormal.x) * meshData.authoredSize.x +
+                                std::abs(surfaceNormal.y) * meshData.authoredSize.y +
+                                std::abs(surfaceNormal.z) * meshData.authoredSize.z;
+                            position = fps::editor::add(
+                                position,
+                                fps::editor::scale(surfaceNormal, normalExtent * .5f + .005f));
+                            auto stem = entry->relativePath.stem().string();
+                            for (auto &character : stem) {
+                                if (std::isspace(static_cast<unsigned char>(character)))
+                                    character = '_';
+                            }
+                            if (stem.empty())
+                                stem = std::to_string(scene.entities().size() + 1);
+                            if (stem.size() > 56)
+                                stem.resize(56);
+                            const auto name = std::string("model_") + stem;
+                            selected =
+                                scene.create(name, {position, meshData.authoredSize}, true,
+                                             imported.hasBaseColorMaterial
+                                                 ? imported.baseColor
+                                                 : std::array<float, 4>{.85f, .85f, .9f, 1},
+                                             1, 0,
+                                             {fps::scene::ColliderShape::Box,
+                                              fps::scene::ColliderMotion::Static, true, true, 0});
+                            scene.find(selected)->meshAsset = projectMesh;
+                            scene.find(selected)->textureAsset = imported.baseColorTexture;
+                            history.commit(sceneBeforeDrop);
+                            sceneDirty = true;
+                            status = "Imported " + relative + " into assets/" + projectMesh;
+                            std::cout << "editor event=model-dropped source=" << relative
+                                      << " asset=" << projectMesh << " entity=" << selected << '\n'
+                                      << std::flush;
+                            log.info("subsystem=editor event=model-imported source=" + relative +
+                                     " asset=" + projectMesh);
+                            log.flush();
+                            assetBrowser.refresh();
+                        }
+                    } catch (const std::exception &error) {
+                        // Failed drops do not edit or add an undo entry to the authored scene.
+                        status = std::string("Asset drop failed: ") + error.what();
+                        log.info("subsystem=editor event=asset-drop-failed detail=" +
+                                 std::string(error.what()));
+                        log.flush();
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::End();
+            const bool rightSplitterActive =
+                drawSplitter("##right-column-splitter", layout.rightSplitter,
+                             ImGuiMouseCursor_ResizeEW, [&](ImVec2 mouse) {
+                                 layoutSettings.rightWidth = io.DisplaySize.x - mouse.x;
+                                 layoutSettings.rightWidth =
+                                     fps::editor::EditorLayout::calculate(
+                                         io.DisplaySize.x, io.DisplaySize.y, layoutSettings)
+                                         .rightWidth;
+                             });
+            const bool stackSplitterActive =
+                drawSplitter("##outliner-inspector-splitter", layout.rightStackSplitter,
+                             ImGuiMouseCursor_ResizeNS, [&](ImVec2 mouse) {
+                                 layoutSettings.outlinerHeight = mouse.y - layout.rightColumn.y;
+                                 layoutSettings.outlinerHeight =
+                                     fps::editor::EditorLayout::calculate(
+                                         io.DisplaySize.x, io.DisplaySize.y, layoutSettings)
+                                         .outlinerHeight;
+                             });
+            const bool dockSplitterActive =
+                layoutSettings.dockExpanded &&
+                drawSplitter("##bottom-dock-splitter", layout.dockSplitter,
+                             ImGuiMouseCursor_ResizeNS, [&](ImVec2 mouse) {
+                                 layoutSettings.expandedDockHeight =
+                                     io.DisplaySize.y - fps::editor::EditorLayout::statusHeight -
+                                     mouse.y;
+                                 layoutSettings.expandedDockHeight =
+                                     fps::editor::EditorLayout::calculate(
+                                         io.DisplaySize.x, io.DisplaySize.y, layoutSettings)
+                                         .dockHeight;
+                             });
+            if ((rightSplitterWasActive && !rightSplitterActive) ||
+                (stackSplitterWasActive && !stackSplitterActive) ||
+                (dockSplitterWasActive && !dockSplitterActive))
+                saveEditorLayout(layoutPath, layoutSettings);
+            rightSplitterWasActive = rightSplitterActive;
+            stackSplitterWasActive = stackSplitterActive;
+            dockSplitterWasActive = dockSplitterActive;
+            if (openDocumentPrompt) {
+                ImGui::OpenPopup("Unsaved Scene Changes");
+                openDocumentPrompt = false;
+            }
+            if (pendingDocumentAction != PendingDocumentAction::None) {
+                ImGui::SetNextWindowPos({io.DisplaySize.x * .5f, io.DisplaySize.y * .5f},
+                                        ImGuiCond_Appearing, {.5f, .5f});
+                ImGui::SetNextWindowSize({430, 0}, ImGuiCond_Always);
+                if (ImGui::BeginPopupModal("Unsaved Scene Changes", nullptr,
+                                           ImGuiWindowFlags_NoResize |
+                                               ImGuiWindowFlags_NoSavedSettings)) {
+                    const char *requestedAction =
+                        pendingDocumentAction == PendingDocumentAction::CreateProject
+                            ? "creating a project"
+                        : pendingDocumentAction == PendingDocumentAction::OpenProject
+                            ? "opening another project"
+                        : pendingDocumentAction == PendingDocumentAction::Exit
+                            ? "exiting the editor"
+                            : "loading another scene";
+                    ImGui::TextWrapped("This scene has unsaved changes. Save them before %s?",
+                                       requestedAction);
+                    ImGui::TextDisabled("Cancel keeps the current scene open and unchanged.");
+                    if (!documentPromptError.empty()) {
+                        ImGui::PushStyleColor(ImGuiCol_Text, {1.f, .4f, .35f, 1});
+                        ImGui::TextWrapped("%s", documentPromptError.c_str());
+                        ImGui::PopStyleColor();
+                    }
+                    const auto finishAction = [&](bool saveChanges) {
+                        const auto action = pendingDocumentAction;
+                        try {
+                            if (saveChanges) {
+                                scene.save(scenePath);
+                                savedScene = scene;
+                                status = "Saved " + scenePath.filename().string();
+                                log.info("subsystem=editor event=scene-saved actors=" +
+                                         std::to_string(scene.entities().size()));
+                            }
+                            if (action == PendingDocumentAction::Load) {
+                                openSceneAt(scenePath);
+                                log.info("subsystem=editor event=unsaved-decision action=" +
+                                         std::string(saveChanges ? "save-load" : "discard-load"));
+                            } else if (action == PendingDocumentAction::OpenScene) {
+                                openSceneAt(pendingDocumentPath);
+                                log.info("subsystem=editor event=unsaved-decision action=" +
+                                         std::string(saveChanges ? "save-open-scene"
+                                                                 : "discard-open-scene"));
+                            } else if (action == PendingDocumentAction::OpenProject) {
+                                openProjectAt(pendingDocumentPath);
+                                log.info("subsystem=editor event=unsaved-decision action=" +
+                                         std::string(saveChanges ? "save-open-project"
+                                                                 : "discard-open-project"));
+                            } else if (action == PendingDocumentAction::CreateProject) {
+                                createProjectAt(pendingDocumentPath);
+                                log.info("subsystem=editor event=unsaved-decision action=" +
+                                         std::string(saveChanges ? "save-create-project"
+                                                                 : "discard-create-project"));
+                            } else if (action == PendingDocumentAction::Exit) {
+                                log.info("subsystem=editor event=unsaved-decision action=" +
+                                         std::string(saveChanges ? "save-exit" : "discard-exit"));
+                                running = false;
+                            }
+                            sceneDirty = false;
+                            pendingDocumentAction = PendingDocumentAction::None;
+                            pendingDocumentPath.clear();
+                            documentPromptError.clear();
+                            ImGui::CloseCurrentPopup();
+                            log.flush();
+                        } catch (const std::exception &error) {
+                            documentPromptError =
+                                std::string("Could not complete action: ") + error.what();
+                        }
+                    };
+                    if (ImGui::Button("Save", {110, 30}))
+                        finishAction(true);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Discard", {110, 30}))
+                        finishAction(false);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel", {110, 30})) {
+                        pendingDocumentAction = PendingDocumentAction::None;
+                        pendingDocumentPath.clear();
+                        documentPromptError.clear();
+                        ImGui::CloseCurrentPopup();
+                        log.info("subsystem=editor event=unsaved-decision action=cancel");
+                        log.flush();
+                    }
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::Render();
+            convertDrawData(*ImGui::GetDrawData(), io.DisplaySize.x, io.DisplaySize.y, uiVertices,
+                            uiIndices);
+            renderer.drawUi(uiVertices, uiIndices);
+
+            if (playing && !paused) {
+                // Always advance the running game so cadence/reload/auto-reload and pending press
+                // commands are consumed exactly once; movement intent only counts when the
+                // viewport owns input, but the weapon/combat tick must not be skipped.
+                fps::gameplay::PlayerFrame frame;
+                frame = player->advance(window.input(), deltaSeconds);
+                *playCamera = frame.camera;
+                if (frame.combat.hits > 0) {
+                    hitMarker = .12f;
+                }
+                hitMarker = std::max(0.f, hitMarker - deltaSeconds);
+                for (std::size_t i = 0; i < targetTints.size() && i < frame.targets.size(); ++i) {
+                    const auto &target = frame.targets[i];
+                    const float ratio = target.maxHealth > 0 ? target.health / target.maxHealth : 0;
+                    targetTints[i] =
+                        target.alive
+                            ? std::array<float, 4>{.1f + .75f * ratio, .2f * ratio, .2f * ratio, 1}
+                            : std::array<float, 4>{.12f, .12f, .12f, 1};
+                }
+                renderer.setTargetTints(targetTints);
+                int targetHealth = 0;
+                for (const auto &target : frame.targets) {
+                    targetHealth += static_cast<int>(target.health);
+                }
+                const float reloadProgress =
+                    frame.weapon.reloading
+                        ? std::clamp(1.f - frame.weapon.reloadRemaining / weapon.reloadSeconds, 0.f,
+                                     1.f)
+                        : -1.f;
+                renderer.setHud({.crosshair = true,
+                                 .hitMarkerSeconds = hitMarker,
+                                 .reloadProgress = reloadProgress,
+                                 .magazine = frame.weapon.magazine,
+                                 .reserve = frame.weapon.reserve,
+                                 .targetHealth = targetHealth});
+                if (frame.combat.startedReload) {
+                    std::cout << "editor: reload started (mag=" << frame.weapon.magazine
+                              << " reserve=" << frame.weapon.reserve << ")\n"
+                              << std::flush;
+                }
+                if (frame.combat.hits > 0) {
+                    std::cout << "editor: target hit (total hp=" << targetHealth << ")\n"
+                              << std::flush;
+                }
+            } else if (!playing) {
+                renderer.setHud({.crosshair = false});
+            }
+
+            // Mouse capture is engaged on a viewport click and stays until Esc/release; ImGui gets
+            // no text input while the game has focus so typed keys reach the controller.
+            routing.wantTextInput = io.WantTextInput && !gameHasInput && navigation == 0;
+            // Click the viewport to (re)engage mouse capture; once captured, gameplay keeps it
+            // until the user presses Esc. This stops the cursor drifting into the panels.
+            if (playing && !paused && !mouseCaptured && pointerOverViewport &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                window.setMouseCaptured(true);
+            }
+
+            // Submit after editing/simulation so the scene, outline and camera agree this frame.
+            renderer.setCamera(playing ? *playCamera : camera);
+            renderer.setScenario(playing ? runtimeScene.worldEntities() : scene.worldEntities());
+            renderer.setSelectedEntity(playing ? 0 : selected);
+            const bool presented = running && renderer.render();
+            if (running && !presented) {
+                window.idle();
+            }
+        }
+        renderer.finish();
+        ImGui::DestroyContext();
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << "level=error subsystem=editor event=startup-failed detail=" << error.what()
+                  << '\n';
+        return 1;
+    }
+}

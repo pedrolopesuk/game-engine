@@ -5,9 +5,13 @@
 #include "engine/core/timing.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/scene/scene.hpp"
 #include "gameplay/fps/player.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <filesystem>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -24,14 +28,33 @@ void runApplication(const ApplicationOptions &options) {
         config.title = options.render ? "FPS Engine - Vulkan scene" : "FPS Engine - SDL3 shell";
         platform::Window window(config, options.bindings);
         log.info("subsystem=platform event=window-created width=1280 height=720");
+        {
+            const auto saved = scene::Scene::defaultArena();
+            const auto path = std::filesystem::temp_directory_path() / "fps-engine-scene-check.fps";
+            saved.save(path);
+            const auto loaded = scene::Scene::load(path);
+            log.info("subsystem=scene event=roundtrip version=" +
+                     std::to_string(scene::Scene::formatVersion) +
+                     " entities=" + std::to_string(loaded.entities().size()));
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
         std::unique_ptr<renderer::Renderer> renderer;
         std::unique_ptr<gameplay::Player> player;
+        float weaponReloadSeconds = 1;
         if (options.render) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
-            const auto tuning =
-                gameplay::loadPlayerConfig(platform::executableDirectory() / "assets");
-            player = std::make_unique<gameplay::Player>(tuning);
-            log.info("subsystem=physics event=initialized library=Jolt-5.3.0 bodies=10 tick-hz=60");
+            const auto assets = platform::executableDirectory() / "assets";
+            const auto tuning = gameplay::loadPlayerConfig(assets);
+            const auto weapon = gameplay::loadWeaponConfig(assets);
+            weaponReloadSeconds = weapon.reloadSeconds;
+            player = std::make_unique<gameplay::Player>(tuning, weapon);
+            log.info("subsystem=physics event=initialized library=Jolt-5.3.0 bodies=13 tick-hz=60");
+            log.info("subsystem=weapon event=initialized name=" + weapon.name +
+                     " damage=" + std::to_string(weapon.damage) +
+                     " magazine=" + std::to_string(weapon.magazine) +
+                     " reserve=" + std::to_string(weapon.reserve) +
+                     " reload-seconds=" + std::to_string(weapon.reloadSeconds));
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }
@@ -45,6 +68,9 @@ void runApplication(const ApplicationOptions &options) {
         float lookY = 0;
         Camera camera;
         gameplay::PlayerFrame playerFrame;
+        std::array<std::array<float, 4>, 3> targetTints{};
+        float hitMarker = 0;
+        std::uint64_t lastKills = 0;
         while (running) {
             const auto frame = timing.record(clock.tick());
             titleElapsed += frame.realSeconds;
@@ -107,6 +133,51 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=timing event=catch-up-dropped seconds=" +
                              std::to_string(playerFrame.droppedSeconds));
                 }
+                if (playerFrame.combat.startedReload) {
+                    log.info("subsystem=weapon event=reload-started magazine=" +
+                             std::to_string(playerFrame.weapon.magazine) +
+                             " reserve=" + std::to_string(playerFrame.weapon.reserve));
+                }
+                if (playerFrame.combat.hits > 0) {
+                    hitMarker = .12f;
+                    log.info("subsystem=combat event=hit hits=" +
+                             std::to_string(playerFrame.combat.hits) +
+                             " distance=" + std::to_string(playerFrame.combat.lastHitDistance));
+                }
+                if (playerFrame.combat.kills > 0) {
+                    log.info("subsystem=combat event=target-down total-kills=" +
+                             std::to_string(lastKills + playerFrame.combat.kills));
+                }
+                lastKills += playerFrame.combat.kills;
+                hitMarker = std::max(0.f, hitMarker - static_cast<float>(frame.realSeconds));
+                for (std::size_t i = 0; i < targetTints.size() && i < playerFrame.targets.size();
+                     ++i) {
+                    const auto &target = playerFrame.targets[i];
+                    const float ratio = target.maxHealth > 0 ? target.health / target.maxHealth : 0;
+                    targetTints[i] =
+                        target.alive
+                            ? std::array<float, 4>{.1f + .75f * ratio, .2f * ratio, .2f * ratio, 1}
+                            : std::array<float, 4>{.12f, .12f, .12f, 1};
+                }
+                renderer->setTargetTints(targetTints);
+                const float reloadProgress =
+                    playerFrame.weapon.reloading
+                        ? std::clamp(1.f - playerFrame.weapon.reloadRemaining / weaponReloadSeconds,
+                                     0.f, 1.f)
+                        : -1.f;
+                int targetHealth = 0;
+                for (const auto &target : playerFrame.targets) {
+                    targetHealth += static_cast<int>(target.health);
+                }
+                renderer->setHud({.crosshair = true,
+                                  .hitMarkerSeconds = hitMarker,
+                                  .reloadProgress = reloadProgress,
+                                  .outOfAmmo = playerFrame.weapon.magazine == 0 &&
+                                               playerFrame.weapon.reserve == 0 &&
+                                               !playerFrame.weapon.reloading,
+                                  .magazine = playerFrame.weapon.magazine,
+                                  .reserve = playerFrame.weapon.reserve,
+                                  .targetHealth = targetHealth});
                 renderer->setCamera(camera);
             }
             if (titleElapsed >= 0.25) {
@@ -128,7 +199,15 @@ void runApplication(const ApplicationOptions &options) {
                       << ',' << playerFrame.state.feet.z
                       << " grounded=" << playerFrame.state.grounded
                       << " vy=" << playerFrame.state.velocity.y << " ticks=" << playerFrame.ticks
-                      << " | Space jump, F reset, Tab capture, Esc release";
+                      << " | ammo=" << playerFrame.weapon.magazine << '/'
+                      << playerFrame.weapon.reserve
+                      << " reloading=" << playerFrame.weapon.reloading;
+                for (const auto &target : playerFrame.targets) {
+                    title << " t" << target.id << '='
+                          << (target.alive ? static_cast<int>(target.health) : 0);
+                }
+                title << " kills=" << lastKills
+                      << " | LMB fire, R reload, Space jump, F reset, Tab capture, Esc release";
                 window.setTitle(title.str());
                 titleElapsed = 0;
                 lookX = 0;

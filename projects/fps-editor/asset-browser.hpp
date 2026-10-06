@@ -1,0 +1,479 @@
+#pragma once
+
+#include "engine/resources/image.hpp"
+#include "engine/resources/mesh.hpp"
+#include "engine/scene/scene.hpp"
+#include "gameplay/fps/player.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <future>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace fps::editor {
+
+enum class AssetStatus { Unchecked, Ready, Failed, Unsupported, Missing };
+
+struct AssetEntry {
+    // Project-relative path is the browser identity; never serialize developer-specific paths.
+    std::filesystem::path relativePath;
+    std::size_t source = 0;
+    std::string type;
+    AssetStatus status = AssetStatus::Unchecked;
+    std::string detail = "Not validated. Select Validate to check this asset.";
+    // Last write time at scan; lets a rescan keep results for files that did not change.
+    std::filesystem::file_time_type modified{};
+};
+
+struct AssetThumbnail {
+    static constexpr std::uint32_t extent = 24;
+    std::vector<std::uint8_t> rgba;
+};
+
+// Editor-only browser for project assets plus explicit linked source folders. Refresh/Validate are
+// explicit; drawing never rescans/imports. Source paths stay editor preferences; scenes only refer
+// to project-owned cooked assets. No placeholder import success.
+class AssetBrowser {
+    struct Root {
+        std::filesystem::path path;
+        std::string label;
+    };
+
+  public:
+    explicit AssetBrowser(std::filesystem::path root) : roots{{std::move(root), "assets"}} {}
+
+    const std::vector<AssetEntry> &entries() const {
+        return items;
+    }
+    const std::string &scanError() const {
+        return error;
+    }
+    const AssetThumbnail *thumbnail(std::size_t index) {
+        pollThumbnails();
+        if (index >= items.size())
+            return nullptr;
+        const auto found = thumbnails.find(identity(items[index]));
+        return found == thumbnails.end() ? nullptr : &found->second;
+    }
+    std::size_t sourceCount() const {
+        return roots.size();
+    }
+    void removeLinkedFolder(std::size_t source) {
+        if (source == 0 || source >= roots.size())
+            throw std::runtime_error("the project assets folder cannot be unlinked");
+        roots.erase(roots.begin() + static_cast<std::ptrdiff_t>(source));
+    }
+    const std::string &sourceName(std::size_t source) const {
+        return roots.at(source).label;
+    }
+    const std::filesystem::path &sourcePath(std::size_t source) const {
+        return roots.at(source).path;
+    }
+    void setProjectRoot(const std::filesystem::path &path) {
+        const auto canonical = std::filesystem::canonical(path);
+        if (!std::filesystem::is_directory(canonical))
+            throw std::runtime_error("project asset root must be an existing directory");
+        auto label = canonical.filename().string();
+        if (label.empty())
+            label = "assets";
+        roots[0] = {canonical, std::move(label)};
+        refresh();
+    }
+    void addLinkedFolder(const std::filesystem::path &path) {
+        const auto canonical = std::filesystem::canonical(path);
+        if (!std::filesystem::is_directory(canonical))
+            throw std::runtime_error("linked source must be a directory");
+        for (const auto &root : roots) {
+            std::error_code fsError;
+            if (std::filesystem::equivalent(root.path, canonical, fsError) && !fsError)
+                return;
+        }
+        auto label = canonical.filename().string();
+        if (label.empty())
+            label = canonical.root_name().string();
+        const auto base = label;
+        std::size_t suffix = 2;
+        while (std::any_of(roots.begin(), roots.end(),
+                           [&](const Root &root) { return root.label == label; }))
+            label = base + " (" + std::to_string(suffix++) + ")";
+        roots.push_back({canonical, std::move(label)});
+    }
+    std::string importModel(std::size_t index, const std::filesystem::path &projectAssets) const {
+        return importModelWithMaterial(index, projectAssets).meshAsset;
+    }
+    resources::ImportedModel
+    importModelWithMaterial(std::size_t index, const std::filesystem::path &projectAssets) const {
+        const auto &entry = items.at(index);
+        const auto extension = lower(entry.relativePath.extension().string());
+        if (extension != ".glb" && extension != ".gltf" && extension != ".fpsmesh")
+            throw std::runtime_error("only static GLB/glTF models can be dragged into the scene");
+        return resources::importModel(roots.at(entry.source).path, entry.relativePath,
+                                      projectAssets);
+    }
+    std::string importTexture(std::size_t index, const std::filesystem::path &projectAssets) const {
+        const auto &entry = items.at(index);
+        const auto extension = lower(entry.relativePath.extension().string());
+        if (extension != ".bmp" && extension != ".png" && extension != ".jpg" &&
+            extension != ".jpeg")
+            throw std::runtime_error("texture drop supports validated BMP, PNG and JPEG images");
+        return resources::importImage(roots.at(entry.source).path, entry.relativePath,
+                                      projectAssets);
+    }
+
+    void refresh() {
+        // Rescans keep validation results for unchanged files (same source, path and write time),
+        // so reopening the drawer or refreshing does not discard work already done.
+        auto previous = std::move(items);
+        items.clear();
+        error.clear();
+        try {
+            for (std::size_t source = 0; source < roots.size(); ++source) {
+                const auto root = std::filesystem::canonical(roots[source].path);
+                if (!std::filesystem::is_directory(root))
+                    throw std::runtime_error("linked asset root is not a directory");
+                std::size_t visited = 0;
+                for (auto iterator = std::filesystem::recursive_directory_iterator(root);
+                     iterator != std::filesystem::recursive_directory_iterator(); ++iterator) {
+                    if (++visited > 4096 || items.size() >= 512) {
+                        error = "Asset list limit reached (512 files / 4096 entries per source). "
+                                "Remove files or link a smaller folder.";
+                        break;
+                    }
+                    const auto &file = *iterator;
+                    const bool link = file.is_symlink();
+                    if (file.is_directory()) {
+                        if (link)
+                            iterator.disable_recursion_pending();
+                        continue;
+                    }
+                    if (!file.is_regular_file() && !link)
+                        continue;
+                    const auto relative = file.path().lexically_relative(root);
+                    AssetEntry asset{relative, source, typeFor(relative)};
+                    std::error_code timeError;
+                    asset.modified = std::filesystem::last_write_time(file.path(), timeError);
+                    try {
+                        (void)resolve(roots[source].path, relative);
+                        const auto prior = std::find_if(
+                            previous.begin(), previous.end(), [&](const AssetEntry &entry) {
+                                return entry.source == source && entry.relativePath == relative;
+                            });
+                        if (!timeError && prior != previous.end() &&
+                            prior->modified == asset.modified &&
+                            prior->status != AssetStatus::Missing) {
+                            asset.status = prior->status;
+                            asset.detail = prior->detail;
+                        }
+                    } catch (const std::exception &reason) {
+                        asset.status = AssetStatus::Failed;
+                        asset.detail = reason.what();
+                    }
+                    items.push_back(std::move(asset));
+                }
+            }
+            // Required runtime files remain visible even when absent from the directory listing.
+            for (const auto *required : {"checker.bmp", "player.cfg", "weapon.cfg"}) {
+                if (std::none_of(items.begin(), items.end(), [&](const AssetEntry &entry) {
+                        return entry.source == 0 && entry.relativePath == required;
+                    })) {
+                    items.push_back({required, 0, typeFor(required), AssetStatus::Missing,
+                                     "Missing required asset. Rebuild fps_assets and keep assets "
+                                     "beside the executable."});
+                }
+            }
+            std::sort(items.begin(), items.end(), [](const AssetEntry &a, const AssetEntry &b) {
+                return a.source != b.source
+                           ? a.source < b.source
+                           : a.relativePath.generic_string() < b.relativePath.generic_string();
+            });
+            ++thumbnailGeneration;
+            thumbnails.clear();
+            startThumbnailJob();
+        } catch (const std::exception &reason) {
+            error = std::string("Asset scan failed: ") + reason.what() +
+                    "; rebuild fps_assets and check the executable-relative assets directory.";
+        }
+    }
+
+    void validate(std::size_t index) {
+        auto &entry = items.at(index);
+        try {
+            const auto path = resolve(roots.at(entry.source).path, entry.relativePath);
+            const auto extension = lower(entry.relativePath.extension().string());
+            const auto name = lower(entry.relativePath.filename().string());
+            if ((name == "player.cfg" || name == "weapon.cfg") &&
+                lower(path.filename().string()) != name) {
+                throw std::runtime_error(
+                    "tuning symlink must retain its player.cfg/weapon.cfg filename; "
+                    "remove the renamed alias and Refresh");
+            }
+            if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
+                extension == ".jpeg") {
+                const auto image =
+                    resources::loadImage(roots.at(entry.source).path, entry.relativePath);
+                entry.detail = "Ready: RGBA8 image " + std::to_string(image.width) + " x " +
+                               std::to_string(image.height) + ". Ready for material assignment.";
+            } else if (name == "player.cfg") {
+                const auto config = gameplay::loadPlayerConfig(path.parent_path());
+                entry.detail = "Ready: player speed " + std::to_string(config.speed) +
+                               " m/s; sprint " + std::to_string(config.sprintSpeed) + " m/s.";
+            } else if (name == "weapon.cfg") {
+                const auto config = gameplay::loadWeaponConfig(path.parent_path());
+                entry.detail = "Ready: " + config.name + "; damage " +
+                               std::to_string(config.damage) + "; magazine " +
+                               std::to_string(config.magazine) + "; reload " +
+                               std::to_string(config.reloadSeconds) + " s.";
+            } else if (extension == ".fps") {
+                if (std::filesystem::file_size(path) > 16 * 1024 * 1024) {
+                    throw std::runtime_error(
+                        "scene validation limit is 16 MiB; reduce the scene file");
+                }
+                const auto scene = scene::Scene::load(path);
+                entry.detail = "Ready: scene with " + std::to_string(scene.entities().size()) +
+                               " entities; validated by the scene loader.";
+            } else if (extension == ".gltf" || extension == ".glb" || extension == ".fpsmesh") {
+                const auto mesh =
+                    resources::loadMesh(roots.at(entry.source).path, entry.relativePath);
+                entry.detail = "Ready: static triangle mesh, " +
+                               std::to_string(mesh.vertices.size()) + " vertices / " +
+                               std::to_string(mesh.indices.size() / 3) + " triangles; bounds " +
+                               std::to_string(mesh.authoredSize.x) + " x " +
+                               std::to_string(mesh.authoredSize.y) + " x " +
+                               std::to_string(mesh.authoredSize.z) + " m.";
+            } else {
+                entry.status = AssetStatus::Unsupported;
+                entry.detail = "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
+                               "static triangle GLB/glTF, player.cfg, weapon.cfg and .fps scenes.";
+                return;
+            }
+            entry.status = AssetStatus::Ready;
+        } catch (const std::exception &reason) {
+            std::error_code ignored;
+            entry.status =
+                std::filesystem::exists(roots.at(entry.source).path / entry.relativePath, ignored)
+                    ? AssetStatus::Failed
+                    : AssetStatus::Missing;
+            entry.detail = std::string("Validation failed: ") + reason.what();
+        }
+    }
+
+  private:
+    std::vector<Root> roots;
+    std::vector<AssetEntry> items;
+    std::string error;
+    using ThumbnailMap = std::unordered_map<std::string, AssetThumbnail>;
+    std::jthread thumbnailWorker;
+    std::future<std::pair<std::uint64_t, ThumbnailMap>> thumbnailResult;
+    ThumbnailMap thumbnails;
+    std::uint64_t thumbnailGeneration = 0;
+
+    static std::string identity(const AssetEntry &entry) {
+        return std::to_string(entry.source) + ":" + entry.relativePath.generic_string();
+    }
+
+    void pollThumbnails() {
+        if (thumbnailResult.valid() &&
+            thumbnailResult.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            try {
+                auto [generation, completed] = thumbnailResult.get();
+                if (generation == thumbnailGeneration)
+                    thumbnails.insert(std::make_move_iterator(completed.begin()),
+                                      std::make_move_iterator(completed.end()));
+            } catch (const std::exception &) {
+                // Preview generation is optional; validation still exposes the asset's real error.
+            }
+            if (thumbnailWorker.joinable())
+                thumbnailWorker.join();
+        }
+    }
+
+    void startThumbnailJob() {
+        if (thumbnailWorker.joinable()) {
+            thumbnailWorker.request_stop();
+            thumbnailWorker.join(); // The worker checks cancellation between bounded asset decodes.
+            if (thumbnailResult.valid()) {
+                try {
+                    (void)thumbnailResult.get();
+                } catch (const std::exception &) {
+                }
+            }
+        }
+        const auto entries = items;
+        std::vector<std::filesystem::path> rootsSnapshot;
+        rootsSnapshot.reserve(roots.size());
+        for (const auto &root : roots)
+            rootsSnapshot.push_back(root.path);
+        const auto generation = thumbnailGeneration;
+        auto promise = std::make_shared<std::promise<std::pair<std::uint64_t, ThumbnailMap>>>();
+        thumbnailResult = promise->get_future();
+        thumbnailWorker = std::jthread([entries, rootsSnapshot, generation,
+                                        promise](std::stop_token stop) {
+            try {
+                ThumbnailMap result;
+                constexpr auto side = AssetThumbnail::extent;
+                for (const auto &entry : entries) {
+                    if (stop.stop_requested())
+                        break;
+                    try {
+                        const auto extension = lower(entry.relativePath.extension().string());
+                        AssetThumbnail thumbnail;
+                        thumbnail.rgba.assign(side * side * 4, 0);
+                        if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
+                            extension == ".jpeg") {
+                            const auto image = resources::loadImage(rootsSnapshot.at(entry.source),
+                                                                    entry.relativePath);
+                            for (std::uint32_t y = 0; y < side; ++y) {
+                                for (std::uint32_t x = 0; x < side; ++x) {
+                                    const auto sx =
+                                        std::min(image.width - 1, x * image.width / side);
+                                    const auto sy =
+                                        std::min(image.height - 1, y * image.height / side);
+                                    const auto source =
+                                        (static_cast<std::size_t>(sy) * image.width + sx) * 4;
+                                    const auto target =
+                                        (static_cast<std::size_t>(y) * side + x) * 4;
+                                    std::copy_n(image.pixels.begin() +
+                                                    static_cast<std::ptrdiff_t>(source),
+                                                4,
+                                                thumbnail.rgba.begin() +
+                                                    static_cast<std::ptrdiff_t>(target));
+                                }
+                            }
+                        } else if (extension == ".gltf" || extension == ".glb" ||
+                                   extension == ".fpsmesh") {
+                            const auto mesh = resources::loadMesh(rootsSnapshot.at(entry.source),
+                                                                  entry.relativePath);
+                            // Previews are approximate and cap raster work for dense source meshes.
+                            constexpr std::size_t previewTriangleLimit = 20000;
+                            for (std::size_t index = 0; index + 2 < mesh.indices.size() &&
+                                                        index / 3 < previewTriangleLimit;
+                                 index += 3) {
+                                std::array<std::array<float, 2>, 3> p{};
+                                for (std::size_t corner = 0; corner < 3; ++corner) {
+                                    const auto &v = mesh.vertices.at(mesh.indices[index + corner]);
+                                    p[corner] = {(v.position.x * .82f + .5f) * side,
+                                                 (.5f - v.position.y * .82f) * side};
+                                }
+                                const auto minX = static_cast<int>(std::max(
+                                    0.f, std::floor(std::min({p[0][0], p[1][0], p[2][0]}))));
+                                const auto maxX = static_cast<int>(
+                                    std::min(static_cast<float>(side - 1),
+                                             std::ceil(std::max({p[0][0], p[1][0], p[2][0]}))));
+                                const auto minY = static_cast<int>(std::max(
+                                    0.f, std::floor(std::min({p[0][1], p[1][1], p[2][1]}))));
+                                const auto maxY = static_cast<int>(
+                                    std::min(static_cast<float>(side - 1),
+                                             std::ceil(std::max({p[0][1], p[1][1], p[2][1]}))));
+                                const auto edge = [](const auto &a, const auto &b, float x,
+                                                     float y) {
+                                    return (x - a[0]) * (b[1] - a[1]) - (y - a[1]) * (b[0] - a[0]);
+                                };
+                                const float area = edge(p[0], p[1], p[2][0], p[2][1]);
+                                if (std::abs(area) < 1e-5f)
+                                    continue;
+                                for (int y = minY; y <= maxY; ++y) {
+                                    for (int x = minX; x <= maxX; ++x) {
+                                        const float e0 = edge(p[0], p[1], x + .5f, y + .5f);
+                                        const float e1 = edge(p[1], p[2], x + .5f, y + .5f);
+                                        const float e2 = edge(p[2], p[0], x + .5f, y + .5f);
+                                        if ((e0 >= 0 && e1 >= 0 && e2 >= 0) ||
+                                            (e0 <= 0 && e1 <= 0 && e2 <= 0)) {
+                                            const auto pixel = (static_cast<std::size_t>(y) * side +
+                                                                static_cast<std::size_t>(x)) *
+                                                               4;
+                                            thumbnail.rgba[pixel] = 85;
+                                            thumbnail.rgba[pixel + 1] = 165;
+                                            thumbnail.rgba[pixel + 2] = 220;
+                                            thumbnail.rgba[pixel + 3] = 255;
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            continue;
+                        }
+                        result.emplace(identity(entry), std::move(thumbnail));
+                    } catch (const std::exception &) {
+                        // Invalid/missing assets retain the status tile; a
+                        // thumbnail failure never terminates the worker.
+                    }
+                }
+                promise->set_value({generation, std::move(result)});
+            } catch (...) {
+                promise->set_exception(std::current_exception());
+            }
+        });
+    }
+
+    static std::string lower(std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return value;
+    }
+
+    static std::string typeFor(const std::filesystem::path &path) {
+        const auto extension = lower(path.extension().string());
+        const auto name = lower(path.filename().string());
+        if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
+            extension == ".jpeg")
+            return "Image";
+        if (extension == ".gltf" || extension == ".glb" || extension == ".fpsmesh")
+            return "3D Model";
+        if (name == "player.cfg")
+            return "Player tuning";
+        if (name == "weapon.cfg")
+            return "Weapon tuning";
+        if (extension == ".fps")
+            return "Scene";
+        return "Unsupported";
+    }
+
+    std::filesystem::path resolve(const std::filesystem::path &rootPath,
+                                  const std::filesystem::path &relative) const {
+        if (relative.empty() || relative.is_absolute() || relative.has_root_path()) {
+            throw std::runtime_error("expected a project-relative asset path");
+        }
+        const auto root = std::filesystem::canonical(rootPath);
+        const auto path = std::filesystem::weakly_canonical(root / relative);
+        const auto match = std::mismatch(root.begin(), root.end(), path.begin(), path.end());
+        if (match.first != root.end()) {
+            throw std::runtime_error(
+                "asset path outside project root; move the asset inside assets");
+        }
+        if (!std::filesystem::is_regular_file(path)) {
+            throw std::runtime_error("missing or inaccessible asset; restore the file and Refresh");
+        }
+        return path;
+    }
+};
+
+inline const char *assetStatusName(AssetStatus status) {
+    switch (status) {
+    case AssetStatus::Unchecked:
+        return "Unchecked";
+    case AssetStatus::Ready:
+        return "Ready";
+    case AssetStatus::Failed:
+        return "Failed";
+    case AssetStatus::Unsupported:
+        return "Unsupported";
+    case AssetStatus::Missing:
+        return "Missing";
+    }
+    return "Unknown";
+}
+
+} // namespace fps::editor

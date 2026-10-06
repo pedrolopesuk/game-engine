@@ -2,6 +2,7 @@
 
 #include "engine/core/camera.hpp"
 #include <array>
+#include <cstdint>
 
 namespace fps::scene {
 
@@ -12,6 +13,8 @@ struct ArenaBox {
     core::Vec3 scale;
     std::array<float, 4> tint;
     float tiling = 1;
+    // 0 = plain geometry; nonzero = damageable target id shared with the physics body.
+    std::uint32_t target = 0;
 };
 
 inline constexpr std::array<ArenaBox, 10> arenaBoxes{{
@@ -25,6 +28,14 @@ inline constexpr std::array<ArenaBox, 10> arenaBoxes{{
     {{8, 1.5f, -4}, {.3f, 3, 16}, {.4f, .4f, .4f, 1}, 4},
     {{0, 1.5f, -12}, {16, 3, .3f}, {.4f, .4f, .4f, 1}, 4},
     {{0, 1.5f, 4}, {16, 3, .3f}, {.4f, .4f, .4f, 1}, 4},
+}};
+
+// Hitscan targets: thin boards raised in clear air ahead of spawn (yaw 0 faces -Z) so they
+// are reachable by fire but do not block ground movement through the graybox.
+inline constexpr std::array<ArenaBox, 3> arenaTargets{{
+    {{-4, 3.2f, -9}, {1.0f, 1.2f, .2f}, {.85f, .2f, .2f, 1}, 1, 1},
+    {{0, 3.2f, -9}, {1.0f, 1.2f, .2f}, {.85f, .2f, .2f, 1}, 1, 2},
+    {{4, 3.2f, -9}, {1.0f, 1.2f, .2f}, {.85f, .2f, .2f, 1}, 1, 3},
 }};
 
 } // namespace fps::scene

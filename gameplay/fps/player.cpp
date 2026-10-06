@@ -1,11 +1,13 @@
 #include "gameplay/fps/player.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/scene/arena.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -57,12 +59,19 @@ PlayerConfig loadPlayerConfig(const std::filesystem::path &root) {
     if (!file) {
         fail("player.cfg could not be read");
     }
+    std::array<char, 4097> buffer{};
+    file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    if (file.bad() || file.gcount() > 4096) {
+        fail("player.cfg read failed or exceeds 4096 bytes");
+    }
+    std::istringstream contents(
+        std::string(buffer.data(), static_cast<std::size_t>(file.gcount())));
     PlayerConfig config;
     constexpr std::array keys{"version", "speed",       "sprint-speed", "jump-speed",
                               "gravity", "sensitivity", "invert-look"};
     std::array<bool, keys.size()> seen{};
     std::string line;
-    while (std::getline(file, line)) {
+    while (std::getline(contents, line)) {
         const auto text = trim(line);
         if (text.empty() || text.front() == '#') {
             continue;
@@ -102,9 +111,6 @@ PlayerConfig loadPlayerConfig(const std::filesystem::path &root) {
             *fields[index - 1] = number;
         }
     }
-    if (file.bad()) {
-        fail("player.cfg read failed");
-    }
     for (const auto found : seen) {
         if (!found) {
             fail("missing required tuning field");
@@ -114,18 +120,44 @@ PlayerConfig loadPlayerConfig(const std::filesystem::path &root) {
     return config;
 }
 
+std::vector<TargetState> targetsFromScene(std::span<const scene::Entity> entities) {
+    std::vector<TargetState> targets;
+    for (const auto &entity : entities) {
+        if (entity.collider.target != 0) {
+            targets.push_back({entity.collider.target, 100.0f, 100.0f, true});
+        }
+    }
+    return targets;
+}
+
 struct Player::Impl {
     PlayerConfig config;
     physics::World world;
+    Combat combat;
     core::FixedStepper stepper;
     core::Camera camera;
     core::Vec3 previous;
     std::uint64_t ticks = 0;
     bool jump = false;
     bool reset = false;
+    bool reload = false;
 
-    explicit Impl(const PlayerConfig &config)
-        : config(config), world({{0, 0, 3}, config.gravity, config.jumpSpeed}) {
+    explicit Impl(const PlayerConfig &config, const WeaponConfig &weapon)
+        : config(config), world({{0, 0, 3}, config.gravity, config.jumpSpeed}),
+          combat(weapon, std::vector<float>(scene::arenaTargets.size(), 100.0f)) {
+        previous = world.state().feet;
+        camera.position = {previous.x, previous.y + 1.6f, previous.z};
+    }
+
+    Impl(std::span<const scene::Entity> entities, const PlayerConfig &config,
+         const WeaponConfig &weapon)
+        : config(config), world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed}) {
+        auto targets = targetsFromScene(entities);
+        if (targets.empty()) {
+            // Combat requires a target; a targetless scene still plays movement with no boards.
+            targets.push_back({1, 100.0f, 100.0f, true});
+        }
+        combat = Combat(weapon, std::move(targets));
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
     }
@@ -146,30 +178,51 @@ struct Player::Impl {
         if (!input.focused()) {
             jump = false;
             reset = false;
+            reload = false;
         } else {
             jump = jump || input.action(core::InputAction::Jump).pressed;
             reset = reset || input.action(core::InputAction::Reset).pressed;
+            reload = reload || input.action(core::InputAction::Reload).pressed;
         }
+        const bool fireHeld = input.action(core::InputAction::Fire).held;
         const float x = static_cast<float>(input.moveX());
         const float forward = static_cast<float>(input.moveY());
         const float length = std::max(1.0f, std::sqrt(x * x + forward * forward));
         const float speed =
             input.action(core::InputAction::Sprint).held ? config.sprintSpeed : config.speed;
-        const core::Vec3 horizontal{
-            (x * std::cos(camera.yaw) - forward * std::sin(camera.yaw)) * speed / length, 0,
-            (-x * std::sin(camera.yaw) - forward * std::cos(camera.yaw)) * speed / length};
+        CombatEvents combatEvents;
         for (unsigned tick = 0; tick < plan.count; ++tick) {
             previous = world.state().feet;
             if (reset || previous.y < -20) {
                 world.reset();
+                combat.reset();
                 previous = world.state().feet;
                 camera.yaw = 0;
                 camera.pitch = -.12f;
                 reset = false;
                 jump = false;
+                reload = false;
             } else {
+                const core::Vec3 horizontal{
+                    (x * std::cos(camera.yaw) - forward * std::sin(camera.yaw)) * speed / length, 0,
+                    (-x * std::sin(camera.yaw) - forward * std::cos(camera.yaw)) * speed / length};
                 world.step(horizontal, jump);
+                const auto feet = world.state().feet;
+                const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
+                const core::Vec3 aim{-std::sin(camera.yaw) * std::cos(camera.pitch),
+                                     std::sin(camera.pitch),
+                                     -std::cos(camera.yaw) * std::cos(camera.pitch)};
+                const auto events = combat.tick(world, eye, aim, fireHeld, reload,
+                                                static_cast<float>(core::simulationStepSeconds));
+                combatEvents.shots += events.shots;
+                combatEvents.hits += events.hits;
+                combatEvents.kills += events.kills;
+                if (events.lastHitDistance > 0) {
+                    combatEvents.lastHitDistance = events.lastHitDistance;
+                }
+                combatEvents.startedReload = combatEvents.startedReload || events.startedReload;
                 jump = false; // airborne attempts are consumed too; held Space cannot auto-jump.
+                reload = false;
             }
             ++ticks;
         }
@@ -178,13 +231,19 @@ struct Player::Impl {
         camera.position = {previous.x + (state.feet.x - previous.x) * alpha,
                            previous.y + (state.feet.y - previous.y) * alpha + 1.6f,
                            previous.z + (state.feet.z - previous.z) * alpha};
-        return {camera, state, ticks, plan.droppedSeconds};
+        return {camera,       state, combat.weapon(),    combat.targets(),
+                combatEvents, ticks, plan.droppedSeconds};
     }
 };
 
-Player::Player(const PlayerConfig &config) {
+Player::Player(const PlayerConfig &config, const WeaponConfig &weapon) {
     validate(config);
-    impl = std::make_unique<Impl>(config);
+    impl = std::make_unique<Impl>(config, weapon);
+}
+Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &config,
+               const WeaponConfig &weapon) {
+    validate(config);
+    impl = std::make_unique<Impl>(entities, config, weapon);
 }
 Player::~Player() = default;
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {

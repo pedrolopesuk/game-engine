@@ -87,7 +87,8 @@ try {
     # Two distinct brightness levels there prove sampled texture, not just colored geometry.
     $minRed = 255
     $maxRed = 0
-    for ($y = [int]($height * 0.465); $y -le [int]($height * 0.535); $y += 3) {
+    # Sample below the HUD crosshair band but still on the near cube's flat front face.
+    for ($y = [int]($height * 0.60); $y -le [int]($height * 0.66); $y += 3) {
         for ($x = [int]($width * 0.475); $x -le [int]($width * 0.525); $x += 3) {
             $pixel = $bitmap.GetPixel($x, $y)
             if ($pixel.R -le $pixel.G -or $pixel.G -le $pixel.B) {

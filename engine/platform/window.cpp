@@ -61,6 +61,8 @@ struct Window::Impl {
     SDL_Window *window = nullptr;
     core::InputState input;
     bool captureToggleHeld = false;
+    Window::KeySink keySink = nullptr;
+    void *keyContext = nullptr;
 
     Impl(const WindowConfig &config, core::InputBindings bindings) : input(bindings) {
         const auto flags = SDL_WINDOW_RESIZABLE | (config.vulkan ? SDL_WINDOW_VULKAN : 0);
@@ -88,6 +90,11 @@ Window::Window(const WindowConfig &config, core::InputBindings bindings) {
 
 Window::~Window() = default;
 
+void Window::setKeySink(KeySink sink, void *context) {
+    impl->keySink = sink;
+    impl->keyContext = context;
+}
+
 std::optional<WindowEvent> Window::pollEvent() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -95,8 +102,16 @@ std::optional<WindowEvent> Window::pollEvent() {
             return WindowEvent{WindowEventType::Quit};
         }
         const auto id = SDL_GetWindowID(impl->window);
+        if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id) {
+            const float direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
+            return WindowEvent{WindowEventType::MouseWheel, 0, 0, event.wheel.x * direction,
+                               event.wheel.y * direction};
+        }
         if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
             event.key.windowID == id) {
+            if (impl->keySink && event.key.key != 0) {
+                impl->keySink(impl->keyContext, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
+            }
             if (event.key.repeat || !impl->input.focused()) {
                 continue;
             }
@@ -113,6 +128,8 @@ std::optional<WindowEvent> Window::pollEvent() {
                 return WindowEvent{success ? WindowEventType::CaptureChanged
                                            : WindowEventType::CaptureUnavailable};
             }
+            // Re-capture while a game session wants the pointer: any click on/in the window when
+            // capture was lost (Esc, focus churn) re-engages it, so gameplay keys keep working.
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) {
                 const bool success = setMouseCaptured(false);
                 return WindowEvent{success ? WindowEventType::CaptureChanged

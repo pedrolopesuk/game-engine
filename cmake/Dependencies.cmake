@@ -63,3 +63,28 @@ FetchContent_Declare(JoltPhysics
 )
 FetchContent_MakeAvailable(JoltPhysics)
 set_property(TARGET Jolt PROPERTY SYSTEM TRUE)
+
+# Dear ImGui 1.91.9b, MIT. No upstream CMake; editor-only, never linked into gameplay/runtime.
+FetchContent_Declare(ImGui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG f5befd2d29e66809cd1110a152e375a7f1981f06
+    GIT_PROGRESS TRUE
+)
+FetchContent_MakeAvailable(ImGui)
+
+# cgltf 1.15, MIT, dependency-free parser. Populate headers only; no upstream scripts/tests.
+FetchContent_Declare(cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG 360db1a95480fe102ae9c69b27c5d101167ff5ba
+    GIT_PROGRESS TRUE
+    SOURCE_SUBDIR fps-header-only
+)
+FetchContent_MakeAvailable(cgltf)
+
+# stb_image, pinned header-only PNG/JPEG decoder. The engine owns validation, bounds and pixels.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20
+    GIT_PROGRESS TRUE
+)
+FetchContent_MakeAvailable(stb)

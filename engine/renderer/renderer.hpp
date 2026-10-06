@@ -1,7 +1,12 @@
 #pragma once
 
+#include "engine/scene/scene.hpp"
+
+#include <array>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace fps::core {
@@ -26,9 +31,35 @@ struct RendererStats {
     std::uint32_t textureUploads = 0;
 };
 
+// Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
+// ImGui draw data into these so no ImGui/Vulkan types enter the renderer's public API.
+struct UiVertex {
+    float x = 0;
+    float y = 0;
+    float u = 0;
+    float v = 0;
+    float r = 1;
+    float g = 1;
+    float b = 1;
+    float a = 1;
+};
+
+struct HudState {
+    bool crosshair = true;
+    float hitMarkerSeconds = 0;
+    // -1 hides the bar; 0..1 shows reload progress under the crosshair.
+    float reloadProgress = -1;
+    bool outOfAmmo = false;
+    // Drawn numeric readouts; negative hides that readout.
+    int magazine = -1;
+    int reserve = -1;
+    int targetHealth = -1;
+};
+
 // Single main-thread Vulkan backend. Window and log must outlive this owner. Constructor
 // failures unwind all initialized GPU resources; destruction waits for in-flight GPU work.
-// No Vulkan/SDL types enter this public API. Owns primitive mesh/shader/depth/material resources.
+// No Vulkan/SDL types enter this public API. Owns built-in/cached static meshes, shaders, depth and
+// material resources; editor scenario entities may reference project-relative cooked meshes.
 class Renderer {
   public:
     Renderer(platform::Window &window, core::Log &log, bool requireValidation = false);
@@ -43,6 +74,26 @@ class Renderer {
     void finish();
     void requestResize();
     void setCamera(const core::Camera &camera);
+    // Per-target tint overrides (same order as scene::arenaTargets); empty keeps authored tints.
+    void setTargetTints(std::span<const std::array<float, 4>> tints);
+    void setHud(const HudState &hud);
+    // Project-owned asset root used for imported meshes and material textures.
+    void setAssetRoot(const std::filesystem::path &assetRoot);
+    // Editor-only UI geometry. Uploads a straight-alpha RGBA font/UI atlas and submits indexed
+    // triangles for the next render; no per-frame GPU allocation beyond a bounded dynamic buffer.
+    void setUiTexture(std::uint32_t width, std::uint32_t height,
+                      std::span<const std::uint8_t> rgba);
+    void drawUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices);
+    // Editor scene override: draw mesh entities from an editable scene instead of the built-in
+    // arena. An empty span restores the built-in confirm-scene.
+    void setScenario(std::span<const scene::Entity> entities);
+    // Depth-tested, thin selected-mesh silhouette; 0 clears. Scenario path only.
+    void setSelectedEntity(std::uint64_t id);
+    // Confine the 3D scene (and optional UI) to a pixel rectangle for a contained editor viewport.
+    // Zero width/height clears the constraint and uses the full attachment. Coordinates are in
+    // framebuffer pixels with the origin at the top-left.
+    void setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                         std::uint32_t height);
     RendererStats statistics() const;
 
   private:

@@ -61,8 +61,9 @@ Mat4 multiply(const Mat4 &left, const Mat4 &right) {
     return result;
 }
 
-Mat4 modelMatrix(Vec3 translation, Vec3 scale) {
-    if (!finite(translation) || !finite(scale) || scale.x <= 0 || scale.y <= 0 || scale.z <= 0) {
+Mat4 modelMatrix(Vec3 translation, Vec3 scale, Vec3 rotation) {
+    if (!finite(translation) || !finite(scale) || !finite(rotation) || scale.x <= 0 ||
+        scale.y <= 0 || scale.z <= 0) {
         throw std::invalid_argument("model translation/positive scale must be finite");
     }
     auto result = identity();
@@ -72,7 +73,28 @@ Mat4 modelMatrix(Vec3 translation, Vec3 scale) {
     result.at(0, 3) = translation.x;
     result.at(1, 3) = translation.y;
     result.at(2, 3) = translation.z;
-    return result;
+    if (rotation.x == 0 && rotation.y == 0 && rotation.z == 0) {
+        return result;
+    }
+    auto x = identity();
+    x.at(1, 1) = x.at(2, 2) = std::cos(rotation.x);
+    x.at(1, 2) = -std::sin(rotation.x);
+    x.at(2, 1) = std::sin(rotation.x);
+    auto y = identity();
+    y.at(0, 0) = y.at(2, 2) = std::cos(rotation.y);
+    y.at(0, 2) = std::sin(rotation.y);
+    y.at(2, 0) = -std::sin(rotation.y);
+    auto z = identity();
+    z.at(0, 0) = z.at(1, 1) = std::cos(rotation.z);
+    z.at(0, 1) = -std::sin(rotation.z);
+    z.at(1, 0) = std::sin(rotation.z);
+    const auto orientation = multiply(z, multiply(y, x));
+    const auto rotated = multiply(orientation, result);
+    auto model = rotated;
+    model.at(0, 3) = translation.x;
+    model.at(1, 3) = translation.y;
+    model.at(2, 3) = translation.z;
+    return model;
 }
 
 Mat4 cameraMatrix(const Camera &camera, float aspect) {

@@ -1,6 +1,6 @@
 # FPS Engine agent context
 
-Read `fps_engine_scope_and_ai_implementation_contract.md` before planning or changing code.
+Read `SPECIFICATION.md` before planning or changing code.
 It is authoritative. Then read `docs/agent/status.md` and relevant implementation files.
 
 - Work in milestone order and small testable vertical slices. No fake/empty subsystem delivery.

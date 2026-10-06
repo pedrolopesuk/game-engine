@@ -26,11 +26,11 @@ int main(int argc, char **argv) {
                    "Actions: move-forward, move-back, move-left, move-right, jump, sprint, fire, "
                    "reload, reset.\n"
                    "Buttons: a..z, space, left-shift, left-ctrl, mouse-left/right/middle.\n"
-                   "Defaults: WASD, Space jump, Left Shift sprint, F reset; fire/reload pending.\n"
+                   "Defaults: WASD, Space jump, Left Shift sprint, F reset, LMB fire, R reload.\n"
                    "Tab toggles mouse capture; Esc releases it; focus loss resets input.\n"
-                   "WASD walks with collision/gravity; Shift is faster, captured mouse looks "
-                   "around.\n"
-                   "Player tuning is versioned assets/player.cfg; simulation uses 60 Hz ticks.\n";
+                   "WASD walks with collision/gravity; captured mouse aims at three test targets.\n"
+                   "Tuning is versioned assets/player.cfg and assets/weapon.cfg; simulation uses "
+                   "60 Hz ticks.\n";
             std::cout << "--no-render runs the SDL-only shell (headless/dummy video tests).\n"
                          "--require-validation fails if Khronos validation/debug layers are "
                          "unavailable.\n"

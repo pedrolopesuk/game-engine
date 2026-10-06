@@ -73,8 +73,8 @@ class RendererFailureTests(unittest.TestCase):
             executable = root / EXECUTABLE.name
             shutil.copy2(EXECUTABLE, executable)
             shutil.copytree(EXECUTABLE.parent / "shaders", root / "shaders")
-            (root / "assets").mkdir()
-            shutil.copy2(EXECUTABLE.parent / "assets" / "player.cfg", root / "assets" / "player.cfg")
+            shutil.copytree(EXECUTABLE.parent / "assets", root / "assets",
+                            ignore=shutil.ignore_patterns("checker.bmp"))
             environment = os.environ.copy()
             environment.pop("SDL_VIDEODRIVER", None)
             texture = root / "assets" / "checker.bmp"
@@ -85,7 +85,7 @@ class RendererFailureTests(unittest.TestCase):
                                         env=environment, capture_output=True, text=True,
                                         timeout=15, check=False)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("asset BMP load failed", result.stderr)
+                self.assertIn("asset image load failed", result.stderr)
                 self.assertIn("unsupported BMP" if invalid else "missing asset", result.stderr)
                 self.assertIn("fps_assets", result.stderr)
                 self.assertNotIn("status=success", result.stdout)

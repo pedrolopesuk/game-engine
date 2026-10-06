@@ -3,7 +3,9 @@
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/hud-font.hpp"
 #include "engine/resources/image.hpp"
+#include "engine/resources/mesh.hpp"
 #include "engine/scene/arena.hpp"
 
 #include <SDL3/SDL.h>
@@ -22,6 +24,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fps::renderer {
@@ -87,6 +90,7 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
     X(vkCreateCommandPool)                                                                         \
     X(vkDestroyCommandPool)                                                                        \
     X(vkAllocateCommandBuffers)                                                                    \
+    X(vkFreeCommandBuffers)                                                                        \
     X(vkResetCommandBuffer)                                                                        \
     X(vkBeginCommandBuffer)                                                                        \
     X(vkEndCommandBuffer)                                                                          \
@@ -136,13 +140,15 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
     X(vkDestroyDescriptorPool)                                                                     \
     X(vkAllocateDescriptorSets)                                                                    \
     X(vkUpdateDescriptorSets)                                                                      \
-    X(vkCmdBindDescriptorSets)
+    X(vkCmdBindDescriptorSets)                                                                     \
+    X(vkCmdDraw)
 
 } // namespace
 
 struct Renderer::Impl {
     SDL_Window *window;
     core::Log &log;
+    std::filesystem::path assetRoot;
     RendererStats stats;
     std::atomic<std::uint32_t> errors{0};
     std::atomic<std::uint32_t> warnings{0};
@@ -163,8 +169,34 @@ struct Renderer::Impl {
     VkRenderPass renderPass = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipeline selectionPipeline = VK_NULL_HANDLE;
+    VkPipelineLayout overlayLayout = VK_NULL_HANDLE;
+    VkPipeline overlayPipeline = VK_NULL_HANDLE;
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
+    VkShaderModule overlayVertex = VK_NULL_HANDLE;
+    VkShaderModule overlayFragment = VK_NULL_HANDLE;
+    HudState hud;
+    std::array<std::array<float, 4>, scene::arenaTargets.size()> targetTints{};
+    struct OverlayPush {
+        std::array<float, 4> rect;
+        std::array<float, 4> color;
+    };
+    static_assert(sizeof(OverlayPush) == 32);
+    VkPipelineLayout uiLayout = VK_NULL_HANDLE;
+    VkPipeline uiPipeline = VK_NULL_HANDLE;
+    VkShaderModule uiVertex = VK_NULL_HANDLE;
+    VkShaderModule uiFragment = VK_NULL_HANDLE;
+    VkDescriptorSetLayout uiSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool uiPool = VK_NULL_HANDLE;
+    VkDescriptorSet uiSet = VK_NULL_HANDLE;
+    VkImage uiImage = VK_NULL_HANDLE;
+    VkDeviceMemory uiImageMemory = VK_NULL_HANDLE;
+    VkImageView uiView = VK_NULL_HANDLE;
+    VkSampler uiSampler = VK_NULL_HANDLE;
+    bool uiReady = false;
+    std::vector<UiVertex> uiVertices;
+    std::vector<std::uint32_t> uiIndices;
     VkBuffer meshBuffer = VK_NULL_HANDLE;
     VkDeviceMemory meshMemory = VK_NULL_HANDLE;
     VkDeviceSize indexOffset = 0;
@@ -175,6 +207,15 @@ struct Renderer::Impl {
     VkDescriptorSetLayout materialLayout = VK_NULL_HANDLE;
     VkDescriptorPool materialPool = VK_NULL_HANDLE;
     VkDescriptorSet material = VK_NULL_HANDLE;
+    struct GpuTexture {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        VkDeviceSize bytes = 0;
+    };
+    std::unordered_map<std::string, GpuTexture> importedTextures;
+    VkDeviceSize importedTextureBytes = 0;
     // Owned during initialization too, so a failed upload unwinds after device completion.
     VkBuffer uploadBuffer = VK_NULL_HANDLE;
     VkDeviceMemory uploadMemory = VK_NULL_HANDLE;
@@ -209,10 +250,31 @@ struct Renderer::Impl {
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
+        VkBuffer uiVertexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory uiVertexMemory = VK_NULL_HANDLE;
+        VkDeviceSize uiVertexCapacity = 0;
+        VkBuffer uiIndexBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory uiIndexMemory = VK_NULL_HANDLE;
+        VkDeviceSize uiIndexCapacity = 0;
     };
     std::array<Frame, 2> frames{};
     std::size_t currentFrame = 0;
     bool resizeRequested = true;
+    std::vector<scene::Entity> scenario;
+    struct GpuMesh {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize indexOffset = 0;
+        VkDeviceSize hullOffset = 0;
+        std::uint32_t indices = 0;
+        std::uint32_t hullIndices = 0;
+    };
+    std::unordered_map<std::string, GpuMesh> importedMeshes;
+    VkDeviceSize importedMeshBytes = 0;
+    bool useScenario = false;
+    std::uint64_t selectedEntity = 0;
+    bool viewportConstrained = false;
+    VkRect2D viewportRect{};
 
 #define FPS_DECLARE(name) PFN_##name name = nullptr;
     FPS_INSTANCE_FUNCTIONS(FPS_DECLARE)
@@ -220,7 +282,12 @@ struct Renderer::Impl {
 #undef FPS_DECLARE
 
     Impl(platform::Window &owner, core::Log &log)
-        : window(platform::detail::WindowAccess::sdlWindow(owner)), log(log) {}
+        : window(platform::detail::WindowAccess::sdlWindow(owner)), log(log),
+          assetRoot(platform::executableDirectory() / "assets") {}
+
+    std::string resourceKey(const std::string &asset) const {
+        return assetRoot.generic_string() + "|" + asset;
+    }
 
     ~Impl() {
         cleanup();
@@ -513,6 +580,71 @@ struct Renderer::Impl {
         check(vkAllocateMemory(device, &info, nullptr, &memory), "allocate GPU memory");
     }
 
+    GpuMesh &importedMesh(const std::string &asset) {
+        if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
+            std::filesystem::path(asset).is_absolute()) {
+            throw std::runtime_error(
+                "renderer mesh reference must be a project-relative cooked asset");
+        }
+        const auto key = resourceKey(asset);
+        if (const auto found = importedMeshes.find(key); found != importedMeshes.end()) {
+            return found->second;
+        }
+        const auto mesh = resources::loadMesh(assetRoot, asset);
+        const VkDeviceSize vertexBytes = mesh.vertices.size() * sizeof(Vertex);
+        const VkDeviceSize indexBytes = mesh.indices.size() * sizeof(std::uint32_t);
+        const VkDeviceSize hullBytes = indexBytes;
+        if (vertexBytes == 0 || indexBytes == 0 ||
+            vertexBytes + indexBytes + hullBytes > 64 * 1024 * 1024 ||
+            importedMeshBytes + vertexBytes + indexBytes + hullBytes > 256 * 1024 * 1024) {
+            throw std::runtime_error("renderer cooked mesh exceeds GPU upload bounds");
+        }
+        GpuMesh gpu;
+        VkBufferCreateInfo create{};
+        create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        create.size = vertexBytes + indexBytes + hullBytes;
+        create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer), "create imported mesh buffer");
+        try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     gpu.memory);
+            check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
+                  "bind imported mesh buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map imported mesh buffer");
+            std::memcpy(mapped, mesh.vertices.data(), static_cast<std::size_t>(vertexBytes));
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes, mesh.indices.data(),
+                        static_cast<std::size_t>(indexBytes));
+            std::vector<std::uint32_t> reversed = mesh.indices;
+            for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3) {
+                std::swap(reversed[triangle + 1], reversed[triangle + 2]);
+            }
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
+                        static_cast<std::size_t>(hullBytes));
+            vkUnmapMemory(device, gpu.memory);
+            gpu.indexOffset = vertexBytes;
+            gpu.hullOffset = vertexBytes + indexBytes;
+            gpu.indices = static_cast<std::uint32_t>(mesh.indices.size());
+            gpu.hullIndices = static_cast<std::uint32_t>(reversed.size());
+            const auto [inserted, fresh] = importedMeshes.emplace(key, gpu);
+            if (!fresh)
+                throw std::runtime_error("renderer imported-mesh cache key collision");
+            importedMeshBytes += vertexBytes + indexBytes + hullBytes;
+            return inserted->second;
+        } catch (...) {
+            if (gpu.buffer)
+                vkDestroyBuffer(device, gpu.buffer, nullptr);
+            if (gpu.memory)
+                vkFreeMemory(device, gpu.memory, nullptr);
+            throw;
+        }
+    }
+
     void loadShader(const char *name, VkShaderModule &module) {
         const auto path = platform::executableDirectory() / "shaders" / name;
         std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -668,10 +800,12 @@ struct Renderer::Impl {
         layout.pBindings = &binding;
         check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &materialLayout),
               "create material layout");
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        constexpr std::uint32_t maxMaterials = 129; // shared checker + 128 imported bitmaps
+        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                            maxMaterials};
         VkDescriptorPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pool.maxSets = 1;
+        pool.maxSets = maxMaterials;
         pool.poolSizeCount = 1;
         pool.pPoolSizes = &poolSize;
         check(vkCreateDescriptorPool(device, &pool, nullptr, &materialPool),
@@ -695,6 +829,381 @@ struct Renderer::Impl {
         log.info("subsystem=renderer event=texture-uploaded asset=checker.bmp width=" +
                  std::to_string(pixels.width) + " height=" + std::to_string(pixels.height) +
                  " bytes=" + std::to_string(pixels.pixels.size()) + " materials=1");
+    }
+
+    VkDescriptorSet importedTexture(const std::string &asset) {
+        if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
+            std::filesystem::path(asset).is_absolute())
+            throw std::runtime_error("renderer texture reference must be project-relative");
+        const auto key = resourceKey(asset);
+        if (const auto found = importedTextures.find(key); found != importedTextures.end())
+            return found->second.descriptor;
+        if (importedTextures.size() >= 128)
+            throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
+        const auto pixels = resources::loadImage(assetRoot, asset);
+        const VkDeviceSize byteCount = pixels.pixels.size();
+        if (importedTextureBytes + byteCount > 256 * 1024 * 1024)
+            throw std::runtime_error("renderer imported-texture cache limit is 256 MiB");
+        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
+        constexpr VkFormatFeatureFlags required =
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((properties.optimalTilingFeatures & required) != required)
+            throw std::runtime_error("renderer GPU cannot sample uploaded sRGB bitmaps");
+
+        GpuTexture gpu;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        try {
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = byteCount;
+            buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &staging),
+                  "create imported texture staging buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, staging, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     stagingMemory);
+            check(vkBindBufferMemory(device, staging, stagingMemory, 0),
+                  "bind imported texture staging buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map imported texture staging buffer");
+            std::memcpy(mapped, pixels.pixels.data(), pixels.pixels.size());
+            vkUnmapMemory(device, stagingMemory);
+
+            VkImageCreateInfo image{};
+            image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            image.imageType = VK_IMAGE_TYPE_2D;
+            image.format = format;
+            image.extent = {pixels.width, pixels.height, 1};
+            image.mipLevels = 1;
+            image.arrayLayers = 1;
+            image.samples = VK_SAMPLE_COUNT_1_BIT;
+            image.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateImage(device, &image, nullptr, &gpu.image),
+                  "create imported texture image");
+            vkGetImageMemoryRequirements(device, gpu.image, &requirements);
+            allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, gpu.memory);
+            check(vkBindImageMemory(device, gpu.image, gpu.memory, 0),
+                  "bind imported texture image");
+
+            VkCommandBufferAllocateInfo commandAllocation{};
+            commandAllocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            commandAllocation.commandPool = commandPool;
+            commandAllocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            commandAllocation.commandBufferCount = 1;
+            check(vkAllocateCommandBuffers(device, &commandAllocation, &commands),
+                  "allocate imported texture upload command");
+            VkCommandBufferBeginInfo begin{};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(commands, &begin), "begin imported texture upload");
+            VkImageMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = gpu.image;
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &barrier);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = image.extent;
+            vkCmdCopyBufferToImage(commands, staging, gpu.image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                                 1, &barrier);
+            check(vkEndCommandBuffer(commands), "end imported texture upload");
+            VkFenceCreateInfo fenceInfo{};
+            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            check(vkCreateFence(device, &fenceInfo, nullptr, &fence),
+                  "create imported texture fence");
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &commands;
+            check(vkQueueSubmit(graphicsQueue, 1, &submit, fence),
+                  "submit imported texture upload");
+            check(vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL),
+                  "wait for imported texture upload");
+            vkDestroyFence(device, fence, nullptr);
+            fence = VK_NULL_HANDLE;
+            vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            commands = VK_NULL_HANDLE;
+            vkDestroyBuffer(device, staging, nullptr);
+            staging = VK_NULL_HANDLE;
+            vkFreeMemory(device, stagingMemory, nullptr);
+            stagingMemory = VK_NULL_HANDLE;
+
+            VkImageViewCreateInfo view{};
+            view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view.image = gpu.image;
+            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view.format = format;
+            view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            check(vkCreateImageView(device, &view, nullptr, &gpu.view),
+                  "create imported texture view");
+            VkDescriptorSetAllocateInfo descriptorAllocation{};
+            descriptorAllocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            descriptorAllocation.descriptorPool = materialPool;
+            descriptorAllocation.descriptorSetCount = 1;
+            descriptorAllocation.pSetLayouts = &materialLayout;
+            check(vkAllocateDescriptorSets(device, &descriptorAllocation, &gpu.descriptor),
+                  "allocate imported texture material");
+            const VkDescriptorImageInfo imageInfo{sampler, gpu.view,
+                                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = gpu.descriptor;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &imageInfo;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+            gpu.bytes = byteCount;
+            const auto [entry, inserted] = importedTextures.emplace(key, gpu);
+            if (!inserted)
+                throw std::runtime_error("imported texture cache key collision");
+            importedTextureBytes += byteCount;
+            ++stats.textureUploads;
+            log.info("subsystem=renderer event=texture-imported asset=" + asset + " width=" +
+                     std::to_string(pixels.width) + " height=" + std::to_string(pixels.height));
+            return entry->second.descriptor;
+        } catch (...) {
+            if (fence) {
+                (void)vkDeviceWaitIdle(device);
+                vkDestroyFence(device, fence, nullptr);
+            }
+            if (commands)
+                vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            if (staging)
+                vkDestroyBuffer(device, staging, nullptr);
+            if (stagingMemory)
+                vkFreeMemory(device, stagingMemory, nullptr);
+            if (gpu.view)
+                vkDestroyImageView(device, gpu.view, nullptr);
+            if (gpu.image)
+                vkDestroyImage(device, gpu.image, nullptr);
+            if (gpu.memory)
+                vkFreeMemory(device, gpu.memory, nullptr);
+            throw;
+        }
+    }
+
+    VkDescriptorSet materialFor(const scene::Entity &entity) {
+        return entity.textureAsset.empty() ? material : importedTexture(entity.textureAsset);
+    }
+
+    void createUiDescriptors() {
+        if (!uiSetLayout) {
+            const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                                       1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo layout{};
+            layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            layout.bindingCount = 1;
+            layout.pBindings = &binding;
+            check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &uiSetLayout),
+                  "create UI layout");
+        }
+        if (!uiPool) {
+            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+            VkDescriptorPoolCreateInfo pool{};
+            pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            pool.maxSets = 1;
+            pool.poolSizeCount = 1;
+            pool.pPoolSizes = &size;
+            check(vkCreateDescriptorPool(device, &pool, nullptr, &uiPool), "create UI pool");
+            VkDescriptorSetAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocation.descriptorPool = uiPool;
+            allocation.descriptorSetCount = 1;
+            allocation.pSetLayouts = &uiSetLayout;
+            check(vkAllocateDescriptorSets(device, &allocation, &uiSet), "allocate UI set");
+        }
+    }
+
+    void uploadUiTexture(std::uint32_t width, std::uint32_t height,
+                         std::span<const std::uint8_t> rgba) {
+        if (width == 0 || height == 0 ||
+            rgba.size() != static_cast<std::size_t>(width) * height * 4) {
+            throw std::invalid_argument("UI texture requires width*height*4 RGBA bytes");
+        }
+        check(vkDeviceWaitIdle(device), "wait before UI texture upload");
+        if (uiView) {
+            vkDestroyImageView(device, uiView, nullptr);
+            uiView = VK_NULL_HANDLE;
+        }
+        if (uiSampler) {
+            vkDestroySampler(device, uiSampler, nullptr);
+            uiSampler = VK_NULL_HANDLE;
+        }
+        if (uiImage) {
+            vkDestroyImage(device, uiImage, nullptr);
+            uiImage = VK_NULL_HANDLE;
+        }
+        if (uiImageMemory) {
+            vkFreeMemory(device, uiImageMemory, nullptr);
+            uiImageMemory = VK_NULL_HANDLE;
+        }
+        constexpr auto format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkBufferCreateInfo buffer{};
+        buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        buffer.size = rgba.size();
+        buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        check(vkCreateBuffer(device, &buffer, nullptr, &staging), "create UI staging buffer");
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, staging, &requirements);
+        allocate(requirements,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 stagingMemory);
+        check(vkBindBufferMemory(device, staging, stagingMemory, 0), "bind UI staging memory");
+        void *mapped = nullptr;
+        check(vkMapMemory(device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped), "map UI staging");
+        std::memcpy(mapped, rgba.data(), rgba.size());
+        vkUnmapMemory(device, stagingMemory);
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = format;
+        image.extent = {width, height, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &uiImage), "create UI image");
+        vkGetImageMemoryRequirements(device, uiImage, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, uiImageMemory);
+        check(vkBindImageMemory(device, uiImage, uiImageMemory, 0), "bind UI image");
+        const auto commands = frames[0].commands;
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(commands, &begin), "begin UI upload");
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = uiImage;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = image.extent;
+        vkCmdCopyBufferToImage(commands, staging, uiImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                               &copy);
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        check(vkEndCommandBuffer(commands), "end UI upload");
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence fence = VK_NULL_HANDLE;
+        check(vkCreateFence(device, &fenceInfo, nullptr, &fence), "create UI upload fence");
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commands;
+        check(vkQueueSubmit(graphicsQueue, 1, &submit, fence), "submit UI upload");
+        check(vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL), "wait for UI upload");
+        vkDestroyFence(device, fence, nullptr);
+        vkDestroyBuffer(device, staging, nullptr);
+        vkFreeMemory(device, stagingMemory, nullptr);
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = uiImage;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        check(vkCreateImageView(device, &view, nullptr, &uiView), "create UI view");
+        VkSamplerCreateInfo sampling{};
+        sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampling.magFilter = sampling.minFilter = VK_FILTER_LINEAR;
+        sampling.addressModeU = sampling.addressModeV = sampling.addressModeW =
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(device, &sampling, nullptr, &uiSampler), "create UI sampler");
+        createUiDescriptors();
+        const VkDescriptorImageInfo sampled{uiSampler, uiView,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = uiSet;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &sampled;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        uiReady = true;
+    }
+
+    void ensureUiCapacity(Frame &frame, VkDeviceSize vertexBytes, VkDeviceSize indexBytes) {
+        if (frame.uiVertexCapacity >= vertexBytes && frame.uiIndexCapacity >= indexBytes) {
+            return;
+        }
+        check(vkDeviceWaitIdle(device), "wait before resizing UI buffers");
+        if (frame.uiVertexBuffer) {
+            vkDestroyBuffer(device, frame.uiVertexBuffer, nullptr);
+            vkFreeMemory(device, frame.uiVertexMemory, nullptr);
+        }
+        if (frame.uiIndexBuffer) {
+            vkDestroyBuffer(device, frame.uiIndexBuffer, nullptr);
+            vkFreeMemory(device, frame.uiIndexMemory, nullptr);
+        }
+        const auto make = [&](VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer &buffer,
+                              VkDeviceMemory &memory) {
+            VkBufferCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.size = size;
+            info.usage = usage;
+            info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &info, nullptr, &buffer), "create UI dynamic buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, buffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     memory);
+            check(vkBindBufferMemory(device, buffer, memory, 0), "bind UI dynamic buffer");
+        };
+        // Grows in 64 KiB steps to amortize reallocation without per-frame growth.
+        const VkDeviceSize grow = 64 * 1024;
+        frame.uiVertexCapacity =
+            std::max<VkDeviceSize>((vertexBytes + grow - 1) / grow * grow, grow);
+        frame.uiIndexCapacity = std::max<VkDeviceSize>((indexBytes + grow - 1) / grow * grow, grow);
+        frame.uiVertexBuffer = VK_NULL_HANDLE;
+        frame.uiVertexMemory = VK_NULL_HANDLE;
+        frame.uiIndexBuffer = VK_NULL_HANDLE;
+        frame.uiIndexMemory = VK_NULL_HANDLE;
+        make(frame.uiVertexCapacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, frame.uiVertexBuffer,
+             frame.uiVertexMemory);
+        make(frame.uiIndexCapacity, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, frame.uiIndexBuffer,
+             frame.uiIndexMemory);
     }
 
     void createSceneResources() {
@@ -723,6 +1232,11 @@ struct Renderer::Impl {
             for (std::size_t i = 0; i < 6; ++i) {
                 indices[face * 6 + i] = static_cast<std::uint16_t>(face * 4 + triangles[i]);
             }
+            // Outward winding is required by the selection hull's front-face culling.
+            if (face == 0 || face == 2 || face == 4) {
+                std::swap(indices[face * 6 + 1], indices[face * 6 + 2]);
+                std::swap(indices[face * 6 + 4], indices[face * 6 + 5]);
+            }
         }
         indexOffset = sizeof(vertices);
         VkBufferCreateInfo buffer{};
@@ -747,6 +1261,13 @@ struct Renderer::Impl {
         vkUnmapMemory(device, meshMemory);
         loadShader("scene.vert.spv", vertexShader);
         loadShader("scene.frag.spv", fragmentShader);
+        loadShader("overlay.vert.spv", overlayVertex);
+        loadShader("overlay.frag.spv", overlayFragment);
+        loadShader("ui.vert.spv", uiVertex);
+        loadShader("ui.frag.spv", uiFragment);
+        for (std::size_t i = 0; i < targetTints.size(); ++i) {
+            targetTints[i] = scene::arenaTargets[i].tint;
+        }
         createTexture();
         VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push)};
         VkPipelineLayoutCreateInfo layout{};
@@ -757,6 +1278,13 @@ struct Renderer::Impl {
         layout.pSetLayouts = &materialLayout;
         check(vkCreatePipelineLayout(device, &layout, nullptr, &pipelineLayout),
               "create scene pipeline layout");
+        const VkPushConstantRange overlayRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(OverlayPush)};
+        VkPipelineLayoutCreateInfo overlayCreate{};
+        overlayCreate.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        overlayCreate.pushConstantRangeCount = 1;
+        overlayCreate.pPushConstantRanges = &overlayRange;
+        check(vkCreatePipelineLayout(device, &overlayCreate, nullptr, &overlayLayout),
+              "create overlay pipeline layout");
         for (const auto format : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
             VkFormatProperties properties{};
             vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
@@ -870,36 +1398,282 @@ struct Renderer::Impl {
         check(
             vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline),
             "create scene graphics pipeline");
+        auto selectionRaster = raster;
+        selectionRaster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        selectionRaster.cullMode = VK_CULL_MODE_FRONT_BIT;
+        auto selectionDepth = depth;
+        selectionDepth.depthWriteEnable = VK_FALSE;
+        auto selectionInfo = pipelineInfo;
+        selectionInfo.pRasterizationState = &selectionRaster;
+        selectionInfo.pDepthStencilState = &selectionDepth;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &selectionInfo, nullptr,
+                                        &selectionPipeline),
+              "create selection outline pipeline");
+        VkPipelineVertexInputStateCreateInfo overlayVertexInput{};
+        overlayVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        std::array<VkPipelineShaderStageCreateInfo, 2> overlayStages{};
+        for (auto &stage : overlayStages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        overlayStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        overlayStages[0].module = overlayVertex;
+        overlayStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        overlayStages[1].module = overlayFragment;
+        depth.depthTestEnable = VK_FALSE;
+        depth.depthWriteEnable = VK_FALSE;
+        VkGraphicsPipelineCreateInfo overlayInfo = pipelineInfo;
+        overlayInfo.pStages = overlayStages.data();
+        overlayInfo.pVertexInputState = &overlayVertexInput;
+        overlayInfo.pDepthStencilState = &depth;
+        overlayInfo.layout = overlayLayout;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &overlayInfo, nullptr,
+                                        &overlayPipeline),
+              "create overlay graphics pipeline");
+        createUiDescriptors();
+        VkPipelineLayoutCreateInfo uiLayoutInfo{};
+        uiLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        uiLayoutInfo.setLayoutCount = 1;
+        uiLayoutInfo.pSetLayouts = &uiSetLayout;
+        check(vkCreatePipelineLayout(device, &uiLayoutInfo, nullptr, &uiLayout),
+              "create UI pipeline layout");
+        std::array<VkPipelineShaderStageCreateInfo, 2> uiStages{};
+        for (auto &stage : uiStages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        uiStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        uiStages[0].module = uiVertex;
+        uiStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        uiStages[1].module = uiFragment;
+        const VkVertexInputBindingDescription uiBinding{0, sizeof(UiVertex),
+                                                        VK_VERTEX_INPUT_RATE_VERTEX};
+        const std::array<VkVertexInputAttributeDescription, 3> uiAttributes{
+            {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+             {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
+             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}}};
+        VkPipelineVertexInputStateCreateInfo uiVertexInput{};
+        uiVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        uiVertexInput.vertexBindingDescriptionCount = 1;
+        uiVertexInput.pVertexBindingDescriptions = &uiBinding;
+        uiVertexInput.vertexAttributeDescriptionCount =
+            static_cast<std::uint32_t>(uiAttributes.size());
+        uiVertexInput.pVertexAttributeDescriptions = uiAttributes.data();
+        VkPipelineColorBlendAttachmentState uiBlend{};
+        uiBlend.blendEnable = VK_TRUE;
+        uiBlend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        uiBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        uiBlend.colorBlendOp = VK_BLEND_OP_ADD;
+        uiBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        uiBlend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        uiBlend.alphaBlendOp = VK_BLEND_OP_ADD;
+        uiBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo uiBlendState{};
+        uiBlendState.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        uiBlendState.attachmentCount = 1;
+        uiBlendState.pAttachments = &uiBlend;
+        VkGraphicsPipelineCreateInfo uiInfo = pipelineInfo;
+        uiInfo.pStages = uiStages.data();
+        uiInfo.pVertexInputState = &uiVertexInput;
+        uiInfo.pDepthStencilState = &depth;
+        uiInfo.pColorBlendState = &uiBlendState;
+        uiInfo.layout = uiLayout;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &uiInfo, nullptr, &uiPipeline),
+              "create UI graphics pipeline");
+    }
+
+    VkRect2D sceneScissor() const {
+        return viewportConstrained ? viewportRect : VkRect2D{{0, 0}, extent};
     }
 
     void drawScene(VkCommandBuffer commands) {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
                                 &material, 0, nullptr);
-        const VkViewport viewport{
-            0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
-        const VkRect2D scissor{{0, 0}, extent};
+        const auto scissor = sceneScissor();
+        const VkViewport viewport{static_cast<float>(scissor.offset.x),
+                                  static_cast<float>(scissor.offset.y),
+                                  static_cast<float>(scissor.extent.width),
+                                  static_cast<float>(scissor.extent.height),
+                                  0,
+                                  1};
         vkCmdSetViewport(commands, 0, 1, &viewport);
         vkCmdSetScissor(commands, 0, 1, &scissor);
         const VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &offset);
-        vkCmdBindIndexBuffer(commands, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
         // Near orange cube precedes a farther blue cube; depth must win over draw order.
-        const auto &objects = scene::arenaBoxes;
-        const auto viewProjection = core::cameraMatrix(
-            camera, static_cast<float>(extent.width) / static_cast<float>(extent.height));
-        for (std::size_t i = 0; i < objects.size(); ++i) {
-            const auto &object = objects[i];
-            const float tiling = object.tiling;
+        const auto viewProjection =
+            core::cameraMatrix(camera, static_cast<float>(scissor.extent.width) /
+                                           static_cast<float>(scissor.extent.height));
+        const auto draw = [&](VkDescriptorSet image, VkBuffer buffer, VkDeviceSize indicesOffset,
+                              VkIndexType indexType, std::uint32_t indexCount, core::Vec3 position,
+                              core::Vec3 scale, const std::array<float, 4> &tint, float tiling,
+                              core::Vec3 rotation = {}) {
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
+                                    &image, 0, nullptr);
+            vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
+            vkCmdBindIndexBuffer(commands, buffer, indicesOffset, indexType);
             const Push push{
-                core::multiply(viewProjection, core::modelMatrix(object.position, object.scale)),
-                object.tint,
+                core::multiply(viewProjection, core::modelMatrix(position, scale, rotation)),
+                tint,
                 {tiling, tiling, 0, 0}};
             vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(push), &push);
-            vkCmdDrawIndexed(commands, 36, 1, 0, 0, 0);
+            vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
+        };
+        if (useScenario) {
+            std::uint32_t count = 0;
+            for (const auto &entity : scenario) {
+                if (!entity.mesh) {
+                    continue;
+                }
+                if (entity.meshAsset.empty()) {
+                    draw(materialFor(entity), meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                         entity.transform.position, entity.transform.scale, entity.tint,
+                         entity.tiling, entity.transform.rotation);
+                } else {
+                    const auto &mesh = importedMesh(entity.meshAsset);
+                    draw(materialFor(entity), mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32,
+                         mesh.indices, entity.transform.position, entity.transform.scale,
+                         entity.tint, entity.tiling, entity.transform.rotation);
+                }
+                ++count;
+            }
+            // Inverted hull, drawn after scene depth: only the expanded silhouette survives.
+            for (const auto &entity : scenario) {
+                if (!entity.mesh || entity.id != selectedEntity) {
+                    continue;
+                }
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, selectionPipeline);
+                const auto selectedMaterial = materialFor(entity);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                                        0, 1, &selectedMaterial, 0, nullptr);
+                VkBuffer selectedBuffer = meshBuffer;
+                VkDeviceSize selectedIndexOffset = indexOffset;
+                VkIndexType selectedIndexType = VK_INDEX_TYPE_UINT16;
+                std::uint32_t selectedIndexCount = 36;
+                if (!entity.meshAsset.empty()) {
+                    const auto &mesh = importedMesh(entity.meshAsset);
+                    selectedBuffer = mesh.buffer;
+                    selectedIndexOffset = mesh.hullOffset;
+                    selectedIndexType = VK_INDEX_TYPE_UINT32;
+                    selectedIndexCount = mesh.hullIndices;
+                }
+                vkCmdBindVertexBuffers(commands, 0, 1, &selectedBuffer, &offset);
+                vkCmdBindIndexBuffer(commands, selectedBuffer, selectedIndexOffset,
+                                     selectedIndexType);
+                const Push push{
+                    core::multiply(viewProjection, core::modelMatrix(entity.transform.position,
+                                                                     entity.transform.scale,
+                                                                     entity.transform.rotation)),
+                    {1.f, .32f, .015f, 1.f},
+                    {4.f / static_cast<float>(scissor.extent.width),
+                     4.f / static_cast<float>(scissor.extent.height), 1, 0}};
+                vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                   sizeof(push), &push);
+                vkCmdDrawIndexed(commands, selectedIndexCount, 1, 0, 0, 0);
+                ++count;
+                break;
+            }
+            stats.drawCalls = count;
+            return;
         }
-        stats.drawCalls = static_cast<std::uint32_t>(objects.size());
+        for (const auto &object : scene::arenaBoxes) {
+            draw(material, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36, object.position,
+                 object.scale, object.tint, object.tiling);
+        }
+        for (std::size_t i = 0; i < scene::arenaTargets.size(); ++i) {
+            draw(material, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                 scene::arenaTargets[i].position, scene::arenaTargets[i].scale, targetTints[i],
+                 scene::arenaTargets[i].tiling);
+        }
+        stats.drawCalls =
+            static_cast<std::uint32_t>(scene::arenaBoxes.size() + scene::arenaTargets.size());
+    }
+
+    void drawHud(VkCommandBuffer commands) {
+        if (!hud.crosshair) {
+            return;
+        }
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayPipeline);
+        // The HUD follows the scene's constrained viewport so crosshair/ammo stay inside the
+        // rendered game area; NDC (0,0) maps to the scissor centre.
+        const auto scissor = sceneScissor();
+        const VkViewport viewport{static_cast<float>(scissor.offset.x),
+                                  static_cast<float>(scissor.offset.y),
+                                  static_cast<float>(scissor.extent.width),
+                                  static_cast<float>(scissor.extent.height),
+                                  0,
+                                  1};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &scissor);
+        const bool hit = hud.hitMarkerSeconds > 0;
+        const std::array<float, 4> color =
+            hit ? std::array<float, 4>{1.f, .25f, .2f, 1}
+                : (hud.outOfAmmo ? std::array<float, 4>{1.f, .65f, .15f, 1}
+                                 : std::array<float, 4>{.9f, .95f, .9f, 1});
+        const float thickness = hit ? .0075f : .0035f;
+        const float length = hit ? .03f : .018f;
+        const float gap = hit ? .0f : .008f;
+        const std::array<OverlayPush, 4> bars{{
+            {{-(gap + length * .5f), 0, length * .5f, thickness}, color},
+            {{gap + length * .5f, 0, length * .5f, thickness}, color},
+            {{0, gap + length * .5f, thickness, length * .5f}, color},
+            {{0, -(gap + length * .5f), thickness, length * .5f}, color},
+        }};
+        for (const auto &bar : bars) {
+            vkCmdPushConstants(commands, overlayLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(bar),
+                               &bar);
+            vkCmdDraw(commands, 6, 1, 0, 0);
+        }
+        if (hud.reloadProgress >= 0) {
+            const float width = .14f;
+            const std::array<OverlayPush, 2> progress{{
+                {{0, -.06f, width * .5f, .008f}, {.12f, .12f, .12f, 1}},
+                {{-width * .5f + width * .5f * hud.reloadProgress, -.06f,
+                  width * .5f * hud.reloadProgress, .006f},
+                 {.95f, .9f, .55f, 1}},
+            }};
+            for (const auto &bar : progress) {
+                if (bar.rect[2] <= 0) {
+                    continue;
+                }
+                vkCmdPushConstants(commands, overlayLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                   sizeof(bar), &bar);
+                vkCmdDraw(commands, 6, 1, 0, 0);
+            }
+        }
+        const auto drawText = [&](const std::string &text, float x, float y,
+                                  const std::array<float, 4> &fill) {
+            constexpr float px = .007f;
+            constexpr float ph = .012f;
+            for (const char character : text) {
+                const auto bits = hudGlyph(character);
+                for (int row = 0; row < 5; ++row) {
+                    for (int col = 0; col < 3; ++col) {
+                        if ((bits & (1u << ((4 - row) * 3 + (2 - col)))) == 0) {
+                            continue;
+                        }
+                        const OverlayPush quad{
+                            {x + (col + .5f) * px, y + (row + .5f) * ph, px * .5f, ph * .5f}, fill};
+                        vkCmdPushConstants(commands, overlayLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                           sizeof(quad), &quad);
+                        vkCmdDraw(commands, 6, 1, 0, 0);
+                    }
+                }
+                x += px * 4;
+            }
+        };
+        const std::array<float, 4> label{.85f, .9f, .85f, 1};
+        const std::array<float, 4> warning{1.f, .65f, .15f, 1};
+        if (hud.magazine >= 0) {
+            const auto ammo =
+                std::to_string(hud.magazine) + "/" + std::to_string(std::max(hud.reserve, 0));
+            drawText(ammo, .52f, -.9f, hud.outOfAmmo ? warning : label);
+        }
+        if (hud.targetHealth >= 0) {
+            drawText(std::to_string(hud.targetHealth), -.92f, -.9f, label);
+        }
     }
 
     void createFrames() {
@@ -940,6 +1714,22 @@ struct Renderer::Impl {
             vkDestroyPipeline(device, pipeline, nullptr);
         }
         pipeline = VK_NULL_HANDLE;
+        if (selectionPipeline) {
+            vkDestroyPipeline(device, selectionPipeline, nullptr);
+            selectionPipeline = VK_NULL_HANDLE;
+        }
+        if (overlayPipeline) {
+            vkDestroyPipeline(device, overlayPipeline, nullptr);
+        }
+        overlayPipeline = VK_NULL_HANDLE;
+        if (uiPipeline) {
+            vkDestroyPipeline(device, uiPipeline, nullptr);
+        }
+        uiPipeline = VK_NULL_HANDLE;
+        if (uiLayout) {
+            vkDestroyPipelineLayout(device, uiLayout, nullptr);
+        }
+        uiLayout = VK_NULL_HANDLE;
         for (const auto &depth : depths) {
             if (depth.view) {
                 vkDestroyImageView(device, depth.view, nullptr);
@@ -1194,6 +1984,35 @@ struct Renderer::Impl {
         pass.pClearValues = clears.data();
         vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
         drawScene(frame.commands);
+        drawHud(frame.commands);
+        if (uiReady && !uiIndices.empty() && !uiVertices.empty()) {
+            const VkDeviceSize vertexBytes = uiVertices.size() * sizeof(UiVertex);
+            const VkDeviceSize indexBytes = uiIndices.size() * sizeof(std::uint32_t);
+            ensureUiCapacity(frame, vertexBytes, indexBytes);
+            void *vertexData = nullptr;
+            check(vkMapMemory(device, frame.uiVertexMemory, 0, vertexBytes, 0, &vertexData),
+                  "map UI vertex buffer");
+            std::memcpy(vertexData, uiVertices.data(), static_cast<std::size_t>(vertexBytes));
+            vkUnmapMemory(device, frame.uiVertexMemory);
+            void *indexData = nullptr;
+            check(vkMapMemory(device, frame.uiIndexMemory, 0, indexBytes, 0, &indexData),
+                  "map UI index buffer");
+            std::memcpy(indexData, uiIndices.data(), static_cast<std::size_t>(indexBytes));
+            vkUnmapMemory(device, frame.uiIndexMemory);
+            const VkViewport fullViewport{
+                0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
+            const VkRect2D fullScissor{{0, 0}, extent};
+            vkCmdSetViewport(frame.commands, 0, 1, &fullViewport);
+            vkCmdSetScissor(frame.commands, 0, 1, &fullScissor);
+            vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+            vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiLayout, 0, 1,
+                                    &uiSet, 0, nullptr);
+            const VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(frame.commands, 0, 1, &frame.uiVertexBuffer, &offset);
+            vkCmdBindIndexBuffer(frame.commands, frame.uiIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(uiIndices.size()), 1, 0, 0,
+                             0);
+        }
         vkCmdEndRenderPass(frame.commands);
         check(vkEndCommandBuffer(frame.commands), "end frame commands");
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
@@ -1256,6 +2075,14 @@ struct Renderer::Impl {
                 if (frame.fence) {
                     vkDestroyFence(device, frame.fence, nullptr);
                 }
+                if (frame.uiVertexBuffer) {
+                    vkDestroyBuffer(device, frame.uiVertexBuffer, nullptr);
+                    vkFreeMemory(device, frame.uiVertexMemory, nullptr);
+                }
+                if (frame.uiIndexBuffer) {
+                    vkDestroyBuffer(device, frame.uiIndexBuffer, nullptr);
+                    vkFreeMemory(device, frame.uiIndexMemory, nullptr);
+                }
             }
             if (commandPool) {
                 vkDestroyCommandPool(device, commandPool, nullptr);
@@ -1263,11 +2090,23 @@ struct Renderer::Impl {
             if (meshBuffer) {
                 vkDestroyBuffer(device, meshBuffer, nullptr);
             }
+            for (auto &[path, mesh] : importedMeshes) {
+                (void)path;
+                if (mesh.buffer)
+                    vkDestroyBuffer(device, mesh.buffer, nullptr);
+                if (mesh.memory)
+                    vkFreeMemory(device, mesh.memory, nullptr);
+            }
+            importedMeshes.clear();
+            importedMeshBytes = 0;
             if (meshMemory) {
                 vkFreeMemory(device, meshMemory, nullptr);
             }
             if (pipelineLayout) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+            }
+            if (overlayLayout) {
+                vkDestroyPipelineLayout(device, overlayLayout, nullptr);
             }
             if (materialPool) {
                 vkDestroyDescriptorPool(device, materialPool, nullptr);
@@ -1287,12 +2126,53 @@ struct Renderer::Impl {
             if (textureMemory) {
                 vkFreeMemory(device, textureMemory, nullptr);
             }
+            for (auto &[path, image] : importedTextures) {
+                (void)path;
+                if (image.view)
+                    vkDestroyImageView(device, image.view, nullptr);
+                if (image.image)
+                    vkDestroyImage(device, image.image, nullptr);
+                if (image.memory)
+                    vkFreeMemory(device, image.memory, nullptr);
+            }
+            importedTextures.clear();
+            importedTextureBytes = 0;
             releaseUpload();
             if (vertexShader) {
                 vkDestroyShaderModule(device, vertexShader, nullptr);
             }
             if (fragmentShader) {
                 vkDestroyShaderModule(device, fragmentShader, nullptr);
+            }
+            if (overlayVertex) {
+                vkDestroyShaderModule(device, overlayVertex, nullptr);
+            }
+            if (overlayFragment) {
+                vkDestroyShaderModule(device, overlayFragment, nullptr);
+            }
+            if (uiVertex) {
+                vkDestroyShaderModule(device, uiVertex, nullptr);
+            }
+            if (uiFragment) {
+                vkDestroyShaderModule(device, uiFragment, nullptr);
+            }
+            if (uiPool) {
+                vkDestroyDescriptorPool(device, uiPool, nullptr);
+            }
+            if (uiSetLayout) {
+                vkDestroyDescriptorSetLayout(device, uiSetLayout, nullptr);
+            }
+            if (uiSampler) {
+                vkDestroySampler(device, uiSampler, nullptr);
+            }
+            if (uiView) {
+                vkDestroyImageView(device, uiView, nullptr);
+            }
+            if (uiImage) {
+                vkDestroyImage(device, uiImage, nullptr);
+            }
+            if (uiImageMemory) {
+                vkFreeMemory(device, uiImageMemory, nullptr);
             }
         }
         if (device && vkDestroyDevice) {
@@ -1341,6 +2221,63 @@ void Renderer::requestResize() {
 void Renderer::setCamera(const core::Camera &camera) {
     core::cameraMatrix(camera, 1);
     impl->camera = camera;
+}
+
+void Renderer::setTargetTints(std::span<const std::array<float, 4>> tints) {
+    if (tints.empty()) {
+        return;
+    }
+    if (tints.size() != impl->targetTints.size()) {
+        throw std::invalid_argument("target tint count must match the arena's target count");
+    }
+    for (std::size_t i = 0; i < tints.size(); ++i) {
+        impl->targetTints[i] = tints[i];
+    }
+}
+
+void Renderer::setHud(const HudState &hud) {
+    impl->hud = hud;
+}
+
+void Renderer::setAssetRoot(const std::filesystem::path &assetRoot) {
+    const auto canonical = std::filesystem::canonical(assetRoot);
+    if (!std::filesystem::is_directory(canonical))
+        throw std::runtime_error("renderer asset root must be an existing directory");
+    impl->assetRoot = canonical;
+}
+
+void Renderer::setUiTexture(std::uint32_t width, std::uint32_t height,
+                            std::span<const std::uint8_t> rgba) {
+    impl->uploadUiTexture(width, height, rgba);
+}
+
+void Renderer::drawUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices) {
+    impl->uiVertices.assign(vertices.begin(), vertices.end());
+    impl->uiIndices.assign(indices.begin(), indices.end());
+}
+
+void Renderer::setScenario(std::span<const scene::Entity> entities) {
+    for (const auto &entity : entities) {
+        if (!entity.textureAsset.empty())
+            (void)impl->importedTexture(entity.textureAsset);
+    }
+    impl->scenario.assign(entities.begin(), entities.end());
+    impl->useScenario = !impl->scenario.empty();
+}
+
+void Renderer::setSelectedEntity(std::uint64_t id) {
+    impl->selectedEntity = id;
+}
+
+void Renderer::setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,
+                               std::uint32_t height) {
+    if (width == 0 || height == 0) {
+        impl->viewportConstrained = false;
+        return;
+    }
+    impl->viewportRect = {{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y)},
+                          {width, height}};
+    impl->viewportConstrained = true;
 }
 
 RendererStats Renderer::statistics() const {

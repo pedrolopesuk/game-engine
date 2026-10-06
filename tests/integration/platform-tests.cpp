@@ -91,6 +91,16 @@ int main() {
             }
             pushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED, id);
             nextEvent(window);
+            SDL_Event wheel{};
+            wheel.type = SDL_EVENT_MOUSE_WHEEL;
+            wheel.wheel.windowID = id;
+            wheel.wheel.y = 2;
+            wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+            require(SDL_PushEvent(&wheel), "wheel could not be enqueued");
+            const auto scrolled = nextEvent(window);
+            require(scrolled && scrolled->type == fps::platform::WindowEventType::MouseWheel &&
+                        scrolled->wheelY == -2,
+                    "wheel translation must normalize flipped scrolling");
             window.beginFrame();
             pushKey(id, SDL_SCANCODE_W, true);
             nextEvent(window);
