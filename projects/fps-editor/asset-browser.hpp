@@ -222,7 +222,8 @@ class AssetBrowser {
                             asset.detail = prior->detail;
                         }
                         if (source == 0 && resourceManager &&
-                            (asset.type == "Image" || asset.type == "3D Model")) {
+                            (asset.type == "Image" || asset.type == "3D Model" ||
+                             asset.type == "Game Object")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -390,7 +391,7 @@ class AssetBrowser {
     void reload(std::size_t index) {
         auto &entry = items.at(index);
         if (resourceManager && entry.source == 0 &&
-            (entry.type == "Image" || entry.type == "3D Model")) {
+            (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object")) {
             const auto id = resourceIdFor(entry);
             const auto info = resourceManager->reload(id);
             entry.resourceId = info.id.value;
@@ -398,6 +399,8 @@ class AssetBrowser {
             entry.detail = info.state == resources::ResourceState::Ready
                                ? "Resource " + info.id.value + " reloaded successfully."
                                : info.diagnostic.describe();
+            if (entry.type == "Game Object")
+                validate(index);
             return;
         }
         validate(index);

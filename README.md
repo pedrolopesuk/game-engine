@@ -303,8 +303,16 @@ reload through the same manager used by renderer uploads. See `docs/architecture
 
 M4.2 adds versioned `.fpsobj` Game Object resources composed from typed mesh, collider and weapon
 components. Scene entities retain their own Transform and identity; Blueprint defaults and sparse typed
-instance overrides resolve at runtime. The Content Drawer validates `.fpsobj` assets, but Blueprint
-creation/editing workflows are deferred to M4.3. See
+instance overrides resolve at runtime. In the Content Drawer, choose **New Blueprint** to create a
+project-asset-root `.fpsobj`, or select an existing Game Object and choose **Open Blueprint**. Edit its
+name and supported typed components in Details; resource references are project-relative. **Save Blueprint**
+validates and reloads it through ResourceManager. Choose **Instantiate in Scene** to add a normal scene
+entity that retains the resource reference. Its Inspector shows inherited weapon defaults and explicit
+overrides separately; toggle an override field to set or clear it. Ctrl+S saves the Scene; Ctrl+Shift+B
+saves the open Blueprint; Ctrl+Shift+W closes it, prompting if dirty. Ctrl+Z/Ctrl+Y undo and redo edits
+in the active document.
+Blueprint and Scene dirty markers are independent, and replacing/closing a dirty Blueprint prompts
+Save / Discard / Cancel. Play continues to use a runtime scene copy. See
 [`docs/architecture/game-object-composition.md`](docs/architecture/game-object-composition.md).
 
 ## Project context

@@ -49,9 +49,23 @@ The version-1 `weapon.cfg` reader remains only as migration compatibility and re
 Additional gameplay components are introduced with their actual runtime consumers; no door, pickup,
 vehicle, bot or game-mode definition family is established in this slice.
 
-## M4.2/M4.3 boundary
+## M4.3 editor authoring workflow
 
-M4.2 supplies the asset/type model, serialization, validation, resource lifecycle/dependencies,
-runtime composition, sparse runtime override persistence and a working data-driven weapon consumer.
-It does not include a Blueprint editor, creation/authoring UX or broad instance-editing workflows;
-those remain M4.3.
+The existing editor owns a typed `BlueprintDocument` while editing; this is UI document state, not a
+parallel runtime resource model. The Content Drawer creates and opens `.fpsobj` files, and save uses
+`saveGameObjectBlueprint` followed by ResourceManager reload/resolution. The Blueprint Inspector edits
+only the closed Mesh/Collider/Weapon variant alternatives. Adding/removing one of these is safe because
+the vector is validated for duplicate component types and the Blueprint document history stores typed
+snapshots; no reflection, property bags or component registry are involved.
+
+Instantiating from the Content Drawer creates one regular Scene entity with its own stable ID,
+Transform, `.fpsobj` resource path and sparse supported overrides. Rendering and Play resolve that
+reference against ResourceManager, so reloading changed Blueprint defaults updates inherited values;
+scene-authored optional WeaponComponent override values remain applied. Scene v7 serialization remains
+unchanged. Blueprint and Scene dirty baselines/history are independent; Blueprint replacement/close
+uses Save / Discard / Cancel. Play continues to resolve into a runtime Scene copy.
+
+The initial Inspector exposes typed Mesh resource paths/material, Collider fields, Weapon defaults,
+and only the existing sparse Weapon override fields. A resource path is entered as a project-relative
+path and validated through ResourceManager on save/resolve. No multi-entity or nested Blueprint
+inheritance model is added in this slice.

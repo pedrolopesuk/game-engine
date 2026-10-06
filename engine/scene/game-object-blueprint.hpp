@@ -13,6 +13,7 @@ namespace fps::scene {
 struct GameObjectBlueprint {
     std::string displayName;
     std::vector<GameObjectComponent> components;
+    bool operator==(const GameObjectBlueprint &) const = default;
 };
 
 struct GameObjectDiagnostic {

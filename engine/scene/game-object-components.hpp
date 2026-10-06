@@ -32,6 +32,7 @@ struct MeshComponent {
     std::string textureResource;
     std::array<float, 4> tint{1, 1, 1, 1};
     float tiling = 1;
+    bool operator==(const MeshComponent &) const = default;
 };
 
 struct ColliderComponent {
@@ -39,6 +40,7 @@ struct ColliderComponent {
     ColliderMotion motion = ColliderMotion::Static;
     bool collisionEnabled = true;
     bool queryEnabled = true;
+    bool operator==(const ColliderComponent &) const = default;
 };
 
 enum class WeaponFireMode : std::uint8_t { Hitscan = 0 };
@@ -54,6 +56,7 @@ struct WeaponComponent {
     int reserve = 90;
     float reloadSeconds = 2;
     float range = 100;
+    bool operator==(const WeaponComponent &) const = default;
 };
 
 struct WeaponComponentOverrides {

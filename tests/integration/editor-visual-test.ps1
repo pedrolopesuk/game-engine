@@ -9,7 +9,8 @@ param(
     [switch]$ExerciseUnsavedChanges,
     [switch]$ExerciseInspectorHistory,
     [switch]$ExerciseProjectWorkflow,
-    [switch]$ExerciseLayout
+    [switch]$ExerciseLayout,
+    [switch]$ExerciseBlueprintWorkflow
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,13 +60,15 @@ $fixture = $null
 $savedPrefs = $env:FPS_ENGINE_TEST_PREFS
 $savedScene = $env:FPS_ENGINE_TEST_SCENE
 $savedProject = $env:FPS_ENGINE_TEST_PROJECT
+$savedBlueprint = $env:FPS_ENGINE_TEST_BLUEPRINT
 $runAssetBrowser = $ExerciseAssetBrowser
 $runSceneInteraction = $ExerciseViewport -or $ExerciseEditorTools -or $ExercisePlayTuning -or
                       $ExerciseHierarchy -or $ExerciseUnsavedChanges -or $ExerciseInspectorHistory
 
 if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     $ExerciseInspectorHistory -or $ExerciseEditorTools -or $ExercisePlayTuning -or
-    $ExerciseHierarchy -or $ExerciseProjectWorkflow -or $ExerciseLayout) {
+    $ExerciseHierarchy -or $ExerciseProjectWorkflow -or $ExerciseLayout -or
+    $ExerciseBlueprintWorkflow) {
     $fixture = "$image.fixture"
     if (Test-Path $fixture) { throw 'Choose a new fixture path.' }
     $source = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Executable))
@@ -170,6 +173,25 @@ end
         $prefs = "$fixture/layout-preferences"
         $null = New-Item -ItemType Directory -Path $prefs
         $env:FPS_ENGINE_TEST_PREFS = $prefs
+    }
+    if ($ExerciseBlueprintWorkflow) {
+        Set-Content "$fixture/assets/editor-workflow.fpsobj" @'
+fps-game-object 1
+name "Editor Workflow Rifle"
+component weapon
+id "editor-rifle"
+name "Editor Workflow Rifle"
+fire-mode 0
+damage 30
+fire-interval 0.1
+magazine 24
+reserve 72
+reload-seconds 1.5
+range 120
+endcomponent
+'@ -Encoding ASCII
+        $env:FPS_ENGINE_TEST_BLUEPRINT = 'editor-workflow.fpsobj'
+        $env:FPS_ENGINE_TEST_SCENE = "$fixture/blueprint-scene.fps"
     }
     if ($env:FPS_ENGINE_TEST_PREFS -eq $savedPrefs) {
         # Never inherit the developer's saved layout: coordinates assume default panel sizes.
@@ -436,6 +458,134 @@ try {
             }
         }
         Write-Output 'Create/Open Project, UI Save As, Open Scene, dirty-switch Save/Discard/Cancel and chooser cancellation passed.'
+    }
+    if ($ExerciseBlueprintWorkflow) {
+        $log = Get-Content "$image.stdout.log" -Raw
+        if ($log -notmatch 'event=blueprint-opened path=editor-workflow\.fpsobj') {
+            throw 'Editor did not open the test Game Object Blueprint through its resource workflow.'
+        }
+        Move-Pointer 1090 612 # Blueprint Inspector > Weapon > Damage
+        [EditorWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        Move-Pointer 1110 612
+        [EditorWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 350
+        Activate-Editor
+        [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x42, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        [EditorWindow]::keybd_event(0x42, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 500
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=blueprint-saved path=editor-workflow\.fpsobj') {
+            throw 'Ctrl+Shift+B did not save the active Game Object Blueprint document.'
+        }
+        $blueprintText = Get-Content "$fixture/assets/editor-workflow.fpsobj" -Raw
+        $damage = [regex]::Match($blueprintText, '(?m)^damage ([0-9.]+)$')
+        if (-not $damage.Success -or [single]$damage.Groups[1].Value -le 30 -or
+            $blueprintText -notmatch 'component weapon') {
+            throw "Blueprint Inspector edit/save did not persist the changed weapon damage: $blueprintText"
+        }
+        Move-Pointer 1090 612
+        [EditorWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        Move-Pointer 1110 612
+        [EditorWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        Activate-Editor
+        [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x57, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        [EditorWindow]::keybd_event(0x57, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        Click-At 730 397 # Cancel dirty Blueprint close
+        Start-Sleep -Milliseconds 250
+        if ($process.HasExited) { throw 'Canceling Blueprint close should keep the editor open.' }
+        Activate-Editor
+        [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x57, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        [EditorWindow]::keybd_event(0x57, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        Click-At 495 397 # Save before Blueprint close
+        Start-Sleep -Milliseconds 350
+        Click-At 795 60 # Content Drawer
+        Start-Sleep -Milliseconds 500
+        Click-At 370 610 # editor-workflow.fpsobj tile
+        Start-Sleep -Milliseconds 300
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.blueprint-details.png", [Drawing.Imaging.ImageFormat]::Png)
+        Move-Pointer 1120 640
+        for ($scroll = 0; $scroll -lt 4; $scroll++) {
+            [EditorWindow]::mouse_event(0x0800, 0, 0, [UInt32]::MaxValue - 119, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+        }
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.blueprint-actions.png", [Drawing.Imaging.ImageFormat]::Png)
+        Click-At 1120 620 # Instantiate in Scene
+        Start-Sleep -Milliseconds 350
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch
+            'event=blueprint-instantiated path=editor-workflow\.fpsobj entity=14') {
+            throw 'Content Drawer did not instantiate a Blueprint-backed Scene entity.'
+        }
+        Activate-Editor
+        [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x53, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        [EditorWindow]::keybd_event(0x53, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 350
+        $savedBlueprintScene = Get-Content $env:FPS_ENGINE_TEST_SCENE -Raw
+        if ($savedBlueprintScene -notmatch 'entity 14 Editor_Workflow_Rifle' -or
+            $savedBlueprintScene -notmatch 'gameobject "editor-workflow\.fpsobj"' -or
+            $savedBlueprintScene -notmatch 'weapon-overrides 0') {
+            throw 'Saving the Scene did not retain its Blueprint reference and inherited state.'
+        }
+        $blueprintBeforePlay = Get-Content "$fixture/assets/editor-workflow.fpsobj" -Raw
+        Click-At 70 60 # Play transport
+        Start-Sleep -Milliseconds 500
+        Tap-Key 0x79 # F10 stops the runtime copy
+        Start-Sleep -Milliseconds 250
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-started' -or
+            (Get-Content $env:FPS_ENGINE_TEST_SCENE -Raw) -cne $savedBlueprintScene -or
+            (Get-Content "$fixture/assets/editor-workflow.fpsobj" -Raw) -cne $blueprintBeforePlay) {
+            throw 'Play/Stop changed the authored Scene or Blueprint data.'
+        }
+        [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x57, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+        [EditorWindow]::keybd_event(0x57, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+        [EditorWindow]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 250
+        Move-Pointer 1120 450
+        for ($scroll = 0; $scroll -lt 6; $scroll++) {
+            [EditorWindow]::mouse_event(0x0800, 0, 0, [UInt32]::MaxValue - 119, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+        }
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.instance-inspector.png", [Drawing.Imaging.ImageFormat]::Png)
+        Move-Pointer 1120 450
+        for ($scroll = 0; $scroll -lt 6; $scroll++) {
+            [EditorWindow]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+        }
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.instance-inherited.png", [Drawing.Imaging.ImageFormat]::Png)
+        Move-Pointer 1120 450
+        for ($scroll = 0; $scroll -lt 3; $scroll++) {
+            [EditorWindow]::mouse_event(0x0800, 0, 0, [UInt32]::MaxValue - 119, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+        }
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.instance-overrides.png", [Drawing.Imaging.ImageFormat]::Png)
     }
 
     if ($ExerciseLayout) {
@@ -845,6 +995,7 @@ endcomponent
     if ($fixture) { Remove-Item $fixture -Recurse -Force }
     $env:FPS_ENGINE_TEST_SCENE = $savedScene
     $env:FPS_ENGINE_TEST_PROJECT = $savedProject
+    $env:FPS_ENGINE_TEST_BLUEPRINT = $savedBlueprint
     $env:FPS_ENGINE_TEST_PREFS = $savedPrefs
     if ($runSceneInteraction) { [void][EditorWindow]::SetCursorPos($savedPointer.X, $savedPointer.Y) }
 }

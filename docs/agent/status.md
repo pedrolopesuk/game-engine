@@ -4,9 +4,9 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 Resource / Content Foundation and M4.2
-  Data-Driven Gameplay are complete; M4.3 Prefabs/Reusables is next. Follow the eight slices and
-  sixteen exit criteria in `SPECIFICATION.md` §11.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 and M4.2 are complete. The M4.3
+  Prefabs/Reusables authoring and instance vertical slice is implemented; verification evidence is
+  recorded below. M4.4 remains next after the M4.3 milestone review.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
@@ -38,9 +38,50 @@ Verification: Debug and Release builds and CTest **12/12 each** passed. Native e
 passed in Debug and Release: invalid player data rejection, missing Blueprint rejection, repaired
 data, a second-session component reload, Pause/Resume/Stop. `python scripts/check-format.py` and
 `git diff --check` pass. Strict renderer `--gpu-tests` were not run: renderer/GPU behavior was not
-changed; the editor’s existing Vulkan window path was exercised by PlayTuning. Blueprint creation
-and broad instance editing UI remain M4.3 scope. Design is in
-`docs/architecture/game-object-composition.md` and ADR 0013.
+changed; the editor’s existing Vulkan window path was exercised by PlayTuning. M4.3 authoring
+details are recorded below and in `docs/architecture/game-object-composition.md`; M4.2 design is in
+ADR 0013.
+
+## M4.3 Prefabs / Reusable Game Objects — editor vertical slice
+
+The existing `.fpsobj` `GameObjectBlueprint` is now authored through the M3 editor. Content Drawer
+offers **New Blueprint**, **Open Blueprint**, **Instantiate in Scene**, and ResourceManager reload for
+game-object assets. The Blueprint Inspector edits the typed Mesh, Collider and Weapon alternatives,
+validates component uniqueness/ranges, and saves/reloads the same manager-backed project resource.
+Supported component add/remove and typed edits participate in the Blueprint document's bounded
+snapshot undo/redo history.
+
+Instantiation creates a regular stable-ID Scene entity named from the Blueprint, preserving its
+project-relative resource path, instance transform and sparse typed overrides. Outliner classifies it
+as a Game Object. The instance Inspector shows inherited Mesh/Collider/Weapon values and lets users
+set/clear only M4.2's typed Weapon override fields. Rendering and Play resolve the resource into copies;
+Blueprint changes therefore propagate to inherited values, while explicit overrides remain retained.
+Scene serialization stays at v7. Blueprint/Scene dirty baselines and save operations are independent;
+Blueprint close/replacement and Scene close/replacement route through Save / Discard / Cancel.
+
+Focused `editor.blueprints` coverage verifies document creation, validation, save/reopen through
+ResourceManager, property/component undo/redo, duplicate rejection, scene instance serialization,
+Blueprint default propagation, explicit override preservation, invalid edits and missing dependency
+failure. `editor.assets` exercises `.fpsobj` identity/validation/reload alongside the existing browser.
+The native `editor-visual-test.ps1 -ExerciseBlueprintWorkflow` path opens a real `.fpsobj`, edits a
+weapon field through the Inspector, saves it, selects it in Content Drawer, instantiates it, saves the
+Scene while the Blueprint document is still open, closes the Blueprint, inspects inherited instance
+values, checks dirty Blueprint close Cancel/Save, and verifies Play/Stop authored-file preservation.
+
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed;
+CTest **13/13** in each configuration. The native GUI path passed in Debug and Release, including a
+real Inspector edit/save, Content Drawer instance creation, Scene save with the Blueprint still open,
+inherited instance display and Play/Stop file preservation. `python scripts/check-format.py` and
+`git diff --check` passed. The native screenshots (`m43-blueprint*.png`) were visually inspected.
+Strict renderer `--gpu-tests` were not run because this slice did not change renderer code; native
+editor validation reported zero Vulkan validation errors/warnings.
+
+Known scope: this vertical slice uses the M4.2 single-entity Game Object composition; multi-entity and
+nested Blueprint graphs remain out of scope. Mesh/image references are project-relative typed paths
+entered in the Inspector and validated through ResourceManager, rather than asset-picker widgets. The
+native GUI scenario automates dirty Blueprint close Cancel/Save but does not click the Blueprint
+Discard button; the code path uses the same guarded replacement modal. Focused document tests cover
+dirty transitions and save baselines.
 
 ## M4.1 Resource / Content Foundation — implementation complete
 
