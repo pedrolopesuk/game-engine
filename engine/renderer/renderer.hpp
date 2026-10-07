@@ -38,6 +38,8 @@ struct RendererStats {
     std::uint64_t deviceIdleWaits = 0;
     // GPU buffers whose release was deferred until the frames that used them completed.
     std::uint64_t deferredReleases = 0;
+    // Passes executed by the last recorded frame graph (scene, HUD, optional editor UI).
+    std::uint32_t framePasses = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts

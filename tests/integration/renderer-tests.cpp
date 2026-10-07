@@ -153,6 +153,8 @@ int main(int argc, char **argv) {
             require(original.drawCalls == 13,
                     "scene must submit floor, five objects, four walls and three targets");
             require(original.textureUploads == 1, "scene must upload one shared texture");
+            require(original.framePasses == 2,
+                    "frame graph must run scene and HUD passes when no editor UI is submitted");
             std::vector<std::uint8_t> uiPixels(4 * 4 * 4, 255);
             renderer.setUiTexture(4, 4, uiPixels);
             const std::vector<fps::renderer::UiVertex> uiVertices{{-0.4f, -0.4f, 0, 0, 1, 1, 1, 1},
@@ -162,6 +164,8 @@ int main(int argc, char **argv) {
             const std::vector<std::uint32_t> uiIndices{0, 1, 2, 2, 3, 0};
             renderer.drawUi(uiVertices, uiIndices);
             renderFrames(window, renderer, 8);
+            require(renderer.statistics().framePasses == 3,
+                    "frame graph must add the editor UI pass when UI geometry is submitted");
             // Editor scenario path: a selected entity draws with a highlight; a constrained
             // viewport must not trip synchronization validation.
             auto scenario = fps::scene::Scene::defaultArena();

@@ -21,11 +21,16 @@ longer call
 `vkDeviceWaitIdle`. `RendererStats` gains `deviceIdleWaits` (remaining non-shutdown stalls) and
 `deferredReleases`.
 
+A graphics-API-free frame graph (`fps_frame_graph`) now orders the scene/HUD/editor-UI passes each
+frame, culls unused passes and derives state transitions; `renderer.frame-graph` unit tests cover
+ordering, culling, side effects, transitions, lifetimes and invalid graphs.
+
 Verification: strict Debug and Release `--gpu-tests` (validation + synchronization validation)
 assert zero device-idle waits across 24 animated update frames and across an in-flight override
 replacement, with no validation warnings or errors.
 
-Limits: no render graph yet (declared passes, automatic barriers); the editor UI font texture upload
+Limits: compiled transitions are realized by the single forward render pass, not yet mapped to
+explicit barriers; the editor UI font texture upload
 still waits for the device; `renderer.cpp` is not split yet. Pending human verification:
 watch the animated banner in sandbox/editor Play for flicker or stale frames.
 

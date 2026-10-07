@@ -35,15 +35,25 @@ lifetime model is a prerequisite rather than a side task.
 6. **Observability.** `RendererStats::deviceIdleWaits` counts remaining non-shutdown stalls (UI texture upload, swapchain recreation, asset-root change);
    `RendererStats::deferredReleases` counts deferred buffer releases.
 
+7. **Frame graph core.** `engine/renderer/frame-graph.hpp` (library `fps_frame_graph`, no Vulkan
+   types) declares per-frame resources and passes with read/write usages and engine-level states.
+   `compile()` orders passes by data dependencies (stable with declaration order; dependencies only
+   point backwards so cycles cannot be expressed), culls passes whose output is never consumed
+   (side-effect passes and writers of imported resources are roots), rejects reads of unwritten
+   transients and malformed usages, derives per-pass state transitions (including same-state
+   write hazards) plus final transitions for imported resources, and reports transient lifetimes.
+   The renderer builds a graph every frame (scene, HUD, optional editor UI) and executes it;
+   because these passes share one `VkRenderPass`, its attachment ops/layouts realize the compiled
+   transitions. `RendererStats::framePasses` reports the executed pass count.
+
 ## Alternatives considered
 
 - **Keep `vkDeviceWaitIdle`** - simplest but stalls every animated frame.
 - **Timeline semaphores** - cleaner counters, but require Vulkan 1.2 or an extension; the engine
   targets Vulkan 1.1 today. The submission index model maps directly onto timeline semaphores later.
 - **VMA / sub-allocation** - orthogonal; deferred to a later slice with its own dependency review.
-- **Full render graph now** - not attempted in this slice. Declared passes, resource usage and
-  automatic barriers need this lifetime model first; porting the single forward pass onto a graph
-  without changing output is the next slice.
+- **Full render graph with automatic Vulkan barriers now** - deferred: with a single forward render
+  pass there is nothing for automatic barriers to do yet; the graph core and its consumer land first.
 
 ## Consequences
 
@@ -55,5 +65,6 @@ lifetime model is a prerequisite rather than a side task.
 
 ## Remaining for issue #24
 
-Render graph (declared passes/resources, automatic barriers/layouts), transient resources, GPU memory sub-allocation decision, shader permutation/cache, splitting
+Mapping compiled transitions to Vulkan barriers/render passes once a frame has more than one
+render pass, transient resource allocation/aliasing from the computed lifetimes, GPU memory sub-allocation decision, shader permutation/cache, splitting
 `renderer.cpp` into cohesive translation units, multithreaded recording.

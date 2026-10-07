@@ -3,6 +3,7 @@
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -2402,9 +2403,33 @@ struct Renderer::Impl {
         pass.clearValueCount = 2;
         pass.pClearValues = clears.data();
         vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
-        drawScene(frame.commands);
-        drawHud(frame.commands);
-        if (uiReady && !uiIndices.empty() && !uiVertices.empty()) {
+        // The frame graph is the authoritative pass list and order. All current passes share one
+        // forward render pass whose attachment load/store ops and initial/final layouts encode the
+        // compiled transitions (undefined -> attachment, attachment -> present), so no explicit
+        // barriers are recorded yet; multi-pass frames will map compiled transitions to barriers.
+        FrameGraph graph;
+        const auto backbuffer = graph.createResource(
+            {"backbuffer", true, ResourceState::Undefined, ResourceState::Present});
+        const auto depthTarget = graph.createResource({"scene-depth"});
+        graph.addPass("scene",
+                      {{backbuffer, ResourceState::ColorAttachment, true},
+                       {depthTarget, ResourceState::DepthAttachment, true}},
+                      [&](const CompiledFramePass &) { drawScene(frame.commands); });
+        graph.addPass("hud", {{backbuffer, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &) { drawHud(frame.commands); });
+        const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
+        if (drawUiPass)
+            graph.addPass("editor-ui", {{backbuffer, ResourceState::ColorAttachment, true}},
+                          [&](const CompiledFramePass &) { recordUi(frame); });
+        const auto compiled = graph.execute();
+        stats.framePasses = static_cast<std::uint32_t>(compiled.order.size());
+        vkCmdEndRenderPass(frame.commands);
+        check(vkEndCommandBuffer(frame.commands), "end frame commands");
+        return submitAndPresent(frame, image, acquired);
+    }
+
+    void recordUi(Frame &frame) {
+        {
             const VkDeviceSize vertexBytes = uiVertices.size() * sizeof(UiVertex);
             const VkDeviceSize indexBytes = uiIndices.size() * sizeof(std::uint32_t);
             ensureUiCapacity(frame, vertexBytes, indexBytes);
@@ -2432,8 +2457,9 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(uiIndices.size()), 1, 0, 0,
                              0);
         }
-        vkCmdEndRenderPass(frame.commands);
-        check(vkEndCommandBuffer(frame.commands), "end frame commands");
+    }
+
+    bool submitAndPresent(Frame &frame, std::uint32_t image, VkResult acquired) {
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
         VkSubmitInfo submit{};
