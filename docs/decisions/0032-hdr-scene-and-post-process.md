@@ -1,13 +1,13 @@
-# ADR 0030: HDR scene color and final-image post-process controls
+# ADR 0032: HDR scene color and final-image post-process controls
 
 - Date: 2026-10-07
 - Status: Proposed - needs human review
 - Owner: FPS Engine project
-- Roadmap: issue #28 "Post-process stack & anti-aliasing" (first slice); builds on ADR 0028
+- Roadmap: issue #28 "Post-process stack & anti-aliasing" (first slice); builds on ADR 0031
 
 ## Context
 
-ADR 0028 introduced an offscreen scene color and a frame-graph-driven composite pass. The scene
+ADR 0031 introduced an offscreen scene color and a frame-graph-driven composite pass. The scene
 target used the 8-bit sRGB swapchain format, so lighting above 1.0 was clipped before any
 exposure or tonemapping could run.
 

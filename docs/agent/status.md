@@ -355,7 +355,7 @@ audio continues to initialize/play through its existing native workflow.
 The scene renders to RGBA16F when supported (LDR swapchain-format fallback is logged). The
 composite pass applies validated `PostProcessSettings` (exposure, None/Reinhard/ACES-fitted
 tonemapping, contrast, saturation, vignette) via push constants; defaults are an exact identity.
-API: `Renderer::setPostProcess` / `postProcess`. ADR 0030 (Proposed). Verification: new
+API: `Renderer::setPostProcess` / `postProcess`. ADR 0032 (Proposed). Verification: new
 `renderer.post-process` unit test; strict Debug/Release GPU tests render a graded frame
 validation-clean; the default visual capture is unchanged. Pending human verification: try graded
 settings visually; there is no editor UI for them yet. Remaining: bloom, AA, AO, SSR, LUTs, volumes.
@@ -363,7 +363,7 @@ settings visually; there is no editor UI for them yet. Remaining: bloom, AA, AO,
 ## R4 issue #24 — Frame-lifetime resource retirement (render graph groundwork)
 
 The renderer now tracks a submission index per frame slot and releases replaced GPU buffers only
-after every frame submitted before the release has completed (ADR 0028, Proposed). CPU-skinned
+after every frame submitted before the release has completed (ADR 0031, Proposed). CPU-skinned
 overrides own one buffer per frame slot; `setAnimatedMesh` stages vertices and `render()` uploads
 into the current slot right after its fence wait. Per-frame animated updates, override
 replacement/removal, imported-mesh and imported-texture revision reloads and UI buffer growth no

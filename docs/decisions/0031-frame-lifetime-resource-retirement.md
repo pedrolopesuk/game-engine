@@ -1,4 +1,4 @@
-# ADR 0028: Frame-lifetime resource retirement (render graph groundwork)
+# ADR 0031: Frame-lifetime resource retirement (render graph groundwork)
 
 - Date: 2026-10-07
 - Status: Proposed - needs human review
