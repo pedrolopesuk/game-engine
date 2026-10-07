@@ -7,8 +7,29 @@
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
 - **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
-  slice. **Authorized current work:** R7 issue #42, Production physics layer first vertical slice;
+  slice. **Authorized current work:** R3 issue #18, Visual scripting runtime first vertical slice;
   M5 remains deferred.
+- **R3 issue #18 — Visual scripting runtime (first vertical slice):** ADR 0030 is Proposed - needs
+  human review. The engine-only `fps_script` library loads version-1 `.fpsgraph` documents through the
+  shared versioned-document framework, validates node/link ids and pin types, lowers nodes to bounded
+  instructions, and interprets per-instance variables, events, native bindings, sequence/branch control,
+  logging, and explicit-time latent delay. The sandbox optionally loads the starter training-target
+  graph and dispatches its `OnHit` event; missing graph preserves existing hit handling. Focused tests
+  cover serialization, deterministic instances, variable updates, event/function bindings, delay,
+  branching/sequence ordering, compile diagnostics, instruction exhaustion and call-depth rejection.
+  Debug `scripts\\build.cmd windows-debug` and Release `scripts\\build.cmd windows-release` passed with
+  CTest **27/27** in each configuration. clang-format 20.1.8, `python scripts/check-format.py`, and
+  `git diff --check` passed. No dependency or license changes.
+
+  This is intentionally a coherent first runtime slice of the larger issue. The current starter consumer
+  is application-level and log-only; there is not yet a typed GameObject behavior component or editor
+  Play integration. Graph data-flow for typed pins/function arguments and comparison/arithmetic outputs,
+  broad event payload wiring, graph-authored callable functions/recursion, ResourceManager integration/hot reload, UI/debugger,
+  macros/interfaces/inheritance and C++ code generation remain deferred. No dependency or license
+  changes. **Pending human verification:** review ADR 0030's VM/budget, format and deferral decisions;
+  launch `build\\windows-debug\\fps_sandbox.exe`, press Space and fire at a target, confirm a
+  `subsystem=script event=log message=training-target-hit` line, then repeat Play/Stop in `fps_editor`
+  and confirm existing behavior is unaffected. No manual GUI or visual check was performed.
 - **R7 issue #42 — Production physics layer (first vertical slice):** implementation and focused
   tests are recorded below; ADR 0027 is Proposed - needs human review. Character-mover replacement,
   async physics, profiling, authored joints/editor viewer, ragdoll, destruction and vehicles remain

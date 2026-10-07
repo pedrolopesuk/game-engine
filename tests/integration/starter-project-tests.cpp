@@ -5,6 +5,7 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "projects/fps-editor/project.hpp"
@@ -87,6 +88,14 @@ int main(int argc, char **argv) {
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        auto targetGraph =
+            script::load(project.assetRoot() / "gameobjects/training-target-hit.fpsgraph");
+        auto targetProgram = script::compile(targetGraph);
+        require(targetProgram.valid(), "starter target behavior graph must compile");
+        script::Instance targetBehavior(std::move(targetProgram));
+        require(targetBehavior.emit("OnHit") && targetBehavior.logs().size() == 1 &&
+                    targetBehavior.logs().front() == "training-target-hit",
+                "starter training-target graph must execute its hit behavior");
         const auto botInstance = std::find_if(
             authored.entities().begin(), authored.entities().end(), [](const auto &entity) {
                 return entity.gameObject &&

@@ -13,6 +13,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -197,6 +198,18 @@ void runApplication(const ApplicationOptions &options) {
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
         animation::AnimationSystem animationSystem;
+        std::unique_ptr<script::Instance> targetHitBehavior;
+        std::size_t targetHitLogCursor = 0;
+        const auto targetGraphPath = project.assets / "gameobjects/training-target-hit.fpsgraph";
+        if (std::filesystem::is_regular_file(targetGraphPath)) {
+            auto graph = script::load(targetGraphPath);
+            auto program = script::compile(graph);
+            if (!program.valid())
+                throw std::runtime_error("training target graph failed validation at node " +
+                                         std::to_string(program.diagnostics.front().nodeId) + ": " +
+                                         program.diagnostics.front().message);
+            targetHitBehavior = std::make_unique<script::Instance>(std::move(program));
+        }
         gameplay::PlayerConfig playerTuning;
         scene::WeaponComponent starterWeapon;
         float weaponReloadSeconds = 1;
@@ -493,6 +506,16 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=combat event=hit hits=" +
                              std::to_string(playerFrame.combat.hits) +
                              " distance=" + std::to_string(playerFrame.combat.lastHitDistance));
+                    if (targetHitBehavior) {
+                        (void)targetHitBehavior->emit("OnHit");
+                        const auto &messages = targetHitBehavior->logs();
+                        for (; targetHitLogCursor < messages.size(); ++targetHitLogCursor)
+                            log.info("subsystem=script event=log message=" +
+                                     messages[targetHitLogCursor]);
+                        if (!targetHitBehavior->failure().empty())
+                            log.info("subsystem=script event=execution-failed detail=" +
+                                     targetHitBehavior->failure());
+                    }
                 }
                 if (started && player && playerFrame.combat.kills > 0) {
                     log.info("subsystem=combat event=target-down total-kills=" +

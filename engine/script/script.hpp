@@ -1,0 +1,149 @@
+#pragma once
+
+#include "engine/core/camera.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace fps::script {
+
+using Value = std::variant<bool, std::int64_t, double, core::Vec3, std::string, std::uint64_t>;
+enum class Type : std::uint8_t { Boolean, Integer, Float, Vec3, String, EntityId, Execution };
+enum class Op : std::uint8_t {
+    Event,
+    Constant,
+    SetVariable,
+    Add,
+    Branch,
+    Sequence,
+    Call,
+    EmitEvent,
+    Log,
+    Delay
+};
+
+struct Pin {
+    std::string name;
+    Type type = Type::Execution;
+    bool output = false;
+    bool required = false;
+    bool operator==(const Pin &) const = default;
+};
+
+struct Node {
+    std::uint64_t id = 0;
+    Op op = Op::Event;
+    std::string name;
+    std::vector<Pin> pins;
+    Value value = false;
+};
+
+struct Link {
+    std::uint64_t fromNode = 0;
+    std::string fromPin;
+    std::uint64_t toNode = 0;
+    std::string toPin;
+    bool operator==(const Link &) const = default;
+};
+
+struct Variable {
+    std::string name;
+    Type type = Type::Boolean;
+    Value initial = false;
+};
+
+struct Function {
+    std::string name;
+    std::vector<Type> inputs;
+    std::vector<Type> outputs;
+    bool operator==(const Function &) const = default;
+};
+
+struct Graph {
+    std::vector<Node> nodes;
+    std::vector<Link> links;
+    std::vector<Variable> variables;
+    std::vector<Function> functions;
+};
+
+struct Diagnostic {
+    std::uint64_t nodeId = 0;
+    bool warning = false;
+    std::string message;
+};
+
+struct Limits {
+    std::size_t instructionsPerEvent = 1024;
+    std::size_t callDepth = 16;
+};
+
+using NativeFunction = std::function<std::vector<Value>(const std::vector<Value> &)>;
+using NativeEvent = std::function<void(const std::vector<Value> &)>;
+
+class Bindings {
+  public:
+    void addFunction(std::string name, Function signature, NativeFunction function);
+    void addEvent(std::string name, NativeEvent event);
+    const Function *function(const std::string &name) const;
+    const NativeFunction *implementation(const std::string &name) const;
+    const NativeEvent *event(const std::string &name) const;
+
+  private:
+    std::map<std::string, Function, std::less<>> signatures;
+    std::map<std::string, NativeFunction, std::less<>> functions;
+    std::map<std::string, NativeEvent, std::less<>> events;
+};
+
+struct Instruction {
+    Op op = Op::Event;
+    std::uint64_t nodeId = 0;
+    std::string name;
+    std::vector<std::size_t> successors;
+    Value value = false;
+};
+
+struct Program {
+    std::vector<Instruction> instructions;
+    std::vector<Variable> variables;
+    std::vector<Diagnostic> diagnostics;
+    bool valid() const;
+};
+
+Program compile(const Graph &graph, const Bindings &bindings = {});
+std::string serialize(const Graph &graph);
+Graph deserialize(std::string_view text);
+void save(const std::filesystem::path &path, const Graph &graph);
+Graph load(const std::filesystem::path &path);
+
+class Instance {
+  public:
+    explicit Instance(Program program, Limits limits = {}, Bindings bindings = {});
+    bool emit(std::string_view eventName, const std::vector<Value> &arguments = {});
+    bool advance(double seconds);
+    const std::map<std::string, Value, std::less<>> &variables() const;
+    const std::vector<std::string> &logs() const;
+    const std::string &failure() const;
+
+  private:
+    Program code;
+    Limits limits;
+    Bindings bindings;
+    std::map<std::string, Value, std::less<>> values;
+    std::vector<std::string> output;
+    std::string error;
+    double time = 0;
+    std::vector<std::pair<double, std::size_t>> resume;
+    std::size_t depth = 0;
+    bool execute(std::size_t entry);
+};
+
+Type typeOf(const Value &value);
+
+} // namespace fps::script
