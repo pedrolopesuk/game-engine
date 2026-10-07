@@ -25,7 +25,7 @@ bool outlinerSubtreeMatches(const scene::Scene &scene, std::uint64_t parent,
 } // namespace
 
 float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_t &selected,
-                   const ImGuiTextFilter &filter, float guideX) {
+                   const ImGuiTextFilter &filter, float guideX, std::uint64_t *contextEntity) {
     namespace ui = fps::editor::ui;
     float lastMiddle = -1;
     for (const auto &entity : scene.entities()) {
@@ -56,6 +56,10 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
         const bool open = ImGui::TreeNodeEx("##actor", flags);
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
             selected = entity.id;
+        if (contextEntity && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            selected = entity.id;
+            *contextEntity = entity.id;
+        }
         const ImVec2 rowMin = ImGui::GetItemRectMin();
         const ImVec2 rowMax = ImGui::GetItemRectMax();
         const float middle = std::floor((rowMin.y + rowMax.y) * .5f) + .5f;
@@ -84,8 +88,9 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
         ImGui::TextUnformatted(type);
         ImGui::PopStyleColor();
         if (children && open) {
-            const float childLast = drawOutliner(scene, entity.id, selected, filter,
-                                                 cursor.x + ImGui::GetFontSize() * .5f + 2);
+            const float childLast =
+                drawOutliner(scene, entity.id, selected, filter,
+                             cursor.x + ImGui::GetFontSize() * .5f + 2, contextEntity);
             if (childLast >= 0)
                 draw->AddLine({cursor.x + ImGui::GetFontSize() * .5f + 2, rowMax.y},
                               {cursor.x + ImGui::GetFontSize() * .5f + 2, childLast},

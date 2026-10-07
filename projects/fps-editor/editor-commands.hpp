@@ -37,13 +37,22 @@ enum MenuCommand : int {
     MenuAssetSearch,
     MenuAssetShowReferences,
     MenuAssetRenameMove,
+    MenuBuildNavigation,
+    MenuNavigationOverlay,
+    MenuPreviewRoute,
 };
 
 struct EditorCommand {
     int id = 0;
     std::string label;
     std::string shortcut;
+    // Palette group; empty commands are listed under "General".
+    std::string category;
 };
+
+// Display order of command palette groups.
+inline constexpr const char *editorCommandCategories[]{"File",   "Edit",  "View", "Build",  "Play",
+                                                       "Assets", "Tools", "Help", "General"};
 
 class EditorCommandRegistry {
   public:

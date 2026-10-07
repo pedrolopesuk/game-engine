@@ -15,6 +15,7 @@
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
 #include "projects/fps-editor/content-browser.hpp"
+#include "projects/fps-editor/context-actions.hpp"
 #include "projects/fps-editor/editor-commands.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
@@ -444,6 +445,16 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
 
 bool drawSplitter(const char *name, fps::editor::EditorRect rect, ImGuiMouseCursor cursor,
                   const std::function<void(ImVec2)> &drag) {
+    // Widen only the grab area (3 px each side of the 5 px seam -> 11 px) so splitters are easy
+    // to hit; the layout and the drawn seam stay where they are.
+    constexpr float grabMargin = 3;
+    if (rect.width > rect.height) {
+        rect.y -= grabMargin;
+        rect.height += grabMargin * 2;
+    } else {
+        rect.x -= grabMargin;
+        rect.width += grabMargin * 2;
+    }
     ImGui::SetNextWindowPos({rect.x, rect.y}, ImGuiCond_Always);
     ImGui::SetNextWindowSize({rect.width, rect.height}, ImGuiCond_Always);
     constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -978,6 +989,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             selectedPath.clear();
         }
         if (source != 0 && ImGui::BeginPopupContextItem("linked-source-context")) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                ImGui::CloseCurrentPopup();
             ImGui::TextDisabled("%s", browser.sourceName(source).c_str());
             if (ImGui::MenuItem("Remove from Sources")) {
                 browser.removeLinkedFolder(source);
@@ -1046,6 +1059,64 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (ImGui::InvisibleButton("asset", {cardWidth, cardHeight}))
             selectedPath = identity;
         const bool hovered = ImGui::IsItemHovered();
+        if (ImGui::BeginPopupContextItem("asset-context")) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                ImGui::CloseCurrentPopup();
+            selectedPath = identity;
+            const auto index = static_cast<std::size_t>(&asset - browser.entries().data());
+            const bool projectAsset = asset.source == 0;
+            ImGui::TextDisabled("%s", asset.relativePath.filename().string().c_str());
+            ImGui::Separator();
+            if (asset.type == "Game Object" && projectAsset) {
+                if (ImGui::MenuItem("Open Blueprint"))
+                    openBlueprintPath = asset.relativePath;
+                if (ImGui::MenuItem("Instantiate in Scene"))
+                    instantiateBlueprintPath = asset.relativePath;
+                ImGui::Separator();
+            }
+            if (ImGui::MenuItem("Validate"))
+                validate(index);
+            if (ImGui::MenuItem("Show References"))
+                status = "Details lists Depends On / Referenced By for " + path;
+            if (ImGui::MenuItem("Rename / Move...", nullptr, false, projectAsset))
+                status = "Enter a project-relative destination in asset Details for " + path;
+            ImGui::Separator();
+            if (ImGui::MenuItem("Copy Path"))
+                ImGui::SetClipboardText(path.c_str());
+            if (ImGui::MenuItem("Reveal in Explorer")) {
+                auto folder = (browser.sourcePath(asset.source) / asset.relativePath)
+                                  .parent_path()
+                                  .generic_string();
+                std::string url = "file:///";
+                for (const char character : folder)
+                    url += character == ' ' ? std::string("%20") : std::string(1, character);
+                if (!SDL_OpenURL(url.c_str()))
+                    status = std::string("Could not open folder: ") + SDL_GetError();
+            }
+            if (collections && projectAsset) {
+                ImGui::Separator();
+                if (ImGui::BeginMenu("Add to Collection", !collections->collections().empty())) {
+                    for (const auto &[name, members] : collections->collections()) {
+                        (void)members;
+                        if (ImGui::MenuItem(name.c_str())) {
+                            collections->add(name, path);
+                            collections->save();
+                            status = "Added " + path + " to " + name;
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                if (!selectedCollection.empty()) {
+                    const auto removeLabel = "Remove from " + selectedCollection;
+                    if (ImGui::MenuItem(removeLabel.c_str())) {
+                        collections->remove(selectedCollection, path);
+                        collections->save();
+                        status = "Removed " + path + " from " + selectedCollection;
+                    }
+                }
+            }
+            ImGui::EndPopup();
+        }
         auto *draw = ImGui::GetWindowDrawList();
         const ImVec2 end{origin.x + cardWidth, origin.y + cardHeight};
         draw->AddRectFilled(origin, end,
@@ -1651,6 +1722,19 @@ int main() {
         auto &folderDialog = folderDialogState();
         auto &fileDialog = fileDialogState();
         std::string selectedAsset;
+        // Right-click menus and their keyboard shortcuts raise requests; the shared popups open
+        // after the Outliner in one stable ID context (see "Shared right-click menus").
+        fps::editor::EntityClipboard entityClipboard;
+        std::uint64_t contextEntity = 0;
+        bool actorContextRequested = false;
+        bool sceneContextRequested = false;
+        bool renameRequested = false;
+        bool duplicateRequested = false;
+        bool copyRequested = false;
+        bool pasteRequested = false;
+        std::array<char, 65> renameBuffer{};
+        std::optional<fps::scene::GameObjectComponent> componentClipboard;
+        fps::core::Camera rightPressCamera;
         std::size_t selectedAssetSource = 0;
         std::string selectedAssetFolder;
         std::string selectedCollection;
@@ -2596,6 +2680,11 @@ int main() {
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
+            nativeMenu.setChecked(MenuNavigationOverlay, showNavigation && navigationSystem);
+            nativeMenu.setEnabled(MenuNavigationOverlay, navigationSystem != nullptr);
+            nativeMenu.setEnabled(MenuBuildNavigation, !playing);
+            nativeMenu.setEnabled(MenuPreviewRoute,
+                                  !playing && navigationSystem && !navigationStale);
             nativeMenu.setChecked(MenuLocalSpace, localSpace);
             nativeMenu.setEnabled(MenuFrameSelected, !playing && selected != 0);
             nativeMenu.setEnabled(MenuPlay, !playing);
@@ -2708,6 +2797,22 @@ int main() {
                 case MenuCollision:
                     showCollision = !showCollision;
                     break;
+                case MenuBuildNavigation:
+                    if (editable)
+                        bakeNavigation();
+                    break;
+                case MenuNavigationOverlay:
+                    if (navigationSystem)
+                        showNavigation = !showNavigation;
+                    else
+                        status = "No navigation data: Build > Build Navigation first";
+                    break;
+                case MenuPreviewRoute:
+                    if (navigationSystem && !navigationStale)
+                        previewNavigationRoute();
+                    else
+                        status = "Build navigation before previewing a route";
+                    break;
                 case MenuLocalSpace:
                     localSpace = !localSpace;
                     break;
@@ -2754,27 +2859,54 @@ int main() {
             }
 
             if (ImGui::BeginPopup("Command Palette")) {
-                ImGui::SetNextItemWidth(360);
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                    ImGui::CloseCurrentPopup();
+                if (ImGui::IsWindowAppearing())
+                    ImGui::SetKeyboardFocusHere();
+                ImGui::SetNextItemWidth(380);
                 ImGui::InputTextWithHint("##command-search", "Search commands",
                                          commandPaletteFilter.data(), commandPaletteFilter.size());
                 ImGui::Separator();
                 const auto matches = commandRegistry.search(commandPaletteFilter.data());
-                ImGui::BeginChild("Command results", {380, 320}, ImGuiChildFlags_None);
-                for (const auto *command : matches) {
-                    ImGui::PushID(command->id);
-                    const std::string label =
-                        command->label +
-                        (command->shortcut.empty() ? std::string{} : "##" + command->shortcut);
-                    if (ImGui::Selectable(label.c_str(), false)) {
-                        paletteCommand = command->id;
-                        ImGui::CloseCurrentPopup();
+                ImGui::BeginChild("Command results", {380, 360}, ImGuiChildFlags_None);
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 4});
+                bool anyCommand = false;
+                for (const char *category : fps::editor::editorCommandCategories) {
+                    bool header = false;
+                    for (const auto *command : matches) {
+                        const auto &group =
+                            command->category.empty() ? std::string("General") : command->category;
+                        if (group != category)
+                            continue;
+                        if (!header) {
+                            if (anyCommand)
+                                ImGui::Dummy({0, 4});
+                            ImGui::PushFont(ui::fonts().caption);
+                            ImGui::TextDisabled("%s", category);
+                            ImGui::PopFont();
+                            header = true;
+                            anyCommand = true;
+                        }
+                        ImGui::PushID(command->id);
+                        const std::string label =
+                            "  " + command->label +
+                            (command->shortcut.empty() ? std::string{} : "##" + command->shortcut);
+                        if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_None,
+                                              {0, 22})) {
+                            paletteCommand = command->id;
+                            ImGui::CloseCurrentPopup();
+                        }
+                        if (!command->shortcut.empty()) {
+                            ImGui::SameLine(280);
+                            ImGui::AlignTextToFramePadding();
+                            ImGui::TextDisabled("%s", command->shortcut.c_str());
+                        }
+                        ImGui::PopID();
                     }
-                    if (!command->shortcut.empty()) {
-                        ImGui::SameLine(280);
-                        ImGui::TextDisabled("%s", command->shortcut.c_str());
-                    }
-                    ImGui::PopID();
                 }
+                if (!anyCommand)
+                    ImGui::TextDisabled("No matching commands");
+                ImGui::PopStyleVar();
                 ImGui::EndChild();
                 ImGui::EndPopup();
             }
@@ -2959,9 +3091,10 @@ int main() {
             ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
             ImGui::TextUnformatted("Lit");
             ImGui::PopStyleColor();
-            constexpr float snapFieldWidth = 54;
-            const float rightGroupWidth = viewportButton * 5 + snapFieldWidth + 170 +
-                                          ui::metric::buttonGap * 6 + ui::metric::groupGap + 1;
+            // Right group: transform space | collision and navigation overlay toggles. Snap lives
+            // in the footer; build actions (navigation) live in the Build menu.
+            const float rightGroupWidth =
+                viewportButton * 3 + ui::metric::buttonGap * 2 + ui::metric::groupGap + 1;
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 16.f,
                                      layout.viewportToolbar.width - rightGroupWidth - 8));
             if (ui::toolButton({.id = "space",
@@ -2970,20 +3103,7 @@ int main() {
                                                       : "Transform space: World (X)",
                                 .size = {viewportButton, viewportButton}}))
                 localSpace = !localSpace;
-            ImGui::SameLine();
-            if (ui::toolButton({.id = "snap",
-                                .icon = ui::Icon::Snap,
-                                .tooltip = "Snap to grid (C)",
-                                .active = snapStep > 0,
-                                .size = {viewportButton, viewportButton}})) {
-                if (snapStep > 0)
-                    lastSnapStep = snapStep;
-                snapStep = snapStep > 0 ? 0 : std::max(lastSnapStep, .05f);
-            }
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(snapFieldWidth);
-            ImGui::DragFloat("##snap", &snapStep, .05f, 0.f, 45.f, snapStep > 0 ? "%.2f" : "off");
-            ImGui::SetItemTooltip("Snap step (units / degrees)");
+
             ui::toolbarSeparator(viewportButton);
             if (ui::toolButton({.id = "collision",
                                 .icon = ui::Icon::Collision,
@@ -2992,19 +3112,16 @@ int main() {
                                 .size = {viewportButton, viewportButton}}))
                 showCollision = !showCollision;
             ImGui::SameLine();
-            if (ImGui::Button("Bake Nav", {70, viewportButton}))
-                bakeNavigation();
-            ImGui::SameLine();
             ImGui::BeginDisabled(!navigationSystem);
-            if (ImGui::Checkbox("Nav", &showNavigation)) {
-                if (showNavigation && !navigationSystem)
-                    showNavigation = false;
-            }
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!navigationSystem || navigationStale);
-            if (ImGui::Button("Route", {52, viewportButton}))
-                previewNavigationRoute();
+            if (ui::toolButton(
+                    {.id = "nav-overlay",
+                     .icon = ui::Icon::NavMesh,
+                     .tooltip = navigationSystem
+                                    ? "Navigation overlay (P)"
+                                    : "Navigation overlay (Build > Build Navigation first)",
+                     .active = showNavigation && navigationSystem,
+                     .size = {viewportButton, viewportButton}}))
+                showNavigation = !showNavigation;
             ImGui::EndDisabled();
             ui::panelEdges(false, false, true, false);
             ImGui::End();
@@ -3045,13 +3162,207 @@ int main() {
                     ImGui::TextUnformatted(ImGui::TableGetColumnName(column));
                     ImGui::PopStyleColor();
                 }
-                drawOutliner(scene, 0, selected, outlinerFilter);
+                std::uint64_t outlinerContext = 0;
+                drawOutliner(scene, 0, selected, outlinerFilter, -1, &outlinerContext);
                 ImGui::EndTable();
+                if (!playing && outlinerContext != 0) {
+                    contextEntity = outlinerContext;
+                    actorContextRequested = true;
+                }
             }
+            if (!playing && !actorContextRequested &&
+                ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsAnyItemHovered())
+                sceneContextRequested = true;
             ImGui::PopStyleVar(3);
             ImGui::EndDisabled();
             ui::panelEdges(false, false, false, true);
             ImGui::End();
+
+            // Shared right-click menus. Outliner rows, empty Outliner space, quick viewport
+            // right-clicks and shortcuts only raise requests; every popup opens here in one
+            // stable ID context, so no request can leave an unreachable popup open.
+            const auto applySceneEdit = [&](const std::string &label, const auto &edit) {
+                finishInspectorTransaction();
+                const auto before = scene;
+                try {
+                    edit();
+                    history.recordScene(before);
+                    sceneDirty = true;
+                    status = label;
+                    std::cout << "editor event=context-action action=\"" << label << "\"\n"
+                              << std::flush;
+                } catch (const std::exception &error) {
+                    scene = before;
+                    status = label + " failed: " + error.what();
+                }
+            };
+            const auto pasteOffset = [&] {
+                return fps::core::Vec3{snapStep > 0 ? snapStep : 0.5f, 0, 0};
+            };
+            const auto duplicateEntity = [&](std::uint64_t id) {
+                applySceneEdit("Duplicated actor", [&] {
+                    selected = fps::editor::duplicateSubtree(scene, id, pasteOffset());
+                });
+            };
+            const auto copyEntity = [&](std::uint64_t id) {
+                if (const auto *entity = scene.find(id)) {
+                    entityClipboard = fps::editor::copySubtree(scene, id);
+                    status = "Copied " + entity->name + " (" +
+                             std::to_string(entityClipboard.entities.size()) + " actors)";
+                }
+            };
+            const auto pasteEntities = [&](std::uint64_t parent) {
+                if (entityClipboard.empty()) {
+                    status = "Nothing to paste: copy an actor first (Ctrl+C)";
+                    return;
+                }
+                applySceneEdit("Pasted actor", [&] {
+                    selected =
+                        fps::editor::pasteClipboard(scene, entityClipboard, parent, pasteOffset());
+                });
+            };
+            const auto deleteEntity = [&](std::uint64_t id) {
+                applySceneEdit("Deleted actor", [&] {
+                    if (!scene.destroy(id))
+                        throw std::invalid_argument("actor no longer exists");
+                    if (selected == id)
+                        selected = 0;
+                });
+            };
+            if (!playing) {
+                if (duplicateRequested && selected != 0)
+                    duplicateEntity(selected);
+                if (copyRequested && selected != 0)
+                    copyEntity(selected);
+                if (pasteRequested) {
+                    const auto *anchorEntity = scene.find(selected);
+                    pasteEntities(anchorEntity ? anchorEntity->parent : 0);
+                }
+            }
+            duplicateRequested = copyRequested = pasteRequested = false;
+            if (actorContextRequested) {
+                ImGui::OpenPopup("Actor Context");
+                actorContextRequested = false;
+            }
+            if (sceneContextRequested) {
+                ImGui::OpenPopup("Scene Context");
+                sceneContextRequested = false;
+            }
+            if (ImGui::BeginPopup("Actor Context")) {
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                    ImGui::CloseCurrentPopup();
+                // Copy what the menu needs: an action can edit the scene and invalidate pointers.
+                const auto *entity = scene.find(contextEntity);
+                if (!entity || playing) {
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    const auto id = entity->id;
+                    const auto parent = entity->parent;
+                    const auto name = entity->name;
+                    const auto blueprint =
+                        entity->gameObject ? entity->gameObject->blueprintResource : std::string{};
+                    selected = id;
+                    ImGui::TextDisabled("%s  #%llu", name.c_str(),
+                                        static_cast<unsigned long long>(id));
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Rename", "F2"))
+                        renameRequested = true;
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D"))
+                        duplicateEntity(id);
+                    if (ImGui::MenuItem("Copy", "Ctrl+C"))
+                        copyEntity(id);
+                    if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
+                        pasteEntities(parent);
+                    if (ImGui::MenuItem("Paste as Child", nullptr, false, !entityClipboard.empty()))
+                        pasteEntities(id);
+                    if (ImGui::MenuItem("Delete", "Del"))
+                        deleteEntity(id);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Frame Selected", "F"))
+                        frameSelection();
+                    if (ImGui::MenuItem("Reset Transform"))
+                        applySceneEdit("Reset transform",
+                                       [&] { fps::editor::resetTransform(scene, id); });
+                    if (ImGui::MenuItem("Unparent", nullptr, false, parent != 0))
+                        applySceneEdit("Unparented actor",
+                                       [&] { fps::editor::unparent(scene, id); });
+                    if (ImGui::MenuItem("Add Child Actor"))
+                        applySceneEdit("Added child actor", [&] {
+                            selected = fps::editor::createEmptyChild(scene, id);
+                        });
+                    if (!blueprint.empty()) {
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Open Blueprint"))
+                            openBlueprintAt(blueprint);
+                        if (ImGui::MenuItem("Show Blueprint in Content Drawer")) {
+                            selectedAsset = "0:" + blueprint;
+                            layoutSettings.bottomTab = 0;
+                            layoutSettings.dockExpanded = true;
+                            saveEditorLayout(layoutPath, layoutSettings);
+                        }
+                        if (ImGui::MenuItem("Copy Blueprint Path"))
+                            ImGui::SetClipboardText(blueprint.c_str());
+                    }
+                }
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginPopup("Scene Context")) {
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                    ImGui::CloseCurrentPopup();
+                if (playing) {
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    if (ImGui::MenuItem("Add Actor", "Ctrl+Shift+A"))
+                        addActor();
+                    if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
+                        pasteEntities(0);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Build Navigation"))
+                        bakeNavigation();
+                    if (ImGui::MenuItem("Collision Overlay", nullptr, showCollision))
+                        showCollision = !showCollision;
+                }
+                ImGui::EndPopup();
+            }
+            if (renameRequested) {
+                renameRequested = false;
+                if (const auto *entity = scene.find(selected); entity && !playing) {
+                    renameBuffer.fill('\0');
+                    std::snprintf(renameBuffer.data(), renameBuffer.size(), "%s",
+                                  entity->name.c_str());
+                    ImGui::OpenPopup("Rename Actor");
+                }
+            }
+            if (ImGui::BeginPopupModal("Rename Actor", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                if (ImGui::IsWindowAppearing())
+                    ImGui::SetKeyboardFocusHere();
+                ImGui::SetNextItemWidth(280);
+                const bool submitted = ImGui::InputText(
+                    "##rename-actor", renameBuffer.data(), renameBuffer.size(),
+                    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+                const bool valid = fps::editor::validEntityName(renameBuffer.data());
+                if (!valid) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
+                    ImGui::TextUnformatted("Names are 1-64 characters without spaces.");
+                    ImGui::PopStyleColor();
+                }
+                ImGui::BeginDisabled(!valid);
+                if (ImGui::Button("Rename", {100, 0}) || (submitted && valid)) {
+                    const std::string newName(renameBuffer.data());
+                    applySceneEdit("Renamed actor", [&] {
+                        if (!fps::editor::renameEntity(scene, selected, newName))
+                            throw std::invalid_argument("invalid actor name");
+                    });
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", {100, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                    ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
 
             const fps::editor::Viewport viewport{viewportLeft, viewportTop, viewportWidth,
                                                  viewportHeight};
@@ -3103,6 +3414,10 @@ int main() {
                         fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
                                                  viewportWidth / viewportHeight);
                 }
+                if (pressed(SDL_SCANCODE_P) && !keys[SDL_SCANCODE_LALT] &&
+                    !keys[SDL_SCANCODE_RALT] && !keys[SDL_SCANCODE_LCTRL] &&
+                    !keys[SDL_SCANCODE_RCTRL] && navigationSystem)
+                    showNavigation = !showNavigation;
                 if (pressed(SDL_SCANCODE_X))
                     localSpace = !localSpace;
                 if (pressed(SDL_SCANCODE_C))
@@ -3113,6 +3428,14 @@ int main() {
                 !io.WantTextInput) {
                 const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
                 const bool shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+                if (ctrl && !shift && pressed(SDL_SCANCODE_D) && selected != 0)
+                    duplicateRequested = true;
+                if (ctrl && !shift && pressed(SDL_SCANCODE_C) && selected != 0)
+                    copyRequested = true;
+                if (ctrl && !shift && pressed(SDL_SCANCODE_V))
+                    pasteRequested = true;
+                if (!ctrl && pressed(SDL_SCANCODE_F2) && selected != 0)
+                    renameRequested = true;
                 if (ctrl && shift && pressed(SDL_SCANCODE_P)) {
                     commandPaletteFilter.fill('\0');
                     ImGui::OpenPopup("Command Palette");
@@ -3166,6 +3489,29 @@ int main() {
                                           selectionMode};
             interactViewport(scene, selected, camera, viewport, viewportDrag, history, sceneDirty,
                              options, resolvedNavigationEntities);
+            // A quick right-click that did not fly the camera opens the actor (or empty-scene)
+            // context menu; holding the right button still flies as before.
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                rightPressCamera = camera;
+            if (!playing && pointerOverViewport && viewportDrag.axis < 0 &&
+                !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+                io.MouseDownDurationPrev[ImGuiMouseButton_Right] < .35f &&
+                io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Right] < 16.f &&
+                rightPressCamera.yaw == camera.yaw && rightPressCamera.pitch == camera.pitch &&
+                rightPressCamera.position.x == camera.position.x &&
+                rightPressCamera.position.y == camera.position.y &&
+                rightPressCamera.position.z == camera.position.z) {
+                const auto hit = fps::editor::pick(resolvedNavigationEntities(), camera, viewport,
+                                                   {io.MousePos.x, io.MousePos.y});
+                if (hit != 0) {
+                    selected = hit;
+                    contextEntity = hit;
+                    actorContextRequested = true;
+                } else {
+                    sceneContextRequested = true;
+                }
+            }
 
             ImGui::SetNextWindowPos({layout.inspector.x, layout.inspector.y}, ImGuiCond_Always);
             ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
@@ -3270,7 +3616,40 @@ int main() {
                                 return "Audio Emitter";
                         },
                         component);
-                    if (ui::section(componentName)) {
+                    const bool componentOpen = ui::section(componentName);
+                    if (ImGui::BeginPopupContextItem("component-context")) {
+                        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                            ImGui::CloseCurrentPopup();
+                        ImGui::TextDisabled("%s component", componentName);
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Reset to Defaults")) {
+                            component = std::visit(
+                                [](const auto &value) -> fps::scene::GameObjectComponent {
+                                    using T = std::decay_t<decltype(value)>;
+                                    if constexpr (std::is_same_v<T,
+                                                                 fps::scene::AudioEmitterComponent>)
+                                        return fps::scene::AudioEmitterComponent{
+                                            "audio/signal-loop.wav", 1, false, 1, 50};
+                                    else
+                                        return T{};
+                                },
+                                component);
+                            blueprintChanged = true;
+                        }
+                        if (ImGui::MenuItem("Copy Values"))
+                            componentClipboard = component;
+                        const bool compatible =
+                            componentClipboard && componentClipboard->index() == component.index();
+                        if (ImGui::MenuItem("Paste Values", nullptr, false, compatible)) {
+                            component = *componentClipboard;
+                            blueprintChanged = true;
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Remove Component"))
+                            removeComponent = index;
+                        ImGui::EndPopup();
+                    }
+                    if (componentOpen) {
                         if (const auto *mesh = std::get_if<fps::scene::MeshComponent>(&component)) {
                             auto value = *mesh;
                             textField("Mesh Resource", value.meshResource);
@@ -4125,19 +4504,65 @@ int main() {
                 ImGui::SameLine(0, 8);
                 ui::statusItem("Blueprint Unsaved", ui::color::warning);
             }
+            if (!playing && navigationStale) {
+                // Stale navigation is a build problem: surface it here with a one-click fix
+                // instead of a permanent toolbar button.
+                ImGui::SameLine(0, 8);
+                ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::warning));
+                ImGui::PushStyleColor(ImGuiCol_Button, ui::color::vec(ui::color::background));
+                if (ImGui::SmallButton("Navigation stale - Rebuild"))
+                    bakeNavigation();
+                ImGui::PopStyleColor(2);
+                ImGui::SetItemTooltip("Scene changed since navigation was built (Build menu)");
+            }
             ui::statusSeparator();
             {
                 const float timingWidth = 120;
-                const float messageWidth =
-                    std::max(0.f, layout.status.width - ImGui::GetCursorPosX() - timingWidth - 20);
+                // Snap controls: same 28 px toggle and 54 px step field as the former toolbar
+                // group, vertically centered in the footer, left of the frame timing.
+                constexpr float snapButton = 28;
+                constexpr float snapFieldWidth = 54;
+                const float snapGroupWidth = snapButton + 4 + snapFieldWidth;
+                const float snapX = layout.status.width - timingWidth - 20 - snapGroupWidth;
+                const float messageWidth = std::max(0.f, snapX - ImGui::GetCursorPosX() - 16);
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
                 ImGui::PushClipRect(origin, {origin.x + messageWidth, origin.y + 20}, true);
                 ui::statusItem(status.c_str(), ui::color::textTertiary);
                 ImGui::PopClipRect();
+                {
+                    const ImVec2 restore = ImGui::GetCursorPos();
+                    ImGui::PopFont();
+                    ImGui::SetCursorPos(
+                        {snapX, (fps::editor::EditorLayout::statusHeight - snapButton) * .5f});
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 0});
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                        {4, (snapButton - ImGui::GetFontSize()) * .5f});
+                    ImGui::BeginDisabled(playing);
+                    if (ui::toolButton({.id = "snap",
+                                        .icon = ui::Icon::Snap,
+                                        .tooltip = "Snap to grid (C)",
+                                        .active = snapStep > 0,
+                                        .size = {snapButton, snapButton}})) {
+                        if (snapStep > 0)
+                            lastSnapStep = snapStep;
+                        snapStep = snapStep > 0 ? 0 : std::max(lastSnapStep, .05f);
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(snapFieldWidth);
+                    ImGui::DragFloat("##snap", &snapStep, .05f, 0.f, 45.f,
+                                     snapStep > 0 ? "%.2f" : "off");
+                    ImGui::SetItemTooltip("Snap step (units / degrees)");
+                    ImGui::EndDisabled();
+                    ImGui::PopStyleVar(2);
+                    ImGui::PushFont(ui::fonts().caption);
+                    ImGui::SetCursorPos(restore);
+                }
                 char timing[48];
                 std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS", deltaSeconds * 1000,
                               deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f);
-                ImGui::SameLine(layout.status.width - ImGui::CalcTextSize(timing).x - 10);
+                ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + layout.status.width -
+                                               ImGui::CalcTextSize(timing).x - 10,
+                                           origin.y});
                 ui::statusItem(timing, ui::color::textTertiary);
             }
             ImGui::PopFont();
