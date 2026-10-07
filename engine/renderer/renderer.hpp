@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/post-process.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/scene/scene.hpp"
 
@@ -33,6 +34,17 @@ struct RendererStats {
     bool synchronizationValidation = false;
     std::uint32_t drawCalls = 0;
     std::uint32_t textureUploads = 0;
+    // Full-device stalls (vkDeviceWaitIdle) taken outside shutdown. Per-frame paths such as
+    // CPU-skinned vertex updates, mesh reloads and UI buffer growth must not add to this.
+    std::uint64_t deviceIdleWaits = 0;
+    // GPU buffers whose release was deferred until the frames that used them completed.
+    std::uint64_t deferredReleases = 0;
+    // Passes executed by the last recorded frame graph (scene, HUD, optional editor UI).
+    std::uint32_t framePasses = 0;
+    // Explicit image barriers recorded from frame graph transitions (cumulative).
+    std::uint64_t graphBarriers = 0;
+    // True when the scene renders to RGBA16F (HDR); false on the LDR swapchain-format fallback.
+    bool hdrSceneColor = false;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -106,6 +118,10 @@ class Renderer {
     // framebuffer pixels with the origin at the top-left.
     void setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,
                          std::uint32_t height);
+    // Final-image controls applied by the composite pass. Throws std::invalid_argument for
+    // non-finite or out-of-range values (see post-process.hpp); takes effect on the next frame.
+    void setPostProcess(const PostProcessSettings &settings);
+    PostProcessSettings postProcess() const;
     RendererStats statistics() const;
 
   private:

@@ -153,6 +153,10 @@ int main(int argc, char **argv) {
             require(original.drawCalls == 13,
                     "scene must submit floor, five objects, four walls and three targets");
             require(original.textureUploads == 1, "scene must upload one shared texture");
+            require(original.framePasses == 3,
+                    "frame graph must run scene, HUD and composite passes without editor UI");
+            require(original.graphBarriers >= original.presentedFrames,
+                    "every frame must record the graph's scene-color -> shader-read barrier");
             std::vector<std::uint8_t> uiPixels(4 * 4 * 4, 255);
             renderer.setUiTexture(4, 4, uiPixels);
             const std::vector<fps::renderer::UiVertex> uiVertices{{-0.4f, -0.4f, 0, 0, 1, 1, 1, 1},
@@ -162,6 +166,31 @@ int main(int argc, char **argv) {
             const std::vector<std::uint32_t> uiIndices{0, 1, 2, 2, 3, 0};
             renderer.drawUi(uiVertices, uiIndices);
             renderFrames(window, renderer, 8);
+            require(renderer.statistics().framePasses == 4,
+                    "frame graph must add the editor UI pass when UI geometry is submitted");
+            // Non-default final-image controls run through the composite pass under strict
+            // validation; invalid settings are rejected without changing the active ones.
+            fps::renderer::PostProcessSettings graded;
+            graded.exposure = 1.5f;
+            graded.tonemapper = fps::renderer::Tonemapper::AcesFitted;
+            graded.contrast = 1.1f;
+            graded.saturation = 0.8f;
+            graded.vignette = 0.35f;
+            renderer.setPostProcess(graded);
+            renderFrames(window, renderer, 6);
+            bool rejected = false;
+            try {
+                renderer.setPostProcess({0.0f});
+            } catch (const std::invalid_argument &) {
+                rejected = true;
+            }
+            require(rejected && renderer.postProcess() == graded,
+                    "invalid post-process settings must be rejected and leave the active ones");
+            renderer.setPostProcess({});
+            renderFrames(window, renderer, 2);
+            require(renderer.statistics().validationErrors == 0 &&
+                        renderer.statistics().validationWarnings == 0,
+                    "graded composite must stay validation-clean");
             // Editor scenario path: a selected entity draws with a highlight; a constrained
             // viewport must not trip synchronization validation.
             auto scenario = fps::scene::Scene::defaultArena();
@@ -214,12 +243,19 @@ int main(int argc, char **argv) {
                 renderFrames(window, renderer, 8);
                 require(renderer.statistics().textureUploads == 2,
                         "BMP scene texture assignment must upload one cached image material");
+                const auto beforeTextureReload = renderer.statistics();
                 modifyBitmapAndAdvanceStamp(gpuTestAssets / gpuTextureReference);
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
                 require(
                     renderer.statistics().textureUploads == 3,
                     "editing a cached source in place must reload the CPU resource and GPU image");
+                require(renderer.statistics().deviceIdleWaits ==
+                                beforeTextureReload.deviceIdleWaits &&
+                            renderer.statistics().deferredReleases >
+                                beforeTextureReload.deferredReleases,
+                        "texture hot-reload must retire the old image/descriptor after in-flight "
+                        "frames instead of stalling the device");
                 gpuPngReference = makeGpuPng(gpuTestAssets);
                 importedScenario.find(model)->textureAsset = gpuPngReference;
                 renderer.setScenario(importedScenario.entities());
@@ -256,6 +292,32 @@ int main(int argc, char **argv) {
                             renderer.statistics().validationWarnings == 0,
                         "CPU-skinned vertices and selection hull must draw under strict Vulkan "
                         "validation");
+                // Per-frame skinned updates are staged and uploaded per frame slot after its
+                // fence wait: no full-device stall, still validation- and sync-clean.
+                const auto beforeUpdates = renderer.statistics();
+                for (int frame = 0; frame < 24; ++frame) {
+                    playback.advance(1.0 / 60.0);
+                    renderer.setAnimatedMesh(flagEntity, flagPath, playback.deform(flagEntity));
+                    renderFrames(window, renderer, 1);
+                }
+                const auto afterUpdates = renderer.statistics();
+                require(afterUpdates.deviceIdleWaits == beforeUpdates.deviceIdleWaits,
+                        "per-frame CPU-skinned updates must not stall the whole device");
+                require(afterUpdates.presentedFrames >= beforeUpdates.presentedFrames + 20,
+                        "animated update frames must keep presenting");
+                // Removing and recreating the override while frames are in flight retires the
+                // old buffers instead of waiting for the device.
+                renderer.setAnimatedMesh(flagEntity, flagPath, {});
+                renderer.setAnimatedMesh(flagEntity, flagPath, playback.deform(flagEntity));
+                renderFrames(window, renderer, 4);
+                const auto afterReplace = renderer.statistics();
+                require(afterReplace.deviceIdleWaits == beforeUpdates.deviceIdleWaits,
+                        "replacing a CPU-skinned override must not stall the whole device");
+                require(afterReplace.deferredReleases > afterUpdates.deferredReleases,
+                        "in-flight skinned buffers must be retired through deferred release");
+                require(afterReplace.validationErrors == 0 && afterReplace.validationWarnings == 0,
+                        "deferred release and per-slot uploads must stay validation-clean "
+                        "including synchronization validation");
                 renderer.setAnimatedMesh(flagEntity, flagPath, {});
                 renderer.setSelectedEntity(0);
                 renderer.setScenario({});

@@ -350,6 +350,42 @@ rejected; CMake also rejects a violation during configure. clang-format **20.1.8
 `python scripts/check-format.py` and `git diff --check` passed. **Pending human verification:** review
 ADR 0020's static-first decision, inspect CMake domain annotations and confirm the starter sandbox's
 audio continues to initialize/play through its existing native workflow.
+## R4 issue #28 — HDR scene color and post-process first slice
+
+The scene renders to RGBA16F when supported (LDR swapchain-format fallback is logged). The
+composite pass applies validated `PostProcessSettings` (exposure, None/Reinhard/ACES-fitted
+tonemapping, contrast, saturation, vignette) via push constants; defaults are an exact identity.
+API: `Renderer::setPostProcess` / `postProcess`. ADR 0030 (Proposed). Verification: new
+`renderer.post-process` unit test; strict Debug/Release GPU tests render a graded frame
+validation-clean; the default visual capture is unchanged. Pending human verification: try graded
+settings visually; there is no editor UI for them yet. Remaining: bloom, AA, AO, SSR, LUTs, volumes.
+
+## R4 issue #24 — Frame-lifetime resource retirement (render graph groundwork)
+
+The renderer now tracks a submission index per frame slot and releases replaced GPU buffers only
+after every frame submitted before the release has completed (ADR 0028, Proposed). CPU-skinned
+overrides own one buffer per frame slot; `setAnimatedMesh` stages vertices and `render()` uploads
+into the current slot right after its fence wait. Per-frame animated updates, override
+replacement/removal, imported-mesh and imported-texture revision reloads and UI buffer growth no
+longer call
+`vkDeviceWaitIdle`. `RendererStats` gains `deviceIdleWaits` (remaining non-shutdown stalls) and
+`deferredReleases`.
+
+A graphics-API-free frame graph (`fps_frame_graph`) now orders the scene/HUD/editor-UI passes each
+frame, culls unused passes and derives state transitions; `renderer.frame-graph` unit tests cover
+ordering, culling, side effects, transitions, lifetimes and invalid graphs.
+
+Verification: strict Debug and Release `--gpu-tests` (validation + synchronization validation)
+assert zero device-idle waits across 24 animated update frames and across an in-flight override
+replacement, with no validation warnings or errors.
+
+The scene now renders offscreen and a composite pass copies it to the swapchain; the graph's
+scene-color transition is an explicit barrier (`graphBarriers`). Strict GPU tests stay validation-
+and sync-clean, and the renderer visual capture matched its reference colors.
+
+Limits: transient images are not yet allocated/aliased by the graph; the editor UI font texture upload
+still waits for the device; `renderer.cpp` is not split yet. Pending human verification:
+watch the animated banner in sandbox/editor Play for flicker or stale frames.
 
 ## R2 issue #5 — Property reflection first vertical slice
 

@@ -3,6 +3,7 @@
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -233,6 +234,24 @@ struct Renderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
     };
     std::vector<Depth> depths;
+    // Offscreen scene color per swapchain image. The scene render pass (scene, HUD, editor UI)
+    // targets it; the composite pass samples it into the swapchain image. The frame graph's
+    // color-attachment -> shader-read transition between them is recorded as an explicit barrier.
+    std::vector<Depth> sceneColors;
+    VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
+    // Scene color format: RGBA16F (HDR) when the GPU can render, blend and sample it; otherwise the
+    // swapchain format (LDR). Exposure/tonemapping then operate on clamped values.
+    VkFormat sceneFormat = VK_FORMAT_UNDEFINED;
+    PostProcessSettings post;
+    VkRenderPass presentRenderPass = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> presentFramebuffers;
+    VkPipelineLayout compositeLayout = VK_NULL_HANDLE;
+    VkPipeline compositePipeline = VK_NULL_HANDLE;
+    VkShaderModule compositeVertex = VK_NULL_HANDLE;
+    VkShaderModule compositeFragment = VK_NULL_HANDLE;
+    VkSampler compositeSampler = VK_NULL_HANDLE;
+    VkDescriptorPool compositePool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> compositeSets;
     core::Camera camera;
     struct Vertex {
         core::Vec3 position;
@@ -263,8 +282,27 @@ struct Renderer::Impl {
         VkDeviceMemory uiIndexMemory = VK_NULL_HANDLE;
         VkDeviceSize uiIndexCapacity = 0;
     };
-    std::array<Frame, 2> frames{};
+    static constexpr std::size_t framesInFlight = 2;
+    std::array<Frame, framesInFlight> frames{};
     std::size_t currentFrame = 0;
+    // Frame-lifetime tracking. Every frame submission gets a monotonically increasing index;
+    // a fence wait on a slot proves its submission, and (queue submission order) every earlier
+    // one, has completed. Buffers retired while frames are in flight are released only once all
+    // submissions recorded before the retirement have completed, so no per-frame path needs a
+    // full-device stall.
+    std::uint64_t submittedFrames = 0;
+    std::uint64_t completedFrames = 0;
+    std::array<std::uint64_t, framesInFlight> slotSubmission{};
+    struct RetiredBuffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        std::uint64_t releaseAfter = 0;
+        // Optional image resources retired together (imported texture replacement).
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+    };
+    std::vector<RetiredBuffer> retiredBuffers;
     bool resizeRequested = true;
     std::vector<scene::Entity> scenario;
     struct GpuMesh {
@@ -278,10 +316,15 @@ struct Renderer::Impl {
         std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuMesh> importedMeshes;
+    // CPU-skinned meshes keep one buffer per frame slot. New vertices are staged on the CPU and
+    // copied into a slot's buffer only after that slot's fence wait, so an update never writes
+    // memory a submitted frame may still be reading.
     struct AnimatedGpuMesh {
         std::string asset;
-        GpuMesh gpu;
+        std::array<GpuMesh, framesInFlight> slots{};
         std::size_t vertexCount = 0;
+        std::vector<resources::MeshVertex> pending;
+        std::array<bool, framesInFlight> slotStale{};
     };
     std::unordered_map<std::uint64_t, AnimatedGpuMesh> animatedMeshes;
     VkDeviceSize importedMeshBytes = 0;
@@ -304,7 +347,8 @@ struct Renderer::Impl {
         if (!device ||
             (importedMeshes.empty() && importedTextures.empty() && animatedMeshes.empty()))
             return;
-        check(vkDeviceWaitIdle(device), "wait before clearing project resource cache");
+        waitDeviceIdle("wait before clearing project resource cache");
+        releaseAllRetiredBuffers();
         for (const auto &[key, mesh] : importedMeshes) {
             (void)key;
             if (mesh.buffer)
@@ -316,10 +360,12 @@ struct Renderer::Impl {
         importedMeshBytes = 0;
         for (const auto &[entity, animated] : animatedMeshes) {
             (void)entity;
-            if (animated.gpu.buffer)
-                vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
-            if (animated.gpu.memory)
-                vkFreeMemory(device, animated.gpu.memory, nullptr);
+            for (const auto &slot : animated.slots) {
+                if (slot.buffer)
+                    vkDestroyBuffer(device, slot.buffer, nullptr);
+                if (slot.memory)
+                    vkFreeMemory(device, slot.memory, nullptr);
+            }
         }
         animatedMeshes.clear();
         for (const auto &[key, cachedTexture] : importedTextures) {
@@ -640,6 +686,121 @@ struct Renderer::Impl {
         check(vkAllocateMemory(device, &info, nullptr, &memory), "allocate GPU memory");
     }
 
+    // Counted full-device stall for rare, non-per-frame paths (asset-root change, texture reload,
+    // swapchain recreation). Shutdown/finish waits are not counted.
+    void waitDeviceIdle(std::string_view operation) {
+        check(vkDeviceWaitIdle(device), operation);
+        ++stats.deviceIdleWaits;
+    }
+
+    // Releases the buffer now when no frame has been submitted since the last completion
+    // proof; otherwise defers it until every frame submitted so far has completed.
+    void retireBuffer(VkBuffer buffer, VkDeviceMemory memory) noexcept {
+        if (!buffer && !memory)
+            return;
+        if (submittedFrames == completedFrames) {
+            if (buffer)
+                vkDestroyBuffer(device, buffer, nullptr);
+            if (memory)
+                vkFreeMemory(device, memory, nullptr);
+            return;
+        }
+        try {
+            retiredBuffers.push_back({buffer, memory, submittedFrames});
+            ++stats.deferredReleases;
+        } catch (...) {
+            // Out of host memory while deferring: fall back to a correct (but stalling) release.
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                std::fputs("renderer GPU wait failed during deferred-release fallback\n", stderr);
+            if (buffer)
+                vkDestroyBuffer(device, buffer, nullptr);
+            if (memory)
+                vkFreeMemory(device, memory, nullptr);
+        }
+    }
+
+    void destroyRetired(const RetiredBuffer &retired) noexcept {
+        if (retired.descriptor)
+            (void)vkFreeDescriptorSets(device, materialPool, 1, &retired.descriptor);
+        if (retired.view)
+            vkDestroyImageView(device, retired.view, nullptr);
+        if (retired.image)
+            vkDestroyImage(device, retired.image, nullptr);
+        if (retired.buffer)
+            vkDestroyBuffer(device, retired.buffer, nullptr);
+        if (retired.memory)
+            vkFreeMemory(device, retired.memory, nullptr);
+    }
+
+    // Same frame-lifetime rule as retireBuffer, for a replaced imported texture: its descriptor
+    // may still be bound by frames in flight.
+    void retireTexture(const GpuTexture &replaced) noexcept {
+        const RetiredBuffer retired{VK_NULL_HANDLE, replaced.memory, submittedFrames,
+                                    replaced.image, replaced.view,   replaced.descriptor};
+        if (submittedFrames == completedFrames) {
+            destroyRetired(retired);
+            return;
+        }
+        try {
+            retiredBuffers.push_back(retired);
+            ++stats.deferredReleases;
+        } catch (...) {
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                std::fputs("renderer GPU wait failed during deferred-release fallback\n", stderr);
+            destroyRetired(retired);
+        }
+    }
+
+    void retireMesh(GpuMesh &mesh) noexcept {
+        retireBuffer(mesh.buffer, mesh.memory);
+        mesh.buffer = VK_NULL_HANDLE;
+        mesh.memory = VK_NULL_HANDLE;
+    }
+
+    void releaseCompletedBuffers() noexcept {
+        auto keep = retiredBuffers.begin();
+        for (auto &retired : retiredBuffers) {
+            if (retired.releaseAfter <= completedFrames) {
+                destroyRetired(retired);
+            } else {
+                *keep++ = retired;
+            }
+        }
+        retiredBuffers.erase(keep, retiredBuffers.end());
+    }
+
+    // Only valid once the device is idle (shutdown or after an explicit idle wait).
+    void releaseAllRetiredBuffers() noexcept {
+        completedFrames = submittedFrames;
+        releaseCompletedBuffers();
+    }
+
+    void releaseAnimatedMesh(AnimatedGpuMesh &animated) noexcept {
+        for (auto &slot : animated.slots) {
+            importedMeshBytes -= slot.bytes;
+            slot.bytes = 0;
+            retireMesh(slot);
+        }
+    }
+
+    // Called after the current slot's fence wait: that slot's buffers are no longer read by
+    // the GPU, so staged skinned vertices can be written in place.
+    void uploadStaleAnimatedSlots(std::size_t slot) {
+        for (auto &[entity, animated] : animatedMeshes) {
+            (void)entity;
+            if (!animated.slotStale[slot])
+                continue;
+            auto &gpu = animated.slots[slot];
+            void *mapped = nullptr;
+            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map CPU-skinned vertex buffer");
+            std::memcpy(mapped, animated.pending.data(),
+                        animated.pending.size() * sizeof(resources::MeshVertex));
+            vkUnmapMemory(device, gpu.memory);
+            animated.slotStale[slot] = false;
+        }
+    }
+
     GpuMesh &importedMesh(const std::string &asset) {
         const auto failureKey = assetRoot.generic_string() + "|mesh|" + asset;
         if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
@@ -655,12 +816,9 @@ struct Renderer::Impl {
         if (const auto found = importedMeshes.find(key); found != importedMeshes.end()) {
             if (found->second.revision == resource.info.revision)
                 return found->second;
-            check(vkDeviceWaitIdle(device), "wait before reloading imported mesh");
+            // In-flight frames may still draw the old revision; defer its release.
             importedMeshBytes -= found->second.bytes;
-            if (found->second.buffer)
-                vkDestroyBuffer(device, found->second.buffer, nullptr);
-            if (found->second.memory)
-                vkFreeMemory(device, found->second.memory, nullptr);
+            retireMesh(found->second);
             importedMeshes.erase(found);
         }
         const auto &mesh = *resource.data;
@@ -727,10 +885,7 @@ struct Renderer::Impl {
         const auto existing = animatedMeshes.find(entity);
         if (vertices.empty()) {
             if (existing != animatedMeshes.end()) {
-                check(vkDeviceWaitIdle(device), "wait before removing animated mesh override");
-                importedMeshBytes -= existing->second.gpu.bytes;
-                vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
-                vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+                releaseAnimatedMesh(existing->second);
                 animatedMeshes.erase(existing);
             }
             return;
@@ -745,69 +900,75 @@ struct Renderer::Impl {
                 "CPU-skinned vertices do not match a skeletal mesh resource");
         if (existing != animatedMeshes.end() && existing->second.asset == asset &&
             existing->second.vertexCount == vertices.size()) {
-            check(vkDeviceWaitIdle(device), "wait before updating CPU-skinned vertex buffer");
-            void *mapped = nullptr;
-            check(vkMapMemory(device, existing->second.gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
-                  "map CPU-skinned vertex buffer");
-            std::memcpy(mapped, vertices.data(), vertices.size_bytes());
-            vkUnmapMemory(device, existing->second.gpu.memory);
+            // Stage only; each slot's buffer is rewritten after its own fence wait in render().
+            existing->second.pending.assign(vertices.begin(), vertices.end());
+            existing->second.slotStale.fill(true);
             return;
         }
         if (existing != animatedMeshes.end()) {
-            check(vkDeviceWaitIdle(device), "wait before replacing CPU-skinned mesh");
-            importedMeshBytes -= existing->second.gpu.bytes;
-            vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
-            vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+            releaseAnimatedMesh(existing->second);
             animatedMeshes.erase(existing);
         }
         const VkDeviceSize vertexBytes = vertices.size_bytes();
         const VkDeviceSize indexBytes = source.indices.size() * sizeof(std::uint32_t);
         const VkDeviceSize hullBytes = indexBytes;
         const VkDeviceSize totalBytes = vertexBytes + indexBytes + hullBytes;
-        if (totalBytes > 64 * 1024 * 1024 || importedMeshBytes + totalBytes > 256 * 1024 * 1024)
+        const VkDeviceSize allSlotBytes = totalBytes * framesInFlight;
+        if (totalBytes > 64 * 1024 * 1024 || importedMeshBytes + allSlotBytes > 256 * 1024 * 1024)
             throw std::runtime_error("CPU-skinned mesh exceeds renderer GPU cache bounds");
-        GpuMesh gpu;
-        VkBufferCreateInfo create{};
-        create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        create.size = totalBytes;
-        create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
-              "create CPU-skinned mesh buffer");
+        auto reversed = source.indices;
+        for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
+            std::swap(reversed[triangle + 1], reversed[triangle + 2]);
+        AnimatedGpuMesh animated{};
+        animated.asset = asset;
+        animated.vertexCount = vertices.size();
+        animated.pending.assign(vertices.begin(), vertices.end());
         try {
-            VkMemoryRequirements requirements{};
-            vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
-            allocate(requirements,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     gpu.memory);
-            check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
-                  "bind CPU-skinned mesh buffer");
-            void *mapped = nullptr;
-            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
-                  "map CPU-skinned mesh buffer");
-            std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vertexBytes));
-            std::memcpy(static_cast<char *>(mapped) + vertexBytes, source.indices.data(),
-                        static_cast<std::size_t>(indexBytes));
-            auto reversed = source.indices;
-            for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
-                std::swap(reversed[triangle + 1], reversed[triangle + 2]);
-            std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
-                        static_cast<std::size_t>(hullBytes));
-            vkUnmapMemory(device, gpu.memory);
-            gpu.indexOffset = vertexBytes;
-            gpu.hullOffset = vertexBytes + indexBytes;
-            gpu.bytes = totalBytes;
-            gpu.indices = static_cast<std::uint32_t>(source.indices.size());
-            gpu.hullIndices = gpu.indices;
-            AnimatedGpuMesh animated{asset, gpu, vertices.size()};
-            if (!animatedMeshes.emplace(entity, std::move(animated)).second)
+            // Fresh buffers are not referenced by any submitted frame yet, so every slot can be
+            // filled immediately; nothing is stale.
+            for (auto &gpu : animated.slots) {
+                VkBufferCreateInfo create{};
+                create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+                create.size = totalBytes;
+                create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+                create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+                check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
+                      "create CPU-skinned mesh buffer");
+                VkMemoryRequirements requirements{};
+                vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
+                allocate(requirements,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                         gpu.memory);
+                check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
+                      "bind CPU-skinned mesh buffer");
+                void *mapped = nullptr;
+                check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                      "map CPU-skinned mesh buffer");
+                std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vertexBytes));
+                std::memcpy(static_cast<char *>(mapped) + vertexBytes, source.indices.data(),
+                            static_cast<std::size_t>(indexBytes));
+                std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
+                            static_cast<std::size_t>(hullBytes));
+                vkUnmapMemory(device, gpu.memory);
+                gpu.indexOffset = vertexBytes;
+                gpu.hullOffset = vertexBytes + indexBytes;
+                gpu.bytes = totalBytes;
+                gpu.indices = static_cast<std::uint32_t>(source.indices.size());
+                gpu.hullIndices = gpu.indices;
+            }
+            const auto [inserted, fresh] = animatedMeshes.emplace(entity, std::move(animated));
+            if (!fresh)
                 throw std::runtime_error("CPU-skinned entity cache insertion failed");
-            importedMeshBytes += totalBytes;
+            (void)inserted;
+            importedMeshBytes += allSlotBytes;
         } catch (...) {
-            if (gpu.buffer)
-                vkDestroyBuffer(device, gpu.buffer, nullptr);
-            if (gpu.memory)
-                vkFreeMemory(device, gpu.memory, nullptr);
+            // Never submitted: destroy directly.
+            for (auto &gpu : animated.slots) {
+                if (gpu.buffer)
+                    vkDestroyBuffer(device, gpu.buffer, nullptr);
+                if (gpu.memory)
+                    vkFreeMemory(device, gpu.memory, nullptr);
+            }
             throw;
         }
     }
@@ -816,10 +977,7 @@ struct Renderer::Impl {
         for (auto iterator = animatedMeshes.begin(); iterator != animatedMeshes.end();) {
             if (std::none_of(entities.begin(), entities.end(),
                              [&](const auto &entity) { return entity.id == iterator->first; })) {
-                check(vkDeviceWaitIdle(device), "wait before removing animated entity mesh");
-                importedMeshBytes -= iterator->second.gpu.bytes;
-                vkDestroyBuffer(device, iterator->second.gpu.buffer, nullptr);
-                vkFreeMemory(device, iterator->second.gpu.memory, nullptr);
+                releaseAnimatedMesh(iterator->second);
                 iterator = animatedMeshes.erase(iterator);
             } else {
                 ++iterator;
@@ -982,7 +1140,9 @@ struct Renderer::Impl {
         layout.pBindings = &binding;
         check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &materialLayout),
               "create material layout");
-        constexpr std::uint32_t maxMaterials = 129; // shared checker + 128 imported bitmaps
+        // Shared checker + 128 imported bitmaps, plus headroom for 128 replaced descriptors that
+        // stay allocated until the frames in flight that may bind them have completed.
+        constexpr std::uint32_t maxMaterials = 129 + 128;
         const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                             maxMaterials};
         VkDescriptorPoolCreateInfo pool{};
@@ -1028,8 +1188,6 @@ struct Renderer::Impl {
         const bool replacing = found != importedTextures.end();
         if (replacing && found->second.revision == resource.info.revision)
             return found->second.descriptor;
-        if (replacing)
-            check(vkDeviceWaitIdle(device), "wait before reloading imported texture");
         if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
         const auto &pixels = *resource.data;
@@ -1172,17 +1330,11 @@ struct Renderer::Impl {
             vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             gpu.bytes = byteCount;
             if (replacing) {
+                // Frames in flight may still sample the previous revision; retire it.
                 const auto previous = found->second;
-                check(vkFreeDescriptorSets(device, materialPool, 1, &previous.descriptor),
-                      "free stale imported texture descriptor");
                 found->second = gpu;
                 importedTextureBytes = importedTextureBytes - previous.bytes + byteCount;
-                if (previous.view)
-                    vkDestroyImageView(device, previous.view, nullptr);
-                if (previous.image)
-                    vkDestroyImage(device, previous.image, nullptr);
-                if (previous.memory)
-                    vkFreeMemory(device, previous.memory, nullptr);
+                retireTexture(previous);
             } else {
                 const auto [entry, inserted] = importedTextures.emplace(key, gpu);
                 if (!inserted)
@@ -1297,7 +1449,7 @@ struct Renderer::Impl {
             rgba.size() != static_cast<std::size_t>(width) * height * 4) {
             throw std::invalid_argument("UI texture requires width*height*4 RGBA bytes");
         }
-        check(vkDeviceWaitIdle(device), "wait before UI texture upload");
+        waitDeviceIdle("wait before UI texture upload");
         if (uiView) {
             vkDestroyImageView(device, uiView, nullptr);
             uiView = VK_NULL_HANDLE;
@@ -1420,7 +1572,8 @@ struct Renderer::Impl {
         if (frame.uiVertexCapacity >= vertexBytes && frame.uiIndexCapacity >= indexBytes) {
             return;
         }
-        check(vkDeviceWaitIdle(device), "wait before resizing UI buffers");
+        // These buffers belong to this frame slot only. render() calls this after the slot's
+        // fence wait, so the GPU no longer reads them; no device-wide stall is needed.
         if (frame.uiVertexBuffer) {
             vkDestroyBuffer(device, frame.uiVertexBuffer, nullptr);
             vkFreeMemory(device, frame.uiVertexMemory, nullptr);
@@ -1518,6 +1671,18 @@ struct Renderer::Impl {
         loadShader("overlay.frag.spv", overlayFragment);
         loadShader("ui.vert.spv", uiVertex);
         loadShader("ui.frag.spv", uiFragment);
+        loadShader("composite.vert.spv", compositeVertex);
+        loadShader("composite.frag.spv", compositeFragment);
+        VkSamplerCreateInfo compositeSampling{};
+        compositeSampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        compositeSampling.magFilter = VK_FILTER_NEAREST;
+        compositeSampling.minFilter = VK_FILTER_NEAREST;
+        compositeSampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        compositeSampling.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        compositeSampling.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        compositeSampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(device, &compositeSampling, nullptr, &compositeSampler),
+              "create composite sampler");
         for (std::size_t i = 0; i < targetTints.size(); ++i) {
             targetTints[i] = scene::arenaTargets[i].tint;
         }
@@ -1734,6 +1899,133 @@ struct Renderer::Impl {
         uiInfo.layout = uiLayout;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &uiInfo, nullptr, &uiPipeline),
               "create UI graphics pipeline");
+        createCompositePipeline(raster, samples, viewport);
+    }
+
+    // Matches the push_constant block in shaders/composite.frag.
+    struct CompositePush {
+        float exposure = 1;
+        float contrast = 1;
+        float saturation = 1;
+        float vignette = 0;
+        std::array<float, 2> inverseExtent{};
+        std::int32_t tonemapper = 0;
+        std::int32_t reserved = 0;
+    };
+    static_assert(sizeof(CompositePush) == 32);
+
+    // Fullscreen copy of the offscreen scene color into the swapchain image. Shares the UI's
+    // single combined-image-sampler set layout; built against the present render pass.
+    void createCompositePipeline(const VkPipelineRasterizationStateCreateInfo &raster,
+                                 const VkPipelineMultisampleStateCreateInfo &samples,
+                                 const VkPipelineViewportStateCreateInfo &viewport) {
+        if (!compositeLayout) {
+            VkPipelineLayoutCreateInfo layout{};
+            layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            layout.setLayoutCount = 1;
+            layout.pSetLayouts = &uiSetLayout;
+            const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(CompositePush)};
+            layout.pushConstantRangeCount = 1;
+            layout.pPushConstantRanges = &range;
+            check(vkCreatePipelineLayout(device, &layout, nullptr, &compositeLayout),
+                  "create composite pipeline layout");
+        }
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        for (auto &stage : stages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = compositeVertex;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = compositeFragment;
+        VkPipelineVertexInputStateCreateInfo noVertices{};
+        noVertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineColorBlendAttachmentState opaque{};
+        opaque.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        blend.attachmentCount = 1;
+        blend.pAttachments = &opaque;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = static_cast<std::uint32_t>(stages.size());
+        info.pStages = stages.data();
+        info.pVertexInputState = &noVertices;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = compositeLayout;
+        info.renderPass = presentRenderPass;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr,
+                                        &compositePipeline),
+              "create composite graphics pipeline");
+    }
+
+    // Engine resource state -> Vulkan image layout/access/stage for explicit frame graph barriers.
+    struct VulkanState {
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkAccessFlags access = 0;
+        VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    };
+
+    static VulkanState vulkanState(ResourceState state) {
+        switch (state) {
+        case ResourceState::Undefined:
+            return {};
+        case ResourceState::ColorAttachment:
+            return {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+        case ResourceState::DepthAttachment:
+            return {VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT};
+        case ResourceState::ShaderRead:
+            return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
+        case ResourceState::TransferSource:
+            return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT};
+        case ResourceState::TransferDestination:
+            return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT};
+        case ResourceState::Present:
+            return {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT};
+        }
+        throw std::logic_error("renderer frame graph state has no Vulkan mapping");
+    }
+
+    void recordTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
+                          const FrameTransition &transition) {
+        const auto from = vulkanState(transition.from);
+        const auto to = vulkanState(transition.to);
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.srcAccessMask = from.access;
+        barrier.dstAccessMask = to.access;
+        barrier.oldLayout = from.layout;
+        barrier.newLayout = to.layout;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commands, from.stage, to.stage, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        ++stats.graphBarriers;
     }
 
     VkRect2D sceneScissor() const {
@@ -1790,7 +2082,7 @@ struct Renderer::Impl {
                         const auto animated = animatedMeshes.find(entity.id);
                         const auto &mesh = animated == animatedMeshes.end()
                                                ? cachedMesh(entity.meshAsset)
-                                               : animated->second.gpu;
+                                               : animated->second.slots[currentFrame];
                         draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
                              VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
                              entity.transform.scale, entity.tint, entity.tiling,
@@ -1826,7 +2118,7 @@ struct Renderer::Impl {
                     const auto animated = animatedMeshes.find(entity.id);
                     const auto &mesh = animated == animatedMeshes.end()
                                            ? cachedMesh(entity.meshAsset)
-                                           : animated->second.gpu;
+                                           : animated->second.slots[currentFrame];
                     selectedBuffer = mesh.buffer;
                     selectedIndexOffset = mesh.hullOffset;
                     selectedIndexType = VK_INDEX_TYPE_UINT32;
@@ -1987,6 +2279,30 @@ struct Renderer::Impl {
             }
         }
         framebuffers.clear();
+        for (const auto framebuffer : presentFramebuffers) {
+            if (framebuffer)
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+        presentFramebuffers.clear();
+        if (compositePipeline)
+            vkDestroyPipeline(device, compositePipeline, nullptr);
+        compositePipeline = VK_NULL_HANDLE;
+        if (compositePool)
+            vkDestroyDescriptorPool(device, compositePool, nullptr);
+        compositePool = VK_NULL_HANDLE;
+        compositeSets.clear();
+        for (const auto &target : sceneColors) {
+            if (target.view)
+                vkDestroyImageView(device, target.view, nullptr);
+            if (target.image)
+                vkDestroyImage(device, target.image, nullptr);
+            if (target.memory)
+                vkFreeMemory(device, target.memory, nullptr);
+        }
+        sceneColors.clear();
+        if (presentRenderPass)
+            vkDestroyRenderPass(device, presentRenderPass, nullptr);
+        presentRenderPass = VK_NULL_HANDLE;
         if (pipeline) {
             vkDestroyPipeline(device, pipeline, nullptr);
         }
@@ -2042,6 +2358,101 @@ struct Renderer::Impl {
         images.clear();
     }
 
+    void createSceneColor(Depth &target) {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = sceneFormat;
+        image.extent = {extent.width, extent.height, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &target.image), "create scene color image");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device, target.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, target.memory);
+        check(vkBindImageMemory(device, target.image, target.memory, 0), "bind scene color memory");
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = target.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = sceneFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        check(vkCreateImageView(device, &view, nullptr, &target.view), "create scene color view");
+    }
+
+    void createPresentRenderPass(VkFormat format) {
+        VkAttachmentDescription attachment{};
+        attachment.format = format;
+        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        // The composite triangle overwrites every pixel.
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &reference;
+        // Swapchain acquisition is waited at color-attachment output; order the layout
+        // transition and writes after it.
+        VkSubpassDependency dependency{};
+        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependency.dstSubpass = 0;
+        dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo pass{};
+        pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        pass.attachmentCount = 1;
+        pass.pAttachments = &attachment;
+        pass.subpassCount = 1;
+        pass.pSubpasses = &subpass;
+        pass.dependencyCount = 1;
+        pass.pDependencies = &dependency;
+        check(vkCreateRenderPass(device, &pass, nullptr, &presentRenderPass),
+              "create present render pass");
+    }
+
+    void createCompositeDescriptors(std::uint32_t count) {
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count};
+        VkDescriptorPoolCreateInfo pool{};
+        pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool.maxSets = count;
+        pool.poolSizeCount = 1;
+        pool.pPoolSizes = &size;
+        check(vkCreateDescriptorPool(device, &pool, nullptr, &compositePool),
+              "create composite descriptor pool");
+        compositeSets.assign(count, VK_NULL_HANDLE);
+        const std::vector<VkDescriptorSetLayout> layouts(count, uiSetLayout);
+        VkDescriptorSetAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool = compositePool;
+        allocation.descriptorSetCount = count;
+        allocation.pSetLayouts = layouts.data();
+        check(vkAllocateDescriptorSets(device, &allocation, compositeSets.data()),
+              "allocate composite descriptor sets");
+    }
+
+    void writeCompositeDescriptor(std::uint32_t image) {
+        const VkDescriptorImageInfo info{compositeSampler, sceneColors[image].view,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = compositeSets[image];
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
     bool recreateSwapchain() {
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
             return false;
@@ -2093,6 +2504,30 @@ struct Renderer::Impl {
         if (format.format == VK_FORMAT_UNDEFINED) {
             format.format = VK_FORMAT_B8G8R8A8_SRGB;
         }
+        swapchainFormat = format.format;
+        {
+            constexpr VkFormatFeatureFlags offscreen =
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            const auto supports = [&](VkFormat candidate) {
+                VkFormatProperties properties{};
+                vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &properties);
+                return (properties.optimalTilingFeatures & offscreen) == offscreen;
+            };
+            const auto previous = sceneFormat;
+            if (supports(VK_FORMAT_R16G16B16A16_SFLOAT))
+                sceneFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+            else if (supports(format.format))
+                sceneFormat = format.format;
+            else
+                throw std::runtime_error(
+                    "renderer GPU cannot render, blend and sample an offscreen scene color "
+                    "format; update the graphics driver");
+            if (sceneFormat != previous)
+                log.info(std::string("subsystem=renderer event=scene-color-format format=") +
+                         (sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? "rgba16f-hdr"
+                                                                       : "swapchain-ldr"));
+        }
         auto imageCount = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount != 0) {
             imageCount = std::min(imageCount, capabilities.maxImageCount);
@@ -2107,7 +2542,7 @@ struct Renderer::Impl {
                 break;
             }
         }
-        check(vkDeviceWaitIdle(device), "wait before swapchain recreation");
+        waitDeviceIdle("wait before swapchain recreation");
         destroySwapchain();
         const std::array families{graphicsFamily, presentFamily};
         VkSwapchainCreateInfoKHR info{};
@@ -2139,15 +2574,19 @@ struct Renderer::Impl {
         framebuffers.resize(count, VK_NULL_HANDLE);
         presentationReady.resize(count, VK_NULL_HANDLE);
         depths.resize(count);
+        sceneColors.resize(count);
+        presentFramebuffers.resize(count, VK_NULL_HANDLE);
         VkAttachmentDescription attachment{};
-        attachment.format = format.format;
+        attachment.format = sceneFormat;
         attachment.samples = VK_SAMPLE_COUNT_1_BIT;
         attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        // The scene pass renders offscreen; the frame graph moves the image to shader-read for the
+        // composite pass with an explicit barrier.
+        attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentDescription depthAttachment{};
         depthAttachment.format = depthFormat;
         depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -2186,7 +2625,9 @@ struct Renderer::Impl {
         pass.dependencyCount = 1;
         pass.pDependencies = &dependency;
         check(vkCreateRenderPass(device, &pass, nullptr, &renderPass), "create clear render pass");
+        createPresentRenderPass(format.format);
         createPipeline();
+        createCompositeDescriptors(count);
         for (std::uint32_t i = 0; i < count; ++i) {
             VkImageViewCreateInfo view{};
             view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -2200,7 +2641,8 @@ struct Renderer::Impl {
                   "create swapchain image view");
             VkFramebufferCreateInfo framebuffer{};
             createDepth(depths[i]);
-            const std::array framebufferViews{views[i], depths[i].view};
+            createSceneColor(sceneColors[i]);
+            const std::array framebufferViews{sceneColors[i].view, depths[i].view};
             framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             framebuffer.renderPass = renderPass;
             framebuffer.attachmentCount = 2;
@@ -2210,6 +2652,14 @@ struct Renderer::Impl {
             framebuffer.layers = 1;
             check(vkCreateFramebuffer(device, &framebuffer, nullptr, &framebuffers[i]),
                   "create clear framebuffer");
+            VkFramebufferCreateInfo presentFramebuffer = framebuffer;
+            presentFramebuffer.renderPass = presentRenderPass;
+            presentFramebuffer.attachmentCount = 1;
+            presentFramebuffer.pAttachments = &views[i];
+            check(
+                vkCreateFramebuffer(device, &presentFramebuffer, nullptr, &presentFramebuffers[i]),
+                "create present framebuffer");
+            writeCompositeDescriptor(i);
             VkSemaphoreCreateInfo semaphore{};
             semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
             check(vkCreateSemaphore(device, &semaphore, nullptr, &presentationReady[i]),
@@ -2237,6 +2687,11 @@ struct Renderer::Impl {
         auto &frame = frames[currentFrame];
         constexpr std::uint64_t timeout = 5'000'000'000ULL;
         check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, timeout), "wait for frame fence");
+        // This slot's last submission (and every earlier one) is complete: retire what it held
+        // and refresh its CPU-skinned vertex copies before recording reuses them.
+        completedFrames = std::max(completedFrames, slotSubmission[currentFrame]);
+        releaseCompletedBuffers();
+        uploadStaleAnimatedSlots(currentFrame);
         std::uint32_t image = 0;
         const auto acquired = vkAcquireNextImageKHR(device, swapchain, timeout, frame.acquired,
                                                     VK_NULL_HANDLE, &image);
@@ -2262,10 +2717,87 @@ struct Renderer::Impl {
         pass.renderArea.extent = extent;
         pass.clearValueCount = 2;
         pass.pClearValues = clears.data();
-        vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
-        drawScene(frame.commands);
-        drawHud(frame.commands);
-        if (uiReady && !uiIndices.empty() && !uiVertices.empty()) {
+        // The frame graph is the authoritative pass list, order and transition source. Scene, HUD
+        // and editor UI share the offscreen scene render pass (its load/store ops and layouts
+        // realize their attachment transitions). The composite pass reads the scene color: its
+        // compiled color-attachment -> shader-read transition is recorded as an explicit barrier,
+        // and the present render pass realizes backbuffer undefined -> attachment -> present.
+        FrameGraph graph;
+        const auto backbuffer = graph.createResource(
+            {"backbuffer", true, ResourceState::Undefined, ResourceState::Present});
+        const auto sceneColor = graph.createResource({"scene-color"});
+        const auto depthTarget = graph.createResource({"scene-depth"});
+        bool scenePassOpen = false;
+        graph.addPass("scene",
+                      {{sceneColor, ResourceState::ColorAttachment, true},
+                       {depthTarget, ResourceState::DepthAttachment, true}},
+                      [&](const CompiledFramePass &) {
+                          vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+                          scenePassOpen = true;
+                          drawScene(frame.commands);
+                      });
+        graph.addPass("hud", {{sceneColor, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &) { drawHud(frame.commands); });
+        const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
+        if (drawUiPass)
+            graph.addPass("editor-ui", {{sceneColor, ResourceState::ColorAttachment, true}},
+                          [&](const CompiledFramePass &) { recordUi(frame); });
+        graph.addPass("composite",
+                      {{sceneColor, ResourceState::ShaderRead, false},
+                       {backbuffer, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &entry) {
+                          if (scenePassOpen) {
+                              vkCmdEndRenderPass(frame.commands);
+                              scenePassOpen = false;
+                          }
+                          for (const auto &transition : entry.before) {
+                              // Backbuffer transitions are realized by the present render pass.
+                              if (transition.resource == sceneColor &&
+                                  transition.from != transition.to)
+                                  recordTransition(frame.commands, sceneColors.at(image).image,
+                                                   VK_IMAGE_ASPECT_COLOR_BIT, transition);
+                          }
+                          recordComposite(frame.commands, image);
+                      });
+        const auto compiled = graph.execute();
+        stats.framePasses = static_cast<std::uint32_t>(compiled.order.size());
+        if (scenePassOpen)
+            throw std::logic_error("renderer frame graph left the scene render pass open");
+        check(vkEndCommandBuffer(frame.commands), "end frame commands");
+        return submitAndPresent(frame, image, acquired);
+    }
+
+    void recordComposite(VkCommandBuffer commands, std::uint32_t image) {
+        VkRenderPassBeginInfo present{};
+        present.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        present.renderPass = presentRenderPass;
+        present.framebuffer = presentFramebuffers.at(image);
+        present.renderArea.extent = extent;
+        vkCmdBeginRenderPass(commands, &present, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport fullViewport{
+            0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
+        const VkRect2D fullScissor{{0, 0}, extent};
+        vkCmdSetViewport(commands, 0, 1, &fullViewport);
+        vkCmdSetScissor(commands, 0, 1, &fullScissor);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1,
+                                &compositeSets.at(image), 0, nullptr);
+        CompositePush push;
+        push.exposure = post.exposure;
+        push.contrast = post.contrast;
+        push.saturation = post.saturation;
+        push.vignette = post.vignette;
+        push.inverseExtent = {1.0f / static_cast<float>(extent.width),
+                              1.0f / static_cast<float>(extent.height)};
+        push.tonemapper = static_cast<std::int32_t>(post.tonemapper);
+        vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
+                           &push);
+        vkCmdDraw(commands, 3, 1, 0, 0);
+        vkCmdEndRenderPass(commands);
+    }
+
+    void recordUi(Frame &frame) {
+        {
             const VkDeviceSize vertexBytes = uiVertices.size() * sizeof(UiVertex);
             const VkDeviceSize indexBytes = uiIndices.size() * sizeof(std::uint32_t);
             ensureUiCapacity(frame, vertexBytes, indexBytes);
@@ -2293,8 +2825,9 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(uiIndices.size()), 1, 0, 0,
                              0);
         }
-        vkCmdEndRenderPass(frame.commands);
-        check(vkEndCommandBuffer(frame.commands), "end frame commands");
+    }
+
+    bool submitAndPresent(Frame &frame, std::uint32_t image, VkResult acquired) {
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
         VkSubmitInfo submit{};
@@ -2309,6 +2842,7 @@ struct Renderer::Impl {
         // Reset only after successful acquisition/recording; out-of-date does not orphan a fence.
         check(vkResetFences(device, 1, &frame.fence), "reset frame fence");
         check(vkQueueSubmit(graphicsQueue, 1, &submit, frame.fence), "submit clear frame");
+        slotSubmission[currentFrame] = ++submittedFrames;
         VkPresentInfoKHR present{};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
@@ -2380,11 +2914,14 @@ struct Renderer::Impl {
             importedMeshes.clear();
             for (auto &[entity, animated] : animatedMeshes) {
                 (void)entity;
-                if (animated.gpu.buffer)
-                    vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
-                if (animated.gpu.memory)
-                    vkFreeMemory(device, animated.gpu.memory, nullptr);
+                for (const auto &slot : animated.slots) {
+                    if (slot.buffer)
+                        vkDestroyBuffer(device, slot.buffer, nullptr);
+                    if (slot.memory)
+                        vkFreeMemory(device, slot.memory, nullptr);
+                }
             }
+            releaseAllRetiredBuffers();
             animatedMeshes.clear();
             importedMeshBytes = 0;
             if (meshMemory) {
@@ -2444,6 +2981,14 @@ struct Renderer::Impl {
             if (uiFragment) {
                 vkDestroyShaderModule(device, uiFragment, nullptr);
             }
+            if (compositeLayout)
+                vkDestroyPipelineLayout(device, compositeLayout, nullptr);
+            if (compositeSampler)
+                vkDestroySampler(device, compositeSampler, nullptr);
+            if (compositeVertex)
+                vkDestroyShaderModule(device, compositeVertex, nullptr);
+            if (compositeFragment)
+                vkDestroyShaderModule(device, compositeFragment, nullptr);
             if (uiPool) {
                 vkDestroyDescriptorPool(device, uiPool, nullptr);
             }
@@ -2587,8 +3132,18 @@ void Renderer::setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t w
     impl->viewportConstrained = true;
 }
 
+void Renderer::setPostProcess(const PostProcessSettings &settings) {
+    validatePostProcess(settings);
+    impl->post = settings;
+}
+
+PostProcessSettings Renderer::postProcess() const {
+    return impl->post;
+}
+
 RendererStats Renderer::statistics() const {
     auto stats = impl->stats;
+    stats.hdrSceneColor = impl->sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
     stats.validationErrors = impl->errors.load();
     stats.validationWarnings = impl->warnings.load();
     return stats;
