@@ -414,6 +414,20 @@ bool Window::mouseCaptured() const {
     return SDL_GetWindowRelativeMouseMode(impl->window);
 }
 
+bool Window::warpMouse(float x, float y) {
+    if (mouseCaptured() || !impl->input.focused())
+        return false;
+    SDL_WarpMouseInWindow(impl->window, x, y);
+    return true;
+}
+
+void Window::setCursorVisible(bool visible) {
+    if (visible)
+        SDL_ShowCursor();
+    else
+        SDL_HideCursor();
+}
+
 void Window::setTitle(std::string_view title) {
     if (!SDL_SetWindowTitle(impl->window, std::string(title).c_str())) {
         throw std::runtime_error(std::string("platform window title update failed: ") +

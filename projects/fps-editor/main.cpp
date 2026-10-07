@@ -24,6 +24,7 @@
 #include "projects/fps-editor/content-browser.hpp"
 #include "projects/fps-editor/context-actions.hpp"
 #include "projects/fps-editor/data-editors.hpp"
+#include "projects/fps-editor/drag-field-input.hpp"
 #include "projects/fps-editor/editor-commands.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
@@ -34,6 +35,7 @@
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cctype>
@@ -1641,17 +1643,29 @@ struct KeyRouting {
 };
 void routeKey(void *context, std::uint32_t keycode, bool pressed) {
     auto &routing = *static_cast<KeyRouting *>(context);
-    if (keycode == SDLK_LSHIFT || keycode == SDLK_RSHIFT) {
+    ImGuiIO &io = ImGui::GetIO();
+    const bool shiftKey = keycode == SDLK_LSHIFT || keycode == SDLK_RSHIFT;
+    const bool ctrlKey = keycode == SDLK_LCTRL || keycode == SDLK_RCTRL;
+    const bool altKey = keycode == SDLK_LALT || keycode == SDLK_RALT;
+    if (shiftKey) {
         routing.shift = pressed;
+        io.AddKeyEvent(ImGuiMod_Shift, pressed);
+    } else if (ctrlKey) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, pressed);
+    } else if (altKey) {
+        io.AddKeyEvent(ImGuiMod_Alt, pressed);
     }
-    if (!routing.wantTextInput) {
+    // Releases always reach ImGui: the press that commits a field (Enter/Tab/Esc) turns
+    // WantTextInput off, and a dropped release would leave the key "held" so the next text edit
+    // auto-repeats it and exits at once. Modifiers always reach it so Ctrl+click works.
+    if (!fps::editor::forwardKeyToUi(routing.wantTextInput, pressed,
+                                     shiftKey || ctrlKey || altKey)) {
         return;
     }
-    ImGuiIO &io = ImGui::GetIO();
     if (const auto key = toImGuiKey(keycode); key != ImGuiKey_None) {
         io.AddKeyEvent(key, pressed);
     }
-    if (!pressed) {
+    if (!pressed || !routing.wantTextInput) {
         return;
     }
     unsigned codepoint = 0;
@@ -1874,6 +1888,10 @@ int main() {
 
         KeyRouting routing;
         window.setKeySink(routeKey, &routing);
+        // Blender-style infinite drag on numeric fields: the OS cursor wraps at window edges and
+        // ImGui's pointer history is shifted by the same offset so the value never jumps.
+        fps::editor::DragWrapTracker dragWrap;
+        ImVec2 pendingPointerWarp{0, 0};
 
         ImGui::CreateContext();
         ImGuiIO &io = ImGui::GetIO();
@@ -2494,6 +2512,17 @@ int main() {
             float mouseY = 0;
             const auto buttons = SDL_GetMouseState(&mouseX, &mouseY);
             io.MousePos = {mouseX, mouseY};
+            if (pendingPointerWarp.x != 0 || pendingPointerWarp.y != 0) {
+                // Our own warp is not hand motion: shift last frame's position so MouseDelta
+                // (which drives DragFloat) only reflects what the user actually moved.
+                if (ImGui::IsMousePosValid(&io.MousePosPrev)) {
+                    io.MousePosPrev.x += pendingPointerWarp.x;
+                    io.MousePosPrev.y += pendingPointerWarp.y;
+                }
+                io.MouseClickedPos[ImGuiMouseButton_Left].x += pendingPointerWarp.x;
+                io.MouseClickedPos[ImGuiMouseButton_Left].y += pendingPointerWarp.y;
+                pendingPointerWarp = {0, 0};
+            }
             io.MouseDown[0] = (buttons & SDL_BUTTON_LMASK) != 0;
             io.MouseDown[1] = (buttons & SDL_BUTTON_RMASK) != 0;
             io.MouseDown[2] = (buttons & SDL_BUTTON_MMASK) != 0;
@@ -5717,6 +5746,43 @@ int main() {
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::EndPopup();
+                }
+            }
+            {
+                // A numeric drag field is being mouse-dragged: DragScalar is the only active
+                // editor widget that claims exactly the Left/Right nav directions without a text
+                // edit. Gizmos, camera navigation and captured play input never qualify.
+                const ImGuiContext &context = *ImGui::GetCurrentContext();
+                const bool numericDrag =
+                    context.ActiveId != 0 && context.ActiveId != context.TempInputId &&
+                    context.ActiveIdSource == ImGuiInputSource_Mouse &&
+                    context.ActiveIdUsingNavDirMask ==
+                        ((1u << ImGuiDir_Left) | (1u << ImGuiDir_Right)) &&
+                    !io.WantTextInput && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                    !window.mouseCaptured() && navigation == 0 && viewportDrag.axis < 0;
+                if (numericDrag &&
+                    (dragWrap.active || ImGui::IsMouseDragging(ImGuiMouseButton_Left))) {
+                    if (!dragWrap.active) {
+                        dragWrap.begin(io.MousePos.x, io.MousePos.y);
+                        window.setCursorVisible(false);
+                    }
+                    const auto wrap = fps::editor::wrapDragPointer(
+                        io.MousePos.x, io.MousePos.y, 0, 0, io.DisplaySize.x, io.DisplaySize.y);
+                    if (wrap.warped && window.warpMouse(wrap.x, wrap.y)) {
+                        dragWrap.add(wrap);
+                        pendingPointerWarp.x += wrap.offsetX;
+                        pendingPointerWarp.y += wrap.offsetY;
+                    }
+                } else if (dragWrap.active) {
+                    // Like Blender, the cursor reappears where the drag started.
+                    const float currentX = io.MousePos.x + pendingPointerWarp.x;
+                    const float currentY = io.MousePos.y + pendingPointerWarp.y;
+                    if (window.warpMouse(dragWrap.startX, dragWrap.startY)) {
+                        pendingPointerWarp.x += dragWrap.startX - currentX;
+                        pendingPointerWarp.y += dragWrap.startY - currentY;
+                    }
+                    window.setCursorVisible(true);
+                    dragWrap.end();
                 }
             }
             ImGui::Render();

@@ -67,6 +67,11 @@ class Window {
     // Focus loss/minimize explicitly releases mode; gaining focus never restores it automatically.
     bool setMouseCaptured(bool captured);
     bool mouseCaptured() const;
+    // Editor tooling: move the OS cursor to window-relative logical coordinates. Ignored while
+    // the mouse is captured or the window is unfocused. Returns whether the cursor moved.
+    bool warpMouse(float x, float y);
+    // Editor tooling: hide/show the OS cursor (e.g. during an infinite numeric-field drag).
+    void setCursorVisible(bool visible);
     void setTitle(std::string_view title);
     void idle();
     // Editor/tooling hook for raw SDL key events (keycode, pressed). Cleared by passing nullptr.
