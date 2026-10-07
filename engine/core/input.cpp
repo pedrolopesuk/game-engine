@@ -87,6 +87,15 @@ void InputState::addMouseMotion(float x, float y) {
     }
 }
 
+void InputState::setAction(InputAction action, const ActionState &state) {
+    if (!hasFocus)
+        return;
+    auto &target = actions[static_cast<std::size_t>(action)];
+    target.held = state.held;
+    target.pressed = target.pressed || state.pressed;
+    target.released = target.released || state.released;
+}
+
 const ActionState &InputState::action(InputAction action) const {
     return actions.at(static_cast<std::size_t>(action));
 }

@@ -83,6 +83,9 @@ class InputState {
     void setButton(InputButton button, bool down);
     void addMouseMotion(float x, float y);
     const ActionState &action(InputAction action) const;
+    // Directly sets an action's resolved state. Used by the input-manager bridge so
+    // data-driven action maps can populate InputState without going through setButton.
+    void setAction(InputAction action, const ActionState &state);
     bool focused() const;
     float mouseX() const;
     float mouseY() const;

@@ -1,0 +1,55 @@
+fps-input-map 1
+
+# Default context for gameplay / Play mode.
+# Keyboard/mouse bindings reproduce the existing hardcoded defaults exactly.
+# Gamepad bindings are added as first-class alternatives.
+context gameplay priority 100
+
+action move-forward
+  keyboard w
+
+action move-back
+  keyboard s
+
+action move-left
+  keyboard a
+
+action move-right
+  keyboard d
+
+action jump
+  keyboard space
+  gamepad-button south
+
+action sprint
+  keyboard left-shift
+  gamepad-button left-shoulder
+
+action fire
+  mouse left
+  gamepad-button right-shoulder
+
+action reload
+  keyboard r
+  gamepad-button west
+
+action reset
+  keyboard f
+
+action pause
+  keyboard p
+  gamepad-button start
+
+action return-to-menu
+  keyboard q
+  gamepad-button back
+
+action look-x
+  mouse-motion-x
+  gamepad-axis right-x deadzone 0.1
+
+action look-y
+  mouse-motion-y
+  gamepad-axis right-y deadzone 0.1 invert
+
+endcontext

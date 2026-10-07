@@ -6,6 +6,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace fps::platform {
 
@@ -40,16 +41,116 @@ std::optional<core::InputButton> mouseButton(Uint8 button) {
     }
 }
 
+// Translate SDL modifier state to engine modifier bit flags.
+unsigned sdlModifiersToEngine(SDL_Keymod mod) {
+    unsigned result = 0;
+    if (mod & SDL_KMOD_LCTRL)
+        result |= static_cast<unsigned>(input::Modifier::LeftCtrl);
+    if (mod & SDL_KMOD_RCTRL)
+        result |= static_cast<unsigned>(input::Modifier::RightCtrl);
+    if (mod & SDL_KMOD_LSHIFT)
+        result |= static_cast<unsigned>(input::Modifier::LeftShift);
+    if (mod & SDL_KMOD_RSHIFT)
+        result |= static_cast<unsigned>(input::Modifier::RightShift);
+    if (mod & SDL_KMOD_LALT)
+        result |= static_cast<unsigned>(input::Modifier::LeftAlt);
+    if (mod & SDL_KMOD_RALT)
+        result |= static_cast<unsigned>(input::Modifier::RightAlt);
+    if (mod & (SDL_KMOD_LCTRL | SDL_KMOD_RCTRL))
+        result |= static_cast<unsigned>(input::Modifier::Ctrl);
+    if (mod & (SDL_KMOD_LSHIFT | SDL_KMOD_RSHIFT))
+        result |= static_cast<unsigned>(input::Modifier::Shift);
+    if (mod & (SDL_KMOD_LALT | SDL_KMOD_RALT))
+        result |= static_cast<unsigned>(input::Modifier::Alt);
+    return result;
+}
+
+// Map SDL gamepad button to engine GamepadButton.
+std::optional<input::GamepadButton> gamepadButtonFromSDL(SDL_GamepadButton sdlButton) {
+    using namespace input;
+    switch (sdlButton) {
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+        return GamepadButton::South;
+    case SDL_GAMEPAD_BUTTON_EAST:
+        return GamepadButton::East;
+    case SDL_GAMEPAD_BUTTON_WEST:
+        return GamepadButton::West;
+    case SDL_GAMEPAD_BUTTON_NORTH:
+        return GamepadButton::North;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        return GamepadButton::LeftShoulder;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        return GamepadButton::RightShoulder;
+    case SDL_GAMEPAD_BUTTON_START:
+        return GamepadButton::Start;
+    case SDL_GAMEPAD_BUTTON_BACK:
+        return GamepadButton::Back;
+    case SDL_GAMEPAD_BUTTON_GUIDE:
+        return GamepadButton::Guide;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK:
+        return GamepadButton::LeftStick;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
+        return GamepadButton::RightStick;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        return GamepadButton::DPadUp;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+        return GamepadButton::DPadDown;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        return GamepadButton::DPadLeft;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        return GamepadButton::DPadRight;
+    default:
+        return std::nullopt;
+    }
+}
+
+// Map SDL gamepad axis to engine GamepadAxis.
+std::optional<input::GamepadAxis> gamepadAxisFromSDL(SDL_GamepadAxis sdlAxis) {
+    using namespace input;
+    switch (sdlAxis) {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+        return GamepadAxis::LeftX;
+    case SDL_GAMEPAD_AXIS_LEFTY:
+        return GamepadAxis::LeftY;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+        return GamepadAxis::RightX;
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+        return GamepadAxis::RightY;
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+        return GamepadAxis::LeftTrigger;
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+        return GamepadAxis::RightTrigger;
+    default:
+        return std::nullopt;
+    }
+}
+
+// Normalizes a raw SDL axis value: sticks -1..1, triggers 0..1.
+float normalizeAxisValue(SDL_GamepadAxis sdlAxis, Sint16 raw) {
+    if (sdlAxis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || sdlAxis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        return static_cast<float>(raw) / 32767.0f;
+    }
+    if (raw < 0)
+        return static_cast<float>(raw) / 32768.0f;
+    return static_cast<float>(raw) / 32767.0f;
+}
+
 struct VideoSession {
+    bool gamepad = false;
+
     VideoSession() {
         SDL_SetMainReady();
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
             throw std::runtime_error(std::string("platform video initialization failed: ") +
                                      SDL_GetError() + "; check the desktop session/video driver");
         }
+        // Gamepads are optional: keyboard/mouse play must keep working without the subsystem.
+        gamepad = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     }
 
     ~VideoSession() {
+        if (gamepad)
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
 };
@@ -63,6 +164,11 @@ struct Window::Impl {
     bool captureToggleHeld = false;
     Window::KeySink keySink = nullptr;
     void *keyContext = nullptr;
+    Window::InputEventSink eventSink = nullptr;
+    void *eventContext = nullptr;
+    void (*focusSink)(void *, bool) = nullptr;
+    void *focusContext = nullptr;
+    std::unordered_map<SDL_JoystickID, SDL_Gamepad *> gamepads;
 
     Impl(const WindowConfig &config, core::InputBindings bindings) : input(bindings) {
         const auto flags = SDL_WINDOW_RESIZABLE | (config.vulkan ? SDL_WINDOW_VULKAN : 0);
@@ -77,6 +183,8 @@ struct Window::Impl {
     }
 
     ~Impl() {
+        for (auto &[_, gp] : gamepads)
+            SDL_CloseGamepad(gp);
         SDL_DestroyWindow(window);
     }
 };
@@ -95,6 +203,16 @@ void Window::setKeySink(KeySink sink, void *context) {
     impl->keyContext = context;
 }
 
+void Window::setInputEventSink(InputEventSink sink, void *context) {
+    impl->eventSink = sink;
+    impl->eventContext = context;
+}
+
+void Window::setFocusSink(void (*sink)(void *, bool), void *context) {
+    impl->focusSink = sink;
+    impl->focusContext = context;
+}
+
 std::optional<WindowEvent> Window::pollEvent() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -102,6 +220,63 @@ std::optional<WindowEvent> Window::pollEvent() {
             return WindowEvent{WindowEventType::Quit};
         }
         const auto id = SDL_GetWindowID(impl->window);
+
+        // --- Gamepad device hotplug ---
+        if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+            const SDL_JoystickID instanceId = event.gdevice.which;
+            const char *name = SDL_GetGamepadNameForID(instanceId);
+            const std::string gpName = name ? name : "Unknown Gamepad";
+            SDL_Gamepad *gp = SDL_OpenGamepad(instanceId);
+            if (gp)
+                impl->gamepads[instanceId] = gp;
+            if (impl->eventSink)
+                impl->eventSink(
+                    impl->eventContext,
+                    input::GamepadDeviceEvent{static_cast<int>(instanceId), true, gpName});
+            continue;
+        }
+        if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+            const SDL_JoystickID instanceId = event.gdevice.which;
+            const char *name = SDL_GetGamepadNameForID(instanceId);
+            const std::string gpName = name ? name : "Unknown Gamepad";
+            auto it = impl->gamepads.find(instanceId);
+            if (it != impl->gamepads.end()) {
+                SDL_CloseGamepad(it->second);
+                impl->gamepads.erase(it);
+            }
+            if (impl->eventSink)
+                impl->eventSink(
+                    impl->eventContext,
+                    input::GamepadDeviceEvent{static_cast<int>(instanceId), false, gpName});
+            continue;
+        }
+
+        // --- Gamepad button ---
+        if ((event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+             event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+            impl->eventSink) {
+            const auto button =
+                gamepadButtonFromSDL(static_cast<SDL_GamepadButton>(event.gbutton.button));
+            if (button)
+                impl->eventSink(impl->eventContext,
+                                input::GamepadButtonEvent{static_cast<int>(event.gbutton.which),
+                                                          *button, event.gbutton.down});
+            continue;
+        }
+
+        // --- Gamepad axis ---
+        if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && impl->eventSink) {
+            const auto axis = gamepadAxisFromSDL(static_cast<SDL_GamepadAxis>(event.gaxis.axis));
+            if (axis) {
+                const float value = normalizeAxisValue(
+                    static_cast<SDL_GamepadAxis>(event.gaxis.axis), event.gaxis.value);
+                impl->eventSink(
+                    impl->eventContext,
+                    input::GamepadAxisEvent{static_cast<int>(event.gaxis.which), *axis, value});
+            }
+            continue;
+        }
+
         if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id) {
             const float direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
             return WindowEvent{WindowEventType::MouseWheel, 0, 0, event.wheel.x * direction,
@@ -109,6 +284,13 @@ std::optional<WindowEvent> Window::pollEvent() {
         }
         if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
             event.key.windowID == id) {
+            // Emit engine InputEvent for the input framework (before any early-exit).
+            if (impl->eventSink) {
+                impl->eventSink(impl->eventContext,
+                                input::KeyboardEvent{static_cast<int>(event.key.scancode),
+                                                     event.type == SDL_EVENT_KEY_DOWN,
+                                                     sdlModifiersToEngine(event.key.mod)});
+            }
             if (impl->keySink && event.key.key != 0) {
                 impl->keySink(impl->keyContext, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
             }
@@ -143,12 +325,21 @@ std::optional<WindowEvent> Window::pollEvent() {
         if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
              event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
             event.button.windowID == id) {
+            if (impl->eventSink)
+                impl->eventSink(impl->eventContext,
+                                input::MouseButtonEvent{static_cast<int>(event.button.button),
+                                                        event.type == SDL_EVENT_MOUSE_BUTTON_DOWN});
             if (const auto button = mouseButton(event.button.button)) {
                 impl->input.setButton(*button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
             }
             continue;
         }
         if (event.type == SDL_EVENT_MOUSE_MOTION && event.motion.windowID == id) {
+            if (impl->eventSink)
+                impl->eventSink(impl->eventContext,
+                                input::MouseMotionEvent{static_cast<float>(event.motion.xrel),
+                                                        static_cast<float>(event.motion.yrel),
+                                                        mouseCaptured()});
             if (mouseCaptured()) {
                 impl->input.addMouseMotion(event.motion.xrel, event.motion.yrel);
             }
@@ -166,10 +357,18 @@ std::optional<WindowEvent> Window::pollEvent() {
             return WindowEvent{WindowEventType::Resized, event.window.data1, event.window.data2};
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             impl->input.setFocused(true);
+            if (impl->focusSink)
+                impl->focusSink(impl->focusContext, true);
+            if (impl->eventSink)
+                impl->eventSink(impl->eventContext, input::FocusEvent{true});
             return WindowEvent{WindowEventType::FocusGained};
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             impl->input.setFocused(false);
             impl->captureToggleHeld = false;
+            if (impl->focusSink)
+                impl->focusSink(impl->focusContext, false);
+            if (impl->eventSink)
+                impl->eventSink(impl->eventContext, input::FocusEvent{false});
             if (!setMouseCaptured(false)) {
                 throw std::runtime_error(std::string("platform mouse release failed: ") +
                                          SDL_GetError());
@@ -178,6 +377,10 @@ std::optional<WindowEvent> Window::pollEvent() {
         case SDL_EVENT_WINDOW_MINIMIZED:
             impl->input.setFocused(false);
             impl->captureToggleHeld = false;
+            if (impl->focusSink)
+                impl->focusSink(impl->focusContext, false);
+            if (impl->eventSink)
+                impl->eventSink(impl->eventContext, input::FocusEvent{false});
             if (!setMouseCaptured(false)) {
                 throw std::runtime_error(std::string("platform mouse release failed: ") +
                                          SDL_GetError());

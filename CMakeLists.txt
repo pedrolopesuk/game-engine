@@ -28,6 +28,13 @@ add_custom_command(OUTPUT "${FPS_WEAPON_CONFIG}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/weapon.cfg" "${FPS_WEAPON_CONFIG}"
     DEPENDS projects/fps-sandbox/assets/weapon.cfg VERBATIM)
+set(FPS_INPUT_ACTIONS "${CMAKE_BINARY_DIR}/assets/input-actions.fpsinput")
+add_custom_command(OUTPUT "${FPS_INPUT_ACTIONS}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/input-actions.fpsinput"
+            "${FPS_INPUT_ACTIONS}"
+    DEPENDS projects/fps-sandbox/assets/input-actions.fpsinput VERBATIM)
 set(FPS_STARTER_WEAPON "${CMAKE_BINARY_DIR}/assets/test-rifle.fpsobj")
 add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
@@ -36,7 +43,7 @@ add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
             "${FPS_STARTER_WEAPON}"
     DEPENDS projects/fps-sandbox/assets/test-rifle.fpsobj VERBATIM)
 add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}"
-    "${FPS_STARTER_WEAPON}")
+    "${FPS_INPUT_ACTIONS}" "${FPS_STARTER_WEAPON}")
 
 # Keep the editable reference project beside the development executable. The project remains
 # ordinary source content; this copy is only the runnable build-tree counterpart.
@@ -68,6 +75,16 @@ target_link_libraries(fps_platform PRIVATE SDL3::SDL3-static)
 target_link_libraries(fps_platform PUBLIC fps_core)
 set_target_properties(fps_platform PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_platform)
+
+add_library(fps_input STATIC
+    engine/input/action-map.cpp
+    engine/input/input-manager.cpp
+)
+target_include_directories(fps_input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_input PUBLIC cxx_std_20)
+target_link_libraries(fps_input PUBLIC fps_core)
+set_target_properties(fps_input PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_input)
 
 add_library(fps_cgltf STATIC engine/resources/cgltf-implementation.cpp)
 target_include_directories(fps_cgltf SYSTEM PUBLIC ${cgltf_SOURCE_DIR})
@@ -220,7 +237,7 @@ fps_target_warnings(fps_player)
 
 add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
-target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs)
+target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input)
 target_link_libraries(fps_application PRIVATE fps_navigation)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
@@ -246,9 +263,10 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
-    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_imgui SDL3::SDL3-static)
-target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
+    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs
+    fps_imgui fps_input SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
 
 # Target domains are also written to a small graph consumed by the build-graph checker. All
@@ -453,6 +471,11 @@ if(BUILD_TESTING)
     target_compile_definitions(fps_platform_tests PRIVATE SDL_MAIN_HANDLED)
     fps_target_warnings(fps_platform_tests)
     add_test(NAME integration.platform COMMAND fps_platform_tests)
+    add_executable(fps_input_tests tests/unit/input-framework-tests.cpp)
+    target_link_libraries(fps_input_tests PRIVATE fps_input fps_platform SDL3::SDL3-static)
+    target_compile_definitions(fps_input_tests PRIVATE SDL_MAIN_HANDLED)
+    fps_target_warnings(fps_input_tests)
+    add_test(NAME integration.input-framework COMMAND fps_input_tests)
     add_executable(fps_renderer_tests tests/integration/renderer-tests.cpp)
     target_link_libraries(fps_renderer_tests PRIVATE fps_renderer fps_platform fps_core fps_animation
         SDL3::SDL3-static)
@@ -466,7 +489,8 @@ if(BUILD_TESTING)
             PROPERTIES TIMEOUT 60 LABELS "gpu")
     endif()
     set_tests_properties(core.command-line core.input-timing integration.application
-        integration.package-smoke integration.platform
+        integration.package-smoke integration.platform integration.input-framework
         PROPERTIES TIMEOUT 30)
     set_tests_properties(integration.platform PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    set_tests_properties(integration.input-framework PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 endif()
