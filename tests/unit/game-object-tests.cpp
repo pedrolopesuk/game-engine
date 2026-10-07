@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
         require(scene::propertyType("mesh")->fieldCount == 4 &&
                     scene::propertyType("collider")->fieldCount == 4 &&
                     scene::propertyType("animation")->fieldCount == 3 &&
-                    scene::propertyType("audio-emitter")->fieldCount == 5,
+                    scene::propertyType("audio-emitter")->fieldCount == 8,
                 "all supported GameObject component fields must be registered");
         auto reflectedWeapon = scene::GameObjectComponent{scene::WeaponComponent{}};
         require(scene::setProperty(reflectedWeapon, "damage", 75.0) &&
@@ -135,7 +135,10 @@ int main(int argc, char **argv) {
         const scene::AudioEmitterComponent emitterDefaults;
         require(emitterDefaults.audioResource.empty() && emitterDefaults.gain == 1 &&
                     !emitterDefaults.loop && emitterDefaults.minimumDistance == 1 &&
-                    emitterDefaults.maximumDistance == 50,
+                    emitterDefaults.maximumDistance == 50 &&
+                    emitterDefaults.bus == scene::AudioEmitterBus::Ambient &&
+                    emitterDefaults.attenuationCurve ==
+                        scene::AudioAttenuationCurve::InverseDistance,
                 "AudioEmitterComponent must expose safe explicit authoring defaults");
         scene::GameObjectBlueprint animatedBlueprint{
             "Animated Flag",
@@ -153,7 +156,10 @@ int main(int argc, char **argv) {
         require(!scene::validate(invalidAnimation).empty(),
                 "AnimationComponent must reject unsafe playback speeds");
         scene::GameObjectBlueprint emitterBlueprint{
-            "Looping Prop", {scene::AudioEmitterComponent{"audio/test.wav", .65f, true, 2, 18}}};
+            "Looping Prop",
+            {scene::AudioEmitterComponent{"audio/test.wav", .65f, true, 2, 18,
+                                          scene::AudioEmitterBus::Sfx,
+                                          scene::AudioAttenuationCurve::Linear, 20}}};
         require(scene::validate(emitterBlueprint).empty(),
                 "valid typed AudioEmitterComponent values must validate");
         scene::saveGameObjectBlueprint(fixture.path / "emitter.fpsobj", emitterBlueprint);
@@ -170,6 +176,20 @@ int main(int argc, char **argv) {
                           audioId) != emitterInfo.dependencies.end(),
             "emitter resource, authored property values and ResourceManager dependency must "
             "resolve");
+        {
+            std::ofstream legacy(fixture.path / "legacy-emitter.fpsobj", std::ios::binary);
+            legacy << "fps-game-object 1\nname \"Legacy Emitter\"\n"
+                      "component audio-emitter\naudio \"audio/test.wav\"\ngain 1\nloop 0\n"
+                      "minimum-distance 1\nmaximum-distance 50\nendcomponent\n";
+        }
+        const auto legacyEmitter = scene::loadGameObjectBlueprint(manager, "legacy-emitter.fpsobj");
+        const auto legacySettings =
+            std::get<scene::AudioEmitterComponent>(legacyEmitter.components.front());
+        require(legacySettings.bus == scene::AudioEmitterBus::Ambient &&
+                    legacySettings.attenuationCurve ==
+                        scene::AudioAttenuationCurve::InverseDistance &&
+                    legacySettings.priority == 0,
+                "existing version-1 emitter records must load with behavior-preserving defaults");
         auto invalidEmitter = emitterBlueprint;
         std::get<scene::AudioEmitterComponent>(invalidEmitter.components.front()).maximumDistance =
             1;

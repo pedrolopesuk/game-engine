@@ -6,13 +6,53 @@
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
-- **Authorized current work:** roadmap issue #17, Gameplay tags and data tables first vertical
-  slice. M5 remains deferred; this post-M4 roadmap work is explicitly authorized for this run.
+- **Most recent completed work:** roadmap issue #17, Gameplay tags and data tables first vertical
+  slice. **Authorized current work:** R6 issue #38, Audio mixer, streaming & compressed formats;
+  M5 remains deferred.
+- **R6 issue #38 — Audio mixer, streaming & compressed formats:** the mixer/attenuation first slice is
+  implemented below; ADR 0026 is Proposed - needs human review. Streaming/compressed formats remain
+  design-only and audible verification is pending.
 - **Roadmap issue #17 — Gameplay tags and data tables:** first vertical slice implemented below;
   ADR 0025 is Proposed - needs human review. The typed BotTuning table is consumed by StarterBot;
   native Content Drawer visual verification remains pending.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## R6 issue #38 — Audio mixer, streaming & compressed formats (first vertical slice)
+
+ADR 0026 is **Proposed - needs human review**. `AudioSystem` now mixes voices through built-in Master,
+SFX and Ambient buses with independently validated gain. SFX/Ambient feed Master; playback options
+select a route. At the 32-voice bound, a request steals the lowest-priority eligible Playing voice,
+breaking ties by oldest play sequence and slot; paused voices are protected, and requests below all
+active priorities fail with an actionable diagnostic. Handles remain generation-checked.
+
+The deterministic synchronous offline renderer writes interleaved stereo float at 48 kHz to caller
+storage, advances the active mixer cursors and clamps summed output to `[-1,1]`; it uses no device,
+file IO or logging. The device callback reuses the same bounded mix routine and preserves try-lock,
+silence-on-contention behavior. miniaudio types remain private. Blueprint emitters now store bus,
+priority and rolloff selection alongside the existing min/max distances. `InverseDistance` preserves
+the original default formula; `Linear` is selectable. Legacy version-1 `.fpsobj` emitter entries that
+omit the added trailing fields load with Ambient/InverseDistance/priority-0 defaults. No serialized
+format version, third-party dependency or license changed. The starter sandbox passes these values to
+the audio runtime.
+
+Focused `gameplay.audio` coverage checks headless bus gain/routing, deterministic offline output,
+stereo span validation, attenuation curves, out-of-range priority, low-priority rejection, lowest
+priority/oldest voice selection, paused voice protection, stale handles and clipping. `gameplay.game-objects`
+checks new component field round-trip/validation and loading of the old v1 emitter layout. Debug and
+Release `scripts\build.cmd windows-debug` / `scripts\build.cmd windows-release` passed with CTest
+**25/25** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py` and
+`git diff --check` pass. No audible device check was performed.
+
+Limits: fixed three-bus topology only; no arbitrary submix graph, DSP/effects, meters or audio editor.
+Streaming and compressed formats are architecture-only; codec selection, licensing, buffer ownership,
+seeking and decode failures need a later reviewed decision and implementation. Attenuation settings are
+typed Blueprint properties, not standalone ResourceManager assets. **Pending human verification:**
+review ADR 0026's bus topology, equal-priority stealing, Blueprint backward-compatibility and offline
+render contract; launch `build\windows-release\fps_sandbox.exe`, press Space, fire the rifle and listen
+for `rifle-shot.wav`, confirm the looping `signal-loop.wav` remains audible and changes with distance,
+then press P to pause/resume and Q to stop the loop/return. This verifies audible behavior only; there
+is no in-editor mixer control to audition per-bus gain changes yet.
 
 ## Roadmap issue #17 — Gameplay tags and data tables (first vertical slice)
 

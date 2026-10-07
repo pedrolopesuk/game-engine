@@ -382,12 +382,19 @@ void runApplication(const ApplicationOptions &options) {
                         animationSystem.play(actor.id, actor.resource, actor.settings);
                     for (const auto &emitter : audioEmitters) {
                         const auto emitterVoice = audio.play(
-                            emitter.clip, {.position = emitter.position,
-                                           .gain = emitter.settings.gain,
-                                           .minimumDistance = emitter.settings.minimumDistance,
-                                           .maximumDistance = emitter.settings.maximumDistance,
-                                           .spatial = true,
-                                           .loop = emitter.settings.loop});
+                            emitter.clip,
+                            {.position = emitter.position,
+                             .gain = emitter.settings.gain,
+                             .minimumDistance = emitter.settings.minimumDistance,
+                             .maximumDistance = emitter.settings.maximumDistance,
+                             .attenuationCurve = static_cast<audio::AttenuationCurve>(
+                                 emitter.settings.attenuationCurve),
+                             .bus = emitter.settings.bus == scene::AudioEmitterBus::Ambient
+                                        ? audio::AudioBus::Ambient
+                                        : audio::AudioBus::Sfx,
+                             .priority = emitter.settings.priority,
+                             .spatial = true,
+                             .loop = emitter.settings.loop});
                         if (emitterVoice) {
                             activeAudio.push_back(emitterVoice.handle);
                             emitterPlayback.emplace(emitter.id, emitterVoice.handle);

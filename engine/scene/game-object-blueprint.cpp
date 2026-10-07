@@ -114,9 +114,14 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
 GameObjectComponent readReflectedComponent(std::istringstream &source, std::string_view name) {
     auto component = makeReflectedComponent(name);
     const auto *type = propertyType(component);
+    bool consumedTerminator = false;
     for (std::size_t index = 0; index < type->fieldCount; ++index) {
         const auto &field = type->fields[index];
-        const auto content = line(source, field.name);
+        auto content = line(source, field.name);
+        if (name == "audio-emitter" && index >= 5 && content == "endcomponent") {
+            consumedTerminator = true;
+            break;
+        }
         std::istringstream input(content);
         std::string keyword;
         if (!(input >> keyword))
@@ -158,7 +163,7 @@ GameObjectComponent readReflectedComponent(std::istringstream &source, std::stri
         if (!field.set(component, value))
             fail(std::string("invalid ") + field.name + " field");
     }
-    if (line(source, "component terminator") != "endcomponent")
+    if (!consumedTerminator && line(source, "component terminator") != "endcomponent")
         fail("missing component terminator");
     return component;
 }

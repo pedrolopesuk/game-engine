@@ -78,6 +78,8 @@ bool setMember(GameObjectComponent &component, const PropertyValue &input) {
 constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
 constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
 constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+constexpr EnumValueDescriptor audioBusValues[]{{"sfx", 0}, {"ambient", 1}};
+constexpr EnumValueDescriptor attenuationCurveValues[]{{"inverse-distance", 0}, {"linear", 1}};
 
 #define FIELD(T, member, serialized, kind, cat, min, max)                                          \
     {serialized,                                                                                   \
@@ -135,7 +137,10 @@ constexpr PropertyFieldDescriptor audioFields[]{
     FIELD(AudioEmitterComponent, minimumDistance, "minimum-distance", Number, "Audio", 0.01,
           10000.0),
     FIELD(AudioEmitterComponent, maximumDistance, "maximum-distance", Number, "Audio", 0.01,
-          10000.0)};
+          10000.0),
+    ENUM_FIELD(AudioEmitterComponent, bus, "bus", "Audio", audioBusValues),
+    ENUM_FIELD(AudioEmitterComponent, attenuationCurve, "rolloff", "Audio", attenuationCurveValues),
+    FIELD(AudioEmitterComponent, priority, "priority", Integer, "Audio", -100.0, 100.0)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
