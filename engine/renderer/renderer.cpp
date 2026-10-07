@@ -278,6 +278,10 @@ struct Renderer::Impl {
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         std::uint64_t releaseAfter = 0;
+        // Optional image resources retired together (imported texture replacement).
+        VkImage image = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
     };
     std::vector<RetiredBuffer> retiredBuffers;
     bool resizeRequested = true;
@@ -696,6 +700,38 @@ struct Renderer::Impl {
         }
     }
 
+    void destroyRetired(const RetiredBuffer &retired) noexcept {
+        if (retired.descriptor)
+            (void)vkFreeDescriptorSets(device, materialPool, 1, &retired.descriptor);
+        if (retired.view)
+            vkDestroyImageView(device, retired.view, nullptr);
+        if (retired.image)
+            vkDestroyImage(device, retired.image, nullptr);
+        if (retired.buffer)
+            vkDestroyBuffer(device, retired.buffer, nullptr);
+        if (retired.memory)
+            vkFreeMemory(device, retired.memory, nullptr);
+    }
+
+    // Same frame-lifetime rule as retireBuffer, for a replaced imported texture: its descriptor
+    // may still be bound by frames in flight.
+    void retireTexture(const GpuTexture &replaced) noexcept {
+        const RetiredBuffer retired{VK_NULL_HANDLE, replaced.memory, submittedFrames,
+                                    replaced.image, replaced.view,   replaced.descriptor};
+        if (submittedFrames == completedFrames) {
+            destroyRetired(retired);
+            return;
+        }
+        try {
+            retiredBuffers.push_back(retired);
+            ++stats.deferredReleases;
+        } catch (...) {
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                std::fputs("renderer GPU wait failed during deferred-release fallback\n", stderr);
+            destroyRetired(retired);
+        }
+    }
+
     void retireMesh(GpuMesh &mesh) noexcept {
         retireBuffer(mesh.buffer, mesh.memory);
         mesh.buffer = VK_NULL_HANDLE;
@@ -706,10 +742,7 @@ struct Renderer::Impl {
         auto keep = retiredBuffers.begin();
         for (auto &retired : retiredBuffers) {
             if (retired.releaseAfter <= completedFrames) {
-                if (retired.buffer)
-                    vkDestroyBuffer(device, retired.buffer, nullptr);
-                if (retired.memory)
-                    vkFreeMemory(device, retired.memory, nullptr);
+                destroyRetired(retired);
             } else {
                 *keep++ = retired;
             }
@@ -1088,7 +1121,9 @@ struct Renderer::Impl {
         layout.pBindings = &binding;
         check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &materialLayout),
               "create material layout");
-        constexpr std::uint32_t maxMaterials = 129; // shared checker + 128 imported bitmaps
+        // Shared checker + 128 imported bitmaps, plus headroom for 128 replaced descriptors that
+        // stay allocated until the frames in flight that may bind them have completed.
+        constexpr std::uint32_t maxMaterials = 129 + 128;
         const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                             maxMaterials};
         VkDescriptorPoolCreateInfo pool{};
@@ -1134,8 +1169,6 @@ struct Renderer::Impl {
         const bool replacing = found != importedTextures.end();
         if (replacing && found->second.revision == resource.info.revision)
             return found->second.descriptor;
-        if (replacing)
-            waitDeviceIdle("wait before reloading imported texture");
         if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
         const auto &pixels = *resource.data;
@@ -1278,17 +1311,11 @@ struct Renderer::Impl {
             vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             gpu.bytes = byteCount;
             if (replacing) {
+                // Frames in flight may still sample the previous revision; retire it.
                 const auto previous = found->second;
-                check(vkFreeDescriptorSets(device, materialPool, 1, &previous.descriptor),
-                      "free stale imported texture descriptor");
                 found->second = gpu;
                 importedTextureBytes = importedTextureBytes - previous.bytes + byteCount;
-                if (previous.view)
-                    vkDestroyImageView(device, previous.view, nullptr);
-                if (previous.image)
-                    vkDestroyImage(device, previous.image, nullptr);
-                if (previous.memory)
-                    vkFreeMemory(device, previous.memory, nullptr);
+                retireTexture(previous);
             } else {
                 const auto [entry, inserted] = importedTextures.emplace(key, gpu);
                 if (!inserted)

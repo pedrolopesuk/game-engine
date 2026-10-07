@@ -29,8 +29,10 @@ lifetime model is a prerequisite rather than a side task.
    current slot's buffer right after that slot's fence wait, and `drawScene` binds the current slot.
 4. **UI buffer growth** destroys the slot-owned buffers directly: they are only reachable from the
    slot whose fence was just waited.
-5. **Observability.** `RendererStats::deviceIdleWaits` counts remaining non-shutdown stalls (texture
-   reload, UI texture upload, swapchain recreation, asset-root change);
+5. **Imported texture hot-reload** retires the previous image, view, memory and descriptor set
+   through the same queue. The material descriptor pool reserves 128 extra sets so a burst of
+   reloads cannot exhaust it while old sets wait for in-flight frames.
+6. **Observability.** `RendererStats::deviceIdleWaits` counts remaining non-shutdown stalls (UI texture upload, swapchain recreation, asset-root change);
    `RendererStats::deferredReleases` counts deferred buffer releases.
 
 ## Alternatives considered
@@ -47,13 +49,11 @@ lifetime model is a prerequisite rather than a side task.
 
 - CPU-skinned meshes use `framesInFlight` times the GPU memory of a single copy (bounded by the
   existing 256 MiB imported-mesh budget, which now accounts for all slots).
-- Texture/descriptor replacement still waits for the device; extending retirement to images and
-  descriptor sets is follow-up work.
+- The editor UI font texture upload still waits for the device (rare, one-time).
 - Strict GPU tests assert zero device-idle waits across 24 animated update frames and across an
   override replace while frames are in flight, under validation and synchronization validation.
 
 ## Remaining for issue #24
 
-Render graph (declared passes/resources, automatic barriers/layouts), transient resources, image
-and descriptor retirement, GPU memory sub-allocation decision, shader permutation/cache, splitting
+Render graph (declared passes/resources, automatic barriers/layouts), transient resources, GPU memory sub-allocation decision, shader permutation/cache, splitting
 `renderer.cpp` into cohesive translation units, multithreaded recording.

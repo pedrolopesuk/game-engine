@@ -214,12 +214,19 @@ int main(int argc, char **argv) {
                 renderFrames(window, renderer, 8);
                 require(renderer.statistics().textureUploads == 2,
                         "BMP scene texture assignment must upload one cached image material");
+                const auto beforeTextureReload = renderer.statistics();
                 modifyBitmapAndAdvanceStamp(gpuTestAssets / gpuTextureReference);
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
                 require(
                     renderer.statistics().textureUploads == 3,
                     "editing a cached source in place must reload the CPU resource and GPU image");
+                require(renderer.statistics().deviceIdleWaits ==
+                                beforeTextureReload.deviceIdleWaits &&
+                            renderer.statistics().deferredReleases >
+                                beforeTextureReload.deferredReleases,
+                        "texture hot-reload must retire the old image/descriptor after in-flight "
+                        "frames instead of stalling the device");
                 gpuPngReference = makeGpuPng(gpuTestAssets);
                 importedScenario.find(model)->textureAsset = gpuPngReference;
                 renderer.setScenario(importedScenario.entities());

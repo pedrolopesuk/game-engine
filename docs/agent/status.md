@@ -16,7 +16,8 @@ The renderer now tracks a submission index per frame slot and releases replaced 
 after every frame submitted before the release has completed (ADR 0028, Proposed). CPU-skinned
 overrides own one buffer per frame slot; `setAnimatedMesh` stages vertices and `render()` uploads
 into the current slot right after its fence wait. Per-frame animated updates, override
-replacement/removal, imported-mesh revision reloads and UI buffer growth no longer call
+replacement/removal, imported-mesh and imported-texture revision reloads and UI buffer growth no
+longer call
 `vkDeviceWaitIdle`. `RendererStats` gains `deviceIdleWaits` (remaining non-shutdown stalls) and
 `deferredReleases`.
 
@@ -24,8 +25,8 @@ Verification: strict Debug and Release `--gpu-tests` (validation + synchronizati
 assert zero device-idle waits across 24 animated update frames and across an in-flight override
 replacement, with no validation warnings or errors.
 
-Limits: no render graph yet (declared passes, automatic barriers); images and descriptor sets are
-still replaced after a device wait; `renderer.cpp` is not split yet. Pending human verification:
+Limits: no render graph yet (declared passes, automatic barriers); the editor UI font texture upload
+still waits for the device; `renderer.cpp` is not split yet. Pending human verification:
 watch the animated banner in sandbox/editor Play for flicker or stale frames.
 
 ## R2 issue #5 — Property reflection first vertical slice
