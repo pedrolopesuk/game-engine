@@ -11,10 +11,20 @@
 - Gameplay systems own behavior. `Combat` consumes `WeaponComponent`; the Blueprint/composition
   layer does not execute firing, damage, movement or interaction.
 
-The engine uses a closed C++ variant and explicit per-component schemas/codecs. Property names and
-types are limited to declared component fields. This is composition metadata, not a reflection
-system, arbitrary property bag or replacement ECS. Existing scene and runtime entity boundaries
-remain in place.
+The engine retains a closed C++ variant and typed component structs. `engine/scene/property-reflection`
+registers the five supported component types with typed member accessors and descriptors for serialized
+name, value kind, category, numeric range and enum values. It is an engine-owned reflection layer over
+the declared fields, not an arbitrary property bag or replacement ECS. The runtime descriptors and
+codecs contain no editor toolkit types; editor controls can add presentation metadata separately.
+Component-level resource/path and cross-field constraints remain explicit validation rules.
+
+The version-1 `.fpsobj` reader/writer enumerates descriptors for field parsing, generic type/range/enum
+validation and serialization. It preserves the header, field order, names, quoting and shortest
+round-trip float spelling so checked-in version-1 assets remain byte-identical after load/save. Unknown
+component names and unknown property names fail with actionable diagnostics. Game-object component
+Inspector controls enumerate Weapon fields from the same descriptors; mesh, collider, animation and
+audio-specific UI remains customized while their existing workflows continue to work. Bot settings
+remain in `bot.cfg` and are not a GameObject component in this slice.
 
 ## Resource identity and resolution
 
@@ -66,9 +76,19 @@ unchanged. Blueprint and Scene dirty baselines/history are independent; Blueprin
 uses Save / Discard / Cancel. Play continues to resolve into a runtime Scene copy.
 
 The initial Inspector exposes typed Mesh resource paths/material, Collider fields, Weapon defaults,
-and only the existing sparse Weapon override fields. A resource path is entered as a project-relative
-path and validated through ResourceManager on save/resolve. No multi-entity or nested Blueprint
-inheritance model is added in this slice.
+and only the existing sparse Weapon override fields. Weapon default fields enumerate from descriptors;
+the existing sparse Weapon override path remains explicit. A resource path is entered as a
+project-relative path and validated through ResourceManager on save/resolve. No multi-entity or nested
+Blueprint inheritance model is added in this slice.
+
+## R2 property reflection first vertical slice
+
+ADR 0019 records the proposed constexpr descriptor approach and alternatives. `MeshComponent`,
+`ColliderComponent`, `WeaponComponent`, `AnimationComponent` and `AudioEmitterComponent` are all
+registered. Descriptor-based `setProperty` enforces declared ranges/enums, and `.fpsobj` deserialization
+uses the same metadata for generic validation. Versioning/migration histories, arbitrary user-defined
+types, generic override serialization, and descriptor-driven controls for all component Inspector
+fields remain future work. The ADR is **Proposed - needs human review**.
 
 ## M4.4 AnimationComponent
 

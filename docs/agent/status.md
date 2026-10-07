@@ -10,6 +10,32 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R2 issue #5 — Property reflection first vertical slice
+
+`engine/scene/property-reflection.hpp/.cpp` adds engine-owned C++20 type/field descriptors with typed
+accessors, serialized names, categories, numeric ranges and enum values for every current
+GameObject component: Mesh, Collider, Weapon, Animation and AudioEmitter. The `.fpsobj` v1 parser and
+writer now enumerate descriptors, validate field types/ranges/enums generically, reject unknown fields,
+and preserve checked-in asset bytes. `setProperty` provides generic, range-checked updates. The
+Blueprint Inspector enumerates Weapon fields from descriptors; specialized UI for other component
+fields and sparse instance overrides remains intact. `bot.cfg` is currently a separate gameplay config,
+not a composed component, so is not registered.
+
+ADR 0019: **Proposed - needs human review** (constexpr descriptors vs macros/generator). No dependency
+or serialized format version changed. Tests cover descriptor registration/metadata, range and unknown
+field failures, component round-trips, checked-in `.fpsobj` byte compatibility, and existing Blueprint
+workflows. Debug and Release builds and CTest passed **19/19 each**. Native editor Inspector
+interaction was not run.
+
+**Pending human verification:** open `projects/fps-sandbox` in `fps_editor`, open `test-rifle.fpsobj`,
+change Weapon fields through the descriptor-driven Inspector, save/reopen it, and confirm values and
+existing Play/Stop behavior remain correct. Inspect displayed field labels/ranges and confirm no UI
+regression. The ADR approach remains subject to human review.
+
+Limits: this is the first R2 vertical slice, not a migration framework. Inspector controls for Mesh,
+Collider, Animation and Audio remain specialized; instance override controls, `bot.cfg`, versioned
+property migrations, custom user types and other format conversions are not descriptor-driven yet.
+
 ## M4.6 Navigation Foundation — complete (6 October 2026)
 
 `fps_navigation` pins Recast/Detour 1.6.0 and keeps vendor types behind an engine-owned boundary.

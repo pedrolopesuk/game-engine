@@ -110,17 +110,5 @@ enum class ComponentPropertyType : std::uint8_t {
     Enum,
     Resource
 };
-struct ComponentFieldSchema {
-    const char *name;
-    ComponentPropertyType type;
-    bool required;
-};
-struct ComponentSchema {
-    const char *name;
-    const ComponentFieldSchema *fields;
-    std::size_t fieldCount;
-};
-
-const std::vector<ComponentSchema> &gameObjectComponentSchemas();
 
 } // namespace fps::scene

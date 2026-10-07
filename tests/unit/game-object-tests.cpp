@@ -1,5 +1,6 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
 
 #include <algorithm>
@@ -112,6 +113,25 @@ int main(int argc, char **argv) {
         scene::saveGameObjectBlueprint(assetPath, authored);
 
         resources::ResourceManager manager(fixture.path);
+        const auto *weaponType = scene::propertyType("weapon");
+        require(weaponType && weaponType->fieldCount == 9 &&
+                    std::string(weaponType->fields[0].name) == "id" &&
+                    weaponType->fields[3].minimum == 0.000001 &&
+                    weaponType->fields[3].maximum == 1000.0 &&
+                    weaponType->fields[2].enumValueCount == 1 &&
+                    std::string(weaponType->fields[2].enumValues[0].name) == "hitscan",
+                "weapon descriptors must expose field types, ranges, category and enum metadata");
+        require(scene::propertyType("mesh")->fieldCount == 4 &&
+                    scene::propertyType("collider")->fieldCount == 4 &&
+                    scene::propertyType("animation")->fieldCount == 3 &&
+                    scene::propertyType("audio-emitter")->fieldCount == 5,
+                "all supported GameObject component fields must be registered");
+        auto reflectedWeapon = scene::GameObjectComponent{scene::WeaponComponent{}};
+        require(scene::setProperty(reflectedWeapon, "damage", 75.0) &&
+                    std::get<scene::WeaponComponent>(reflectedWeapon).damage == 75.0f &&
+                    !scene::setProperty(reflectedWeapon, "damage", 1001.0) &&
+                    !scene::setProperty(reflectedWeapon, "missing-field", 1.0),
+                "generic property assignment must enforce descriptor ranges and unknown fields");
         const scene::AudioEmitterComponent emitterDefaults;
         require(emitterDefaults.audioResource.empty() && emitterDefaults.gain == 1 &&
                     !emitterDefaults.loop && emitterDefaults.minimumDistance == 1 &&
@@ -126,7 +146,7 @@ int main(int argc, char **argv) {
         scene::saveGameObjectBlueprint(fixture.path / "animated.fpsobj", animatedBlueprint);
         const auto reloadedAnimation = scene::loadGameObjectBlueprint(manager, "animated.fpsobj");
         require(reloadedAnimation == animatedBlueprint &&
-                    scene::gameObjectComponentSchemas().size() == 5,
+                    scene::propertyType("animation") != nullptr,
                 "AnimationComponent schema and values must survive Blueprint serialization");
         auto invalidAnimation = animatedBlueprint;
         std::get<scene::AnimationComponent>(invalidAnimation.components[1]).playbackSpeed = 20;
@@ -243,6 +263,27 @@ int main(int argc, char **argv) {
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "unknown.fpsobj"); },
                 "unknown component type");
+        {
+            std::ofstream unknownField(fixture.path / "unknown-field.fpsobj", std::ios::binary);
+            unknownField << "fps-game-object 1\nname \"Unknown Field\"\ncomponent weapon\n"
+                            "not-a-property 1\n";
+        }
+        rejects([&] { scene::loadGameObjectBlueprint(manager, "unknown-field.fpsobj"); },
+                "unknown field 'not-a-property'");
+
+        const auto legacyAsset = std::filesystem::path(argv[1]) / "test-rifle.fpsobj";
+        const auto copiedLegacy = fixture.path / "legacy.fpsobj";
+        std::filesystem::copy_file(legacyAsset, copiedLegacy);
+        const auto legacyBlueprint = scene::loadGameObjectBlueprint(manager, "legacy.fpsobj");
+        const auto compatibilityPath = fixture.path / "compatibility-round-trip.fpsobj";
+        scene::saveGameObjectBlueprint(compatibilityPath, legacyBlueprint);
+        const auto readBytes = [](const std::filesystem::path &path) {
+            std::ifstream input(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(input),
+                               std::istreambuf_iterator<char>());
+        };
+        require(readBytes(copiedLegacy) == readBytes(compatibilityPath),
+                "reflected serialization must preserve existing .fpsobj bytes");
 
         const auto missing = manager.loadGameObject("missing.fpsobj");
         require(missing.info.state == resources::ResourceState::Missing &&

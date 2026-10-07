@@ -150,7 +150,8 @@ target_link_libraries(fps_scene PUBLIC fps_core)
 set_target_properties(fps_scene PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_scene)
 
-add_library(fps_game_objects STATIC engine/scene/game-object-blueprint.cpp)
+add_library(fps_game_objects STATIC engine/scene/game-object-blueprint.cpp
+    engine/scene/property-reflection.cpp)
 target_include_directories(fps_game_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_game_objects PUBLIC cxx_std_20)
 target_link_libraries(fps_game_objects PUBLIC fps_scene fps_resources)

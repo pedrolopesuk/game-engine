@@ -1,0 +1,221 @@
+#include "engine/scene/property-reflection.hpp"
+
+#include <cmath>
+#include <limits>
+#include <type_traits>
+
+namespace fps::scene {
+namespace {
+
+template <typename T> const T *getComponent(const GameObjectComponent &component) {
+    return std::get_if<T>(&component);
+}
+
+template <typename T> T *getComponent(GameObjectComponent &component) {
+    return std::get_if<T>(&component);
+}
+
+template <typename T, auto Member> PropertyValue getMember(const GameObjectComponent &component) {
+    const auto *value = getComponent<T>(component);
+    if (!value)
+        return false;
+    const auto &member = value->*Member;
+    if constexpr (std::is_same_v<std::decay_t<decltype(member)>, bool>)
+        return member;
+    else if constexpr (std::is_enum_v<std::decay_t<decltype(member)>>)
+        return static_cast<std::int64_t>(member);
+    else if constexpr (std::is_integral_v<std::decay_t<decltype(member)>>)
+        return static_cast<std::int64_t>(member);
+    else if constexpr (std::is_floating_point_v<std::decay_t<decltype(member)>>)
+        return static_cast<double>(member);
+    else
+        return member;
+}
+
+template <typename T, auto Member>
+bool setMember(GameObjectComponent &component, const PropertyValue &input) {
+    auto *value = getComponent<T>(component);
+    if (!value)
+        return false;
+    auto &member = value->*Member;
+    if constexpr (std::is_same_v<std::decay_t<decltype(member)>, bool>) {
+        if (const auto *typed = std::get_if<bool>(&input)) {
+            member = *typed;
+            return true;
+        }
+    } else if constexpr (std::is_enum_v<std::decay_t<decltype(member)>>) {
+        if (const auto *typed = std::get_if<std::int64_t>(&input)) {
+            member = static_cast<std::decay_t<decltype(member)>>(*typed);
+            return true;
+        }
+    } else if constexpr (std::is_integral_v<std::decay_t<decltype(member)>>) {
+        if (const auto *typed = std::get_if<std::int64_t>(&input)) {
+            if (*typed < std::numeric_limits<std::decay_t<decltype(member)>>::min() ||
+                *typed > std::numeric_limits<std::decay_t<decltype(member)>>::max())
+                return false;
+            member = static_cast<std::decay_t<decltype(member)>>(*typed);
+            return true;
+        }
+    } else if constexpr (std::is_floating_point_v<std::decay_t<decltype(member)>>) {
+        if (const auto *typed = std::get_if<double>(&input)) {
+            member = static_cast<std::decay_t<decltype(member)>>(*typed);
+            return true;
+        }
+    } else if constexpr (std::is_same_v<std::decay_t<decltype(member)>, std::string>) {
+        if (const auto *typed = std::get_if<std::string>(&input)) {
+            member = *typed;
+            return true;
+        }
+    } else if constexpr (std::is_same_v<std::decay_t<decltype(member)>, std::array<float, 4>>) {
+        if (const auto *typed = std::get_if<std::array<float, 4>>(&input)) {
+            member = *typed;
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
+constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
+constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+
+#define FIELD(T, member, serialized, kind, cat, min, max)                                          \
+    {serialized,                                                                                   \
+     ComponentPropertyType::kind,                                                                  \
+     cat,                                                                                          \
+     min,                                                                                          \
+     max,                                                                                          \
+     nullptr,                                                                                      \
+     0,                                                                                            \
+     &getMember<T, &T::member>,                                                                    \
+     &setMember<T, &T::member>}
+#define ENUM_FIELD(T, member, serialized, cat, values)                                             \
+    {serialized,                                                                                   \
+     ComponentPropertyType::Enum,                                                                  \
+     cat,                                                                                          \
+     std::nullopt,                                                                                 \
+     std::nullopt,                                                                                 \
+     values,                                                                                       \
+     std::size(values),                                                                            \
+     &getMember<T, &T::member>,                                                                    \
+     &setMember<T, &T::member>}
+
+constexpr PropertyFieldDescriptor meshFields[]{
+    FIELD(MeshComponent, meshResource, "mesh", Resource, "Rendering", std::nullopt, std::nullopt),
+    FIELD(MeshComponent, textureResource, "texture", Resource, "Rendering", std::nullopt,
+          std::nullopt),
+    FIELD(MeshComponent, tint, "tint", Number, "Rendering", 0.0, 1.0),
+    FIELD(MeshComponent, tiling, "tiling", Number, "Rendering", 0.000001, 64.0)};
+constexpr PropertyFieldDescriptor colliderFields[]{
+    ENUM_FIELD(ColliderComponent, shape, "shape", "Collision", shapeValues),
+    ENUM_FIELD(ColliderComponent, motion, "motion", "Collision", motionValues),
+    FIELD(ColliderComponent, collisionEnabled, "collision", Boolean, "Collision", std::nullopt,
+          std::nullopt),
+    FIELD(ColliderComponent, queryEnabled, "query", Boolean, "Collision", std::nullopt,
+          std::nullopt)};
+constexpr PropertyFieldDescriptor weaponFields[]{
+    FIELD(WeaponComponent, weaponId, "id", String, "Weapon", std::nullopt, std::nullopt),
+    FIELD(WeaponComponent, displayName, "name", String, "Weapon", std::nullopt, std::nullopt),
+    ENUM_FIELD(WeaponComponent, fireMode, "fire-mode", "Weapon", fireModeValues),
+    FIELD(WeaponComponent, damage, "damage", Number, "Weapon", 0.000001, 1000.0),
+    FIELD(WeaponComponent, fireInterval, "fire-interval", Number, "Weapon", 0.000001, 10.0),
+    FIELD(WeaponComponent, magazine, "magazine", Integer, "Weapon", 1.0, 100000.0),
+    FIELD(WeaponComponent, reserve, "reserve", Integer, "Weapon", 0.0, 100000.0),
+    FIELD(WeaponComponent, reloadSeconds, "reload-seconds", Number, "Weapon", 0.000001, 60.0),
+    FIELD(WeaponComponent, range, "range", Number, "Weapon", 0.000001, 1000.0)};
+constexpr PropertyFieldDescriptor animationFields[]{
+    FIELD(AnimationComponent, clip, "clip", String, "Animation", std::nullopt, std::nullopt),
+    FIELD(AnimationComponent, playbackSpeed, "playback-speed", Number, "Animation", 0.0, 16.0),
+    FIELD(AnimationComponent, loop, "loop", Boolean, "Animation", std::nullopt, std::nullopt)};
+constexpr PropertyFieldDescriptor audioFields[]{
+    FIELD(AudioEmitterComponent, audioResource, "audio", Resource, "Audio", std::nullopt,
+          std::nullopt),
+    FIELD(AudioEmitterComponent, gain, "gain", Number, "Audio", 0.0, 4.0),
+    FIELD(AudioEmitterComponent, loop, "loop", Boolean, "Audio", std::nullopt, std::nullopt),
+    FIELD(AudioEmitterComponent, minimumDistance, "minimum-distance", Number, "Audio", 0.01,
+          10000.0),
+    FIELD(AudioEmitterComponent, maximumDistance, "maximum-distance", Number, "Audio", 0.01,
+          10000.0)};
+
+constexpr PropertyTypeDescriptor types[]{
+    {"mesh", "Rendering", meshFields, std::size(meshFields)},
+    {"collider", "Collision", colliderFields, std::size(colliderFields)},
+    {"weapon", "Weapon", weaponFields, std::size(weaponFields)},
+    {"animation", "Animation", animationFields, std::size(animationFields)},
+    {"audio-emitter", "Audio", audioFields, std::size(audioFields)}};
+
+} // namespace
+
+const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component) {
+    return std::visit(
+        [](const auto &value) -> const PropertyTypeDescriptor * {
+            using T = std::decay_t<decltype(value)>;
+            const char *name = nullptr;
+            if constexpr (std::is_same_v<T, MeshComponent>)
+                name = "mesh";
+            else if constexpr (std::is_same_v<T, ColliderComponent>)
+                name = "collider";
+            else if constexpr (std::is_same_v<T, WeaponComponent>)
+                name = "weapon";
+            else if constexpr (std::is_same_v<T, AnimationComponent>)
+                name = "animation";
+            else
+                name = "audio-emitter";
+            return propertyType(name);
+        },
+        component);
+}
+
+const PropertyTypeDescriptor *propertyType(std::string_view name) {
+    for (const auto &type : types)
+        if (name == type.name)
+            return &type;
+    return nullptr;
+}
+
+const PropertyFieldDescriptor *propertyField(const PropertyTypeDescriptor &type,
+                                             std::string_view name) {
+    for (std::size_t index = 0; index < type.fieldCount; ++index)
+        if (name == type.fields[index].name)
+            return &type.fields[index];
+    return nullptr;
+}
+
+bool validatePropertyRange(const PropertyFieldDescriptor &field, const PropertyValue &value) {
+    if (!field.minimum && !field.maximum && field.type != ComponentPropertyType::Enum)
+        return true;
+    if (field.type == ComponentPropertyType::Enum) {
+        const auto *number = std::get_if<std::int64_t>(&value);
+        if (!number)
+            return false;
+        for (std::size_t index = 0; index < field.enumValueCount; ++index)
+            if (field.enumValues[index].value == *number)
+                return true;
+        return false;
+    }
+    double number = 0;
+    if (const auto *floating = std::get_if<double>(&value))
+        number = *floating;
+    else if (const auto *integer = std::get_if<std::int64_t>(&value))
+        number = static_cast<double>(*integer);
+    else if (field.type == ComponentPropertyType::Number &&
+             std::holds_alternative<std::array<float, 4>>(value)) {
+        for (const auto channel : std::get<std::array<float, 4>>(value))
+            if (!std::isfinite(channel) || (field.minimum && channel < *field.minimum) ||
+                (field.maximum && channel > *field.maximum))
+                return false;
+        return true;
+    } else
+        return false;
+    return std::isfinite(number) && (!field.minimum || number >= *field.minimum) &&
+           (!field.maximum || number <= *field.maximum);
+}
+
+bool setProperty(GameObjectComponent &component, std::string_view name,
+                 const PropertyValue &value) {
+    const auto *type = propertyType(component);
+    const auto *field = type ? propertyField(*type, name) : nullptr;
+    return field && validatePropertyRange(*field, value) && field->set(component, value);
+}
+
+} // namespace fps::scene

@@ -7,6 +7,7 @@
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
@@ -3292,31 +3293,74 @@ int main() {
                                 ImGui::Checkbox("##blueprint-query", &collider->queryEnabled);
                         } else if (auto *weaponComponent =
                                        std::get_if<fps::scene::WeaponComponent>(&component)) {
-                            textField("Weapon ID", weaponComponent->weaponId, 49);
-                            textField("Display Name", weaponComponent->displayName, 65);
-                            fieldLabel("Fire Mode");
-                            ImGui::TextDisabled("Hitscan");
-                            fieldLabel("Damage");
-                            blueprintChanged |=
-                                ImGui::DragFloat("##weapon-damage", &weaponComponent->damage, .25f,
-                                                 .01f, 1000, "%.2f");
-                            fieldLabel("Cadence (s)");
-                            blueprintChanged |= ImGui::DragFloat("##weapon-interval",
-                                                                 &weaponComponent->fireInterval,
-                                                                 .005f, .001f, 10, "%.3f");
-                            fieldLabel("Magazine");
-                            blueprintChanged |= ImGui::DragInt(
-                                "##weapon-magazine", &weaponComponent->magazine, 1, 1, 100000);
-                            fieldLabel("Reserve");
-                            blueprintChanged |= ImGui::DragInt(
-                                "##weapon-reserve", &weaponComponent->reserve, 1, 0, 100000);
-                            fieldLabel("Reload (s)");
-                            blueprintChanged |=
-                                ImGui::DragFloat("##weapon-reload", &weaponComponent->reloadSeconds,
-                                                 .05f, .01f, 60, "%.2f");
-                            fieldLabel("Range");
-                            blueprintChanged |= ImGui::DragFloat(
-                                "##weapon-range", &weaponComponent->range, .5f, .01f, 1000, "%.1f");
+                            auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
+                            const auto *type = fps::scene::propertyType(reflected);
+                            ImGui::TextDisabled("%s properties", type->category);
+                            for (std::size_t propertyIndex = 0; propertyIndex < type->fieldCount;
+                                 ++propertyIndex) {
+                                const auto &field = type->fields[propertyIndex];
+                                std::string label(field.name);
+                                std::replace(label.begin(), label.end(), '-', ' ');
+                                std::transform(label.begin(), label.end(), label.begin(),
+                                               [](char c) {
+                                                   return static_cast<char>(
+                                                       std::toupper(static_cast<unsigned char>(c)));
+                                               });
+                                const std::string id = "##reflected-" + std::string(field.name);
+                                auto value = field.get(reflected);
+                                bool changed = false;
+                                if (field.type == fps::scene::ComponentPropertyType::String) {
+                                    auto text = std::get<std::string>(value);
+                                    const auto capacity =
+                                        std::string_view(field.name) == "id" ? 49U : 65U;
+                                    textField(label.c_str(), text, capacity);
+                                    changed = text != std::get<std::string>(field.get(reflected));
+                                    value = std::move(text);
+                                } else if (field.type ==
+                                           fps::scene::ComponentPropertyType::Number) {
+                                    float number = static_cast<float>(std::get<double>(value));
+                                    fieldLabel(label.c_str());
+                                    changed = ImGui::DragFloat(
+                                        id.c_str(), &number, .05f,
+                                        static_cast<float>(field.minimum.value_or(-100000)),
+                                        static_cast<float>(field.maximum.value_or(100000)), "%.3f");
+                                    value = static_cast<double>(number);
+                                } else if (field.type ==
+                                           fps::scene::ComponentPropertyType::Integer) {
+                                    int number = static_cast<int>(std::get<std::int64_t>(value));
+                                    fieldLabel(label.c_str());
+                                    changed = ImGui::DragInt(
+                                        id.c_str(), &number, 1,
+                                        static_cast<int>(field.minimum.value_or(-100000)),
+                                        static_cast<int>(field.maximum.value_or(100000)));
+                                    value = static_cast<std::int64_t>(number);
+                                } else if (field.type == fps::scene::ComponentPropertyType::Enum) {
+                                    int enumSelection =
+                                        static_cast<int>(std::get<std::int64_t>(value));
+                                    fieldLabel(label.c_str());
+                                    if (ui::beginCombo(id.c_str(),
+                                                       field.enumValues[enumSelection].name)) {
+                                        for (std::size_t option = 0; option < field.enumValueCount;
+                                             ++option) {
+                                            const bool isSelected =
+                                                field.enumValues[option].value == enumSelection;
+                                            if (ImGui::Selectable(field.enumValues[option].name,
+                                                                  isSelected)) {
+                                                enumSelection = static_cast<int>(
+                                                    field.enumValues[option].value);
+                                                changed = true;
+                                            }
+                                        }
+                                        ImGui::EndCombo();
+                                    }
+                                    value = static_cast<std::int64_t>(enumSelection);
+                                }
+                                if (changed) {
+                                    (void)fps::scene::setProperty(reflected, field.name, value);
+                                    blueprintChanged = true;
+                                }
+                            }
+                            *weaponComponent = std::get<fps::scene::WeaponComponent>(reflected);
                         } else if (auto *animation =
                                        std::get_if<fps::scene::AnimationComponent>(&component)) {
                             std::string meshPath;

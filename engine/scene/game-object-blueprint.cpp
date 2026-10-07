@@ -1,4 +1,5 @@
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/property-reflection.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,35 +16,6 @@
 
 namespace fps::scene {
 namespace {
-
-constexpr ComponentFieldSchema meshFields[]{{"mesh", ComponentPropertyType::Resource, false},
-                                            {"texture", ComponentPropertyType::Resource, false},
-                                            {"tint", ComponentPropertyType::Number, true},
-                                            {"tiling", ComponentPropertyType::Number, true}};
-constexpr ComponentFieldSchema colliderFields[]{{"shape", ComponentPropertyType::Enum, true},
-                                                {"motion", ComponentPropertyType::Enum, true},
-                                                {"collision", ComponentPropertyType::Boolean, true},
-                                                {"query", ComponentPropertyType::Boolean, true}};
-constexpr ComponentFieldSchema weaponFields[]{
-    {"id", ComponentPropertyType::String, true},
-    {"name", ComponentPropertyType::String, true},
-    {"fire-mode", ComponentPropertyType::Enum, true},
-    {"damage", ComponentPropertyType::Number, true},
-    {"fire-interval", ComponentPropertyType::Number, true},
-    {"magazine", ComponentPropertyType::Integer, true},
-    {"reserve", ComponentPropertyType::Integer, true},
-    {"reload-seconds", ComponentPropertyType::Number, true},
-    {"range", ComponentPropertyType::Number, true}};
-constexpr ComponentFieldSchema animationFields[]{
-    {"clip", ComponentPropertyType::String, true},
-    {"playback-speed", ComponentPropertyType::Number, true},
-    {"loop", ComponentPropertyType::Boolean, true}};
-constexpr ComponentFieldSchema audioEmitterFields[]{
-    {"audio", ComponentPropertyType::Resource, true},
-    {"gain", ComponentPropertyType::Number, true},
-    {"loop", ComponentPropertyType::Boolean, true},
-    {"minimum-distance", ComponentPropertyType::Number, true},
-    {"maximum-distance", ComponentPropertyType::Number, true}};
 
 [[noreturn]] void fail(const std::string &message) {
     throw std::runtime_error("game-object blueprint invalid: " + message);
@@ -90,24 +62,103 @@ std::string readQuotedLine(std::istringstream &source, const char *expected) {
     return value;
 }
 
-float readFloatLine(std::istringstream &source, const char *expected) {
-    std::istringstream input(line(source, expected));
-    std::string keyword;
-    float value = 0;
-    if (!(input >> keyword >> value) || keyword != expected)
-        fail(std::string("malformed ") + expected + " field");
-    expectEnd(input, expected);
-    return value;
+void writeReflectedFields(std::ostream &output, const GameObjectComponent &component) {
+    const auto *type = propertyType(component);
+    if (!type)
+        fail("unregistered component type");
+    output << "component " << type->name << '\n';
+    for (std::size_t index = 0; index < type->fieldCount; ++index) {
+        const auto &field = type->fields[index];
+        const auto value = field.get(component);
+        output << field.name << ' ';
+        if (field.type == ComponentPropertyType::String ||
+            field.type == ComponentPropertyType::Resource)
+            output << std::quoted(std::get<std::string>(value));
+        else if (field.type == ComponentPropertyType::Boolean)
+            output << (std::get<bool>(value) ? 1 : 0);
+        else if (field.type == ComponentPropertyType::Integer ||
+                 field.type == ComponentPropertyType::Enum)
+            output << std::get<std::int64_t>(value);
+        else if (const auto *number = std::get_if<double>(&value)) {
+            char buffer[64]{};
+            const auto converted =
+                std::to_chars(std::begin(buffer), std::end(buffer), static_cast<float>(*number));
+            if (converted.ec != std::errc{})
+                fail(std::string("could not serialize ") + field.name);
+            output.write(buffer, converted.ptr - buffer);
+        } else {
+            const auto &channels = std::get<std::array<float, 4>>(value);
+            output << channels[0] << ' ' << channels[1] << ' ' << channels[2] << ' ' << channels[3];
+        }
+        output << '\n';
+    }
+    output << "endcomponent\n";
 }
 
-int readIntLine(std::istringstream &source, const char *expected) {
-    std::istringstream input(line(source, expected));
-    std::string keyword;
-    int value = 0;
-    if (!(input >> keyword >> value) || keyword != expected)
-        fail(std::string("malformed ") + expected + " field");
-    expectEnd(input, expected);
-    return value;
+GameObjectComponent makeReflectedComponent(std::string_view name) {
+    if (name == "mesh")
+        return MeshComponent{};
+    if (name == "collider")
+        return ColliderComponent{};
+    if (name == "weapon")
+        return WeaponComponent{};
+    if (name == "animation")
+        return AnimationComponent{};
+    if (name == "audio-emitter")
+        return AudioEmitterComponent{};
+    fail("unknown component type '" + std::string(name) + "'");
+}
+
+GameObjectComponent readReflectedComponent(std::istringstream &source, std::string_view name) {
+    auto component = makeReflectedComponent(name);
+    const auto *type = propertyType(component);
+    for (std::size_t index = 0; index < type->fieldCount; ++index) {
+        const auto &field = type->fields[index];
+        const auto content = line(source, field.name);
+        std::istringstream input(content);
+        std::string keyword;
+        if (!(input >> keyword))
+            fail(std::string("malformed ") + field.name + " field");
+        const auto *known = propertyField(*type, keyword);
+        if (!known)
+            fail("unknown field '" + keyword + "' in component '" + std::string(name) + "'");
+        if (known != &field)
+            fail(std::string("malformed ") + field.name + " field");
+        PropertyValue value;
+        if (field.type == ComponentPropertyType::String ||
+            field.type == ComponentPropertyType::Resource) {
+            std::string text;
+            if (!(input >> std::quoted(text)))
+                fail(std::string("malformed ") + field.name + " field");
+            value = std::move(text);
+        } else if (field.type == ComponentPropertyType::Boolean ||
+                   field.type == ComponentPropertyType::Integer ||
+                   field.type == ComponentPropertyType::Enum) {
+            std::int64_t integer = 0;
+            if (!(input >> integer))
+                fail(std::string("malformed ") + field.name + " field");
+            if (field.type == ComponentPropertyType::Boolean && integer != 0 && integer != 1)
+                fail(std::string("invalid ") + field.name + " field");
+            value = field.type == ComponentPropertyType::Boolean ? PropertyValue{integer != 0}
+                                                                 : PropertyValue{integer};
+        } else if (field.name == std::string_view("tint")) {
+            std::array<float, 4> channels{};
+            if (!(input >> channels[0] >> channels[1] >> channels[2] >> channels[3]))
+                fail("malformed tint field");
+            value = channels;
+        } else {
+            double number = 0;
+            if (!(input >> number))
+                fail(std::string("malformed ") + field.name + " field");
+            value = number;
+        }
+        expectEnd(input, field.name);
+        if (!field.set(component, value))
+            fail(std::string("invalid ") + field.name + " field");
+    }
+    if (line(source, "component terminator") != "endcomponent")
+        fail("missing component terminator");
+    return component;
 }
 
 void applyOverrides(WeaponComponent &weapon, const WeaponComponentOverrides &overrides) {
@@ -126,16 +177,6 @@ void applyOverrides(WeaponComponent &weapon, const WeaponComponentOverrides &ove
 }
 
 } // namespace
-
-const std::vector<ComponentSchema> &gameObjectComponentSchemas() {
-    static const std::vector<ComponentSchema> schemas{
-        {"mesh", meshFields, std::size(meshFields)},
-        {"collider", colliderFields, std::size(colliderFields)},
-        {"weapon", weaponFields, std::size(weaponFields)},
-        {"animation", animationFields, std::size(animationFields)},
-        {"audio-emitter", audioEmitterFields, std::size(audioEmitterFields)}};
-    return schemas;
-}
 
 std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint) {
     std::vector<GameObjectDiagnostic> errors;
@@ -233,6 +274,30 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                 }
             },
             component);
+        const auto *type = propertyType(component);
+        if (type) {
+            for (std::size_t fieldIndex = 0; fieldIndex < type->fieldCount; ++fieldIndex) {
+                const auto &field = type->fields[fieldIndex];
+                if (validatePropertyRange(field, field.get(component)))
+                    continue;
+                std::string code = std::string(type->name) + "." + field.name;
+                if (std::string_view(type->name) == "collider")
+                    code = "collider.enum";
+                else if (std::string_view(type->name) == "weapon" &&
+                         std::string_view(field.name) == "reload-seconds")
+                    code = "weapon.reload";
+                else if (std::string_view(type->name) == "animation" &&
+                         std::string_view(field.name) == "playback-speed")
+                    code = "animation.speed";
+                else if (std::string_view(type->name) == "audio-emitter" &&
+                         (std::string_view(field.name) == "minimum-distance" ||
+                          std::string_view(field.name) == "maximum-distance"))
+                    code = "audio.distance";
+                if (std::none_of(errors.begin(), errors.end(),
+                                 [&](const auto &error) { return error.code == code; }))
+                    add(std::move(code), "value is outside its reflected range or enum set");
+            }
+        }
     }
     if (meshCount > 1)
         add("component.mesh", "only one mesh component is currently supported");
@@ -264,40 +329,8 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
     std::ostringstream text;
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-game-object 1\nname " << std::quoted(blueprint.displayName) << '\n';
-    for (const auto &component : blueprint.components) {
-        std::visit(
-            [&](const auto &value) {
-                using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, MeshComponent>) {
-                    text << "component mesh\nmesh " << std::quoted(value.meshResource)
-                         << "\ntexture " << std::quoted(value.textureResource) << "\ntint "
-                         << value.tint[0] << ' ' << value.tint[1] << ' ' << value.tint[2] << ' '
-                         << value.tint[3] << "\ntiling " << value.tiling << "\nendcomponent\n";
-                } else if constexpr (std::is_same_v<T, ColliderComponent>) {
-                    text << "component collider\nshape " << static_cast<unsigned>(value.shape)
-                         << "\nmotion " << static_cast<unsigned>(value.motion) << "\ncollision "
-                         << (value.collisionEnabled ? 1 : 0) << "\nquery "
-                         << (value.queryEnabled ? 1 : 0) << "\nendcomponent\n";
-                } else if constexpr (std::is_same_v<T, WeaponComponent>) {
-                    text << "component weapon\nid " << std::quoted(value.weaponId) << "\nname "
-                         << std::quoted(value.displayName) << "\nfire-mode "
-                         << static_cast<unsigned>(value.fireMode) << "\ndamage " << value.damage
-                         << "\nfire-interval " << value.fireInterval << "\nmagazine "
-                         << value.magazine << "\nreserve " << value.reserve << "\nreload-seconds "
-                         << value.reloadSeconds << "\nrange " << value.range << "\nendcomponent\n";
-                } else if constexpr (std::is_same_v<T, AnimationComponent>) {
-                    text << "component animation\nclip " << std::quoted(value.clip)
-                         << "\nplayback-speed " << value.playbackSpeed << "\nloop "
-                         << (value.loop ? 1 : 0) << "\nendcomponent\n";
-                } else if constexpr (std::is_same_v<T, AudioEmitterComponent>) {
-                    text << "component audio-emitter\naudio " << std::quoted(value.audioResource)
-                         << "\ngain " << value.gain << "\nloop " << (value.loop ? 1 : 0)
-                         << "\nminimum-distance " << value.minimumDistance << "\nmaximum-distance "
-                         << value.maximumDistance << "\nendcomponent\n";
-                }
-            },
-            component);
-    }
+    for (const auto &component : blueprint.components)
+        writeReflectedFields(text, component);
     static std::atomic<std::uint64_t> nextSaveId{0};
     const auto saveId = std::chrono::steady_clock::now().time_since_epoch().count() ^
                         nextSaveId.fetch_add(1, std::memory_order_relaxed);
@@ -362,76 +395,7 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             if (!(componentHeader >> keyword >> type) || keyword != "component")
                 fail("expected component record");
             expectEnd(componentHeader, "component header");
-            if (type == "mesh") {
-                MeshComponent value;
-                value.meshResource = readQuotedLine(input, "mesh");
-                value.textureResource = readQuotedLine(input, "texture");
-                std::istringstream tint(line(input, "tint"));
-                std::string tintKeyword;
-                if (!(tint >> tintKeyword >> value.tint[0] >> value.tint[1] >> value.tint[2] >>
-                      value.tint[3]) ||
-                    tintKeyword != "tint")
-                    fail("malformed tint field");
-                expectEnd(tint, "tint");
-                value.tiling = readFloatLine(input, "tiling");
-                if (line(input, "component terminator") != "endcomponent")
-                    fail("missing mesh component terminator");
-                result.components.emplace_back(std::move(value));
-            } else if (type == "collider") {
-                const int shape = readIntLine(input, "shape");
-                const int motion = readIntLine(input, "motion");
-                const int collision = readIntLine(input, "collision");
-                const int query = readIntLine(input, "query");
-                if (shape < 0 || shape > static_cast<int>(ColliderShape::Capsule) || motion < 0 ||
-                    motion > static_cast<int>(ColliderMotion::Dynamic) ||
-                    (collision != 0 && collision != 1) || (query != 0 && query != 1) ||
-                    line(input, "component terminator") != "endcomponent")
-                    fail("invalid collider component fields");
-                result.components.emplace_back(ColliderComponent{
-                    static_cast<ColliderShape>(shape), static_cast<ColliderMotion>(motion),
-                    collision == 1, query == 1});
-            } else if (type == "weapon") {
-                WeaponComponent value;
-                value.weaponId = readQuotedLine(input, "id");
-                value.displayName = readQuotedLine(input, "name");
-                const int mode = readIntLine(input, "fire-mode");
-                if (mode < 0 || mode > static_cast<int>(WeaponFireMode::Hitscan))
-                    fail("unknown weapon fire mode");
-                value.fireMode = static_cast<WeaponFireMode>(mode);
-                value.damage = readFloatLine(input, "damage");
-                value.fireInterval = readFloatLine(input, "fire-interval");
-                value.magazine = readIntLine(input, "magazine");
-                value.reserve = readIntLine(input, "reserve");
-                value.reloadSeconds = readFloatLine(input, "reload-seconds");
-                value.range = readFloatLine(input, "range");
-                if (line(input, "component terminator") != "endcomponent")
-                    fail("missing weapon component terminator");
-                result.components.emplace_back(std::move(value));
-            } else if (type == "animation") {
-                AnimationComponent value;
-                value.clip = readQuotedLine(input, "clip");
-                value.playbackSpeed = readFloatLine(input, "playback-speed");
-                const int loop = readIntLine(input, "loop");
-                if ((loop != 0 && loop != 1) ||
-                    line(input, "component terminator") != "endcomponent")
-                    fail("invalid animation component fields");
-                value.loop = loop != 0;
-                result.components.emplace_back(std::move(value));
-            } else if (type == "audio-emitter") {
-                AudioEmitterComponent value;
-                value.audioResource = readQuotedLine(input, "audio");
-                value.gain = readFloatLine(input, "gain");
-                const int loop = readIntLine(input, "loop");
-                value.minimumDistance = readFloatLine(input, "minimum-distance");
-                value.maximumDistance = readFloatLine(input, "maximum-distance");
-                if ((loop != 0 && loop != 1) ||
-                    line(input, "component terminator") != "endcomponent")
-                    fail("invalid AudioEmitterComponent fields");
-                value.loop = loop != 0;
-                result.components.emplace_back(std::move(value));
-            } else {
-                fail("unknown component type '" + type + "'");
-            }
+            result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
             fail("document read failed");
