@@ -19,6 +19,11 @@
 - **Roadmap issue #17 — Gameplay tags and data tables:** first vertical slice implemented below;
   ADR 0025 is Proposed - needs human review. The typed BotTuning table is consumed by StarterBot;
   native Content Drawer visual verification remains pending.
+- **R2 issue #11 — Production Content Browser (first vertical slice):** search/filtering, versioned
+  user collections/tags, transactional asset move/reference fix-up, registry reference display and
+  command-palette actions are implemented below; ADR 0029 is Proposed - needs human review. Native
+  GUI verification is pending. Renderer thumbnails/previews, bulk/folder operations, redirectors,
+  watching and drag/drop improvements remain deferred.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
@@ -148,6 +153,40 @@ open `projects/fps-sandbox` in `fps_editor`, select and Validate `assets/bot-tun
 the StarterBot row/typed values display read-only, select and Validate `assets/gameplay-tags.fptags`,
 confirm the tag count, then Play and verify the StarterBot still moves/engages from the table-driven
 tuning. Review ADR 0025's stable hash/collision, explicit-parent, file-format and closed-schema choices.
+
+## R2 issue #11 — Production Content Browser (first vertical slice)
+
+ADR 0029 is **Proposed - needs human review**. The Content Drawer search matches asset filename,
+relative path, kind, current validation state and editor-owned tags; kind and validation state are
+selectable filters. Named collections and asset tags persist in version-1 `.fps-editor-content` at the
+project root, outside runtime assets. Unknown versions fail without replacing the current in-memory
+metadata. Collections can be created, assets added, and tags entered from Content Drawer Details.
+
+`AssetRegistry::renameMove` refuses path escape, extension changes and overwrite, scans authored
+`.fpsobj`, `.fps`, and `.fpstable` files for exact quoted project-asset paths, structurally validates
+staged edits, then moves the asset and replaces reference documents with rollback backups. The editor
+exposes the move from selected asset Details. "Show References" opens the selected asset's existing
+ResourceManager referencer details, and search/show-reference/rename-move are command-palette entries.
+No `.fps`, `.fpsobj`, `.fpsmesh`, `.fpstable`, or `.fpsproj` format changed; no dependency or renderer
+changes. The registry graph remains authoritative for represented resource dependencies; scene links
+are fixed up during rename but are not newly indexed as AssetRegistry graph nodes.
+
+Focused registry tests cover case-insensitive path/name/tag search, kind filtering, Blueprint/scene
+reference repair and reloading/resolution after a move, destination collision rollback, and existing
+validation behavior. Collection tests cover save/load, tag round-trip, future-version rejection and
+in-memory preservation. `scripts\build.cmd windows-debug` and
+`scripts\build.cmd windows-release` passed with CTest **26/26** in each configuration. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed. No renderer or dependency
+changes.
+
+Limits: reference rewriting supports exact quoted paths in the three ADR-listed formats; rename/move
+is one asset at a time. Collections currently support project-relative members and per-asset tags;
+tag editing is per selected asset. No GPU thumbnail changes were made. **Pending human verification:**
+open the starter project in `fps_editor`, search by name/path/kind/tag, exercise both filters, create and
+reopen a collection, tag and collect an asset, use Ctrl+Shift+P for Show References and Rename/Move,
+move a Blueprint referenced by a scene, Play/Stop and verify it still resolves, and confirm a failed
+destination leaves all files unchanged. Review ADR 0029's metadata and rollback guarantees. No native
+GUI check has been performed for this slice.
 
 ## R2 issue #10 — Asset Registry (first vertical slice)
 

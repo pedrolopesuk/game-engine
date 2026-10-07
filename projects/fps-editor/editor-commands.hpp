@@ -34,6 +34,9 @@ enum MenuCommand : int {
     MenuNewBlueprint,
     MenuSaveBlueprint,
     MenuCloseBlueprint,
+    MenuAssetSearch,
+    MenuAssetShowReferences,
+    MenuAssetRenameMove,
 };
 
 struct EditorCommand {

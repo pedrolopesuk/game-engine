@@ -1,10 +1,14 @@
 #include "engine/resources/asset-registry.hpp"
 
+#include "engine/resources/data-table.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/scene.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <system_error>
 #include <unordered_set>
 
@@ -15,6 +19,30 @@ std::string lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
+}
+
+std::string lowerText(std::string_view value) {
+    std::string result(value);
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return result;
+}
+
+std::string readText(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("cannot read authored reference document: " + path.string());
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void writeText(const std::filesystem::path &path, const std::string &text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file)
+        throw std::runtime_error("cannot stage authored reference document: " + path.string());
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    file.flush();
+    if (!file)
+        throw std::runtime_error("failed writing staged reference document: " + path.string());
 }
 
 std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
@@ -173,6 +201,149 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                 issues.push_back({asset.id.value, "missing dependency: " + dependency.value});
     }
     return issues;
+}
+
+std::vector<RegisteredAsset> AssetRegistry::search(const AssetQuery &query) const {
+    const auto needle = lowerText(query.text);
+    std::vector<RegisteredAsset> matches;
+    for (const auto &asset : entries) {
+        if (query.kind && asset.kind != *query.kind)
+            continue;
+        if (query.state && asset.state != *query.state)
+            continue;
+        std::string searchable =
+            lowerText(asset.path.filename().string() + " " + asset.path.generic_string() + " " +
+                      resourceKindName(asset.kind));
+        if (const auto tags = query.tagsByAsset.find(asset.id.value);
+            tags != query.tagsByAsset.end())
+            for (const auto &tag : tags->second)
+                searchable += " " + lowerText(tag);
+        if (!needle.empty() && searchable.find(needle) == std::string::npos)
+            continue;
+        matches.push_back(asset);
+    }
+    return matches;
+}
+
+void AssetRegistry::renameMove(const std::filesystem::path &from, const std::filesystem::path &to) {
+    const auto validateRelative = [](const std::filesystem::path &path) {
+        if (path.empty() || path.is_absolute() || path.has_root_path() ||
+            std::any_of(path.begin(), path.end(), [](const auto &part) { return part == ".."; }))
+            throw std::invalid_argument("asset move requires confined relative paths");
+    };
+    validateRelative(from);
+    validateRelative(to);
+    const auto source = (root / from).lexically_normal();
+    const auto destination = (root / to).lexically_normal();
+    const auto canonicalRoot = std::filesystem::weakly_canonical(root);
+    const auto canonicalParent = std::filesystem::weakly_canonical(destination.parent_path());
+    const auto rootString = canonicalRoot.generic_string() + "/";
+    if (!canonicalParent.generic_string().starts_with(rootString) &&
+        canonicalParent != canonicalRoot)
+        throw std::invalid_argument("asset destination must remain inside the project asset root");
+    if (std::filesystem::is_symlink(source) || !std::filesystem::is_regular_file(source))
+        throw std::runtime_error("asset move source does not exist: " + from.generic_string());
+    if (std::filesystem::exists(destination))
+        throw std::runtime_error("asset move destination already exists: " + to.generic_string());
+    if (lower(from.extension().string()) != lower(to.extension().string()))
+        throw std::invalid_argument("asset move cannot change the asset file extension");
+
+    struct Edit {
+        std::filesystem::path path;
+        std::filesystem::path staged;
+        std::filesystem::path backup;
+    };
+    std::vector<Edit> edits;
+    const auto projectRoot = root.parent_path();
+    const auto oldText = "\"" + from.generic_string() + "\"";
+    const auto newText = "\"" + to.generic_string() + "\"";
+    try {
+        for (std::filesystem::recursive_directory_iterator it(projectRoot), end; it != end; ++it) {
+            if (it->is_symlink() && it->is_directory()) {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file())
+                continue;
+            const auto filename = it->path().filename().string();
+            if (filename.find(".content-stage") != std::string::npos ||
+                filename.find(".content-backup") != std::string::npos)
+                continue;
+            const auto extension = lower(it->path().extension().string());
+            if (extension != ".fpsobj" && extension != ".fps" && extension != ".fpstable")
+                continue;
+            if (it->path() == source)
+                continue;
+            auto original = readText(it->path());
+            std::string updated;
+            std::size_t cursor = 0;
+            bool changed = false;
+            while (true) {
+                const auto position = original.find(oldText, cursor);
+                if (position == std::string::npos)
+                    break;
+                updated.append(original, cursor, position - cursor);
+                updated += newText;
+                cursor = position + oldText.size();
+                changed = true;
+            }
+            if (!changed)
+                continue;
+            updated.append(original, cursor, std::string::npos);
+            const auto stem = it->path().stem().string();
+            const auto suffix = it->path().extension().string();
+            const auto stage = it->path().parent_path() / (stem + ".content-stage" + suffix);
+            const auto backup = it->path().parent_path() / (stem + ".content-backup" + suffix);
+            if (std::filesystem::exists(stage) || std::filesystem::exists(backup))
+                throw std::runtime_error("asset move encountered an existing transaction file");
+            edits.push_back({it->path(), stage, backup});
+            writeText(stage, updated);
+        }
+
+        // Parse staged documents before mutating any project file. The loaders validate the
+        // serialized structure; resource resolution is exercised after the destination is moved.
+        for (const auto &edit : edits) {
+            const auto extension = lower(edit.path.extension().string());
+            if (extension == ".fps")
+                (void)scene::Scene::load(edit.staged);
+            else if (extension == ".fpstable")
+                (void)loadDataTable(edit.staged);
+            else if (extension == ".fpsobj") {
+                auto temporaryRelative = edit.staged.lexically_relative(root);
+                (void)scene::loadGameObjectBlueprint(resources, temporaryRelative);
+            }
+        }
+
+        std::filesystem::create_directories(destination.parent_path());
+        std::filesystem::rename(source, destination);
+        try {
+            for (auto &edit : edits) {
+                std::filesystem::rename(edit.path, edit.backup);
+                std::filesystem::rename(edit.staged, edit.path);
+            }
+        } catch (...) {
+            for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+                std::error_code ignored;
+                if (std::filesystem::exists(it->backup, ignored)) {
+                    std::filesystem::remove(it->path, ignored);
+                    std::filesystem::rename(it->backup, it->path, ignored);
+                }
+            }
+            std::filesystem::rename(destination, source);
+            throw;
+        }
+        for (const auto &edit : edits)
+            std::filesystem::remove(edit.backup);
+        for (const auto &edit : edits)
+            std::filesystem::remove(edit.staged);
+        scan();
+    } catch (...) {
+        for (const auto &edit : edits) {
+            std::error_code ignored;
+            std::filesystem::remove(edit.staged, ignored);
+        }
+        throw;
+    }
 }
 
 } // namespace fps::resources

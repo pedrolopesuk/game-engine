@@ -10,6 +10,9 @@ int main() {
     assert(commands.find(fps::editor::MenuSaveScene)->shortcut == "Ctrl+S");
     assert(commands.search("blueprint").size() == 3);
     assert(commands.search("NOT A COMMAND").empty());
+    assert(commands.find(fps::editor::MenuAssetSearch));
+    assert(commands.find(fps::editor::MenuAssetShowReferences));
+    assert(commands.find(fps::editor::MenuAssetRenameMove));
     bool duplicateRejected = false;
     try {
         commands.add({fps::editor::MenuSaveScene, "Duplicate", {}});

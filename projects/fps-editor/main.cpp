@@ -14,6 +14,7 @@
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/content-browser.hpp"
 #include "projects/fps-editor/editor-commands.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
@@ -673,7 +674,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                       std::optional<std::size_t> &batch, fps::core::Log &log, std::string &status,
                       std::filesystem::path &openBlueprintPath,
                       std::filesystem::path &instantiateBlueprintPath,
-                      bool &createBlueprintRequested) {
+                      bool &createBlueprintRequested, fps::editor::ContentCollections *collections,
+                      std::string &selectedCollection) {
     const auto validate = [&](std::size_t index) {
         browser.validate(index);
         const auto &asset = browser.entries()[index];
@@ -692,17 +694,41 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         }
     }
     namespace ui = fps::editor::ui;
+    static int kindFilter = 0;
+    static int validationFilter = 0;
     const auto inFolder = [&](const fps::editor::AssetEntry &entry) {
-        return entry.source == selectedSource &&
+        const bool inCollection = !collections || selectedCollection.empty() ||
+                                  std::find(collections->members(selectedCollection).begin(),
+                                            collections->members(selectedCollection).end(),
+                                            entry.relativePath.generic_string()) !=
+                                      collections->members(selectedCollection).end();
+        const bool kindMatches = kindFilter == 0 || (kindFilter == 1 && entry.type == "Image") ||
+                                 (kindFilter == 2 && entry.type == "3D Model") ||
+                                 (kindFilter == 3 && entry.type == "Game Object") ||
+                                 (kindFilter == 4 && entry.type == "Audio") ||
+                                 (kindFilter == 5 && entry.type == "Scene") ||
+                                 (kindFilter == 6 && entry.type == "Data Table");
+        const bool stateMatches =
+            validationFilter == 0 ||
+            (validationFilter == 1 && entry.status == fps::editor::AssetStatus::Ready) ||
+            (validationFilter == 2 && entry.status == fps::editor::AssetStatus::Unchecked) ||
+            (validationFilter == 3 && (entry.status == fps::editor::AssetStatus::Failed ||
+                                       entry.status == fps::editor::AssetStatus::Missing)) ||
+            (validationFilter == 4 && entry.status == fps::editor::AssetStatus::Stale);
+        return entry.source == selectedSource && inCollection && kindMatches && stateMatches &&
                (selectedFolder.empty() ||
                 entry.relativePath.generic_string().starts_with(selectedFolder + "/"));
     };
-    const auto visible =
-        std::count_if(browser.entries().begin(), browser.entries().end(),
-                      [&](const fps::editor::AssetEntry &entry) {
-                          return inFolder(entry) &&
-                                 filter.PassFilter(entry.relativePath.generic_string().c_str());
-                      });
+    const auto visible = std::count_if(
+        browser.entries().begin(), browser.entries().end(),
+        [&](const fps::editor::AssetEntry &entry) {
+            std::string searchable = entry.relativePath.generic_string() + " " + entry.type + " " +
+                                     fps::editor::assetStatusName(entry.status);
+            if (collections)
+                for (const auto &tag : collections->tags(entry.relativePath.generic_string()))
+                    searchable += " " + tag;
+            return inFolder(entry) && filter.PassFilter(searchable.c_str());
+        });
     const auto typeColor = [](const fps::editor::AssetEntry &asset) -> ImU32 {
         if (asset.status == fps::editor::AssetStatus::Failed ||
             asset.status == fps::editor::AssetStatus::Missing)
@@ -793,6 +819,35 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     ImGui::SameLine();
     if (ImGui::Button("New Blueprint", {0, 28}))
         createBlueprintRequested = true;
+    ImGui::SameLine();
+    if (collections) {
+        if (ImGui::BeginCombo("##asset-collection", selectedCollection.empty()
+                                                        ? "Collections"
+                                                        : selectedCollection.c_str())) {
+            for (const auto &[name, _] : collections->collections()) {
+                if (ImGui::Selectable(name.c_str(), selectedCollection == name)) {
+                    selectedCollection = name;
+                    selectedFolder.clear();
+                }
+            }
+            static std::array<char, 96> newCollection{};
+            ImGui::SetNextItemWidth(130);
+            ImGui::InputTextWithHint("##new-collection", "New collection", newCollection.data(),
+                                     newCollection.size());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Create") && newCollection[0]) {
+                try {
+                    collections->create(newCollection.data());
+                    collections->save();
+                    selectedCollection = newCollection.data();
+                    newCollection.fill('\0');
+                } catch (const std::exception &error) {
+                    status = error.what();
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
     ui::toolbarSeparator(28);
     // Breadcrumb: each segment is a link back up the hierarchy.
     {
@@ -855,6 +910,15 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (ImGui::InputTextWithHint("##asset-search", "Search assets", filter.InputBuf,
                                      IM_ARRAYSIZE(filter.InputBuf)))
             filter.Build();
+        ImGui::SameLine();
+        constexpr const char *kindNames[]{"All kinds", "Images", "Meshes", "Blueprints",
+                                          "Audio",     "Scenes", "Tables"};
+        ImGui::SetNextItemWidth(104);
+        ImGui::Combo("##asset-kind", &kindFilter, kindNames, IM_ARRAYSIZE(kindNames));
+        ImGui::SameLine();
+        constexpr const char *stateNames[]{"All states", "Ready", "Unchecked", "Invalid", "Stale"};
+        ImGui::SetNextItemWidth(100);
+        ImGui::Combo("##asset-state", &validationFilter, stateNames, IM_ARRAYSIZE(stateNames));
     }
     ImGui::PopStyleVar(2);
 
@@ -1078,9 +1142,43 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         row("Type", found->type.c_str(), typeColor(*found));
         if (!found->resourceId.empty())
             row("Resource ID", found->resourceId.c_str(), ui::color::textPrimary);
-        if (found->source == 0 &&
-            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
-             found->type == "Audio" || found->type == "Navigation")) {
+        if (collections && found->source == 0) {
+            ImGui::SetNextItemWidth(-1);
+            static std::array<char, 96> tagInput{};
+            ImGui::InputTextWithHint("##asset-tag", "Add searchable tag", tagInput.data(),
+                                     tagInput.size());
+            if (ImGui::Button("Save Tag", {ImGui::GetContentRegionAvail().x, 26}) && tagInput[0]) {
+                auto tags = collections->tags(found->relativePath.generic_string());
+                tags.push_back(tagInput.data());
+                collections->setTags(found->relativePath.generic_string(), std::move(tags));
+                collections->save();
+                tagInput.fill('\0');
+            }
+            const auto addToCollection = "Add to " + selectedCollection;
+            if (!selectedCollection.empty() &&
+                ImGui::Button(addToCollection.c_str(), {ImGui::GetContentRegionAvail().x, 26})) {
+                collections->add(selectedCollection, found->relativePath.generic_string());
+                collections->save();
+            }
+            static std::array<char, 260> destinationPath{};
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##asset-destination", "New project-relative path",
+                                     destinationPath.data(), destinationPath.size());
+            if (ImGui::Button("Rename / Move", {ImGui::GetContentRegionAvail().x, 26}) &&
+                destinationPath[0]) {
+                try {
+                    browser.renameMove(found->relativePath, destinationPath.data());
+                    selectedPath = destinationPath.data();
+                    status = "Moved asset and fixed up authored references";
+                    destinationPath.fill('\0');
+                } catch (const std::exception &error) {
+                    status = std::string("Asset move failed: ") + error.what();
+                }
+            }
+        }
+        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model" ||
+                                   found->type == "Game Object" || found->type == "Audio" ||
+                                   found->type == "Navigation" || found->type == "Data Table")) {
             const auto info =
                 browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
             if (!info.sourceReferences.empty()) {
@@ -1112,13 +1210,22 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             }
         }
         row("Status", fps::editor::assetStatusName(found->status), statusColor(*found));
+        if (found->source == 0 && !found->resourceId.empty() &&
+            ImGui::Button("Show References", {ImGui::GetContentRegionAvail().x, 26})) {
+            const auto info =
+                browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
+            status = info.dependents.empty()
+                         ? "No registry referencers for " + found->relativePath.generic_string()
+                         : "Registry referencers: " + std::to_string(info.dependents.size());
+        }
         ImGui::Dummy({0, 6});
         ImGui::BeginDisabled(batch.has_value());
         if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
             (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
-             found->type == "Audio" || found->type == "Navigation") &&
+             found->type == "Audio" || found->type == "Navigation" ||
+             found->type == "Data Table") &&
             ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
@@ -1447,6 +1554,7 @@ int main() {
                              ? std::filesystem::path(SDL_getenv("FPS_ENGINE_TEST_SCENE"))
                              : std::filesystem::temp_directory_path() / "fps-editor-scene.fps";
         std::optional<fps::editor::ProjectDocument> projectSession;
+        std::unique_ptr<fps::editor::ContentCollections> contentCollections;
         std::filesystem::path pendingDocumentPath;
         fps::editor::BlueprintDocument blueprintDocument;
         fps::editor::AssetEditorHost documentHost;
@@ -1542,6 +1650,7 @@ int main() {
         std::string selectedAsset;
         std::size_t selectedAssetSource = 0;
         std::string selectedAssetFolder;
+        std::string selectedCollection;
         ImGuiTextFilter assetFilter;
         std::optional<std::size_t> assetValidationBatch;
         const auto openSceneAt = [&](const std::filesystem::path &path) {
@@ -1571,6 +1680,9 @@ int main() {
             auto candidate = fps::editor::ProjectDocument::load(path);
             auto loaded = fps::scene::Scene::load(candidate.sceneFile());
             const auto candidateAssets = std::filesystem::canonical(candidate.assetRoot());
+            auto candidateCollections =
+                std::make_unique<fps::editor::ContentCollections>(candidate.root());
+            candidateCollections->load();
             // Validate both roots before switching the active document/project state.
             renderer.setAssetRoot(candidateAssets);
             assetBrowser.setProjectRoot(candidateAssets);
@@ -1579,6 +1691,7 @@ int main() {
             scene = std::move(loaded);
             savedScene = scene;
             projectSession = std::move(candidate);
+            contentCollections = std::move(candidateCollections);
             blueprintDocument.open = false;
             selected = 0;
             history.clear();
@@ -2561,6 +2674,27 @@ int main() {
                     break;
                 case MenuContentDrawer:
                     toggleAssetBrowser();
+                    break;
+                case MenuAssetSearch:
+                    layoutSettings.bottomTab = 0;
+                    layoutSettings.dockExpanded = true;
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    break;
+                case MenuAssetShowReferences:
+                    layoutSettings.bottomTab = 0;
+                    layoutSettings.dockExpanded = true;
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    status = selectedAsset.empty()
+                                 ? "Select a project asset; Details shows registry references."
+                                 : "Showing registry references for " + selectedAsset;
+                    break;
+                case MenuAssetRenameMove:
+                    layoutSettings.bottomTab = 0;
+                    layoutSettings.dockExpanded = true;
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    status = selectedAsset.empty()
+                                 ? "Select a project asset to rename or move."
+                                 : "Enter a project-relative destination in asset Details.";
                     break;
                 case MenuBottomDock:
                     layoutSettings.dockExpanded = !layoutSettings.dockExpanded;
@@ -3883,7 +4017,8 @@ int main() {
                         drawAssetBrowser(assetBrowser, selectedAsset, selectedAssetSource,
                                          selectedAssetFolder, assetFilter, folderDialog, native,
                                          assetValidationBatch, log, status, requestedBlueprintOpen,
-                                         requestedBlueprintInstantiate, requestedBlueprintCreate);
+                                         requestedBlueprintInstantiate, requestedBlueprintCreate,
+                                         contentCollections.get(), selectedCollection);
                     else
                         ImGui::TextDisabled("Content browsing is paused during Play.");
                 } else if (layoutSettings.bottomTab == 1) {

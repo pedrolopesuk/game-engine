@@ -1,4 +1,4 @@
-# Asset Registry (R2 issue #10 first slice)
+# Asset Registry and Content Browser (R2 issues #10/#11 first slices)
 
 `resources::AssetRegistry` is a read-only inventory layer over a project asset root. It recognizes
 image (BMP/PNG/JPEG), mesh (GLB/glTF/`.fpsmesh`), GameObject (`.fpsobj`), audio (WAV) and navigation
@@ -17,7 +17,20 @@ the existing GameObject resolver, checks dependency targets against the scan, an
 a caller-provided naming rule. The `fps_validate_assets` command provides the first headless consumer;
 the Content Drawer presents dependency/referencer lists for the selected resource.
 
-This slice does not index scene/project/config links, unsupported files, tags, folder metadata, or
-external linked-source references. The inventory is not persisted or included in packaged runtime
-payloads. Rename redirectors, continuous file watching, cooked registry data, generalized reference
-fixup and Content Browser search are deferred.
+The Content Drawer layers case-insensitive search (filename/path/kind/status and user tags), kind and
+validation-state filters, and user collections over the inventory. Collections and per-asset tags are
+stored in version-1 `.fps-editor-content` at the project root, outside `assets/`; unsupported future
+versions fail without replacing the loaded state. These are editor metadata, not runtime resources.
+
+`renameMove(from, to)` is confined to the project asset root, preserves the extension, refuses an
+existing destination, and rewrites exact quoted path references in all `.fpsobj`, `.fps`, and
+`.fpstable` files under the project. Rewritten documents are staged and structurally parsed before the
+asset/reference files are replaced; synchronous write/rename failures restore backups. The operation
+then rescans the registry. Existing ResourceManager referencer edges remain the source for the
+Details-panel "Referenced By" action; the browser does not introduce another dependency graph.
+
+This is a first slice: the in-memory inventory still recognizes only supported runtime kinds, and
+collections/tags are editor-only. There are no redirectors, live watching, cooked registry data,
+renderer/GPU thumbnails, previews, bulk operations, folder operations, or drag/drop enhancements.
+Multi-file replacement is rollback-safe for reported synchronous errors but cannot guarantee
+power-loss atomicity across separate filesystem entries.

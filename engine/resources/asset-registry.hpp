@@ -4,7 +4,9 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fps::resources {
@@ -23,6 +25,13 @@ struct ValidationIssue {
     std::string message;
 };
 
+struct AssetQuery {
+    std::string text;
+    std::optional<ResourceKind> kind;
+    std::optional<ResourceState> state;
+    std::unordered_map<std::string, std::vector<std::string>> tagsByAsset;
+};
+
 // Read-only project inventory layered over ResourceManager stable identities and dependency edges.
 class AssetRegistry {
   public:
@@ -36,6 +45,10 @@ class AssetRegistry {
     std::vector<ResourceId> dependencies(const ResourceId &id) const;
     std::vector<ResourceId> referencers(const ResourceId &id) const;
     std::vector<ValidationIssue> validate(NamingRule namingRule = {}) const;
+    std::vector<RegisteredAsset> search(const AssetQuery &query) const;
+    // Moves one registered asset and transactionally rewrites exact project-relative references
+    // in authored .fpsobj, .fps and .fpstable documents beneath the project root.
+    void renameMove(const std::filesystem::path &from, const std::filesystem::path &to);
 
   private:
     ResourceManager &resources;

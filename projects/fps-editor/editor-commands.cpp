@@ -66,6 +66,9 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuValidateAssets, "Validate Project Assets", {}});
     commands.add({MenuShortcuts, "Keyboard Shortcuts", {}});
     commands.add({MenuAbout, "About", {}});
+    commands.add({MenuAssetSearch, "Search Project Assets", "Ctrl+Shift+F"});
+    commands.add({MenuAssetShowReferences, "Show References for Selected Asset", {}});
+    commands.add({MenuAssetRenameMove, "Rename or Move Selected Asset", {}});
     return commands;
 }
 

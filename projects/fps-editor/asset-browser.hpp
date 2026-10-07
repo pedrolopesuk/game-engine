@@ -2,6 +2,7 @@
 
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/navigation/navigation-system.hpp"
+#include "engine/resources/asset-registry.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/resources/resource-manager.hpp"
@@ -310,6 +311,15 @@ class AssetBrowser {
             error = std::string("Asset scan failed: ") + reason.what() +
                     "; rebuild fps_assets and check the executable-relative assets directory.";
         }
+    }
+
+    void renameMove(const std::filesystem::path &from, const std::filesystem::path &to) {
+        if (!resourceManager || roots.empty())
+            throw std::runtime_error("asset move requires an active project ResourceManager");
+        resources::AssetRegistry registry(*resourceManager, roots.front().path);
+        registry.scan();
+        registry.renameMove(from, to);
+        refresh();
     }
 
     void validate(std::size_t index) {
