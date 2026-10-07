@@ -1,4 +1,5 @@
 #include "engine/animation/animation-system.hpp"
+#include "engine/audio/audio-system.hpp"
 #include "engine/core/input.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -9,7 +10,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <vector>
 
@@ -43,6 +46,11 @@ std::vector<fps::scene::Entity> resolve(fps::resources::ResourceManager &resourc
     return entities;
 }
 
+std::string fileContents(const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
 fps::gameplay::PlayerFrame fireOnce(const std::vector<fps::scene::Entity> &entities,
                                     const fps::scene::WeaponComponent &weapon) {
     fps::gameplay::Player player(entities, {}, weapon);
@@ -65,8 +73,9 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
-        require(authored.entities().size() == 13,
-                "starter scene must contain arena geometry, three targets and the waving banner");
+        require(authored.entities().size() == 14,
+                "starter scene must contain arena geometry, targets, banner and audio emitter");
+        const auto authoredSceneBytes = fileContents(project.sceneFile());
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
@@ -76,6 +85,36 @@ int main(int argc, char **argv) {
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        const auto *signal = authored.find(14);
+        require(signal && signal->gameObject,
+                "starter arena must author a stable-identity positional emitter");
+        const auto resolvedSignal = scene::resolveGameObjectInstance(resources, *signal);
+        const auto emitterComponent =
+            std::find_if(resolvedSignal.composition.components.begin(),
+                         resolvedSignal.composition.components.end(), [](const auto &component) {
+                             return std::holds_alternative<scene::AudioEmitterComponent>(component);
+                         });
+        require(emitterComponent != resolvedSignal.composition.components.end(),
+                "starter signal Blueprint must resolve its typed AudioEmitterComponent");
+        const auto emitterSettings = std::get<scene::AudioEmitterComponent>(*emitterComponent);
+        const auto emitterClip = resources.loadAudio(emitterSettings.audioResource);
+        const auto firingClip = resources.loadAudio("audio/rifle-shot.wav");
+        require(emitterClip && emitterClip.data->channels == 1 &&
+                    emitterClip.data->durationSeconds <=
+                        fps::resources::AudioClip::maximumDurationSeconds &&
+                    firingClip && firingClip.data->sampleRate == 48000,
+                "starter looping and firing WAVs must load as real bounded audio resources");
+        audio::AudioSystem offlineAudio(false);
+        const auto emitterPlayback =
+            offlineAudio.play(emitterClip, {.position = signal->transform.position,
+                                            .gain = emitterSettings.gain,
+                                            .minimumDistance = emitterSettings.minimumDistance,
+                                            .maximumDistance = emitterSettings.maximumDistance,
+                                            .spatial = true,
+                                            .loop = emitterSettings.loop});
+        require(emitterPlayback && emitterSettings.loop &&
+                    offlineAudio.state(emitterPlayback.handle) == audio::PlaybackState::Playing,
+                "authored positional loop must start without requiring a physical audio device");
         const auto *banner = authored.find(13);
         require(banner && banner->gameObject,
                 "starter arena must author a reusable banner instance");
@@ -133,6 +172,13 @@ int main(int argc, char **argv) {
         require(hitA.combat.hits == 1 && centerA != hitA.targets.end() && centerA->health == 75 &&
                     hitA.weapon.magazine == 29,
                 "Rifle A must shoot the authored target and apply its configured damage/ammo");
+        const auto firingPlayback =
+            hitA.combat.shots > 0
+                ? offlineAudio.playOneShot(firingClip.data, hitA.camera.position, .9f)
+                : audio::PlayResult{};
+        require(
+            hitA.combat.shots > 0 && static_cast<bool>(firingPlayback),
+            "actual CombatEvents shots must produce an application-level audio playback request");
         require(hitB.combat.hits == 1 && centerB != hitB.targets.end() && centerB->health == 50 &&
                     hitB.weapon.magazine == 11,
                 "Rifle B must use the same Combat path with its different data");
@@ -223,12 +269,17 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 13,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 14,
                 "starter project scene must survive project-backed save/reload unchanged");
         resources::ResourceManager copiedResources(copiedProject.assetRoot());
         for (const auto *weaponPath : {"gameobjects/rifle-a.fpsobj", "gameobjects/rifle-b.fpsobj"})
             require(scene::loadWeaponComponent(copiedResources, weaponPath).magazine > 0,
                     "copied project weapon Blueprints must reload through ResourceManager");
+        require(offlineAudio.stop(emitterPlayback.handle) &&
+                    offlineAudio.stop(firingPlayback.handle) &&
+                    fileContents(project.sceneFile()) == authoredSceneBytes,
+                "runtime emitter/shot start-stop must leave the authored scene byte-for-byte "
+                "unchanged");
 
         std::cout
             << "Starter project/scene, Blueprint arena resolution, two Combat weapon variants, "

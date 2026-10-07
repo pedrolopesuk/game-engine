@@ -1,0 +1,9 @@
+fps-game-object 1
+name "Looping Signal Emitter"
+component audio-emitter
+audio "audio/signal-loop.wav"
+gain 0.85
+loop 1
+minimum-distance 1
+maximum-distance 18
+endcomponent

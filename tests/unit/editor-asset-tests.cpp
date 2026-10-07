@@ -2,9 +2,11 @@
 #include "projects/fps-editor/project.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -58,6 +60,40 @@ void writeBytes(const std::filesystem::path &path, const std::vector<std::uint8_
     file.write(reinterpret_cast<const char *>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
     require(static_cast<bool>(file), "binary image fixture write failed");
+}
+void writeTestWave(const std::filesystem::path &path, bool valid = true) {
+    std::filesystem::create_directories(path.parent_path());
+    std::array<std::uint8_t, 46> bytes{};
+    const auto text = [&](std::size_t offset, const char *value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            bytes[offset + index] = static_cast<std::uint8_t>(value[index]);
+    };
+    const auto put16 = [&](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value);
+        bytes[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+    };
+    const auto put32 = [&](std::size_t offset, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            bytes[offset + shift / 8] = static_cast<std::uint8_t>(value >> shift);
+    };
+    text(0, "RIFF");
+    put32(4, static_cast<std::uint32_t>(bytes.size() - 8));
+    text(8, "WAVE");
+    text(12, "fmt ");
+    put32(16, 16);
+    put16(20, valid ? 1 : 3);
+    put16(22, 1);
+    put32(24, 8000);
+    put32(28, 16000);
+    put16(32, 2);
+    put16(34, 16);
+    text(36, "data");
+    put32(40, 2);
+    put16(44, 4096);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.write(reinterpret_cast<const char *>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    require(static_cast<bool>(file), "WAV fixture write failed");
 }
 void appendU32(std::vector<std::uint8_t> &bytes, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8)
@@ -448,6 +484,8 @@ int main(int argc, char **argv) {
         std::filesystem::copy_file(source / "weapon.cfg", fixture.path / "weapon.cfg");
         std::filesystem::create_directory(fixture.path / "nested");
         std::filesystem::copy_file(source / "checker.bmp", fixture.path / "nested" / "image.BMP");
+        writeTestWave(fixture.path / "tone.wav");
+        writeTestWave(fixture.path / "bad.wav", false);
         scene::Scene::defaultArena().save(fixture.path / "arena.fps");
         write(fixture.path / "broken.bmp", "bad BMP");
         write(fixture.path / "broken.fps", "fps-scene 99\n");
@@ -467,6 +505,20 @@ int main(int argc, char **argv) {
                         browser.entries()[index].detail.find("failed") != std::string::npos,
                     "corrupt assets must show actionable importer errors");
         }
+        const auto tone = indexOf(browser, "tone.wav");
+        browser.validate(tone);
+        require(
+            browser.entries()[tone].type == "Audio" &&
+                browser.entries()[tone].status == editor::AssetStatus::Ready &&
+                browser.entries()[tone].resourceId == "audio://tone.wav" &&
+                browser.entries()[tone].detail.find("8000 Hz") != std::string::npos,
+            "Content Drawer audio validation must expose stable identity and useful WAV metadata");
+        const auto badTone = indexOf(browser, "bad.wav");
+        browser.validate(badTone);
+        require(browser.entries()[badTone].status == editor::AssetStatus::Failed &&
+                    browser.entries()[badTone].detail.find("audio load failed") !=
+                        std::string::npos,
+                "Content Drawer must show actionable audio resource diagnostics");
         std::filesystem::copy_file(source / "checker.bmp", fixture.path / "loose.bmp");
         browser.refresh();
         const auto loose = indexOf(browser, "loose.bmp");

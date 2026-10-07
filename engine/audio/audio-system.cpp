@@ -1,0 +1,275 @@
+#include "engine/audio/audio-system.hpp"
+
+#include "engine/audio/audio-backend.hpp"
+#include "engine/audio/spatial-audio.hpp"
+#include "engine/resources/resource-manager.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
+
+namespace fps::audio {
+namespace {
+
+bool finite(core::Vec3 value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+bool validGain(float gain) {
+    return std::isfinite(gain) && gain >= 0 && gain <= 4;
+}
+
+} // namespace
+
+struct AudioSystem::Impl {
+    struct Voice {
+        std::shared_ptr<const resources::AudioClip> clip;
+        PlaybackOptions options;
+        double cursor = 0;
+        std::uint64_t generation = 0;
+        PlaybackState state = PlaybackState::Stopped;
+    };
+
+    mutable std::mutex mutex;
+    std::array<Voice, AudioSystem::maximumVoices> voices;
+    std::unique_ptr<detail::AudioBackend> backend;
+    Listener listener;
+    float master = 1;
+    bool isInitialized = false;
+    bool deviceActive = false;
+    AudioStatus currentStatus;
+
+    static void mixThunk(void *userData, float *output, std::uint32_t frames) noexcept {
+        static_cast<Impl *>(userData)->mix(output, frames);
+    }
+
+    void mix(float *output, std::uint32_t frames) noexcept {
+        if (!output)
+            return;
+        std::fill_n(output, static_cast<std::size_t>(frames) * 2, 0.f);
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return;
+        constexpr double outputRate = 48000;
+        for (auto &voice : voices) {
+            if (voice.state != PlaybackState::Playing || !voice.clip)
+                continue;
+            const auto &clip = *voice.clip;
+            const double step = static_cast<double>(clip.sampleRate) / outputRate;
+            const auto spatial =
+                voice.options.spatial
+                    ? spatialAttenuation(listener.position, listener.forward, listener.up,
+                                         voice.options.position, voice.options.minimumDistance,
+                                         voice.options.maximumDistance)
+                    : SpatialAttenuation{};
+            const auto gains = stereoGains(voice.options.gain, master, spatial);
+            for (std::uint32_t frame = 0; frame < frames; ++frame) {
+                if (voice.cursor >= static_cast<double>(clip.frameCount)) {
+                    if (voice.options.loop)
+                        voice.cursor =
+                            std::fmod(voice.cursor, static_cast<double>(clip.frameCount));
+                    else {
+                        voice.cursor = static_cast<double>(clip.frameCount);
+                        voice.state = PlaybackState::Completed;
+                        break;
+                    }
+                }
+                const auto sampleIndex = static_cast<std::size_t>(voice.cursor);
+                const float sample = static_cast<float>(clip.pcm[sampleIndex]) / 32768.f;
+                output[static_cast<std::size_t>(frame) * 2] += sample * gains.left;
+                output[static_cast<std::size_t>(frame) * 2 + 1] += sample * gains.right;
+                voice.cursor += step;
+            }
+        }
+        const auto sampleCount = static_cast<std::size_t>(frames) * 2;
+        for (std::size_t i = 0; i < sampleCount; ++i)
+            output[i] = std::clamp(output[i], -1.f, 1.f);
+    }
+};
+
+AudioSystem::AudioSystem(bool requestDevice) : impl(std::make_unique<Impl>()) {
+    (void)initialize(requestDevice);
+}
+
+AudioSystem::~AudioSystem() {
+    shutdown();
+}
+
+AudioStatus AudioSystem::initialize(bool requestDevice) {
+    shutdown();
+    impl->isInitialized = true;
+    if (!requestDevice) {
+        impl->currentStatus = {false, "audio output is disabled by configuration"};
+        return impl->currentStatus;
+    }
+    impl->backend = detail::createAudioBackend();
+    std::string diagnostic;
+    impl->deviceActive = impl->backend->start(impl.get(), &Impl::mixThunk, diagnostic);
+    impl->currentStatus = impl->deviceActive ? AudioStatus{true, "audio device initialized"}
+                                             : AudioStatus{false, std::move(diagnostic)};
+    if (!impl->deviceActive)
+        impl->backend.reset();
+    return impl->currentStatus;
+}
+
+void AudioSystem::shutdown() noexcept {
+    if (!impl)
+        return;
+    if (impl->backend)
+        impl->backend->stop();
+    impl->backend.reset();
+    std::lock_guard lock(impl->mutex);
+    for (auto &voice : impl->voices) {
+        voice.clip.reset();
+        voice.cursor = 0;
+        voice.state = PlaybackState::Stopped;
+    }
+    impl->deviceActive = false;
+    impl->isInitialized = false;
+    impl->currentStatus = {false, "audio system is shut down"};
+}
+
+bool AudioSystem::initialized() const noexcept {
+    return impl->isInitialized;
+}
+
+const AudioStatus &AudioSystem::status() const noexcept {
+    return impl->currentStatus;
+}
+
+PlayResult AudioSystem::play(std::shared_ptr<const resources::AudioClip> clip,
+                             const PlaybackOptions &options) {
+    if (!impl->isInitialized)
+        return {{}, "audio system is not initialized; initialize it before playback"};
+    if (!clip || clip->channels != 1 || clip->sampleRate < 8000 || clip->sampleRate > 192000 ||
+        clip->frameCount == 0 || clip->frameCount != clip->pcm.size() ||
+        !std::isfinite(clip->durationSeconds) || clip->durationSeconds <= 0 ||
+        clip->durationSeconds > resources::AudioClip::maximumDurationSeconds)
+        return {{}, "audio playback requires a valid, loaded AudioClip snapshot"};
+    if (!validGain(options.gain) || !finite(options.position) ||
+        (options.spatial &&
+         (!std::isfinite(options.minimumDistance) || !std::isfinite(options.maximumDistance) ||
+          options.minimumDistance <= 0 || options.maximumDistance <= options.minimumDistance)))
+        return {{}, "playback gain, position or spatial distance range is invalid"};
+    std::lock_guard lock(impl->mutex);
+    for (std::size_t index = 0; index < impl->voices.size(); ++index) {
+        auto &voice = impl->voices[index];
+        if (voice.state == PlaybackState::Playing || voice.state == PlaybackState::Paused)
+            continue;
+        voice.clip = std::move(clip);
+        voice.options = options;
+        voice.cursor = 0;
+        voice.generation = voice.generation == UINT64_MAX ? 1 : voice.generation + 1;
+        voice.state = PlaybackState::Playing;
+        return {{static_cast<std::uint32_t>(index), voice.generation}, {}};
+    }
+    return {{}, "audio voice pool is full (32 active voices); stop a voice and retry"};
+}
+
+PlayResult AudioSystem::play(const resources::ResourceSnapshot<resources::AudioClip> &clip,
+                             const PlaybackOptions &options) {
+    if (!clip)
+        return {{}, "audio resource is not ready: " + clip.info.diagnostic.describe()};
+    return play(clip.data, options);
+}
+
+PlayResult AudioSystem::playOneShot(std::shared_ptr<const resources::AudioClip> clip,
+                                    core::Vec3 position, float gain) {
+    return play(std::move(clip), {.position = position, .gain = gain, .spatial = true});
+}
+
+bool AudioSystem::stop(PlaybackHandle handle) {
+    std::lock_guard lock(impl->mutex);
+    if (handle.voice >= impl->voices.size())
+        return false;
+    auto &voice = impl->voices[handle.voice];
+    if (voice.generation != handle.generation || voice.state == PlaybackState::Stopped ||
+        voice.state == PlaybackState::Completed)
+        return false;
+    voice.state = PlaybackState::Stopped;
+    return true;
+}
+
+bool AudioSystem::pause(PlaybackHandle handle) {
+    std::lock_guard lock(impl->mutex);
+    if (handle.voice >= impl->voices.size())
+        return false;
+    auto &voice = impl->voices[handle.voice];
+    if (voice.generation != handle.generation || voice.state != PlaybackState::Playing)
+        return false;
+    voice.state = PlaybackState::Paused;
+    return true;
+}
+
+bool AudioSystem::resume(PlaybackHandle handle) {
+    std::lock_guard lock(impl->mutex);
+    if (handle.voice >= impl->voices.size())
+        return false;
+    auto &voice = impl->voices[handle.voice];
+    if (voice.generation != handle.generation || voice.state != PlaybackState::Paused)
+        return false;
+    voice.state = PlaybackState::Playing;
+    return true;
+}
+
+PlaybackState AudioSystem::state(PlaybackHandle handle) const {
+    std::lock_guard lock(impl->mutex);
+    if (handle.voice >= impl->voices.size())
+        return PlaybackState::Invalid;
+    const auto &voice = impl->voices[handle.voice];
+    return voice.generation == handle.generation ? voice.state : PlaybackState::Invalid;
+}
+
+void AudioSystem::stopAll() noexcept {
+    std::lock_guard lock(impl->mutex);
+    for (auto &voice : impl->voices)
+        if (voice.state == PlaybackState::Playing || voice.state == PlaybackState::Paused)
+            voice.state = PlaybackState::Stopped;
+}
+
+void AudioSystem::setListener(const Listener &listener) {
+    if (!finite(listener.position) || !finite(listener.forward) || !finite(listener.up))
+        throw std::invalid_argument("audio listener vectors must contain finite values");
+    (void)spatialAttenuation(listener.position, listener.forward, listener.up, listener.position, 1,
+                             2);
+    std::lock_guard lock(impl->mutex);
+    impl->listener = listener;
+}
+
+void AudioSystem::setMasterGain(float gain) {
+    if (!validGain(gain))
+        throw std::invalid_argument("audio master gain must be finite and within [0, 4]");
+    std::lock_guard lock(impl->mutex);
+    impl->master = gain;
+}
+
+float AudioSystem::masterGain() const noexcept {
+    std::lock_guard lock(impl->mutex);
+    return impl->master;
+}
+
+void AudioSystem::update(float elapsedSeconds) {
+    if (!std::isfinite(elapsedSeconds) || elapsedSeconds < 0)
+        throw std::invalid_argument("audio elapsed time must be finite and non-negative");
+    if (impl->deviceActive)
+        return;
+    std::lock_guard lock(impl->mutex);
+    for (auto &voice : impl->voices) {
+        if (voice.state != PlaybackState::Playing || !voice.clip)
+            continue;
+        voice.cursor += elapsedSeconds * voice.clip->sampleRate;
+        if (voice.cursor >= static_cast<double>(voice.clip->frameCount)) {
+            if (voice.options.loop)
+                voice.cursor = std::fmod(voice.cursor, static_cast<double>(voice.clip->frameCount));
+            else {
+                voice.cursor = static_cast<double>(voice.clip->frameCount);
+                voice.state = PlaybackState::Completed;
+            }
+        }
+    }
+}
+
+} // namespace fps::audio

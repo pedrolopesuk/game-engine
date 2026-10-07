@@ -73,7 +73,8 @@ class AssetBrowser {
     resources::ResourceInfo resourceInfo(std::size_t index) const {
         const auto &entry = items.at(index);
         if (!resourceManager || entry.source != 0 ||
-            (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object"))
+            (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object" &&
+             entry.type != "Audio"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -223,7 +224,7 @@ class AssetBrowser {
                         }
                         if (source == 0 && resourceManager &&
                             (asset.type == "Image" || asset.type == "3D Model" ||
-                             asset.type == "Game Object")) {
+                             asset.type == "Game Object" || asset.type == "Audio")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -292,7 +293,7 @@ class AssetBrowser {
             const auto extension = lower(entry.relativePath.extension().string());
             const auto name = lower(entry.relativePath.filename().string());
             if (entry.source == 0 && resourceManager &&
-                (entry.type == "Image" || entry.type == "3D Model")) {
+                (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio")) {
                 if (entry.type == "Image") {
                     const auto resource = resourceManager->loadImage(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
@@ -303,7 +304,7 @@ class AssetBrowser {
                                        std::to_string(resource.data->height) + ". Ready.";
                     else
                         entry.detail = resource.info.diagnostic.describe();
-                } else {
+                } else if (entry.type == "3D Model") {
                     const auto resource = resourceManager->loadMesh(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
                     entry.status = statusFor(resource.info.state);
@@ -313,6 +314,18 @@ class AssetBrowser {
                                        " vertices / " +
                                        std::to_string(resource.data->indices.size() / 3) +
                                        " triangles; Ready.";
+                    else
+                        entry.detail = resource.info.diagnostic.describe();
+                } else {
+                    const auto resource = resourceManager->loadAudio(entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource)
+                        entry.detail = "Resource " + entry.resourceId + ": PCM16 mono WAV, " +
+                                       std::to_string(resource.data->sampleRate) + " Hz, " +
+                                       std::to_string(resource.data->frameCount) + " frames / " +
+                                       std::to_string(resource.data->durationSeconds) +
+                                       " seconds; Ready.";
                     else
                         entry.detail = resource.info.diagnostic.describe();
                 }
@@ -343,6 +356,14 @@ class AssetBrowser {
                     resources::loadImage(roots.at(entry.source).path, entry.relativePath);
                 entry.detail = "Ready: RGBA8 image " + std::to_string(image.width) + " x " +
                                std::to_string(image.height) + ". Ready for material assignment.";
+            } else if (extension == ".wav") {
+                const auto clip =
+                    resources::loadAudioClip(roots.at(entry.source).path, entry.relativePath);
+                entry.detail =
+                    "Ready: PCM16 mono WAV, " + std::to_string(clip.sampleRate) + " Hz, " +
+                    std::to_string(clip.frameCount) + " frames / " +
+                    std::to_string(clip.durationSeconds) +
+                    " seconds. Copy under the project asset root to use it in a Blueprint.";
             } else if (name == "player.cfg") {
                 const auto config = gameplay::loadPlayerConfig(path.parent_path());
                 entry.detail = "Ready: player speed " + std::to_string(config.speed) +
@@ -372,9 +393,10 @@ class AssetBrowser {
                                std::to_string(mesh.authoredSize.z) + " m.";
             } else {
                 entry.status = AssetStatus::Unsupported;
-                entry.detail = "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
-                               "static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
-                               "weapon.cfg and .fps scenes.";
+                entry.detail =
+                    "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
+                    "PCM16 mono WAV, static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
+                    "weapon.cfg and .fps scenes.";
                 return;
             }
             entry.status = AssetStatus::Ready;
@@ -391,7 +413,8 @@ class AssetBrowser {
     void reload(std::size_t index) {
         auto &entry = items.at(index);
         if (resourceManager && entry.source == 0 &&
-            (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object")) {
+            (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object" ||
+             entry.type == "Audio")) {
             const auto id = resourceIdFor(entry);
             const auto info = resourceManager->reload(id);
             entry.resourceId = info.id.value;
@@ -437,6 +460,8 @@ class AssetBrowser {
         if (entry.type == "Game Object")
             return resourceManager->identify(resources::ResourceKind::GameObject,
                                              entry.relativePath);
+        if (entry.type == "Audio")
+            return resourceManager->identify(resources::ResourceKind::Audio, entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -453,6 +478,9 @@ class AssetBrowser {
         if (resourceManager && entry.type == "Game Object")
             return resourceManager
                 ->identify(resources::ResourceKind::GameObject, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Audio")
+            return resourceManager->identify(resources::ResourceKind::Audio, entry.relativePath)
                 .value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
@@ -625,6 +653,8 @@ class AssetBrowser {
             return "3D Model";
         if (extension == ".fpsobj")
             return "Game Object";
+        if (extension == ".wav")
+            return "Audio";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

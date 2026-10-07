@@ -4,11 +4,39 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.4 and M4-VS1 are complete.
-- **Next:** M4.5 Audio, then M4.6 Navigation, M4.7 Basic Bots, and M4.8
-  Packaged Sandbox, in specification order.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.4 and M4-VS1 are complete; M4.5 Audio
+  implementation is underway.
+- **Next:** finish M4.5's real audible device check; then M4.6 Navigation, M4.7 Basic Bots, and
+  M4.8 Packaged Sandbox remain in specification order.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## M4.5 Audio Foundation — implementation active
+
+`ResourceKind::Audio` loads bounded uncompressed PCM16 mono RIFF/WAVE through ResourceManager. Decoded
+`AudioClip` snapshots carry sample rate, one channel, frame count and derived duration; 16 MiB source,
+30 second duration and 8–192 kHz bounds are enforced. Audio IDs, lifecycle, immutable reload snapshots,
+cache accounting, diagnostics and Blueprint dependency edges use the M4.1 manager.
+
+`fps_audio` owns 32 generation-checked voices, playback/one-shot/loop/stop/pause/resume/completion,
+master/per-voice gain, and deterministic inverse-distance attenuation/equal-power panning. The private
+static miniaudio 0.11.22 backend uses a try-lock fixed-array callback; unavailable/disabled devices
+remain safe. `AudioEmitterComponent` is Blueprint-authored and has no serialized playback state. The
+starter arena includes a firing shot WAV and a looping positional emitter; sandbox/editor Play controls
+runtime playback. The Content Drawer reports audio metadata/diagnostics and Blueprint Inspector edits
+emitter properties. Architecture/dependency details: `docs/architecture/audio.md`, ADR 0015 and
+`LICENSES.md`.
+
+Verification: `scripts\build.cmd windows-debug --gpu-tests` and
+`scripts\build.cmd windows-release --gpu-tests` passed with CTest **19/19** in each configuration,
+including strict renderer and renderer-failure suites. `python scripts/check-format.py` and
+`git diff --check` passed. Native starter-project editor Play/Pause/Resume/Stop checks passed in Debug
+and Release and confirmed the authored scene is preserved. Focused resource/runtime/Blueprint/starter
+tests cover WAV decoding/reload, headless voice state, stale handles, spatial math, a real combat-shot
+request, emitter resolution/start/stop and byte-for-byte scene stability. A human audible device check
+has **not** been performed; firing audibility, loop audibility, stop-by-listener observation and
+distance falloff remain the final M4.5 acceptance check. No audible outcome is claimed from these
+offline/native workflow tests.
 
 ## M4-VS1 Starter FPS Vertical Slice — complete
 

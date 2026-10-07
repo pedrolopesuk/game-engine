@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/resources/audio-clip.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 
@@ -13,7 +14,7 @@
 
 namespace fps::resources {
 
-enum class ResourceKind : std::uint8_t { Image, Mesh, GameObject };
+enum class ResourceKind : std::uint8_t { Image, Mesh, GameObject, Audio };
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
 enum class ResourceError : std::uint8_t {
@@ -107,9 +108,11 @@ class ResourceManager {
     ResourceSnapshot<Image> loadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> loadMesh(const std::filesystem::path &relativePath);
     ResourceSnapshot<GameObjectSource> loadGameObject(const std::filesystem::path &relativePath);
+    ResourceSnapshot<AudioClip> loadAudio(const std::filesystem::path &relativePath);
     ResourceSnapshot<Image> reloadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> reloadMesh(const std::filesystem::path &relativePath);
     ResourceSnapshot<GameObjectSource> reloadGameObject(const std::filesystem::path &relativePath);
+    ResourceSnapshot<AudioClip> reloadAudio(const std::filesystem::path &relativePath);
     ResourceInfo reload(const ResourceId &id);
     ResourceInfo reportFailure(const ResourceId &id, std::string operation, std::string message,
                                std::string nextAction,

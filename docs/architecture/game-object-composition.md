@@ -79,3 +79,13 @@ instances continue to serialize the Blueprint reference only. `AnimationSystem` 
 stable Scene entity ID, and editor/sandbox Play/Pause/Stop controls its transient state. Blueprint
 Inspector lists the mesh's joint/clip metadata and offers clip selection; the instance Inspector shows
 the inherited selected clip. This does not introduce a generic property system or animation graph.
+
+## M4.5 AudioEmitterComponent
+
+The closed component set adds `AudioEmitterComponent { audioResource, gain, loop, minimumDistance,
+maximumDistance }`. The resource is a project-relative WAV loaded through ResourceManager; Blueprint
+resolution records a game-object-to-audio dependency and fails with the underlying resource diagnostic
+if it is unavailable. These fields are authored defaults. Runtime playback state is not serialized:
+the application/editor Play layer keys emitter handles by stable Scene entity ID and uses the
+instance's resolved world position. Pause/Stop control transient handles. There is no generic audio
+property map or per-frame state in Blueprint/Scene documents.

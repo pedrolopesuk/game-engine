@@ -845,8 +845,9 @@ Milestones are dependency ordered. Dates are intentionally omitted because durat
 developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
 2026): M0–M3, M4.1–M4.3 and M4-VS1 Starter FPS Vertical Slice are complete, including the professional
 M3 editor UI pass and M4.3 Blueprint authoring/instance vertical slice. M4.4 Animation Foundation is
-complete; M4.5 Audio Foundation is next. M5 is intentionally deferred until M4 establishes the engine
-concepts and runtime consumers it will use.**
+complete; M4.5 Audio Foundation implementation is active, with native audible verification still
+required. M5 is intentionally deferred until M4 establishes the engine concepts and runtime consumers
+it will use.**
 
 ## M0 — Repository and build foundation — COMPLETE
 

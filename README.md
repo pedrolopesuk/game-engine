@@ -13,7 +13,8 @@ starts; WASD/mouse move and look; LMB fires; R
 reloads; P pauses/resumes; F restarts; Q returns to the start screen. A player who falls beyond the
 arena dies and can restart. Rifle A and Rifle B share `Combat` and load from distinct `.fpsobj` assets;
 select one with `--weapon rifle-a` or `--weapon rifle-b`. The HUD shows the crosshair, player/target
-health, ammo and reload/hit feedback.
+health, ammo and reload/hit feedback. Starter audio adds a real one-shot firing sound and an authored
+looping positional signal; both use the project ResourceManager and follow Play/Pause/Stop.
 
 The editor remains a separate tool with project/scene operations, Outliner/Inspector, transform tools,
 Content Drawer, Blueprint authoring and isolated Play/Pause/Stop. Open
@@ -40,12 +41,13 @@ limits are recorded in `docs/agent/status.md`.
 
 The script locates MSVC through `vswhere`, initializes the x64 compiler environment, then
 configures, builds and runs CTest. First configure needs explicit network access to GitHub to
-fetch the pinned spdlog, SDL3, Vulkan-Headers and Jolt sources. Builds require `glslc` to compile
+fetch the pinned spdlog, SDL3, Vulkan-Headers, Jolt and miniaudio sources. Builds require `glslc` to compile
 the project-authored scene shaders; CI installs the pinned SDK too. No model provider or credentials
 are required. Runtime needs no compiler/SDK, but keep the generated `shaders` and `assets` directories beside
 the executable. Normal launches need an interactive desktop,
 a Vulkan driver loader and a Vulkan 1.1 GPU with graphics/presentation/swapchain support.
-Default CTest uses SDL dummy video and explicit `--no-render` for process/platform tests.
+Default CTest uses SDL dummy video and explicit `--no-render` for process/platform tests; this mode
+also disables audio device acquisition.
 Source dependencies are cached under `build/<preset>/_deps`; subsequent builds reuse them.
 Do not use offline/disconnected dependency mode until the pinned sources have been populated.
 
@@ -334,6 +336,31 @@ python scripts/build-animated-flag.py
 `projects/fps-sandbox/assets/gameobjects/animated-flag.fpsobj` references the cooked mesh and `wave`
 clip. `editor.assets`, `gameplay.animation`, `integration.starter-project` and strict renderer GPU tests
 cover parsing, compatibility, playback, deformation and draw submission.
+
+### Audio foundation (M4.5)
+
+`ResourceKind::Audio` loads project-relative `audio://` resources into immutable decoded PCM16 mono
+clips. Only uncompressed RIFF/WAVE is supported; source files are limited to 16 MiB, duration to 30 s,
+and sample rate to 8–192 kHz. Invalid format/channel/path/bounds return ResourceManager diagnostics.
+The AudioSystem uses a private statically linked miniaudio 0.11.22 backend, a 32-voice pool,
+generation-checked handles, per-voice/master gain, loop/stop/pause/resume/completion, inverse-distance
+attenuation and basic stereo pan. It remains safe when device output is disabled/unavailable; offline
+tests do not open a device. Dependency admission and engine boundaries are documented in
+[`docs/architecture/audio.md`](docs/architecture/audio.md), ADR 0015 and `LICENSES.md`.
+
+The original project-generated `audio/rifle-shot.wav` is requested from actual combat shot events.
+`gameobjects/signal-emitter.fpsobj` authors the 1–18 m looping positional signal at scene position
+`(5,0,0)`. Content Drawer audio validation shows sample rate, frame count and duration; the Blueprint
+Inspector exposes Audio Resource, Gain, Loop and spatial min/max distance. Generate the original
+assets deterministically with `python scripts/build-audio-assets.py`.
+
+Automated/offline tests verify decoding, resource lifecycle, state controls, voice bounds, stale
+handles, spatial math and starter integration without a physical output device. Manual audible
+verification is still required to confirm the shot, positional loop, Stop and distance falloff; a
+successful build is not evidence of audible output. Manual steps: launch `fps_sandbox.exe`, press
+Space, click LMB and confirm the short firing sound; move toward and away from the invisible signal
+source at `(5,0,0)` and compare its looping level; press P to pause/resume and Q to return to the start
+screen, which stops playback.
 
 M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
 state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous

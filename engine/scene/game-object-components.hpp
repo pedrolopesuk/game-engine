@@ -43,6 +43,16 @@ struct AnimationComponent {
     bool operator==(const AnimationComponent &) const = default;
 };
 
+// Authored emitter configuration only. AudioSystem owns playback handles and cursor state.
+struct AudioEmitterComponent {
+    std::string audioResource;
+    float gain = 1;
+    bool loop = false;
+    float minimumDistance = 1;
+    float maximumDistance = 50;
+    bool operator==(const AudioEmitterComponent &) const = default;
+};
+
 struct ColliderComponent {
     ColliderShape shape = ColliderShape::Box;
     ColliderMotion motion = ColliderMotion::Static;
@@ -89,8 +99,8 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
-using GameObjectComponent =
-    std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent>;
+using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent,
+                                         AnimationComponent, AudioEmitterComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

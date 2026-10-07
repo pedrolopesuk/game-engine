@@ -270,6 +270,21 @@ buffers; Vulkan remains private. Editor and sandbox Play/Pause/Stop govern trans
 instances. The importer bounds one active skinned mesh/skin, 256 hierarchy joints, and LINEAR/STEP
 translation/rotation/scale animation; blending, root motion and GPU skinning are not implemented.
 
+## M4.5 audio boundary
+
+`fps_audio` is an engine-owned static subsystem. Its public API contains engine clips, positions,
+gains, listeners and generation-checked playback handles; miniaudio is confined to a private device
+backend. ResourceManager-owned `AudioClip` snapshots hold decoded PCM16 mono WAV samples, so callbacks
+never access files or decoders. The callback mixes a fixed 32-voice array under a non-blocking
+try-lock and leaves sample snapshot release to main-thread recycling. Device failure and explicit
+disablement return diagnostics without blocking the rest of the engine; `--no-render` disables device
+acquisition for process/headless tests.
+
+The sandbox/editor application maps `CombatEvents.shots` to one-shot playback and starts resolved
+emitters by stable entity ID; Pause and Stop control transient handles. Spatial calculations use
+right-handed meters (+Y up, -Z forward), inverse-distance attenuation and equal-power stereo panning.
+See `docs/architecture/audio.md`.
+
 The editor's version-1 `.fpsproj` manifest records project-relative asset and startup-scene paths.
 Opening a project validates its scene and asset root before switching renderer/browser roots. Save As
 updates the active project's scene reference. Dirty scene switches/exits use Save/Discard/Cancel, and

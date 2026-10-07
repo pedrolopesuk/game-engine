@@ -126,3 +126,14 @@ cache bound. The private cgltf importer supports one active skinned mesh node/sk
 joint ancestors, `JOINTS_0`/`WEIGHTS_0`, and LINEAR/STEP translation/rotation/scale tracks. Unsupported
 extensions, additional influence sets, cubic-spline/morph animation, and mixed/multiple skinned mesh
 nodes fail explicitly. GPU skinning is deferred.
+
+## M4.5 audio extension
+
+`ResourceKind::Audio` identifies project-relative `.wav` files as `audio://` resources. Its immutable
+`AudioClip` stores PCM16 mono frames, sample rate, channel/frame metadata and duration derived from the
+decoded frame count. ResourceManager owns cache bytes, snapshots, lifecycle/reload and diagnostics
+under its existing project-root and cache bounds. The importer accepts bounded uncompressed RIFF/WAVE
+PCM16 mono only (16 MiB source, 30 seconds, 8–192 kHz); it rejects malformed or unsupported data
+instead of adapting or truncating it. AudioEmitter Blueprint dependencies use the existing resource
+index. No compressed format or streaming resource category is introduced. See
+`docs/architecture/audio.md` and ADR 0015.

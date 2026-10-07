@@ -1,2 +1,3 @@
 fps-resource-index 1
 dependency "gameobject://gameobjects/animated-flag.fpsobj" "mesh://gameobjects/animated-flag.fpsmesh"
+dependency "gameobject://gameobjects/signal-emitter.fpsobj" "audio://audio/signal-loop.wav"

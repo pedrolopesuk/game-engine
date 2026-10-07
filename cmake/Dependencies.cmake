@@ -1,7 +1,7 @@
 include(FetchContent)
 
 # spdlog 1.15.3, MIT. Full commit pins prevent tag movement from changing builds.
-# No other dependency is added until its milestone has a working consumer.
+# Each dependency is pinned and admitted alongside its first working engine consumer.
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
@@ -88,3 +88,26 @@ FetchContent_Declare(stb
     GIT_PROGRESS TRUE
 )
 FetchContent_MakeAvailable(stb)
+
+# miniaudio 0.11.22, MIT No Attribution. Pin the peeled immutable upstream release commit.
+# The engine uses only the low-level playback device; its WAV decoder is deliberately disabled.
+set(MINIAUDIO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(MINIAUDIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_EXTRA_NODES ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_LIBVORBIS ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_LIBOPUS ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_DECODING ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_ENCODING ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_WAV ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_FLAC ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_MP3 ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_RESOURCE_MANAGER ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_NODE_GRAPH ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_ENGINE ON CACHE BOOL "" FORCE)
+set(MINIAUDIO_NO_GENERATION ON CACHE BOOL "" FORCE)
+FetchContent_Declare(miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG 350784a9467a79d0fa65802132668e5afbcf3777
+    GIT_PROGRESS TRUE
+)
+FetchContent_MakeAvailable(miniaudio)

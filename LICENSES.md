@@ -154,6 +154,34 @@ before distribution. Original scope documents remain owner-authored content.
   PNG/JPEG. Test valid/invalid files, bounds, root confinement, import deduplication, material upload
   and renderer lifetime in Debug and Release before upgrades.
 
+## miniaudio 0.11.22
+
+- **Capability:** low-level native playback device/callback behind `fps::audio::AudioSystem`'s
+  engine-owned backend boundary. Engine WAV decoding and voice management remain engine-owned.
+- **Source/pin:** https://github.com/mackron/miniaudio, release tag `0.11.22`, peeled immutable
+  commit `350784a9467a79d0fa65802132668e5afbcf3777` (tag object
+  `2da2b23eb2fc2966e76196b7dce98766e219c257`; upstream release page and Git tag refs checked).
+- **License:** upstream `LICENSE` offers public domain or MIT No Attribution. This project selects
+  MIT No Attribution; retain the selected license text and upstream notice in distributions.
+- **Compatibility:** upstream documents Windows (WASAPI/DirectSound/WinMM), macOS (Core Audio),
+  and Linux (ALSA/PulseAudio/JACK), among other platforms. The pinned source and static playback
+  device build pass on the repository's Windows x64 MSVC/C++20 environment; Linux/macOS are not
+  locally verified. miniaudio's documented desktop build needs no third-party runtime DLL on
+  Windows; platform audio is supplied by OS APIs.
+- **Health/provenance:** official upstream release/tag, README, build configuration and license were
+  reviewed. Version 0.11.22 is a deliberate immutable baseline, not a claim that it is newest or
+  vulnerability-free.
+- **Build/cost:** compiled once as the upstream static C target. Examples, tests, extra nodes,
+  decoders, encoders, resource manager, node graph, high-level engine and generation APIs are
+  disabled. No codec dependency or audio DLL is introduced. There is one native device callback and
+  one static implementation object; binary/build impact was not benchmarked.
+- **Overlap/boundary:** SDL3 audio is not used as the engine abstraction. miniaudio headers/types
+  appear only in the private backend implementation; playback samples are decoded by
+  `fps_resources` and mixed by engine-owned bounded voices.
+- **Testing/upgrades:** device-independent WAV/runtime/spatial/integration tests run without hardware.
+  Review upstream source, release notes, CMake switches and license before changing the full pin;
+  then run clean Debug/Release builds, headless lifecycle tests and real audible verification.
+
 ## Development tools
 
 - MSVC/Windows SDK, CMake, Ninja, Git, Python: installed tools, not runtime dependencies;

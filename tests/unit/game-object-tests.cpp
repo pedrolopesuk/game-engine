@@ -3,7 +3,9 @@
 #include "engine/scene/scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -52,6 +54,41 @@ fps::scene::GameObjectBlueprint rifleBlueprint(float damage, int magazine) {
     return {"Rifle Variant", {weapon}};
 }
 
+void writeTestWave(const std::filesystem::path &path) {
+    std::filesystem::create_directories(path.parent_path());
+    std::array<std::uint8_t, 46> bytes{};
+    const auto text = [&](std::size_t offset, const char *value) {
+        for (std::size_t index = 0; index < 4; ++index)
+            bytes[offset + index] = static_cast<std::uint8_t>(value[index]);
+    };
+    const auto put16 = [&](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value);
+        bytes[offset + 1] = static_cast<std::uint8_t>(value >> 8);
+    };
+    const auto put32 = [&](std::size_t offset, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            bytes[offset + shift / 8] = static_cast<std::uint8_t>(value >> shift);
+    };
+    text(0, "RIFF");
+    put32(4, static_cast<std::uint32_t>(bytes.size() - 8));
+    text(8, "WAVE");
+    text(12, "fmt ");
+    put32(16, 16);
+    put16(20, 1);
+    put16(22, 1);
+    put32(24, 8000);
+    put32(28, 16000);
+    put16(32, 2);
+    put16(34, 16);
+    text(36, "data");
+    put32(40, 2);
+    put16(44, 4096);
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output.write(reinterpret_cast<const char *>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size())))
+        throw std::runtime_error("could not write emitter audio fixture");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -61,6 +98,7 @@ int main(int argc, char **argv) {
         TemporaryRoot fixture;
         std::filesystem::copy_file(std::filesystem::path(argv[1]) / "checker.bmp",
                                    fixture.path / "surface.bmp");
+        writeTestWave(fixture.path / "audio/test.wav");
 
         scene::GameObjectBlueprint authored{
             "Rifle Pickup",
@@ -74,6 +112,11 @@ int main(int argc, char **argv) {
         scene::saveGameObjectBlueprint(assetPath, authored);
 
         resources::ResourceManager manager(fixture.path);
+        const scene::AudioEmitterComponent emitterDefaults;
+        require(emitterDefaults.audioResource.empty() && emitterDefaults.gain == 1 &&
+                    !emitterDefaults.loop && emitterDefaults.minimumDistance == 1 &&
+                    emitterDefaults.maximumDistance == 50,
+                "AudioEmitterComponent must expose safe explicit authoring defaults");
         scene::GameObjectBlueprint animatedBlueprint{
             "Animated Flag",
             {scene::MeshComponent{"imports/flag.fpsmesh"},
@@ -83,12 +126,35 @@ int main(int argc, char **argv) {
         scene::saveGameObjectBlueprint(fixture.path / "animated.fpsobj", animatedBlueprint);
         const auto reloadedAnimation = scene::loadGameObjectBlueprint(manager, "animated.fpsobj");
         require(reloadedAnimation == animatedBlueprint &&
-                    scene::gameObjectComponentSchemas().size() == 4,
+                    scene::gameObjectComponentSchemas().size() == 5,
                 "AnimationComponent schema and values must survive Blueprint serialization");
         auto invalidAnimation = animatedBlueprint;
         std::get<scene::AnimationComponent>(invalidAnimation.components[1]).playbackSpeed = 20;
         require(!scene::validate(invalidAnimation).empty(),
                 "AnimationComponent must reject unsafe playback speeds");
+        scene::GameObjectBlueprint emitterBlueprint{
+            "Looping Prop", {scene::AudioEmitterComponent{"audio/test.wav", .65f, true, 2, 18}}};
+        require(scene::validate(emitterBlueprint).empty(),
+                "valid typed AudioEmitterComponent values must validate");
+        scene::saveGameObjectBlueprint(fixture.path / "emitter.fpsobj", emitterBlueprint);
+        const auto reloadedEmitter = scene::loadGameObjectBlueprint(manager, "emitter.fpsobj");
+        const auto audioId = manager.identify(resources::ResourceKind::Audio, "audio/test.wav");
+        const auto resolvedEmitter = scene::resolveGameObjectInstance(manager, "emitter.fpsobj");
+        const auto emitterInfo = manager.inspect(
+            manager.identify(resources::ResourceKind::GameObject, "emitter.fpsobj"));
+        require(
+            reloadedEmitter == emitterBlueprint && resolvedEmitter.components.size() == 1 &&
+                std::get<scene::AudioEmitterComponent>(resolvedEmitter.components.front()) ==
+                    std::get<scene::AudioEmitterComponent>(emitterBlueprint.components.front()) &&
+                std::find(emitterInfo.dependencies.begin(), emitterInfo.dependencies.end(),
+                          audioId) != emitterInfo.dependencies.end(),
+            "emitter resource, authored property values and ResourceManager dependency must "
+            "resolve");
+        auto invalidEmitter = emitterBlueprint;
+        std::get<scene::AudioEmitterComponent>(invalidEmitter.components.front()).maximumDistance =
+            1;
+        require(!scene::validate(invalidEmitter).empty(),
+                "invalid AudioEmitterComponent distance values must be rejected");
         const auto composed = scene::resolveGameObjectInstance(manager, "rifle.fpsobj");
         const auto blueprintId =
             manager.identify(resources::ResourceKind::GameObject, "rifle.fpsobj");

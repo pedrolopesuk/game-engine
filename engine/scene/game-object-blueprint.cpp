@@ -38,6 +38,12 @@ constexpr ComponentFieldSchema animationFields[]{
     {"clip", ComponentPropertyType::String, true},
     {"playback-speed", ComponentPropertyType::Number, true},
     {"loop", ComponentPropertyType::Boolean, true}};
+constexpr ComponentFieldSchema audioEmitterFields[]{
+    {"audio", ComponentPropertyType::Resource, true},
+    {"gain", ComponentPropertyType::Number, true},
+    {"loop", ComponentPropertyType::Boolean, true},
+    {"minimum-distance", ComponentPropertyType::Number, true},
+    {"maximum-distance", ComponentPropertyType::Number, true}};
 
 [[noreturn]] void fail(const std::string &message) {
     throw std::runtime_error("game-object blueprint invalid: " + message);
@@ -126,7 +132,8 @@ const std::vector<ComponentSchema> &gameObjectComponentSchemas() {
         {"mesh", meshFields, std::size(meshFields)},
         {"collider", colliderFields, std::size(colliderFields)},
         {"weapon", weaponFields, std::size(weaponFields)},
-        {"animation", animationFields, std::size(animationFields)}};
+        {"animation", animationFields, std::size(animationFields)},
+        {"audio-emitter", audioEmitterFields, std::size(audioEmitterFields)}};
     return schemas;
 }
 
@@ -141,7 +148,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("gameobject.name", "display name must contain 1..64 single-line characters");
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
-    unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0;
+    unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
+             audioEmitterCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -208,6 +216,20 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (!std::isfinite(value.playbackSpeed) || value.playbackSpeed < 0 ||
                         value.playbackSpeed > 16)
                         add("animation.speed", "playback speed must be finite and within [0, 16]");
+                } else if constexpr (std::is_same_v<T, AudioEmitterComponent>) {
+                    ++audioEmitterCount;
+                    if (value.audioResource.empty() ||
+                        !validResourcePath(value.audioResource, ".wav"))
+                        add("audio.resource",
+                            "audio reference must be a project-relative .wav resource");
+                    if (!std::isfinite(value.gain) || value.gain < 0 || value.gain > 4)
+                        add("audio.gain", "emitter gain must be finite and within [0, 4]");
+                    if (!std::isfinite(value.minimumDistance) || value.minimumDistance < .01f ||
+                        value.minimumDistance > 10000 || !std::isfinite(value.maximumDistance) ||
+                        value.maximumDistance <= value.minimumDistance ||
+                        value.maximumDistance > 10000)
+                        add("audio.distance",
+                            "spatial distances must satisfy 0.01 <= min < max <= 10000 meters");
                 }
             },
             component);
@@ -220,6 +242,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.weapon", "only one weapon component is currently supported");
     if (animationCount > 1)
         add("component.animation", "only one animation component is currently supported");
+    if (audioEmitterCount > 1)
+        add("component.audio-emitter", "only one AudioEmitterComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -265,6 +289,11 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
                     text << "component animation\nclip " << std::quoted(value.clip)
                          << "\nplayback-speed " << value.playbackSpeed << "\nloop "
                          << (value.loop ? 1 : 0) << "\nendcomponent\n";
+                } else if constexpr (std::is_same_v<T, AudioEmitterComponent>) {
+                    text << "component audio-emitter\naudio " << std::quoted(value.audioResource)
+                         << "\ngain " << value.gain << "\nloop " << (value.loop ? 1 : 0)
+                         << "\nminimum-distance " << value.minimumDistance << "\nmaximum-distance "
+                         << value.maximumDistance << "\nendcomponent\n";
                 }
             },
             component);
@@ -388,6 +417,18 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
                     fail("invalid animation component fields");
                 value.loop = loop != 0;
                 result.components.emplace_back(std::move(value));
+            } else if (type == "audio-emitter") {
+                AudioEmitterComponent value;
+                value.audioResource = readQuotedLine(input, "audio");
+                value.gain = readFloatLine(input, "gain");
+                const int loop = readIntLine(input, "loop");
+                value.minimumDistance = readFloatLine(input, "minimum-distance");
+                value.maximumDistance = readFloatLine(input, "maximum-distance");
+                if ((loop != 0 && loop != 1) ||
+                    line(input, "component terminator") != "endcomponent")
+                    fail("invalid AudioEmitterComponent fields");
+                value.loop = loop != 0;
+                result.components.emplace_back(std::move(value));
             } else {
                 fail("unknown component type '" + type + "'");
             }
@@ -446,6 +487,13 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
                                                  resource.info.diagnostic.describe());
                     dependencies.push_back(resource.info.id);
                 }
+            }
+            if (const auto *emitter = std::get_if<AudioEmitterComponent>(&component)) {
+                const auto audio = resources.loadAudio(emitter->audioResource);
+                if (!audio)
+                    throw std::runtime_error("audio dependency unavailable: " +
+                                             audio.info.diagnostic.describe());
+                dependencies.push_back(audio.info.id);
             }
         }
         const auto animation = std::find_if(

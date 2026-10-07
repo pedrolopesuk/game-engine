@@ -1,4 +1,5 @@
 #include "engine/animation/animation-system.hpp"
+#include "engine/audio/audio-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
@@ -34,6 +35,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -851,6 +853,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             return IM_COL32(196, 92, 92, 255); // texture red, as engine browsers use
         if (asset.type == "3D Model")
             return IM_COL32(64, 168, 222, 255);
+        if (asset.type == "Audio")
+            return IM_COL32(168, 116, 220, 255);
         if (asset.type == "Scene")
             return IM_COL32(230, 160, 60, 255);
         if (asset.type == "Unsupported")
@@ -1207,8 +1211,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         row("Type", found->type.c_str(), typeColor(*found));
         if (!found->resourceId.empty())
             row("Resource ID", found->resourceId.c_str(), ui::color::textPrimary);
-        if (found->source == 0 &&
-            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object")) {
+        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model" ||
+                                   found->type == "Game Object" || found->type == "Audio")) {
             const auto info =
                 browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
             if (!info.sourceReferences.empty()) {
@@ -1236,7 +1240,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
-            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object") &&
+            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
+             found->type == "Audio") &&
             ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
@@ -1530,6 +1535,10 @@ int main() {
             std::cout << "editor event=native-menu-unavailable\n" << std::flush;
         std::string windowTitle;
         fps::renderer::Renderer renderer(window, log);
+        fps::audio::AudioSystem audio;
+        log.info(audio.status().available
+                     ? "subsystem=audio event=initialized backend=miniaudio"
+                     : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);
 
         auto scene = fps::scene::Scene::defaultArena();
         auto savedScene = scene;
@@ -1542,6 +1551,9 @@ int main() {
         };
         fps::animation::AnimationSystem animationSystem;
         std::vector<AnimatedActor> animatedActors;
+        std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
+        std::vector<fps::audio::PlaybackHandle> oneShotPlayback;
+        std::shared_ptr<const fps::resources::AudioClip> firingClip;
         bool playing = false;
         std::unique_ptr<fps::core::Camera> playCamera;
         std::unique_ptr<fps::gameplay::Player> player;
@@ -1978,6 +1990,19 @@ int main() {
             io.MouseDown[1] = (buttons & SDL_BUTTON_RMASK) != 0;
             io.MouseDown[2] = (buttons & SDL_BUTTON_MMASK) != 0;
             const float deltaSeconds = io.DeltaTime;
+            audio.update(deltaSeconds);
+            std::erase_if(emitterPlayback, [&](const auto &entry) {
+                const auto state = audio.state(entry.second);
+                return state == fps::audio::PlaybackState::Completed ||
+                       state == fps::audio::PlaybackState::Stopped ||
+                       state == fps::audio::PlaybackState::Invalid;
+            });
+            std::erase_if(oneShotPlayback, [&](const auto handle) {
+                const auto state = audio.state(handle);
+                return state == fps::audio::PlaybackState::Completed ||
+                       state == fps::audio::PlaybackState::Stopped ||
+                       state == fps::audio::PlaybackState::Invalid;
+            });
             const auto *drawerKeys = SDL_GetKeyboardState(nullptr);
             if (!playing && window.input().focused() && !io.WantTextInput &&
                 viewportDrag.axis < 0 && navigation == 0 &&
@@ -1997,6 +2022,9 @@ int main() {
                 io.MousePos.y > viewportTop && io.MousePos.y < viewportTop + viewportHeight;
             const bool gameHasInput = playing && !paused && (mouseCaptured || pointerOverViewport);
             const auto stopPlaying = [&] {
+                audio.stopAll();
+                emitterPlayback.clear();
+                oneShotPlayback.clear();
                 for (const auto &actor : animatedActors)
                     renderer.setAnimatedMesh(actor.id, actor.mesh, {});
                 animatedActors.clear();
@@ -2134,11 +2162,19 @@ int main() {
             const auto startPlaying = [&] {
                 try {
                     const auto tuning = fps::gameplay::loadPlayerConfig(assets);
+                    const auto firing =
+                        renderer.resourceManager().loadAudio("audio/rifle-shot.wav");
+                    firingClip = firing ? firing.data : nullptr;
+                    if (!firing)
+                        log.info("subsystem=audio event=firing-resource-unavailable detail=" +
+                                 firing.info.diagnostic.describe());
                     const auto loadedWeapon = fps::scene::loadWeaponComponent(
                         renderer.resourceManager(), "test-rifle.fpsobj");
                     auto candidateScene = scene;
                     fps::animation::AnimationSystem candidateAnimations;
                     std::vector<AnimatedActor> candidateAnimatedActors;
+                    std::vector<std::pair<std::uint64_t, fps::audio::PlaybackHandle>>
+                        candidateEmitterPlayback;
                     std::vector<std::uint64_t> blueprintInstances;
                     for (const auto &entity : candidateScene.entities())
                         if (entity.gameObject)
@@ -2148,6 +2184,7 @@ int main() {
                             renderer.resourceManager(), *candidateScene.find(entityId));
                         const fps::scene::MeshComponent *meshComponent = nullptr;
                         const fps::scene::AnimationComponent *animationComponent = nullptr;
+                        const fps::scene::AudioEmitterComponent *audioEmitter = nullptr;
                         for (const auto &component : resolved.composition.components) {
                             if (const auto *mesh =
                                     std::get_if<fps::scene::MeshComponent>(&component))
@@ -2155,6 +2192,9 @@ int main() {
                             if (const auto *animation =
                                     std::get_if<fps::scene::AnimationComponent>(&component))
                                 animationComponent = animation;
+                            if (const auto *emitter =
+                                    std::get_if<fps::scene::AudioEmitterComponent>(&component))
+                                audioEmitter = emitter;
                         }
                         if (animationComponent) {
                             const auto mesh =
@@ -2166,6 +2206,25 @@ int main() {
                             candidateAnimatedActors.push_back(
                                 {entityId, meshComponent->meshResource});
                         }
+                        if (audioEmitter) {
+                            const auto clip =
+                                renderer.resourceManager().loadAudio(audioEmitter->audioResource);
+                            if (!clip)
+                                throw std::runtime_error("AudioEmitterComponent resource failed: " +
+                                                         clip.info.diagnostic.describe());
+                            const auto started = audio.play(
+                                clip, {.position = candidateScene.worldTransform(entityId).position,
+                                       .gain = audioEmitter->gain,
+                                       .minimumDistance = audioEmitter->minimumDistance,
+                                       .maximumDistance = audioEmitter->maximumDistance,
+                                       .spatial = true,
+                                       .loop = audioEmitter->loop});
+                            if (!started)
+                                throw std::runtime_error(
+                                    "could not start authored audio emitter: " +
+                                    started.diagnostic);
+                            candidateEmitterPlayback.emplace_back(entityId, started.handle);
+                        }
                         *candidateScene.find(entityId) = resolved.entity;
                     }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
@@ -2175,6 +2234,9 @@ int main() {
                     runtimeScene = std::move(candidateScene);
                     animationSystem = std::move(candidateAnimations);
                     animatedActors = std::move(candidateAnimatedActors);
+                    emitterPlayback.clear();
+                    for (const auto &started : candidateEmitterPlayback)
+                        emitterPlayback.emplace(started.first, started.second);
                     player = std::move(candidatePlayer);
                     playCamera = std::move(candidateCamera);
                     weapon = loadedWeapon;
@@ -2192,6 +2254,7 @@ int main() {
                              " reload-seconds=" + std::to_string(weapon.reloadSeconds));
                     log.flush();
                 } catch (const std::exception &error) {
+                    audio.stopAll();
                     stopPlaying();
                     status = std::string("Play failed: ") + error.what();
                     log.info("subsystem=editor event=play-failed detail=" +
@@ -2207,6 +2270,12 @@ int main() {
                 paused = !paused;
                 for (const auto &actor : animatedActors)
                     animationSystem.pause(actor.id, paused);
+                for (const auto &[entityId, handle] : emitterPlayback) {
+                    (void)entityId;
+                    (void)(paused ? audio.pause(handle) : audio.resume(handle));
+                }
+                for (const auto handle : oneShotPlayback)
+                    (void)(paused ? audio.pause(handle) : audio.resume(handle));
                 if (paused)
                     window.setMouseCaptured(false);
                 status = paused ? "Simulation paused" : "Simulation resumed";
@@ -2917,8 +2986,10 @@ int main() {
                                 return "Collider";
                             else if constexpr (std::is_same_v<T, fps::scene::WeaponComponent>)
                                 return "Weapon";
-                            else
+                            else if constexpr (std::is_same_v<T, fps::scene::AnimationComponent>)
                                 return "Animation";
+                            else
+                                return "Audio Emitter";
                         },
                         component);
                     if (ui::section(componentName)) {
@@ -3039,6 +3110,32 @@ int main() {
                             fieldLabel("Loop");
                             blueprintChanged |=
                                 ImGui::Checkbox("##animation-loop", &animation->loop);
+                        } else if (auto *emitter =
+                                       std::get_if<fps::scene::AudioEmitterComponent>(&component)) {
+                            textField("Audio Resource", emitter->audioResource);
+                            const auto clip =
+                                renderer.resourceManager().loadAudio(emitter->audioResource);
+                            if (clip) {
+                                ImGui::TextDisabled("PCM16 mono  |  %u Hz  |  %.2f seconds",
+                                                    clip.data->sampleRate,
+                                                    clip.data->durationSeconds);
+                            } else if (!emitter->audioResource.empty()) {
+                                ImGui::TextWrapped("Audio unavailable: %s",
+                                                   clip.info.diagnostic.describe().c_str());
+                            }
+                            fieldLabel("Gain");
+                            blueprintChanged |= ImGui::DragFloat("##emitter-gain", &emitter->gain,
+                                                                 .02f, 0, 4, "%.2f");
+                            fieldLabel("Loop");
+                            blueprintChanged |= ImGui::Checkbox("##emitter-loop", &emitter->loop);
+                            fieldLabel("Min Distance (m)");
+                            blueprintChanged |= ImGui::DragFloat("##emitter-min-distance",
+                                                                 &emitter->minimumDistance, .05f,
+                                                                 .01f, 10000, "%.2f");
+                            fieldLabel("Max Distance (m)");
+                            blueprintChanged |= ImGui::DragFloat(
+                                "##emitter-max-distance", &emitter->maximumDistance, .1f,
+                                emitter->minimumDistance + .01f, 10000, "%.2f");
                         }
                         if (ImGui::Button("Remove Component"))
                             removeComponent = index;
@@ -3084,6 +3181,14 @@ int main() {
                     if (ImGui::Button("Add Animation")) {
                         blueprintDocument.blueprint.components.emplace_back(
                             fps::scene::AnimationComponent{});
+                        blueprintChanged = true;
+                    }
+                }
+                if (!hasComponent(fps::scene::AudioEmitterComponent{})) {
+                    if (ImGui::Button("Add Audio Emitter")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::AudioEmitterComponent{"audio/signal-loop.wav", 1, false, 1,
+                                                              50});
                         blueprintChanged = true;
                     }
                 }
@@ -3360,6 +3465,28 @@ int main() {
                                                                 resource.data->skeleton.size(),
                                                                 resource.data->animations.size());
                                         }
+                                    }
+                                } else if (const auto *emitter =
+                                               std::get_if<fps::scene::AudioEmitterComponent>(
+                                                   &component)) {
+                                    ui::section("Audio Emitter  /  inherited");
+                                    fieldLabel("Audio Resource");
+                                    ImGui::TextWrapped("%s", emitter->audioResource.c_str());
+                                    fieldLabel("Gain");
+                                    ImGui::TextDisabled("%.2f  inherited", emitter->gain);
+                                    fieldLabel("Loop");
+                                    ImGui::TextDisabled("%s  inherited",
+                                                        emitter->loop ? "Yes" : "No");
+                                    fieldLabel("Distance (m)");
+                                    ImGui::TextDisabled("%.2f - %.2f  inherited",
+                                                        emitter->minimumDistance,
+                                                        emitter->maximumDistance);
+                                    const auto resource = renderer.resourceManager().loadAudio(
+                                        emitter->audioResource);
+                                    if (resource) {
+                                        fieldLabel("Duration");
+                                        ImGui::TextDisabled("%.2f seconds",
+                                                            resource.data->durationSeconds);
                                     }
                                 }
                             }
@@ -4089,6 +4216,20 @@ int main() {
                 // viewport owns input, but the weapon/combat tick must not be skipped.
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(window.input(), deltaSeconds);
+                if (frame.combat.shots > 0 && firingClip) {
+                    for (int shot = 0; shot < frame.combat.shots; ++shot) {
+                        const auto played =
+                            audio.playOneShot(firingClip, frame.camera.position, .9f);
+                        if (played)
+                            oneShotPlayback.push_back(played.handle);
+                    }
+                }
+                const float cosinePitch = std::cos(frame.camera.pitch);
+                audio.setListener(
+                    {frame.camera.position,
+                     {std::sin(frame.camera.yaw) * cosinePitch, std::sin(frame.camera.pitch),
+                      -std::cos(frame.camera.yaw) * cosinePitch},
+                     {0, 1, 0}});
                 animationSystem.advance(deltaSeconds);
                 for (const auto &actor : animatedActors) {
                     const auto vertices = animationSystem.deform(actor.id);
