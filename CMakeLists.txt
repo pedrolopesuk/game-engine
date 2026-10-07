@@ -144,7 +144,7 @@ target_link_libraries(fps_renderer PRIVATE fps_platform fps_core fps_resources f
 set_target_properties(fps_renderer PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_renderer)
 
-add_library(fps_scene STATIC engine/scene/scene.cpp)
+add_library(fps_scene STATIC engine/scene/scene.cpp engine/scene/versioned-document.cpp)
 target_include_directories(fps_scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_scene PUBLIC cxx_std_20)
 target_link_libraries(fps_scene PUBLIC fps_core)

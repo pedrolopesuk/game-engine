@@ -1,5 +1,6 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
+#include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -327,6 +329,7 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
         throw std::invalid_argument("cannot save game object: " + errors.front().code + ": " +
                                     errors.front().message);
     std::ostringstream text;
+    text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-game-object 1\nname " << std::quoted(blueprint.displayName) << '\n';
     for (const auto &component : blueprint.components)
@@ -376,14 +379,16 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
         throw std::runtime_error("game-object resource '" + source.info.id.value +
                                  "': " + source.info.diagnostic.describe());
     try {
-        std::istringstream input(source.data->contents);
+        const auto migrated =
+            migrateVersionedDocument(source.data->contents, "fps-game-object", 1, {});
+        std::istringstream input(migrated);
         const auto header = line(input, "header");
         std::istringstream headerInput(header);
         std::string signature;
         unsigned version = 0;
         if (!(headerInput >> signature >> version) || signature != "fps-game-object" ||
             version != 1)
-            fail("unsupported or malformed header; expected fps-game-object version 1");
+            fail("version migration did not produce fps-game-object version 1");
         expectEnd(headerInput, "header");
         GameObjectBlueprint result;
         result.displayName = readQuotedLine(input, "name");

@@ -10,6 +10,29 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R2 issue #6 — Serialization, versioning & collaboration-safe formats (first vertical slice)
+
+ADR 0021 records the proposed source-text/cooked-payload policy, sequential in-memory migration
+contract, scene-local stable-ID guarantees, and deferral of per-entity files. The shared
+`engine/scene/versioned-document.*` pipeline is consumed by `.fps` and `.fpsobj`. All scene versions
+v1-v7 migrate to the strict current v7 parser; `.fpsobj` v1 uses shared version negotiation and
+retains its reflected serialization layout. Existing source files are not rewritten during load.
+
+Scene saves sort entities by stable ID, use classic-locale numbers and round-trip float precision,
+and retain fixed record order. IDs remain nonzero and unchanged across migration/save/load, are never
+reused in a Scene after deletion, and allocation continues above loaded IDs. Per-entity external
+files, cooked formats and framework adoption by `.fpsmesh`, `.fpsproj`, `.fpsnav` and other current
+formats remain out of scope.
+
+Tests cover successful migration from each legacy scene version, legacy defaults, invalid/future
+version diagnostics, malformed legacy data, stable IDs, deterministic scene order and existing
+`.fpsobj` byte compatibility. `scripts\build.cmd windows-debug` and
+`scripts\build.cmd windows-release` passed with CTest **21/21** in both configurations.
+clang-format **20.1.8**, `python scripts/check-format.py` and `git diff --check` passed. **Pending
+human verification:** review ADR 0021's format policy, migration contract, identity guarantees, and
+one-file-per-scene deferral; open/save the starter project in the native editor and confirm no
+authored scene or Blueprint changes unexpectedly.
+
 ## R2 issue #7 — Module & plugin architecture (first vertical slice)
 
 ADR 0020 records a static-first module policy as **Proposed - needs human review**: C++ descriptors

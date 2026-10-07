@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
             malformed << "fps-game-object 8\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported or malformed header");
+                "unsupported version 8 for fps-game-object; expected 1..1");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,
