@@ -4,6 +4,24 @@
 
 The editor is a native Dear ImGui workspace rendered through the existing engine-owned UI draw path. It uses a manually composed dock layout rather than ImGui's docking branch, which is not part of the pinned dependency. The menu and action toolbar span the window. The work area is a narrow left tool rail, a dominant 3D viewport, and a right column split between Outliner and Inspector. A tabbed dock spans the window above a compact status bar.
 
+The shell is being split incrementally along real responsibilities. `main.cpp` remains the application
+composition/frame loop; `scene-panel.cpp` owns the recursive Outliner renderer; `editor-menus.cpp`
+owns native menu structure; and `editor-commands.cpp` owns stable command ids, labels, shortcuts and
+search. `AssetEditorHost` owns tab identity/selection only, while Scene and Blueprint objects retain
+their existing data, dirty baselines, save prompts and transaction semantics. Scene and the currently
+open `.fpsobj` Blueprint can be selected as Inspector tabs. The host supports multiple registered
+document entries, but the editor still opens one Blueprint at a time.
+
+The palette opens with **Ctrl+Shift+P** and searches the same stable command ids dispatched by the
+existing action switch. Current module extraction is intentionally incremental: Inspector editing,
+Blueprint property widgets, Content Drawer rendering, viewport interaction and Play lifecycle remain
+in `main.cpp` pending subsequent focused extractions. This is not yet a general asset-editor plugin
+API.
+
+ADR 0023 records the proposed module boundaries and toolkit decision. Pinned Dear ImGui 1.91.9b at
+`f5befd2d29e66809cd1110a152e375a7f1981f06` is the non-docking release; the docking API is absent, so
+this slice does not update the dependency or change the manually composed M3 workspace.
+
 ## Sizing and resizing
 
 `EditorLayout` derives rectangles from the current client size. The left rail and chrome rows stay compact; right-column width, Outliner height, and expanded bottom-dock height are preferred proportions clamped by viewport/panel minimums. Three draggable splitters adjust those dimensions. The dock can collapse to its tab strip, leaving the viewport dominant. Layout preferences are versioned and stored beside editor source-folder preferences; invalid or stale values fall back to defaults.

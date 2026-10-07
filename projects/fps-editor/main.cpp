@@ -12,11 +12,14 @@
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
+#include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/editor-commands.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
 #include "projects/fps-editor/project.hpp"
+#include "projects/fps-editor/scene-panel.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
 #include <SDL3/SDL.h>
@@ -47,71 +50,7 @@
 #include "projects/fps-editor/native-menu.hpp"
 
 namespace {
-
-// Native menu command ids (WM_COMMAND identifiers).
-enum MenuCommand : int {
-    MenuNewProject = 100,
-    MenuOpenProject,
-    MenuOpenScene,
-    MenuSaveScene,
-    MenuSaveSceneAs,
-    MenuReloadScene,
-    MenuExit,
-    MenuUndo,
-    MenuRedo,
-    MenuAddActor,
-    MenuDeleteSelected,
-    MenuContentDrawer,
-    MenuBottomDock,
-    MenuCollision,
-    MenuLocalSpace,
-    MenuFrameSelected,
-    MenuPlay,
-    MenuPause,
-    MenuStop,
-    MenuValidateAssets,
-    MenuShortcuts,
-    MenuAbout,
-    MenuNewBlueprint,
-    MenuSaveBlueprint,
-    MenuCloseBlueprint,
-};
-
-std::vector<fps::editor::NativeMenuColumn> editorMenuColumns() {
-    return {
-        {"&File",
-         {{MenuNewProject, "&New Project...\tCtrl+Shift+N"},
-          {MenuOpenProject, "&Open Project...\tCtrl+O"},
-          {0, nullptr},
-          {MenuOpenScene, "Open &Scene...\tCtrl+Shift+O"},
-          {MenuSaveScene, "Save Scene\tCtrl+S"},
-          {MenuSaveSceneAs, "Save Scene &As...\tCtrl+Shift+S"},
-          {MenuSaveBlueprint, "Save Game Object Blueprint\tCtrl+Shift+B"},
-          {MenuCloseBlueprint, "Close Game Object Blueprint\tCtrl+Shift+W"},
-          {MenuNewBlueprint, "New Game Object Blueprint..."},
-          {MenuReloadScene, "&Reload Scene"},
-          {0, nullptr},
-          {MenuExit, "E&xit\tAlt+F4"}}},
-        {"&Edit",
-         {{MenuUndo, "&Undo\tCtrl+Z"},
-          {MenuRedo, "&Redo\tCtrl+Y"},
-          {0, nullptr},
-          {MenuAddActor, "&Add Actor\tCtrl+Shift+A"},
-          {MenuDeleteSelected, "&Delete\tDel"}}},
-        {"&View",
-         {{MenuContentDrawer, "&Content Drawer\tCtrl+Space"},
-          {MenuBottomDock, "&Bottom Dock"},
-          {0, nullptr},
-          {MenuCollision, "C&ollision Overlay"},
-          {MenuLocalSpace, "&Local Transform Space\tX"},
-          {MenuFrameSelected, "&Frame Selected\tF"}}},
-        // "Pla&y" keeps Alt+P free for the editor's Play shortcut.
-        {"Pla&y",
-         {{MenuPlay, "&Play\tAlt+P"}, {MenuPause, "&Pause\tF9"}, {MenuStop, "&Stop\tF10"}}},
-        {"&Tools", {{MenuValidateAssets, "&Validate Project Assets"}}},
-        {"&Help", {{MenuShortcuts, "&Keyboard Shortcuts"}, {0, nullptr}, {MenuAbout, "&About"}}},
-    };
-}
+using namespace fps::editor;
 
 constexpr std::array<fps::core::Vec3, 3> moveAxes{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
 
@@ -328,99 +267,6 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
     std::cout << "editor event=selection-changed entity=" << selected << '\n' << std::flush;
 }
 
-bool outlinerSubtreeMatches(const fps::scene::Scene &scene, std::uint64_t parent,
-                            const ImGuiTextFilter &filter) {
-    for (const auto &entity : scene.entities()) {
-        if (entity.parent != parent)
-            continue;
-        const char *type = entity.gameObject          ? "Game Object"
-                           : entity.meshAsset.empty() ? "Primitive"
-                                                      : "Static Mesh";
-        if (filter.PassFilter(entity.name.c_str()) || filter.PassFilter(type) ||
-            outlinerSubtreeMatches(scene, entity.id, filter))
-            return true;
-    }
-    return false;
-}
-
-// Draws one Outliner table row per entity. Children indent under their parent with guide lines;
-// returns the vertical middle of the last row drawn at this level so the caller can end its guide.
-float drawOutliner(const fps::scene::Scene &scene, std::uint64_t parent, std::uint64_t &selected,
-                   const ImGuiTextFilter &filter, float guideX = -1) {
-    namespace ui = fps::editor::ui;
-    float lastMiddle = -1;
-    for (const auto &entity : scene.entities()) {
-        if (entity.parent != parent) {
-            continue;
-        }
-        const bool children =
-            std::any_of(scene.entities().begin(), scene.entities().end(),
-                        [&](const fps::scene::Entity &child) { return child.parent == entity.id; });
-        const char *type = entity.gameObject          ? "Game Object"
-                           : entity.meshAsset.empty() ? "Primitive"
-                                                      : "Static Mesh";
-        const bool matches = filter.PassFilter(entity.name.c_str()) || filter.PassFilter(type);
-        const bool descendantMatches = children && outlinerSubtreeMatches(scene, entity.id, filter);
-        if (filter.IsActive() && !matches && !descendantMatches)
-            continue;
-        auto flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAllColumns |
-                     ImGuiTreeNodeFlags_DefaultOpen;
-        if (!children) {
-            flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-        }
-        const bool isSelected = selected == entity.id;
-        if (isSelected) {
-            flags |= ImGuiTreeNodeFlags_Selected;
-        }
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::PushID(std::to_string(entity.id).c_str());
-        ImGui::AlignTextToFramePadding();
-        const ImVec2 cursor = ImGui::GetCursorScreenPos();
-        const bool open = ImGui::TreeNodeEx("##actor", flags);
-        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-            selected = entity.id;
-        }
-        const ImVec2 rowMin = ImGui::GetItemRectMin();
-        const ImVec2 rowMax = ImGui::GetItemRectMax();
-        const float middle = std::floor((rowMin.y + rowMax.y) * .5f) + .5f;
-        auto *draw = ImGui::GetWindowDrawList();
-        if (guideX >= 0) {
-            draw->AddLine({guideX, middle}, {cursor.x + (children ? 1.f : 10.f), middle},
-                          ui::color::separator);
-            lastMiddle = middle;
-        }
-        const float textX = cursor.x + ImGui::GetFontSize() + 4;
-        ui::drawIcon(draw,
-                     entity.gameObject          ? ui::Icon::Document
-                     : entity.meshAsset.empty() ? ui::Icon::Primitive
-                                                : ui::Icon::Mesh,
-                     {textX + 7, middle},
-                     isSelected ? ui::color::textPrimary : ui::color::textTertiary, 14);
-        const float textY = middle - ImGui::GetFontSize() * .5f;
-        draw->AddText({textX + 20, textY}, ui::color::textPrimary, entity.name.c_str());
-        const auto id = "#" + std::to_string(entity.id);
-        draw->AddText({textX + 26 + ImGui::CalcTextSize(entity.name.c_str()).x, textY},
-                      isSelected ? ui::color::textSecondary : ui::color::textTertiary, id.c_str());
-        ImGui::TableNextColumn();
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(isSelected ? ui::color::textPrimary
-                                                                       : ui::color::textTertiary));
-        ImGui::TextUnformatted(type);
-        ImGui::PopStyleColor();
-        if (children && open) {
-            const float childLast = drawOutliner(scene, entity.id, selected, filter,
-                                                 cursor.x + ImGui::GetFontSize() * .5f + 2);
-            if (childLast >= 0)
-                draw->AddLine({cursor.x + ImGui::GetFontSize() * .5f + 2, rowMax.y},
-                              {cursor.x + ImGui::GetFontSize() * .5f + 2, childLast},
-                              ui::color::separator);
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-    return lastMiddle;
-}
 void drawViewportSelection(const fps::scene::Entity &entity, const fps::core::Camera &camera,
                            fps::editor::Viewport viewport, const ViewportDrag &drag,
                            fps::editor::TransformTool tool, bool local = false) {
@@ -1555,6 +1401,9 @@ int main() {
         fps::editor::NativeMenu nativeMenu;
         if (!nativeMenu.attach(native, editorMenuColumns()))
             std::cout << "editor event=native-menu-unavailable\n" << std::flush;
+        const auto commandRegistry = fps::editor::makeEditorCommandRegistry();
+        int paletteCommand = 0;
+        std::array<char, 128> commandPaletteFilter{};
         std::string windowTitle;
         fps::renderer::Renderer renderer(window, log);
         fps::audio::AudioSystem audio;
@@ -1591,6 +1440,7 @@ int main() {
         std::optional<fps::editor::ProjectDocument> projectSession;
         std::filesystem::path pendingDocumentPath;
         fps::editor::BlueprintDocument blueprintDocument;
+        fps::editor::AssetEditorHost documentHost;
         std::filesystem::path requestedBlueprintOpen;
         std::filesystem::path requestedBlueprintInstantiate;
         bool requestedBlueprintCreate = false;
@@ -2572,6 +2422,17 @@ int main() {
                                      static_cast<std::uint32_t>(viewportHeight * pixelScale));
 
             ImGui::NewFrame();
+            documentHost.upsert({"scene", scenePath.filename().string() + (sceneDirty ? " *" : ""),
+                                 fps::editor::AssetEditorKind::Scene, sceneDirty});
+            if (blueprintDocument.open) {
+                documentHost.upsert({"blueprint",
+                                     blueprintDocument.relativePath.filename().string() +
+                                         (blueprintDocument.dirty() ? " *" : ""),
+                                     fps::editor::AssetEditorKind::Blueprint,
+                                     blueprintDocument.dirty()});
+            } else {
+                documentHost.close("blueprint");
+            }
             constexpr ImGuiWindowFlags fixedPanel =
                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                 ImGuiWindowFlags_NoTitleBar;
@@ -2616,7 +2477,12 @@ int main() {
             nativeMenu.setEnabled(MenuPause, playing);
             nativeMenu.setLabel(MenuPause, paused ? "&Resume\tF9" : "&Pause\tF9");
             nativeMenu.setEnabled(MenuStop, playing);
-            for (const int command : nativeMenu.takeCommands()) {
+            auto menuCommands = nativeMenu.takeCommands();
+            if (paletteCommand != 0) {
+                menuCommands.push_back(paletteCommand);
+                paletteCommand = 0;
+            }
+            for (const int command : menuCommands) {
                 const bool editable = !playing;
                 switch (command) {
                 case MenuNewProject:
@@ -2739,6 +2605,32 @@ int main() {
                 default:
                     break;
                 }
+            }
+
+            if (ImGui::BeginPopup("Command Palette")) {
+                ImGui::SetNextItemWidth(360);
+                ImGui::InputTextWithHint("##command-search", "Search commands",
+                                         commandPaletteFilter.data(), commandPaletteFilter.size());
+                ImGui::Separator();
+                const auto matches = commandRegistry.search(commandPaletteFilter.data());
+                ImGui::BeginChild("Command results", {380, 320}, ImGuiChildFlags_None);
+                for (const auto *command : matches) {
+                    ImGui::PushID(command->id);
+                    const std::string label =
+                        command->label +
+                        (command->shortcut.empty() ? std::string{} : "##" + command->shortcut);
+                    if (ImGui::Selectable(label.c_str(), false)) {
+                        paletteCommand = command->id;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if (!command->shortcut.empty()) {
+                        ImGui::SameLine(280);
+                        ImGui::TextDisabled("%s", command->shortcut.c_str());
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+                ImGui::EndPopup();
             }
             // The native title bar carries the document identity and unsaved marker.
             {
@@ -3072,6 +2964,11 @@ int main() {
             if (!playing && navigation == 0 && viewportDrag.axis < 0 && window.input().focused() &&
                 !io.WantTextInput) {
                 const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+                const bool shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+                if (ctrl && shift && pressed(SDL_SCANCODE_P)) {
+                    commandPaletteFilter.fill('\0');
+                    ImGui::OpenPopup("Command Palette");
+                }
                 if (ctrl && pressed(SDL_SCANCODE_O)) {
                     showFileDialog(keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]
                                        ? FileDialogPurpose::OpenScene
@@ -3127,11 +3024,29 @@ int main() {
                                      ImGuiCond_Always);
             ImGui::Begin("Inspector", nullptr, fixedPanel);
             const std::string detailContext =
-                blueprintDocument.open
+                blueprintDocument.open && documentHost.active() &&
+                        documentHost.active()->kind == fps::editor::AssetEditorKind::Blueprint
                     ? std::string("Blueprint") + (blueprintDocument.dirty() ? "  *" : "")
                 : selected ? "Actor"
                            : "No selection";
             ui::panelHeader("Details", detailContext.c_str());
+            const ImVec2 inspectorPosition = ImGui::GetWindowPos();
+            ImGui::SetCursorScreenPos({inspectorPosition.x + 100, inspectorPosition.y + 1});
+            for (const auto &document : documentHost.documents()) {
+                const char *kindLabel =
+                    document.kind == fps::editor::AssetEditorKind::Scene ? "Scene" : "Blueprint";
+                const std::string tabLabel = kindLabel + std::string(document.dirty ? " *" : "");
+                const auto *active = documentHost.active();
+                const bool current = active && active->id == document.id;
+                if (ui::dockTab(tabLabel.c_str(), current, current))
+                    documentHost.activate(document.id);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", document.label.c_str());
+                ImGui::SameLine();
+            }
+            ImGui::SetCursorScreenPos(
+                {inspectorPosition.x + ImGui::GetStyle().WindowPadding.x,
+                 inspectorPosition.y + fps::editor::ui::metric::panelHeader + 8});
             ui::searchField("##inspector-search", "Search properties", inspectorFilter);
             ImGui::Dummy({0, 2});
             // The property list spans the panel edge to edge so section headers and the scrollbar
@@ -3147,7 +3062,10 @@ int main() {
             const auto inspectorFrameBlueprint = blueprintDocument.blueprint;
             bool inspectorChanged = false;
             bool blueprintChanged = false;
-            if (blueprintDocument.open) {
+            const auto *activeDocument = documentHost.active();
+            const bool blueprintTabActive =
+                activeDocument && activeDocument->kind == fps::editor::AssetEditorKind::Blueprint;
+            if (blueprintDocument.open && blueprintTabActive) {
                 ImGui::PushID("blueprint-document");
                 const float labelWidth = ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
                 const auto fieldLabel = [&](const char *label) {
@@ -3460,7 +3378,7 @@ int main() {
                     closeBlueprint();
                 ImGui::PopID();
             }
-            if (!blueprintDocument.open) {
+            if (!blueprintDocument.open || !blueprintTabActive) {
                 if (auto *entity = scene.find(selected)) {
                     // Changing viewport selection must not reuse another actor's active text
                     // buffer.

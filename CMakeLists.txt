@@ -205,7 +205,8 @@ target_link_libraries(fps_package_nav PRIVATE fps_game_objects fps_navigation)
 set_target_properties(fps_package_nav PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_package_nav)
 
-add_executable(fps_editor projects/fps-editor/main.cpp)
+add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/editor-commands.cpp
+    projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
     fps_resources fps_animation fps_audio fps_navigation fps_imgui SDL3::SDL3-static)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
@@ -260,6 +261,13 @@ if(BUILD_TESTING)
     set_target_properties(fps_editor_layout_tests PROPERTIES CXX_EXTENSIONS OFF)
     fps_target_warnings(fps_editor_layout_tests)
     add_test(NAME editor.layout COMMAND fps_editor_layout_tests)
+    add_executable(fps_editor_architecture_tests tests/unit/editor-architecture-tests.cpp
+        projects/fps-editor/editor-commands.cpp)
+    target_include_directories(fps_editor_architecture_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(fps_editor_architecture_tests PRIVATE cxx_std_20)
+    set_target_properties(fps_editor_architecture_tests PROPERTIES CXX_EXTENSIONS OFF)
+    fps_target_warnings(fps_editor_architecture_tests)
+    add_test(NAME editor.architecture COMMAND fps_editor_architecture_tests)
 
     add_executable(fps_core_tests tests/unit/core-tests.cpp)
     target_link_libraries(fps_core_tests PRIVATE fps_core)

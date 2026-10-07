@@ -4,11 +4,42 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.8 and M4-VS1 are implemented;
-  M4.8 clean-machine and rendered-play verification remains pending.
-- **Next:** M4 exit review; M5 remains deferred until all M4 exit checks are accepted.
+- **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
+  M4.8 clean-machine and rendered-play verification remains pending for acceptance.
+- **Authorized current work:** R2 issue #9, Editor architecture first structural slice. M5 remains
+  deferred; this editor-platform work is explicitly authorized beyond M4 for this run.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## R2 issue #9 — Editor architecture (first structural slice)
+
+ADR 0023 is **Proposed - needs human review**. The pinned Dear ImGui 1.91.9b release does not expose
+docking APIs, so the dependency remains pinned and the existing manual M3 workspace stays in use.
+Native menu construction and command metadata/search now live in `editor-menus.cpp` and
+`editor-commands.cpp`; Scene Outliner rendering moved to `scene-panel.cpp`. `AssetEditorHost` owns
+stable document-tab identity/selection, with the existing Scene and one open `.fpsobj` Blueprint
+presented as Inspector tabs. Existing typed documents still own serialization, dirty state, save
+prompts, and unified undo/redo. Ctrl+Shift+P opens a searchable palette whose command ids dispatch
+through the same existing menu-action switch. Focused `editor.architecture` checks search, shortcut
+metadata, duplicate-id rejection, two-document activation, close/fallback and unknown-id failures.
+
+The extraction is deliberately incremental, not the full issue: Inspector/property widgets, Blueprint
+document widgets, Content Drawer, viewport interactions, and Play lifecycle remain in `main.cpp`; the
+host currently permits only one open Blueprint asset; generic asset-editor implementations, docking,
+workspace layouts/settings and broader command callback/plugin APIs remain future issue #9 work. No
+`.fps`, `.fpsobj`, `.fpsmesh`, or `.fpsproj` format changed.
+
+Debug `scripts/build.cmd windows-debug` and Release `scripts/build.cmd windows-release` passed with
+CTest **22/22** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` passed. Native `editor-visual-test.ps1 -ExerciseLayout` and `-ExerciseAssetBrowser`
+passed in Debug; the 1024×741 layout capture was visually inspected. The native
+`-ExerciseBlueprintWorkflow` attempt did not pass: the workflow opened and saved its test Blueprint,
+but its fixed Inspector click left Damage at 30. The same failure is documented by the pre-existing
+issue #8 native workflow; this run does not establish whether the tab UI or the harness coordinates
+caused the missed edit. **Pending human verification:** click between Scene and Blueprint tabs, verify
+each dirty marker independently, use Ctrl+Shift+P to dispatch a menu action, and repeat the Blueprint
+damage edit/save/dirty close workflow interactively. Save/Discard/Cancel behavior also needs manual
+confirmation after switching tabs.
 
 ## R2 issue #8 — Unified editor transactions (first vertical slice)
 
