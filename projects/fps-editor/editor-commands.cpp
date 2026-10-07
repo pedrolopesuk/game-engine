@@ -70,6 +70,8 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuAssetShowReferences, "Show References for Selected Asset", {}, "Assets"});
     commands.add({MenuAssetRenameMove, "Rename or Move Selected Asset", {}, "Assets"});
     commands.add({MenuBuildNavigation, "Build Navigation", {}, "Build"});
+    commands.add(
+        {MenuToggleBlueprintHost, "Toggle Blueprint Editor: Window / Beside Viewport", {}, "View"});
     commands.add({MenuNavigationOverlay, "Navigation Overlay", "P", "View"});
     commands.add({MenuPreviewRoute, "Preview Navigation Route", {}, "Build"});
     return commands;
