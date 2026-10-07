@@ -1,0 +1,2 @@
+fps-resource-index 1
+dependency "gameobject://gameobjects/animated-flag.fpsobj" "mesh://gameobjects/animated-flag.fpsmesh"

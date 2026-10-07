@@ -3,7 +3,7 @@
 Read `SPECIFICATION.md` before planning or changing code.
 It is authoritative. Then read `docs/agent/status.md` and relevant implementation files.
 
-Current roadmap state: M0–M3, M4.1–M4.3, and M4-VS1 are complete; M4.4 Animation Foundation is next.
+Current roadmap state: M0–M3, M4.1–M4.4, and M4-VS1 are complete; M4.5 Audio Foundation is next.
 M5 AI-Native Development System follows M4. Follow `SPECIFICATION.md` §11. Do not start later M4
 slices or M5 unless the task requests them.
 

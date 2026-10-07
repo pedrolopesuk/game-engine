@@ -1,3 +1,4 @@
+#include "engine/animation/animation-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
@@ -186,7 +187,16 @@ int main(int argc, char **argv) {
             require(renderer.statistics().drawCalls == 14,
                     "restoring a valid scenario must recover other scene rendering");
             if (cycle == 0) {
-                gpuMeshReference = makeGpuTriangle(fps::platform::executableDirectory() / "assets");
+                const auto gpuTestAssets =
+                    std::filesystem::temp_directory_path() /
+                    ("fps-renderer-gpu-assets-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                std::filesystem::create_directory(gpuTestAssets);
+                std::filesystem::copy_file(fps::platform::executableDirectory() / "assets" /
+                                               "checker.bmp",
+                                           gpuTestAssets / "checker.bmp");
+                renderer.setAssetRoot(gpuTestAssets);
+                gpuMeshReference = makeGpuTriangle(gpuTestAssets);
                 auto importedScenario = scenario;
                 const auto model = importedScenario.create("gpu_model", {{3, 1, 0}, {2, 1, .01f}},
                                                            true, {.8f, .9f, 1, 1}, 1, 0);
@@ -197,22 +207,20 @@ int main(int argc, char **argv) {
                 require(renderer.statistics().drawCalls == 15,
                         "static imported geometry and its selected outline must use actual GPU "
                         "indexed draws");
-                gpuTextureReference = fps::resources::importBitmap(
-                    fps::platform::executableDirectory() / "assets", "checker.bmp",
-                    fps::platform::executableDirectory() / "assets");
+                gpuTextureReference =
+                    fps::resources::importBitmap(gpuTestAssets, "checker.bmp", gpuTestAssets);
                 importedScenario.find(model)->textureAsset = gpuTextureReference;
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
                 require(renderer.statistics().textureUploads == 2,
                         "BMP scene texture assignment must upload one cached image material");
-                modifyBitmapAndAdvanceStamp(fps::platform::executableDirectory() / "assets" /
-                                            gpuTextureReference);
+                modifyBitmapAndAdvanceStamp(gpuTestAssets / gpuTextureReference);
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
                 require(
                     renderer.statistics().textureUploads == 3,
                     "editing a cached source in place must reload the CPU resource and GPU image");
-                gpuPngReference = makeGpuPng(fps::platform::executableDirectory() / "assets");
+                gpuPngReference = makeGpuPng(gpuTestAssets);
                 importedScenario.find(model)->textureAsset = gpuPngReference;
                 renderer.setScenario(importedScenario.entities());
                 renderFrames(window, renderer, 8);
@@ -222,20 +230,44 @@ int main(int argc, char **argv) {
                             renderer.statistics().validationWarnings == 0,
                         "imported mesh vertex/index buffers must be valid under Vulkan "
                         "synchronization validation");
+
+                const auto projectAssets =
+                    fps::platform::executableDirectory().parent_path().parent_path().parent_path() /
+                    "projects/fps-sandbox/assets";
+                renderer.setAssetRoot(projectAssets);
+                const std::string flagPath = "gameobjects/animated-flag.fpsmesh";
+                const auto flag = renderer.resourceManager().loadMesh(flagPath);
+                require(flag && !flag.data->skeleton.empty() && !flag.data->animations.empty(),
+                        "GPU animation fixture must load the authored skeletal mesh and clip");
+                auto flagScene = fps::scene::Scene{};
+                const auto flagEntity = flagScene.create(
+                    "GPU_animated_banner", {{0, 1, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+                flagScene.find(flagEntity)->meshAsset = flagPath;
+                renderer.setScenario(flagScene.entities());
+                fps::animation::AnimationSystem playback;
+                playback.play(flagEntity, flag.data, {flag.data->animations.front().name, 1, true});
+                playback.advance(.5);
+                const auto deformed = playback.deform(flagEntity);
+                renderer.setAnimatedMesh(flagEntity, flagPath, deformed);
+                renderer.setSelectedEntity(flagEntity);
+                renderFrames(window, renderer, 8);
+                require(renderer.statistics().drawCalls == 2 &&
+                            renderer.statistics().validationErrors == 0 &&
+                            renderer.statistics().validationWarnings == 0,
+                        "CPU-skinned vertices and selection hull must draw under strict Vulkan "
+                        "validation");
+                renderer.setAnimatedMesh(flagEntity, flagPath, {});
+                renderer.setSelectedEntity(0);
+                renderer.setScenario({});
+                renderFrames(window, renderer, 2);
+                renderer.setAssetRoot(gpuTestAssets);
+                std::error_code cleanupError;
+                std::filesystem::remove_all(gpuTestAssets, cleanupError);
             }
             renderer.setSelectedEntity(0);
             renderer.setScenario({});
             renderer.setViewportRect(0, 0, 0, 0);
             renderFrames(window, renderer, 4);
-            if (cycle == 0) {
-                std::error_code ignored;
-                std::filesystem::remove(
-                    fps::platform::executableDirectory() / "assets" / gpuMeshReference, ignored);
-                std::filesystem::remove(
-                    fps::platform::executableDirectory() / "assets" / gpuTextureReference, ignored);
-                std::filesystem::remove(
-                    fps::platform::executableDirectory() / "assets" / gpuPngReference, ignored);
-            }
             fps::core::Camera camera;
             camera.position.x = 2;
             camera.yaw = 0.3f;

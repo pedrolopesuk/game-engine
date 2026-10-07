@@ -1,3 +1,4 @@
+#include "engine/animation/animation-system.hpp"
 #include "engine/core/input.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -64,8 +65,8 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
-        require(authored.entities().size() == 12,
-                "starter scene must contain the authored floor, walls, cover and three targets");
+        require(authored.entities().size() == 13,
+                "starter scene must contain arena geometry, three targets and the waving banner");
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
@@ -75,6 +76,48 @@ int main(int argc, char **argv) {
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        const auto *banner = authored.find(13);
+        require(banner && banner->gameObject,
+                "starter arena must author a reusable banner instance");
+        const auto resolvedBanner = scene::resolveGameObjectInstance(resources, *banner);
+        const auto meshComponent =
+            std::find_if(resolvedBanner.composition.components.begin(),
+                         resolvedBanner.composition.components.end(), [](const auto &component) {
+                             return std::holds_alternative<scene::MeshComponent>(component);
+                         });
+        const auto animationComponent =
+            std::find_if(resolvedBanner.composition.components.begin(),
+                         resolvedBanner.composition.components.end(), [](const auto &component) {
+                             return std::holds_alternative<scene::AnimationComponent>(component);
+                         });
+        require(meshComponent != resolvedBanner.composition.components.end() &&
+                    animationComponent != resolvedBanner.composition.components.end(),
+                "banner Blueprint must resolve its typed mesh and animation components");
+        const auto bannerMesh =
+            resources.loadMesh(std::get<scene::MeshComponent>(*meshComponent).meshResource);
+        require(bannerMesh && bannerMesh.data->skeleton.size() == 3 &&
+                    bannerMesh.data->animations.size() == 1 &&
+                    bannerMesh.data->animations.front().name == "wave",
+                "starter banner resource must contain its original three-joint waving clip");
+        animation::AnimationSystem bannerPlayback;
+        const auto &bannerAnimation = std::get<scene::AnimationComponent>(*animationComponent);
+        bannerPlayback.play(
+            banner->id, bannerMesh.data,
+            {bannerAnimation.clip, bannerAnimation.playbackSpeed, bannerAnimation.loop});
+        bannerPlayback.advance(.5);
+        const auto deformedBanner = bannerPlayback.deform(banner->id);
+        require(
+            deformedBanner.size() == bannerMesh.data->vertices.size() &&
+                std::any_of(deformedBanner.begin(), deformedBanner.end(),
+                            [&](const auto &vertex) {
+                                const auto index =
+                                    static_cast<std::size_t>(&vertex - deformedBanner.data());
+                                const auto &original = bannerMesh.data->vertices[index];
+                                return std::abs(vertex.position.x - original.position.x) > .001f ||
+                                       std::abs(vertex.position.y - original.position.y) > .001f;
+                            }),
+            "starter banner playback must produce visible CPU-skinned geometry");
+
         const auto rifleA = scene::loadWeaponComponent(resources, "gameobjects/rifle-a.fpsobj");
         const auto rifleB = scene::loadWeaponComponent(resources, "gameobjects/rifle-b.fpsobj");
         require(rifleA.weaponId != rifleB.weaponId && rifleA.damage == 25 && rifleB.damage == 50 &&
@@ -180,7 +223,7 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 12,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 13,
                 "starter project scene must survive project-backed save/reload unchanged");
         resources::ResourceManager copiedResources(copiedProject.assetRoot());
         for (const auto *weaponPath : {"gameobjects/rifle-a.fpsobj", "gameobjects/rifle-b.fpsobj"})

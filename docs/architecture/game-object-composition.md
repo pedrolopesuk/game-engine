@@ -3,8 +3,8 @@
 ## Vocabulary and ownership
 
 - `GameObjectBlueprint` is reusable authored defaults stored as a project resource.
-- A component is one explicit, strongly typed capability/data record. The initial closed set is
-  `MeshComponent`, `ColliderComponent` and `WeaponComponent`.
+- A component is one explicit, strongly typed capability/data record. The closed set currently
+  includes `MeshComponent`, `ColliderComponent`, `WeaponComponent` and M4.4's `AnimationComponent`.
 - `Entity` remains a scene-local identity. A Blueprint-backed entity stores its resource path and
   sparse typed overrides; its hierarchy and `Transform` remain instance state, not Blueprint data.
 - `Scene` owns entities and serializes their Blueprint references/overrides.
@@ -69,3 +69,13 @@ The initial Inspector exposes typed Mesh resource paths/material, Collider field
 and only the existing sparse Weapon override fields. A resource path is entered as a project-relative
 path and validated through ResourceManager on save/resolve. No multi-entity or nested Blueprint
 inheritance model is added in this slice.
+
+## M4.4 AnimationComponent
+
+The closed component set adds typed `AnimationComponent { clip, playbackSpeed, loop }`. It selects one
+named clip on the same Blueprint's skeletal `MeshComponent`; ResourceManager resolution verifies the
+mesh is skeletal and the clip exists. The component stores no current time or playback state. Scene
+instances continue to serialize the Blueprint reference only. `AnimationSystem` owns runtime time by
+stable Scene entity ID, and editor/sandbox Play/Pause/Stop controls its transient state. Blueprint
+Inspector lists the mesh's joint/clip metadata and offers clip selection; the instance Inspector shows
+the inherited selected clip. This does not introduce a generic property system or animation graph.

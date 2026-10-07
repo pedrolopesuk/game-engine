@@ -1,0 +1,13 @@
+fps-game-object 1
+name "Waving Starter Banner"
+component mesh
+mesh "gameobjects/animated-flag.fpsmesh"
+texture ""
+tint 0.95 0.68 0.12 1
+tiling 1
+endcomponent
+component animation
+clip "wave"
+playback-speed 1
+loop 1
+endcomponent

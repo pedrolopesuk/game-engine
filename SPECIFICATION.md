@@ -843,10 +843,10 @@ A feature is done only when:
 
 Milestones are dependency ordered. Dates are intentionally omitted because duration depends on the
 developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
-2026): M0–M3 and M4.1–M4.3 are complete, including the professional M3 editor UI pass and the M4.3
-Blueprint authoring/instance vertical slice. M4-VS1 Starter FPS Vertical Slice is complete; M4.4
-Animation Foundation is next. M5 is intentionally deferred until M4 establishes the engine concepts
-and runtime consumers it will use.**
+2026): M0–M3, M4.1–M4.3 and M4-VS1 Starter FPS Vertical Slice are complete, including the professional
+M3 editor UI pass and M4.3 Blueprint authoring/instance vertical slice. M4.4 Animation Foundation is
+complete; M4.5 Audio Foundation is next. M5 is intentionally deferred until M4 establishes the engine
+concepts and runtime consumers it will use.**
 
 ## M0 — Repository and build foundation — COMPLETE
 
@@ -1022,7 +1022,7 @@ Intentional limits: no bots, navigation, animation, audio, packaging, multiplaye
 advanced player attributes, or high-detail art. The executable remains the development sandbox; M4.8
 owns reproducible packaged distribution.
 
-### M4.4 — Animation Foundation
+### M4.4 — Animation Foundation — COMPLETE (6 October 2026)
 
 Deliver:
 - skeletal mesh import with validated skeleton and skinning data;

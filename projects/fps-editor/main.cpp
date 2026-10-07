@@ -1,3 +1,4 @@
+#include "engine/animation/animation-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
@@ -1535,6 +1536,12 @@ int main() {
         fps::scene::WeaponComponent weapon;
         auto assets = fps::platform::executableDirectory() / "assets";
         fps::scene::Scene runtimeScene;
+        struct AnimatedActor {
+            std::uint64_t id = 0;
+            std::string mesh;
+        };
+        fps::animation::AnimationSystem animationSystem;
+        std::vector<AnimatedActor> animatedActors;
         bool playing = false;
         std::unique_ptr<fps::core::Camera> playCamera;
         std::unique_ptr<fps::gameplay::Player> player;
@@ -1990,6 +1997,10 @@ int main() {
                 io.MousePos.y > viewportTop && io.MousePos.y < viewportTop + viewportHeight;
             const bool gameHasInput = playing && !paused && (mouseCaptured || pointerOverViewport);
             const auto stopPlaying = [&] {
+                for (const auto &actor : animatedActors)
+                    renderer.setAnimatedMesh(actor.id, actor.mesh, {});
+                animatedActors.clear();
+                animationSystem = fps::animation::AnimationSystem{};
                 runtimeScene = fps::scene::Scene{};
                 playCamera.reset();
                 player.reset();
@@ -2126,6 +2137,8 @@ int main() {
                     const auto loadedWeapon = fps::scene::loadWeaponComponent(
                         renderer.resourceManager(), "test-rifle.fpsobj");
                     auto candidateScene = scene;
+                    fps::animation::AnimationSystem candidateAnimations;
+                    std::vector<AnimatedActor> candidateAnimatedActors;
                     std::vector<std::uint64_t> blueprintInstances;
                     for (const auto &entity : candidateScene.entities())
                         if (entity.gameObject)
@@ -2133,6 +2146,26 @@ int main() {
                     for (const auto entityId : blueprintInstances) {
                         const auto resolved = fps::scene::resolveGameObjectInstance(
                             renderer.resourceManager(), *candidateScene.find(entityId));
+                        const fps::scene::MeshComponent *meshComponent = nullptr;
+                        const fps::scene::AnimationComponent *animationComponent = nullptr;
+                        for (const auto &component : resolved.composition.components) {
+                            if (const auto *mesh =
+                                    std::get_if<fps::scene::MeshComponent>(&component))
+                                meshComponent = mesh;
+                            if (const auto *animation =
+                                    std::get_if<fps::scene::AnimationComponent>(&component))
+                                animationComponent = animation;
+                        }
+                        if (animationComponent) {
+                            const auto mesh =
+                                renderer.resourceManager().loadMesh(meshComponent->meshResource);
+                            candidateAnimations.play(entityId, mesh.data,
+                                                     {animationComponent->clip,
+                                                      animationComponent->playbackSpeed,
+                                                      animationComponent->loop});
+                            candidateAnimatedActors.push_back(
+                                {entityId, meshComponent->meshResource});
+                        }
                         *candidateScene.find(entityId) = resolved.entity;
                     }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
@@ -2140,6 +2173,8 @@ int main() {
                     const auto initialFrame = candidatePlayer->advance(window.input(), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
+                    animationSystem = std::move(candidateAnimations);
+                    animatedActors = std::move(candidateAnimatedActors);
                     player = std::move(candidatePlayer);
                     playCamera = std::move(candidateCamera);
                     weapon = loadedWeapon;
@@ -2170,6 +2205,8 @@ int main() {
                     return;
                 }
                 paused = !paused;
+                for (const auto &actor : animatedActors)
+                    animationSystem.pause(actor.id, paused);
                 if (paused)
                     window.setMouseCaptured(false);
                 status = paused ? "Simulation paused" : "Simulation resumed";
@@ -2878,8 +2915,10 @@ int main() {
                                 return "Mesh";
                             else if constexpr (std::is_same_v<T, fps::scene::ColliderComponent>)
                                 return "Collider";
-                            else
+                            else if constexpr (std::is_same_v<T, fps::scene::WeaponComponent>)
                                 return "Weapon";
+                            else
+                                return "Animation";
                         },
                         component);
                     if (ui::section(componentName)) {
@@ -2948,6 +2987,58 @@ int main() {
                             fieldLabel("Range");
                             blueprintChanged |= ImGui::DragFloat(
                                 "##weapon-range", &weaponComponent->range, .5f, .01f, 1000, "%.1f");
+                        } else if (auto *animation =
+                                       std::get_if<fps::scene::AnimationComponent>(&component)) {
+                            std::string meshPath;
+                            for (const auto &item : blueprintDocument.blueprint.components)
+                                if (const auto *candidateMesh =
+                                        std::get_if<fps::scene::MeshComponent>(&item))
+                                    meshPath = candidateMesh->meshResource;
+                            std::optional<fps::resources::ResourceSnapshot<fps::resources::Mesh>>
+                                meshResource;
+                            if (!meshPath.empty()) {
+                                meshResource = renderer.resourceManager().loadMesh(meshPath);
+                                if (!*meshResource)
+                                    ImGui::TextDisabled(
+                                        "Mesh unavailable: %s",
+                                        meshResource->info.diagnostic.message.c_str());
+                            }
+                            if (meshResource && *meshResource) {
+                                ImGui::TextDisabled("Skeleton: %zu joints  |  Clips: %zu",
+                                                    meshResource->data->skeleton.size(),
+                                                    meshResource->data->animations.size());
+                                if (ImGui::BeginCombo("##animation-clip",
+                                                      animation->clip.c_str())) {
+                                    for (const auto &clip : meshResource->data->animations) {
+                                        const bool selectedClip = animation->clip == clip.name;
+                                        if (ImGui::Selectable(clip.name.c_str(), selectedClip)) {
+                                            animation->clip = clip.name;
+                                            blueprintChanged = true;
+                                        }
+                                        if (selectedClip)
+                                            ImGui::SetItemDefaultFocus();
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                fieldLabel("Duration");
+                                const auto clip = std::find_if(
+                                    meshResource->data->animations.begin(),
+                                    meshResource->data->animations.end(), [&](const auto &value) {
+                                        return value.name == animation->clip;
+                                    });
+                                ImGui::TextDisabled(
+                                    clip == meshResource->data->animations.end() ? "Select a clip"
+                                                                                 : "%.2f seconds",
+                                    clip == meshResource->data->animations.end() ? 0.f
+                                                                                 : clip->duration);
+                            }
+                            fieldLabel("Playback Speed");
+                            blueprintChanged |=
+                                ImGui::DragFloat("##animation-speed", &animation->playbackSpeed,
+                                                 .05f, 0, 16, "%.2f");
+                            fieldLabel("Loop");
+                            blueprintChanged |=
+                                ImGui::Checkbox("##animation-loop", &animation->loop);
                         }
                         if (ImGui::Button("Remove Component"))
                             removeComponent = index;
@@ -2988,6 +3079,13 @@ int main() {
                     blueprintDocument.blueprint.components.emplace_back(
                         fps::scene::WeaponComponent{});
                     blueprintChanged = true;
+                }
+                if (!hasComponent(fps::scene::AnimationComponent{})) {
+                    if (ImGui::Button("Add Animation")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::AnimationComponent{});
+                        blueprintChanged = true;
+                    }
                 }
                 const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
                 if (!blueprintErrors.empty()) {
@@ -3233,6 +3331,36 @@ int main() {
                                     fieldLabel("Hitscan Query");
                                     ImGui::TextDisabled("%s  inherited",
                                                         collider->queryEnabled ? "Yes" : "No");
+                                } else if (const auto *animation =
+                                               std::get_if<fps::scene::AnimationComponent>(
+                                                   &component)) {
+                                    ui::section("Animation  /  inherited");
+                                    fieldLabel("Clip");
+                                    ImGui::TextWrapped("%s", animation->clip.c_str());
+                                    fieldLabel("Playback Speed");
+                                    ImGui::TextDisabled("%.2f  inherited",
+                                                        animation->playbackSpeed);
+                                    fieldLabel("Loop");
+                                    ImGui::TextDisabled("%s  inherited",
+                                                        animation->loop ? "Yes" : "No");
+                                    const auto meshComponent = std::find_if(
+                                        definition.components.begin(), definition.components.end(),
+                                        [](const auto &value) {
+                                            return std::holds_alternative<
+                                                fps::scene::MeshComponent>(value);
+                                        });
+                                    if (meshComponent != definition.components.end()) {
+                                        const auto &inheritedMesh =
+                                            std::get<fps::scene::MeshComponent>(*meshComponent);
+                                        const auto resource = renderer.resourceManager().loadMesh(
+                                            inheritedMesh.meshResource);
+                                        if (resource) {
+                                            fieldLabel("Skeleton");
+                                            ImGui::TextDisabled("%zu joints / %zu clips",
+                                                                resource.data->skeleton.size(),
+                                                                resource.data->animations.size());
+                                        }
+                                    }
                                 }
                             }
                             const auto weaponIt = std::find_if(
@@ -3684,14 +3812,17 @@ int main() {
                             if (stem.size() > 56)
                                 stem.resize(56);
                             const auto name = std::string("model_") + stem;
-                            selected =
-                                scene.create(name, {position, meshData.authoredSize}, true,
-                                             imported.hasBaseColorMaterial
-                                                 ? imported.baseColor
-                                                 : std::array<float, 4>{.85f, .85f, .9f, 1},
-                                             1, 0,
-                                             {fps::scene::ColliderShape::Box,
-                                              fps::scene::ColliderMotion::Static, true, true, 0});
+                            selected = scene.create(
+                                name,
+                                {position, meshData.skeleton.empty() ? meshData.authoredSize
+                                                                     : fps::core::Vec3{1, 1, 1}},
+                                true,
+                                imported.hasBaseColorMaterial
+                                    ? imported.baseColor
+                                    : std::array<float, 4>{.85f, .85f, .9f, 1},
+                                1, 0,
+                                {fps::scene::ColliderShape::Box, fps::scene::ColliderMotion::Static,
+                                 true, true, 0});
                             scene.find(selected)->meshAsset = projectMesh;
                             scene.find(selected)->textureAsset = imported.baseColorTexture;
                             history.commit(sceneBeforeDrop);
@@ -3958,6 +4089,11 @@ int main() {
                 // viewport owns input, but the weapon/combat tick must not be skipped.
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(window.input(), deltaSeconds);
+                animationSystem.advance(deltaSeconds);
+                for (const auto &actor : animatedActors) {
+                    const auto vertices = animationSystem.deform(actor.id);
+                    renderer.setAnimatedMesh(actor.id, actor.mesh, vertices);
+                }
                 *playCamera = frame.camera;
                 if (frame.combat.hits > 0) {
                     hitMarker = .12f;

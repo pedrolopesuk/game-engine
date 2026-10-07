@@ -26,7 +26,9 @@ Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs wit
 
 - Viewport, Outliner, and Inspector share the existing stable entity id. Outliner filtering preserves matching ancestors; selecting a row changes viewport highlight and Inspector target.
 - Move/Rotate/Scale and Select mode share one active tool state; viewport gizmo edits and Inspector fields continue through the existing scene history and dirty-state transactions.
-- Play (toolbar, Play menu or Alt+P) creates the current M3 runtime copy; Pause gates simulation/input without discarding the copy; Stop destroys it and restores the authored scene.
+- Play (toolbar, Play menu or Alt+P) creates the runtime copy, including transient per-entity Blueprint
+  animation playback; Pause gates simulation/input and freezes animation clocks without discarding the
+  copy; Stop destroys it and restores the authored scene.
 - Content Drawer, Output Log, Console, and Diagnostics are explicit bottom tabs. Content uses the existing `AssetBrowser` and drag/drop path. Console commands call implemented editor actions only. Diagnostics display live scene/session/frame values.
 - The status bar reports active project/scene, dirty state, editor/play state, and frame time. No source-control or build status is fabricated.
 - Save/Load, Save As, project switching, and unsaved-change decisions remain routed through existing document operations.

@@ -4,8 +4,9 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1, M4.2, and M4.3 are complete; M4-VS1
-  Starter FPS Vertical Slice is complete. M4.4 Animation Foundation is next.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.4 and M4-VS1 are complete.
+- **Next:** M4.5 Audio, then M4.6 Navigation, M4.7 Basic Bots, and M4.8
+  Packaged Sandbox, in specification order.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
@@ -49,6 +50,41 @@ Known limits: start/pause prompts are communicated in the application title bar;
 menu UI, settings screen, player weapon switching during a session, incoming enemy fire, partial fall
 damage, or bot system. Player death comes only from leaving the arena; the project remains a local
 development sandbox and is not a packaged executable.
+
+## M4.4 Animation Foundation — implementation complete
+
+`resources::Mesh` now has typed skin influences, retained skeleton joints/parents, inverse bind
+matrices and named clip tracks. `.fpsmesh` v2 persists this bounded extension while the decoder keeps
+v1 static assets readable. The existing private cgltf importer accepts one active skin/mesh node,
+`JOINTS_0` / `WEIGHTS_0` (up to four influences), up to 256 retained hierarchy nodes, and named LINEAR/
+STEP translation/rotation/scale clips. Invalid joints/weights, malformed clip data, unsupported
+extensions, multiple/mixed skinned mesh nodes and unsupported interpolation/accessor features fail.
+
+`scene::AnimationComponent` is a typed `.fpsobj` component containing clip, speed and loop only.
+Resource resolution confirms the selected clip exists on the referenced skeletal Mesh. Scene files
+continue storing stable Blueprint references, not animation time. `animation::AnimationSystem` owns
+explicit-delta playback per stable entity ID, supports independent play/pause/stop, quaternion
+rotation interpolation, skin matrices and CPU vertex/normal deformation. The existing editor Play
+runtime and project sandbox feed deformed vertices to persistent entity-specific renderer buffers;
+Vulkan is still private. Blueprint Inspector exposes clip selection and metadata, and the instance
+Inspector shows inherited animation settings.
+
+The original project-authored `Waving Starter Banner` is a low-poly 3-joint flag mesh with a looping
+`wave` clip. It is authored in the starter arena as a Blueprint instance. Its source generator is
+`scripts/build-animated-flag.py`. Editor Play/Pause/Resume/Stop and sandbox runtime are real consumers.
+
+Verification: Debug and Release builds + CTest **15/15 each**; strict Debug and Release Vulkan CTest
+**17/17 each** (both core and synchronization validation enabled). Native sandbox window checks passed
+in Debug and Release, including start/pause/resume/return while the animation runtime was active.
+Starter-project editor native Play/Pause/Resume/Stop passed in Debug and Release with byte-for-byte
+authored-scene preservation. The animated Play viewport captures were visually inspected in both
+configurations. `python scripts/check-format.py` and `git diff --check` pass.
+
+Limits: one skinned mesh node/skin, four influences, 256 retained hierarchy nodes; TRS skeleton nodes
+only. No animation graphs, blending, root motion, events, IK, retargeting, compression, GPU skinning or
+timeline UI. CPU deformation is intended for the tiny starter asset. Renderer vertex updates currently
+wait for device idle for correctness, so this is not a general high-throughput animation performance
+claim. Exact imported-triangle collision remains deferred.
 
 ## M4.2 Data-Driven Gameplay — implementation complete
 
@@ -430,8 +466,8 @@ and gameplay are unchanged. Details and intentional limits: `docs/agent/validati
   `validation-m2-signoff.md`.
 - **M3 — Editor + professional UI:** complete; see `validation-editor-m3.md` and
   `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation:** active. M4.1–M4.3 and M4-VS1 are complete; M4.4 Animation
-  is next. Implement the specified slices in order; do not substitute empty subsystem scaffolding.
+- **M4 — Content & Gameplay Foundation:** active. M4.1–M4.4 and M4-VS1 are complete; M4.5 Audio is
+  next. Implement the specified slices in order; do not substitute empty subsystem scaffolding.
 - **M5 — AI-Native Development System:** after M4; not started. It operates on the engine primitives
   established by M4.
 - **M6 — Multiplayer Vertical Slice:** dedicated server, authoritative combat, replication,

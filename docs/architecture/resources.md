@@ -3,7 +3,7 @@
 ## Scope and ownership
 
 `engine/resources/ResourceManager` is the project-scoped engine CPU resource cache used by the
-renderer and the Content Drawer. It currently owns real `Image` and static `Mesh` load/reload
+renderer and the Content Drawer. It owns real `Image` and `Mesh` load/reload
 consumers. Importers in `image.cpp` and `mesh.cpp` continue to validate source formats and produce
 engine-owned values; linked folders remain explicit editor import sources. Renderer GPU images,
 descriptors and buffers remain renderer-owned and are a separate revisioned cache.
@@ -115,3 +115,14 @@ the snapshot into closed, typed components and reports malformed documents or in
 resources back to the manager's Failed state. Blueprint-to-image/mesh edges use the same persisted
 resource dependency index; there is no parallel Blueprint registry or asset cache. See
 `docs/architecture/game-object-composition.md` for the component/instance boundary.
+
+## M4.4 skeletal mesh extension
+
+`ResourceKind::Mesh` remains the only mesh identity. `.fpsmesh` v1 static files remain readable;
+version 2 appends bounded typed skeleton joints, parent indices, inverse bind matrices, four
+per-vertex joint influences, and named animation clips/channels. ResourceManager snapshots continue
+to own one immutable `Mesh` value and count geometry, skin, hierarchy and clip data toward the existing
+cache bound. The private cgltf importer supports one active skinned mesh node/skin per asset, retained
+joint ancestors, `JOINTS_0`/`WEIGHTS_0`, and LINEAR/STEP translation/rotation/scale tracks. Unsupported
+extensions, additional influence sets, cubic-spline/morph animation, and mixed/multiple skinned mesh
+nodes fail explicitly. GPU skinning is deferred.

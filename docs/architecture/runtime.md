@@ -223,12 +223,13 @@ stores only a project-relative reference. BMP/PNG/JPEG textures can be content-a
 project imports, assigned to an Entity (scene v6), and rendered through the existing sRGB
 texture/descriptor path. The current material pipeline applies actor tint and UV tiling. One shared
 opaque glTF base-color factor/external image is imported when possible; embedded/multiple/advanced
-materials and animated/skinned assets remain unsupported. The Player consumes authored
+materials remain unsupported. The M4.4 cgltf extension handles one bounded skeletal mesh, skin and
+named LINEAR/STEP animation clips; see ADR 0014 below. The Player consumes authored
 bounding-box colliders, not exact imported triangles. The editor's 24×24 image/model previews are
 CPU-generated on a cancellable worker; previews do not become runtime resources.
 
 `engine/resources/resource-manager.*` is the M4.1 engine-owned CPU resource boundary for real image
-and static-mesh consumers. Each manager is scoped to one canonical project asset root. A stable ID is
+and mesh consumers, including M4.4 skeletal data. Each manager is scoped to one canonical project asset root. A stable ID is
 the resource kind plus a normalized project-relative path (`image://...` or `mesh://...`); the
 absolute root is manager context, not serialized identity. Scene v6 continues to serialize the
 project-relative runtime path, from which the manager reconstructs the same ID after application
@@ -255,6 +256,19 @@ tracks the CPU resource revision. On a revision change the renderer waits for in
 the corresponding GPU buffers/image, and preserves the resource ID and existing scene references.
 Changing project root clears old-project GPU caches and resets the manager scope. Vulkan and cgltf
 types remain private to their current modules.
+
+## M4.4 animation boundary
+
+`resources::Mesh` owns typed skeleton hierarchy, inverse binds, four-influence vertex skinning and
+clip channels. `.fpsmesh` v1 is static-compatible; v2 carries the optional skeletal/clip extension.
+`scene::AnimationComponent` is Blueprint-authored data only (clip, speed, loop); Scene serializes only
+the Blueprint reference and does not persist animation time. `animation::AnimationSystem` owns explicit
+delta-time playback keyed by stable Scene entity ID, samples translation/scale linearly or by STEP,
+uses quaternion interpolation for rotations, builds skin matrices and returns CPU-deformed vertices.
+The renderer accepts those vertices through an engine-typed API and retains entity-specific GPU
+buffers; Vulkan remains private. Editor and sandbox Play/Pause/Stop govern transient playback
+instances. The importer bounds one active skinned mesh/skin, 256 hierarchy joints, and LINEAR/STEP
+translation/rotation/scale animation; blending, root motion and GPU skinning are not implemented.
 
 The editor's version-1 `.fpsproj` manifest records project-relative asset and startup-scene paths.
 Opening a project validates its scene and asset root before switching renderer/browser roots. Save As

@@ -7,7 +7,9 @@ The authoritative roadmap is [the implementation contract](SPECIFICATION.md).
 
 `fps_sandbox` launches the project-backed FPS starter. Its authored `.fpsproj` opens
 `scenes/starter_arena.fps`, whose floor, walls, cover and targets are ordinary Scene instances of
-ResourceManager-backed GameObjectBlueprints. Space starts; WASD/mouse move and look; LMB fires; R
+ResourceManager-backed GameObjectBlueprints. It also includes an original three-joint banner Blueprint
+with a looping `wave` clip; it animates during runtime/editor Play and pauses with the session. Space
+starts; WASD/mouse move and look; LMB fires; R
 reloads; P pauses/resumes; F restarts; Q returns to the start screen. A player who falls beyond the
 arena dies and can restart. Rifle A and Rifle B share `Combat` and load from distinct `.fpsobj` assets;
 select one with `--weapon rifle-a` or `--weapon rifle-b`. The HUD shows the crosshair, player/target
@@ -71,7 +73,7 @@ ctest --preset windows-debug
 Default launches show the FPS Starter arena and stay open. Press **Space** to start, **P** to pause or
 resume, **F** to restart, and **Q** to return to the start screen. Use the window's **X** or **Alt+F4**
 to quit. `--frames N` is an
-optional bounded test/demo mode (1â€“1,000,000 loop iterations), not a rendered-frame benchmark.
+optional bounded test/demo mode (1–1,000,000 loop iterations), not a rendered-frame benchmark.
 Rendering failures stop startup with useful errors; there is no automatic SDL-only fallback.
 `--no-render` explicitly selects the old shell for headless tests. It cannot be combined with
 `--require-validation`.
@@ -129,7 +131,7 @@ Focus loss clears pending jump/reset as well as held movement; gravity continues
 ### Player tuning
 
 Version-1 `assets/player.cfg` sets `speed` (0.1..10 m/s), `sprint-speed` (speed..20), `jump-speed`
-(1..10 m/s), `gravity` (1..50 m/sÂ²), `sensitivity` (0.0001..0.02 radians/count), and `invert-look` (0/1).
+(1..10 m/s), `gravity` (1..50 m/s²), `sensitivity` (0.0001..0.02 radians/count), and `invert-look` (0/1).
 All fields including `version=1` are required. Duplicate/unknown fields, unknown versions, invalid/
 non-finite/range errors or files over 4096 bytes fail with asset correction guidance. It is bounded
 read-only startup loading, not hot reload or scene serialization. Edit the source at
@@ -197,7 +199,7 @@ in ignored build output; CI artifacts include both runtime folders.
 
 `fps_resources` uses SDL's BMP decoder plus the pinned `stb_image` PNG/JPEG decoder and returns owned,
 top-down RGBA8 pixels; decoder types stay private. Startup loads the generated uncompressed BMP inside
-the executable's `assets` root, with a 16 MiB file limit and 2048Ã—2048 decode limit. Missing, corrupt,
+the executable's `assets` root, with a 16 MiB file limit and 2048×2048 decode limit. Missing, corrupt,
 unsupported or escaped paths fail with rebuild/path guidance. The GPU uploads once to a device-local sRGB image, binds one
 shared sampled-texture descriptor and applies per-draw tint/UV tiling. The floor repeats the pattern
 eight times per face axis; objects use unit tiling. Resize preserves the texture/material.
@@ -241,7 +243,7 @@ and integration behavior are checked by CTest; CMake is checked by configure/bui
 Verified on Windows build 26200.9457, x64; Visual Studio Build Tools 2026 18.7.1;
 MSVC 19.51.36248.0; CMake 4.3.1-msvc1; Ninja 1.13.2; Python 3.14.
 GPU verification: NVIDIA GeForce RTX 5070, Windows driver 32.0.16.1664, Vulkan SDK 1.3.296.0,
-1280Ã—720 3D scene with core and synchronization validation enabled. This is a correctness
+1280×720 3D scene with core and synchronization validation enabled. This is a correctness
 check, not a visual-fidelity benchmark or a performance guarantee.
 CI uses `windows-2025` and the installed x64 MSVC toolchain. Build output records actual
 compiler versions. No production performance guarantee is made by this bootstrap.
@@ -262,7 +264,8 @@ the Move / Rotate / Scale gizmo: drag the axis arrows, rotation rings or scale b
 commit or Esc to cancel. Navigate with RMB+WASD (fly), MMB (pan), wheel (zoom), Alt+LMB (orbit) and
 `F` (frame selection). Click empty space to clear selection. Edit Name/Location/Rotation/Scale/Tint,
 Add Actor, Delete Actor,
-and Save/Load a versioned scene file. **Play** runs the real first-person controller in the viewport
+and Save/Load a versioned scene file. **Play** runs the real first-person controller and Blueprint
+animation components in the viewport
 (WASD/mouse/Space/LMB, R reload, F reset) over a runtime copy; **Stop**/**F10** restores the authored
 scene and **Esc**/**F10** release the mouse. The editor uses Dear ImGui (editor-only dependency; see
 `LICENSES.md`) and never links it into the game runtime. Builds require the same pinned toolchain
@@ -271,7 +274,7 @@ plus the ImGui fetch. See `docs/agent/validation-editor-ui-visual.md` for the UI
 The Outliner shows a collapsible parent/child tree. Set **Details > Parent** to attach an actor while
 keeping its world pose; **None (root)** detaches. Details transforms are local; viewport gizmos use
 world poses. Children inherit parent translation/rotation/scale. Deleting a parent keeps its children
-at their world poses. Scene v4 saves parent ids; v1â€“v3 remain readable. Unsupported shear from rotated
+at their world poses. Scene v4 saves parent ids; v1–v3 remain readable. Unsupported shear from rotated
 children under nonuniform parent scales is rejected with an Output Log message.
 
 **X** toggles World/Local gizmos, **C** toggles snapping, and the viewport field edits snap size.
@@ -293,19 +296,45 @@ The viewport resizes above it. Search paths, Refresh the list, and Validate one 
 BMP/PNG/JPEG images, player/weapon compatibility tuning, `.fpsobj` game objects and `.fps` scenes use
 their real loaders; corrupt/missing files report errors, and formats without an importer are marked
 Unsupported. Repair a file and Validate again. Right-click a source folder to unlink it. Drag a
-static triangle GLB/glTF from the drawer onto the viewport to cook it under `assets/imports/` and
+supported triangle GLB/glTF from the drawer onto the viewport to cook it under `assets/imports/` and
 place a selectable mesh actor at the nearest visible surface. The authored scene stores only its
 project-relative `.fpsmesh` reference, so unlinking the source folder does not break the scene.
 Drag a BMP/PNG/JPEG tile onto a visible mesh actor to copy it into `assets/imports/` and assign its
 texture. glTF import also carries one shared external base-color texture and factor when supported;
 the actor remains editable through the existing texture/tint material UI. Tiles asynchronously cache
-24Ã—24 image/model previews. Dirty scenes show `* Unsaved`; opening a scene/project or closing the editor
+24×24 image/model previews. Dirty scenes show `* Unsaved`; opening a scene/project or closing the editor
 prompts **Save / Discard / Cancel**. Play/Stop does not alter authored state.
 
-Current importer limits: static triangle GLB/glTF; one shared opaque base-color material with optional
-external BMP/PNG/JPEG; no embedded glTF images, multiple materials, texture transforms, normal/emissive
-maps, or non-default metallic/roughness. GIF/TIFF/WebP, animation/skinning and exact triangle collision
-remain unsupported and report errors/status rather than silent success.
+Current importer limits: triangle GLB/glTF; one shared opaque base-color material with optional external
+BMP/PNG/JPEG; no embedded glTF images, multiple materials, texture transforms, normal/emissive maps,
+or non-default metallic/roughness. Skeletal imports support one skinned mesh/skin, `JOINTS_0` and
+`WEIGHTS_0` with up to four influences, up to 256 retained hierarchy joints, and named LINEAR/STEP
+translation/rotation/scale clips. Additional influence sets, mixed/multiple skinned meshes, sparse or
+compressed accessors, morph animation, cubic-spline interpolation and exact triangle collision remain
+unsupported and fail explicitly. GIF/TIFF/WebP remain unsupported.
+
+### Animation foundation (M4.4)
+
+`ResourceKind::Mesh` carries the skeleton, skin binding and named clips as typed data. Cooked
+`.fpsmesh` v2 stores this bounded metadata; v1 static meshes remain readable. The Content Drawer uses
+the existing cgltf path to import skeletal GLB/glTF into project-owned assets. One closed typed
+`AnimationComponent` on a GameObjectBlueprint selects a clip, speed and loop policy. The editor
+Blueprint Inspector shows joint/clip metadata and lets you select a clip; the instance Inspector shows
+the inherited clip. During editor Play and the starter game's Space-to-start runtime, playback uses
+explicit delta time and per-entity transient time. Pause freezes it; Stop discards runtime playback.
+The first implementation CPU-skins vertices and reuses the existing Vulkan vertex/index path; GPU
+skinning and timelines/graphs are not included.
+
+Regenerate the original starter banner asset with:
+
+```powershell
+python scripts/build-animated-flag.py
+```
+
+`projects/fps-sandbox/assets/gameobjects/animated-flag.fpsobj` references the cooked mesh and `wave`
+clip. `editor.assets`, `gameplay.animation`, `integration.starter-project` and strict renderer GPU tests
+cover parsing, compatibility, playback, deformation and draw submission.
+
 M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
 state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous
 reload through the same manager used by renderer uploads. See `docs/architecture/resources.md`.

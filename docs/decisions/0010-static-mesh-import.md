@@ -47,8 +47,8 @@ extent. The asset browser validates through the same importer before drag is acc
   project-owned reference, at the cost of generated disk space and synchronous one-time import.
 - Rendering the built-in cube in place of source geometry would only simulate a model import. Real
   indexed GPU buffers and strict-validation render coverage are included to avoid that fake path.
-- Multiple/advanced materials, embedded images, animations, skinning, exact triangle collision, and
-  automatic recooking when an external linked source changes are deliberately not claimed. M4.1 can
+- Multiple/advanced materials, embedded images, and exact triangle collision remain unsupported.
+  Skeletal animation was added later as the bounded M4.4 extension in ADR 0014. M4.1 can
   reload a changed project-root resource revision; it does not discover/reimport changed linked-source
   files. The current collider is the model bounds box.
 

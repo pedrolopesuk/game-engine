@@ -327,11 +327,24 @@ try {
         if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-started') {
             throw 'Editor Play did not start the project-backed starter scene.'
         }
+        Start-Sleep -Seconds 1
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.animated-play.png", [Drawing.Imaging.ImageFormat]::Png)
+        Tap-Key 0x78 # F9 pauses both gameplay and transient animation clocks.
+        Start-Sleep -Milliseconds 250
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-paused') {
+            throw 'Editor Pause did not pause the project-backed animation runtime.'
+        }
+        Tap-Key 0x78 # Resume.
+        Start-Sleep -Milliseconds 250
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-resumed') {
+            throw 'Editor Resume did not restart the project-backed animation runtime.'
+        }
         Tap-Key 0x79 # F10 stops Play.
         if ((Get-Content $scenePath -Raw) -cne $baseline) {
             throw 'Editor Play/Stop changed the authored starter scene file.'
         }
-        Write-Output 'Starter project opened in the editor; Play/Stop preserved its authored scene.'
+        Write-Output 'Starter project animation rendered; Play/Pause/Resume/Stop preserved its authored scene.'
     }
 
     if ($ExerciseProjectWorkflow) {
