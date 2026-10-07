@@ -57,6 +57,7 @@ struct HudState {
     int magazine = -1;
     int reserve = -1;
     int targetHealth = -1;
+    int playerHealth = -1;
 };
 
 // Single main-thread Vulkan backend. Window and log must outlive this owner. Constructor

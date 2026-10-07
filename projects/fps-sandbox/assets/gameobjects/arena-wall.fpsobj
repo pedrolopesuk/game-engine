@@ -1,0 +1,14 @@
+fps-game-object 1
+name "Arena Wall"
+component mesh
+mesh ""
+texture ""
+tint 0.38 0.42 0.46 1
+tiling 4
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+endcomponent

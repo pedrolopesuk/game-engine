@@ -38,6 +38,14 @@ add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
 add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}"
     "${FPS_STARTER_WEAPON}")
 
+# Keep the editable reference project beside the development executable. The project remains
+# ordinary source content; this copy is only the runnable build-tree counterpart.
+add_custom_target(fps_starter_project ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox"
+            "${CMAKE_BINARY_DIR}/starter-project"
+    VERBATIM)
+
 add_library(fps_core STATIC
     engine/core/command-line.cpp
     engine/core/camera.cpp
@@ -149,6 +157,7 @@ fps_target_warnings(fps_application)
 
 add_executable(fps_sandbox projects/fps-sandbox/main.cpp)
 target_link_libraries(fps_sandbox PRIVATE fps_application)
+add_dependencies(fps_sandbox fps_starter_project)
 target_compile_definitions(fps_sandbox PRIVATE FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 set_target_properties(fps_sandbox PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_sandbox)
@@ -213,12 +222,18 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_editor_blueprint_tests)
     add_test(NAME editor.blueprints COMMAND fps_editor_blueprint_tests)
     set_tests_properties(editor.blueprints PROPERTIES TIMEOUT 30)
-add_executable(fps_player_tests tests/integration/player-tests.cpp)
+    add_executable(fps_player_tests tests/integration/player-tests.cpp)
     target_link_libraries(fps_player_tests PRIVATE fps_player)
     add_dependencies(fps_player_tests fps_assets)
     fps_target_warnings(fps_player_tests)
     add_test(NAME integration.player COMMAND fps_player_tests "${CMAKE_BINARY_DIR}/assets")
     set_tests_properties(integration.player PROPERTIES TIMEOUT 30)
+    add_executable(fps_starter_project_tests tests/integration/starter-project-tests.cpp)
+    target_link_libraries(fps_starter_project_tests PRIVATE fps_player)
+    fps_target_warnings(fps_starter_project_tests)
+    add_test(NAME integration.starter-project
+        COMMAND fps_starter_project_tests "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox")
+    set_tests_properties(integration.starter-project PROPERTIES TIMEOUT 30)
     add_test(NAME integration.application
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/application-test.py
                 $<TARGET_FILE:fps_sandbox>)

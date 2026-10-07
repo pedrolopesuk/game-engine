@@ -27,7 +27,7 @@ public static class VulkanVisualWindow {
             GetWindowThreadProcessId(window, out owner);
             var title = new StringBuilder(1024);
             GetWindowText(window, title, title.Capacity);
-            if (owner == process && title.ToString().StartsWith("FPS Engine - Vulkan") && IsWindowVisible(window)) {
+            if (owner == process && title.ToString().StartsWith("FPS Starter -") && IsWindowVisible(window)) {
                 result = window;
                 return false;
             }
@@ -78,21 +78,18 @@ try {
     $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
     $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
     $center = $bitmap.GetPixel([int]($width / 2), [int]($height / 2))
-    # The orange near cube is submitted before the blue far cube at the same screen location.
-    # Orange at center proves depth wins over the deliberately reversed draw order.
-    if ($center.R -le $center.G -or $center.G -le $center.B -or $center.R -lt 100) {
-        throw "Expected orange near cube to occlude the later blue cube; center RGB=$($center.R),$($center.G),$($center.B)."
+    # The center target in the authored project arena should fill the middle of the start view.
+    if ($center.R -le $center.G -or $center.R -le $center.B -or $center.R -lt 100) {
+        throw "Expected the authored red target at screen center; RGB=$($center.R),$($center.G),$($center.B)."
     }
-    # This patch lies on the near cube's flat front face, with constant tint/light.
-    # Two distinct brightness levels there prove sampled texture, not just colored geometry.
+    # Checker contrast on the target proves the project scene uses the sampled material texture.
     $minRed = 255
     $maxRed = 0
-    # Sample below the HUD crosshair band but still on the near cube's flat front face.
-    for ($y = [int]($height * 0.60); $y -le [int]($height * 0.66); $y += 3) {
-        for ($x = [int]($width * 0.475); $x -le [int]($width * 0.525); $x += 3) {
+    for ($y = [int]($height * 0.44); $y -le [int]($height * 0.50); $y += 3) {
+        for ($x = [int]($width * 0.485); $x -le [int]($width * 0.515); $x += 3) {
             $pixel = $bitmap.GetPixel($x, $y)
-            if ($pixel.R -le $pixel.G -or $pixel.G -le $pixel.B) {
-                throw 'Expected texture samples to stay on the orange front face.'
+            if ($pixel.R -le $pixel.G -or $pixel.R -le $pixel.B) {
+                throw 'Expected texture samples to stay on the authored red target face.'
             }
             $minRed = [Math]::Min($minRed, $pixel.R)
             $maxRed = [Math]::Max($maxRed, $pixel.R)
@@ -103,7 +100,7 @@ try {
     if ($floor.G -le $floor.R -or $floor.G -le $floor.B) { throw 'Green test floor is not visible.' }
     $sky = $bitmap.GetPixel(10, 10)
     if ($sky.B -le $sky.G -or $sky.G -le $sky.R) { throw 'Expected blue scene background.' }
-    Write-Output "Captured $width x $height textured depth-tested scene: center RGB=$($center.R),$($center.G),$($center.B); texture red range=$minRed..$maxRed; $image"
+    Write-Output "Captured $width x $height project-backed arena: center RGB=$($center.R),$($center.G),$($center.B); target texture red range=$minRed..$maxRed; $image"
 } finally {
     if ($graphics) { $graphics.Dispose() }
     if ($bitmap) { $bitmap.Dispose() }

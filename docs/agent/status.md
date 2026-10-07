@@ -4,11 +4,51 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1 and M4.2 are complete. The M4.3
-  Prefabs/Reusables authoring and instance vertical slice is implemented; verification evidence is
-  recorded below. M4.4 remains next after the M4.3 milestone review.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1, M4.2, and M4.3 are complete; M4-VS1
+  Starter FPS Vertical Slice is complete. M4.4 Animation Foundation is next.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## M4-VS1 Starter FPS Vertical Slice — complete
+
+`projects/fps-sandbox/starter.fpsproj` is the canonical editable reference project. Its
+`scenes/starter_arena.fps` is a version-7 scene with 12 ordinary Scene entities; the floor, walls,
+cover and three targets are GameObjectInstances resolved through ResourceManager-backed `.fpsobj`
+Blueprints. CMake copies this source project beside the development executable as
+`starter-project/` for local runtime launches; this remains the sandbox workflow, not M4.8 packaging.
+
+The sandbox loads the manifest's project-relative asset root and startup scene, resolves the same
+Blueprint instances for Renderer and the scene-driven Jolt world, and uses the existing Player and
+Combat systems. `rifle-a.fpsobj` and `rifle-b.fpsobj` are actual weapon Blueprints selected at launch
+with `--weapon rifle-a|rifle-b`. They share Combat but differ in damage, cadence and magazine size.
+Player health is intentionally minimal: falling out of the authored arena is lethal; health reaches
+zero and F explicitly resets player/weapon/target state. No other player damage source is present.
+
+The startup view shows the authored arena. Space starts; P pauses/resumes; F restarts; Q returns to
+the start state. The existing renderer HUD reports crosshair, player/target health, ammo and hit/reload
+feedback. The M3 editor opens the project through **File > Open Project...**; its existing Outliner,
+Inspector, Content Drawer, Scene save, Play/Pause/Stop and runtime-copy workflow remain in use. No
+editor-specific starter mode or serialized player/controller subsystem was added.
+
+`integration.starter-project` covers project/scene load, all-instance Blueprint resolution, two
+runtime weapon variations, shooting/damage, reload, target death/reset, movement/collision, player
+fall-death/reset, and project scene save/reload. `core.command-line` covers weapon selection and the
+new pause/return bindings. The native window test covers authored cover collision, start, movement,
+jump, reset, pause/resume, return, capture and window lifecycle. The editor native check opened the
+starter manifest, played/stopped, and verified byte-for-byte authored scene preservation. The renderer
+visual check captured and inspected the project arena, target checker contrast, floor/background and
+clean Vulkan shutdown.
+
+Verification: Debug build + CTest **14/14**; Debug `--gpu-tests` **16/16**; Release `--gpu-tests`
+**16/16**. Native sandbox window passed in Debug. Starter-project editor Play/Stop passed in Debug and
+Release. Starter arena visual capture passed in Debug. `python scripts/check-format.py` and
+`git diff --check` passed. Both GPU suites required and used Vulkan validation and synchronization
+validation; no renderer tests were skipped.
+
+Known limits: start/pause prompts are communicated in the application title bar; there is no generic
+menu UI, settings screen, player weapon switching during a session, incoming enemy fire, partial fall
+damage, or bot system. Player death comes only from leaving the arena; the project remains a local
+development sandbox and is not a packaged executable.
 
 ## M4.2 Data-Driven Gameplay — implementation complete
 
@@ -390,9 +430,8 @@ and gameplay are unchanged. Details and intentional limits: `docs/agent/validati
   `validation-m2-signoff.md`.
 - **M3 — Editor + professional UI:** complete; see `validation-editor-m3.md` and
   `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation:** active. M4.1 is complete; M4.2 Data-Driven Gameplay is
-  next. M4.3–M4.8 remain not started. Implement the specified slices in order; do not substitute
-  empty subsystem scaffolding.
+- **M4 — Content & Gameplay Foundation:** active. M4.1–M4.3 and M4-VS1 are complete; M4.4 Animation
+  is next. Implement the specified slices in order; do not substitute empty subsystem scaffolding.
 - **M5 — AI-Native Development System:** after M4; not started. It operates on the engine primitives
   established by M4.
 - **M6 — Multiplayer Vertical Slice:** dedicated server, authoritative combat, replication,

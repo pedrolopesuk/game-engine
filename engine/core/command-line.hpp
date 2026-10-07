@@ -16,6 +16,8 @@ struct ApplicationOptions {
     std::optional<std::filesystem::path> logFile;
     // Absent means interactive run-until-close. Bounded launches are for tests/demos only.
     std::optional<std::uint32_t> frameLimit;
+    // Project-relative starter weapon Blueprint (`gameobjects/rifle-a.fpsobj` by default).
+    std::filesystem::path weapon = "gameobjects/rifle-a.fpsobj";
     InputBindings bindings = defaultInputBindings();
     bool render = true;
     bool requireValidation = false;

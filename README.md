@@ -3,18 +3,22 @@
 A Windows-first, C++20, AI-assisted FPS engine built in small, tested vertical slices.
 The authoritative roadmap is [the implementation contract](SPECIFICATION.md).
 
-## Current capability: playable FPS sandbox and scene editor (M0–M3 complete)
+## Current capability: Starter FPS and scene editor
 
-The executable renders a green checker floor, five textured objects and four arena walls with
-directional/ambient lighting and depth testing. WASD walks a Jolt-backed standing character;
-Space jumps, Shift sprints and F resets to spawn. Captured mouse input looks around. Left mouse
-fires a hitscan rifle with a crosshair, ammo/reload and three damageable targets; the title shows
-magazine/reserve, per-target health and kills, and hits flash the crosshair and tint the target.
-Resize recreates color/depth/pipeline resources; minimize pauses GPU work; restore resumes it.
-Player movement, collision, combat, and scene-authoring workflows are implemented. The M3 editor
-includes a responsive professional workspace, project/scene operations, Outliner/Inspector,
-transform tools, Content Drawer, and isolated Play/Pause/Stop. Milestone evidence and known limits
-are recorded in `docs/agent/status.md` and the linked validation reports.
+`fps_sandbox` launches the project-backed FPS starter. Its authored `.fpsproj` opens
+`scenes/starter_arena.fps`, whose floor, walls, cover and targets are ordinary Scene instances of
+ResourceManager-backed GameObjectBlueprints. Space starts; WASD/mouse move and look; LMB fires; R
+reloads; P pauses/resumes; F restarts; Q returns to the start screen. A player who falls beyond the
+arena dies and can restart. Rifle A and Rifle B share `Combat` and load from distinct `.fpsobj` assets;
+select one with `--weapon rifle-a` or `--weapon rifle-b`. The HUD shows the crosshair, player/target
+health, ammo and reload/hit feedback.
+
+The editor remains a separate tool with project/scene operations, Outliner/Inspector, transform tools,
+Content Drawer, Blueprint authoring and isolated Play/Pause/Stop. Open
+`projects/fps-sandbox/starter.fpsproj` through **File > Open Project...** to edit the starter content;
+save and play the same authored scene through the existing workflow. The sandbox project is copied
+beside build executables for local running; this is not M4.8 packaging. Milestone evidence and known
+limits are recorded in `docs/agent/status.md`.
 
 ## Build and test on Windows x64
 
@@ -56,6 +60,7 @@ ctest --preset windows-debug
 
 ```powershell
 .\build\windows-debug\fps_sandbox.exe
+.\build\windows-debug\fps_sandbox.exe --weapon rifle-b
 .\build\windows-debug\fps_sandbox.exe --help
 .\build\windows-debug\fps_sandbox.exe --log-file "build\session.log"
 .\build\windows-debug\fps_sandbox.exe --frames 3
@@ -63,8 +68,10 @@ ctest --preset windows-debug
 .\build\windows-debug\fps_sandbox.exe --no-render
 ```
 
-Default launches stay open. Use the window's **X** or **Alt+F4** to quit. `--frames N` is an
-optional bounded test/demo mode (1–1,000,000 loop iterations), not a rendered-frame benchmark.
+Default launches show the FPS Starter arena and stay open. Press **Space** to start, **P** to pause or
+resume, **F** to restart, and **Q** to return to the start screen. Use the window's **X** or **Alt+F4**
+to quit. `--frames N` is an
+optional bounded test/demo mode (1â€“1,000,000 loop iterations), not a rendered-frame benchmark.
 Rendering failures stop startup with useful errors; there is no automatic SDL-only fallback.
 `--no-render` explicitly selects the old shell for headless tests. It cannot be combined with
 `--require-validation`.
@@ -88,8 +95,9 @@ checks remain required as rendering/gameplay expands.
 
 ## Input and timing controls
 
-Default action bindings are physical **W/A/S/D**, **Space** (jump), **Left Shift** (sprint),
-**F** (reset), **Left Mouse** (fire intent), and **R** (reload intent). WASD walks at 4 m/s and Left Shift
+Default action bindings are physical **W/A/S/D**, **Space** (start/jump), **Left Shift** (sprint),
+**F** (restart), **P** (pause/resume), **Q** (return to start), **Left Mouse** (fire intent), and **R**
+(reload intent). WASD walks at 4 m/s and Left Shift
 makes it 8 m/s; diagonal movement is normalized and follows camera yaw. Space jumps only from
 ground; airborne presses are consumed and held Space never auto-bounces. Fire/reload remain pending.
 Press **Tab** to toggle relative mouse capture and **Esc**
@@ -103,7 +111,8 @@ Bindings can be changed without recompilation, for example:
 ```
 
 Repeat `--bind` for different actions; duplicate overrides for the same action are rejected.
-Actions: `move-forward`, `move-back`, `move-left`, `move-right`, `jump`, `sprint`, `fire`, `reload`, `reset`.
+Actions: `move-forward`, `move-back`, `move-left`, `move-right`, `jump`, `sprint`, `fire`, `reload`,
+`reset`, `pause`, `return-to-menu`.
 Buttons: `a`..`z`, `space`, `left-shift`, `left-ctrl`, `mouse-left`, `mouse-right`, `mouse-middle`.
 Multiple actions may intentionally share a key. Tab/Esc remain reserved shell controls.
 
@@ -120,7 +129,7 @@ Focus loss clears pending jump/reset as well as held movement; gravity continues
 ### Player tuning
 
 Version-1 `assets/player.cfg` sets `speed` (0.1..10 m/s), `sprint-speed` (speed..20), `jump-speed`
-(1..10 m/s), `gravity` (1..50 m/s²), `sensitivity` (0.0001..0.02 radians/count), and `invert-look` (0/1).
+(1..10 m/s), `gravity` (1..50 m/sÂ²), `sensitivity` (0.0001..0.02 radians/count), and `invert-look` (0/1).
 All fields including `version=1` are required. Duplicate/unknown fields, unknown versions, invalid/
 non-finite/range errors or files over 4096 bytes fail with asset correction guidance. It is bounded
 read-only startup loading, not hot reload or scene serialization. Edit the source at
@@ -160,19 +169,19 @@ The test executable is also callable directly:
 .\build\windows-debug\fps_renderer_tests.exe --require-validation
 ```
 
-For a real scene/depth/screenshot/shutdown check, choose an existing writable directory and a **new**
+For a real starter-arena screenshot/shutdown check, choose an existing writable directory and a **new**
 output filename. The script opens its own test window, briefly uncovers it without keyboard focus,
-captures the client area, checks texture contrast, the floor/background and orange-near-over-blue-far occlusion,
-then closes it and checks clean synchronization logs:
+captures the project-backed arena, checks the center target, sampled checker contrast, green floor and
+blue background, then closes it and checks clean synchronization logs:
 
 ```powershell
 powershell -NoProfile -File tests/integration/renderer-visual-test.ps1 -Executable build/windows-debug/fps_sandbox.exe -ImagePath build/vulkan-scene.png
 ```
 
-Manual check: launch normally; confirm checkers on the floor and colored objects; use WASD/Shift, Tab and
-mouse look, then Esc; resize/minimize/restore, close and relaunch. A 1280×720 scene image was
-captured and inspected on the reference RTX 5070. The near orange object hides the later-drawn
-far blue object at image center, proving depth ordering rather than painter's draw order.
+Manual check: launch normally; confirm the authored cover, targets, checker floor and blue background;
+press Space, move/look/shoot/reload, then verify pause, restart, return-to-start and quit. The native
+window check exercises the authored cover collision and menu controls. Strict renderer tests continue
+to cover Vulkan validation, frame lifecycle, resize and resource recovery.
 
 Shaders are compiled with `--target-env=vulkan1.1 -Werror` into `build/<preset>/shaders`.
 Compiler diagnostics are build failures. Startup rejects missing/misaligned/oversized/invalid-magic
@@ -188,7 +197,7 @@ in ignored build output; CI artifacts include both runtime folders.
 
 `fps_resources` uses SDL's BMP decoder plus the pinned `stb_image` PNG/JPEG decoder and returns owned,
 top-down RGBA8 pixels; decoder types stay private. Startup loads the generated uncompressed BMP inside
-the executable's `assets` root, with a 16 MiB file limit and 2048×2048 decode limit. Missing, corrupt,
+the executable's `assets` root, with a 16 MiB file limit and 2048Ã—2048 decode limit. Missing, corrupt,
 unsupported or escaped paths fail with rebuild/path guidance. The GPU uploads once to a device-local sRGB image, binds one
 shared sampled-texture descriptor and applies per-draw tint/UV tiling. The floor repeats the pattern
 eight times per face axis; objects use unit tiling. Resize preserves the texture/material.
@@ -198,13 +207,14 @@ level and opaque materials. The M3 Content Drawer imports bounded BMP/PNG/JPEG t
 content-addressed files and assigns them to actors through the same renderer material/texture path.
 Static triangle GLB/glTF geometry is imported by the editor's M3 model workflow below.
 
-## Hitscan weapon and targets
+## Starter weapons and targets
 
-The sandbox weapon is the version-1 `assets/test-rifle.fpsobj` GameObjectBlueprint with a typed
-`WeaponComponent`: weapon ID/name, hitscan mode, damage, fire interval, magazine, reserve, reload
-duration and range. Blueprint components are validated typed data; `Combat` remains the behavior
-consumer. The older version-1 `assets/weapon.cfg` is accepted only through a compatibility reader
-that maps its values to the same `WeaponComponent`. Fire cadence, ammo
+`projects/fps-sandbox/assets/gameobjects/rifle-a.fpsobj` and `rifle-b.fpsobj` are version-1
+GameObjectBlueprint resources with typed `WeaponComponent` data: identity, hitscan mode, damage, fire
+interval, magazine, reserve, reload duration and range. Both feed the same `Combat` implementation.
+`--weapon rifle-a|rifle-b` chooses the starter definition at launch. The previous
+`assets/test-rifle.fpsobj` and `assets/weapon.cfg` remain for existing compatibility/testing flows.
+Fire cadence, ammo
 and reload are advanced on the same fixed 60 Hz ticks as movement, so they never depend on render
 rate. **LMB** fires while held, **R** reloads (also automatic when firing an empty magazine). Shots
 are Jolt raycasts: the nearest hit wins, so world geometry blocks a target behind it. Each target
@@ -231,7 +241,7 @@ and integration behavior are checked by CTest; CMake is checked by configure/bui
 Verified on Windows build 26200.9457, x64; Visual Studio Build Tools 2026 18.7.1;
 MSVC 19.51.36248.0; CMake 4.3.1-msvc1; Ninja 1.13.2; Python 3.14.
 GPU verification: NVIDIA GeForce RTX 5070, Windows driver 32.0.16.1664, Vulkan SDK 1.3.296.0,
-1280×720 3D scene with core and synchronization validation enabled. This is a correctness
+1280Ã—720 3D scene with core and synchronization validation enabled. This is a correctness
 check, not a visual-fidelity benchmark or a performance guarantee.
 CI uses `windows-2025` and the installed x64 MSVC toolchain. Build output records actual
 compiler versions. No production performance guarantee is made by this bootstrap.
@@ -261,7 +271,7 @@ plus the ImGui fetch. See `docs/agent/validation-editor-ui-visual.md` for the UI
 The Outliner shows a collapsible parent/child tree. Set **Details > Parent** to attach an actor while
 keeping its world pose; **None (root)** detaches. Details transforms are local; viewport gizmos use
 world poses. Children inherit parent translation/rotation/scale. Deleting a parent keeps its children
-at their world poses. Scene v4 saves parent ids; v1–v3 remain readable. Unsupported shear from rotated
+at their world poses. Scene v4 saves parent ids; v1â€“v3 remain readable. Unsupported shear from rotated
 children under nonuniform parent scales is rejected with an Output Log message.
 
 **X** toggles World/Local gizmos, **C** toggles snapping, and the viewport field edits snap size.
@@ -289,14 +299,13 @@ project-relative `.fpsmesh` reference, so unlinking the source folder does not b
 Drag a BMP/PNG/JPEG tile onto a visible mesh actor to copy it into `assets/imports/` and assign its
 texture. glTF import also carries one shared external base-color texture and factor when supported;
 the actor remains editable through the existing texture/tint material UI. Tiles asynchronously cache
-24×24 image/model previews. Dirty scenes show `* Unsaved`; opening a scene/project or closing the editor
+24Ã—24 image/model previews. Dirty scenes show `* Unsaved`; opening a scene/project or closing the editor
 prompts **Save / Discard / Cancel**. Play/Stop does not alter authored state.
 
 Current importer limits: static triangle GLB/glTF; one shared opaque base-color material with optional
 external BMP/PNG/JPEG; no embedded glTF images, multiple materials, texture transforms, normal/emissive
 maps, or non-default metallic/roughness. GIF/TIFF/WebP, animation/skinning and exact triangle collision
 remain unsupported and report errors/status rather than silent success.
-
 M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
 state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous
 reload through the same manager used by renderer uploads. See `docs/architecture/resources.md`.

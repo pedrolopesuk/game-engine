@@ -66,7 +66,7 @@ def find_window(process_id):
         user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(handle, title, len(title))
-        if pid.value == process_id and title.value.startswith("FPS Engine -"):
+        if pid.value == process_id and title.value.startswith("FPS Starter -"):
             matches.append(handle)
         return True
 
@@ -107,6 +107,10 @@ def check(executable):
             time.sleep(0.2)
             require(user32.GetForegroundWindow() == handle,
                     "desktop denied focus to the test window; run from an interactive foreground terminal")
+            post_key(handle, 32, True)  # Space: start the starter-game session.
+            post_key(handle, 32, False)
+            wait_title(handle, "Playing")
+            wait_title(handle, "grounded=1")
             post_key(handle, ord("W"), True)
             wait_title(handle, "move=0,1")
             time.sleep(0.4)
@@ -119,8 +123,8 @@ def check(executable):
             wait_title(handle, "move=0,0")
             user32.GetWindowTextW(handle, title, len(title))
             feet = re.search(r"feet=([-0-9.]+),([-0-9.]+),([-0-9.]+)", title.value)
-            require(feet and -0.1 < float(feet.group(3)) < 0.3,
-                    "player did not stop against the rendered orange object's collision")
+            require(feet and -3.3 < float(feet.group(3)) < -2.7,
+                    "player did not stop against the authored arena-cover collision")
             collision_z = float(feet.group(3))
             wait_title(handle, "grounded=1")
             post_key(handle, 32, True)  # Space: physical jump
@@ -162,6 +166,18 @@ def check(executable):
             user32.ShowWindow(handle, 9)  # SW_RESTORE
             time.sleep(0.2)
             wait_title(handle, "move=0,0")
+            wait_title(handle, "capture=off")
+            post_key(handle, ord("P"), True)
+            post_key(handle, ord("P"), False)
+            wait_title(handle, "Paused")
+            wait_title(handle, "capture=off")
+            post_key(handle, ord("P"), True)
+            post_key(handle, ord("P"), False)
+            wait_title(handle, "Playing")
+            wait_title(handle, "capture=on")
+            post_key(handle, ord("Q"), True)
+            post_key(handle, ord("Q"), False)
+            wait_title(handle, "Start |")
             wait_title(handle, "capture=off")
             post_key(handle, ord("W"), False)
             require(process.poll() is None, "minimize/restore terminated the application")

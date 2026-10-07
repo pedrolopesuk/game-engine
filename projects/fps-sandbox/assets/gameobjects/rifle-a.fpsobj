@@ -1,0 +1,13 @@
+fps-game-object 1
+name "Rifle A"
+component weapon
+id "rifle-a"
+name "Rifle A"
+fire-mode 0
+damage 25
+fire-interval 0.1
+magazine 30
+reserve 90
+reload-seconds 2
+range 100
+endcomponent

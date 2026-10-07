@@ -141,6 +141,11 @@ int main(int argc, char **argv) {
         std::string gpuPngReference;
         for (int cycle = 0; cycle < 2; ++cycle) {
             fps::renderer::Renderer renderer(window, log, strict);
+            renderer.setHud({.crosshair = true,
+                             .magazine = 7,
+                             .reserve = 21,
+                             .targetHealth = 0,
+                             .playerHealth = 0});
             renderFrames(window, renderer, 120);
             const auto original = renderer.statistics();
             require(original.presentedFrames >= 100, "clear frames were not presented");

@@ -1817,7 +1817,11 @@ struct Renderer::Impl {
             drawText(ammo, .52f, -.9f, hud.outOfAmmo ? warning : label);
         }
         if (hud.targetHealth >= 0) {
-            drawText(std::to_string(hud.targetHealth), -.92f, -.9f, label);
+            drawText(std::to_string(hud.targetHealth), -.92f, -.78f, label);
+        }
+        if (hud.playerHealth >= 0) {
+            drawText(std::to_string(hud.playerHealth), -.92f, -.9f,
+                     hud.playerHealth == 0 ? warning : label);
         }
     }
 

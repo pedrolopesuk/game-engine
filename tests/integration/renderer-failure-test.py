@@ -54,6 +54,7 @@ class RendererFailureTests(unittest.TestCase):
             root = pathlib.Path(directory)
             executable = root / EXECUTABLE.name
             shutil.copy2(EXECUTABLE, executable)
+            shutil.copytree(EXECUTABLE.parent / "starter-project", root / "starter-project")
             environment = os.environ.copy()
             environment.pop("SDL_VIDEODRIVER", None)
             for create_invalid in [False, True]:
@@ -72,6 +73,7 @@ class RendererFailureTests(unittest.TestCase):
             root = pathlib.Path(directory)
             executable = root / EXECUTABLE.name
             shutil.copy2(EXECUTABLE, executable)
+            shutil.copytree(EXECUTABLE.parent / "starter-project", root / "starter-project")
             shutil.copytree(EXECUTABLE.parent / "shaders", root / "shaders")
             shutil.copytree(EXECUTABLE.parent / "assets", root / "assets",
                             ignore=shutil.ignore_patterns("checker.bmp"))
@@ -104,9 +106,10 @@ class RendererFailureTests(unittest.TestCase):
             root = pathlib.Path(directory)
             executable = root / EXECUTABLE.name
             shutil.copy2(EXECUTABLE, executable)
+            shutil.copytree(EXECUTABLE.parent / "starter-project", root / "starter-project")
             shutil.copytree(EXECUTABLE.parent / "shaders", root / "shaders")
             shutil.copytree(EXECUTABLE.parent / "assets", root / "assets")
-            tuning = root / "assets" / "player.cfg"
+            tuning = root / "starter-project" / "assets" / "player.cfg"
             valid = tuning.read_text(encoding="utf-8")
             environment = os.environ.copy()
             environment.pop("SDL_VIDEODRIVER", None)
@@ -125,8 +128,8 @@ class RendererFailureTests(unittest.TestCase):
                                        env=environment, capture_output=True, text=True,
                                        timeout=15, check=False)
             self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
-            self.assertIn("subsystem=physics event=initialized", recovered.stdout)
-            self.assertIn("subsystem=physics event=shutdown", recovered.stdout)
+            self.assertIn("subsystem=project event=loaded", recovered.stdout)
+            self.assertIn("subsystem=renderer event=shutdown", recovered.stdout)
 
 
 if __name__ == "__main__":

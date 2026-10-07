@@ -13,50 +13,107 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace fps::core {
+namespace {
+
+struct StarterProject {
+    std::filesystem::path assets;
+    std::filesystem::path scene;
+};
+
+StarterProject loadStarterProject(const std::filesystem::path &manifest) {
+    std::ifstream input(manifest, std::ios::binary);
+    std::string magic;
+    unsigned version = 0;
+    std::string key;
+    std::string value;
+    std::filesystem::path assets;
+    std::filesystem::path scene;
+    bool hasAssets = false;
+    bool hasScene = false;
+    if (!input || !(input >> magic >> version) || magic != "fps-project" || version != 1)
+        throw std::runtime_error("starter project is missing or has an unsupported project format");
+    while (input >> key >> std::quoted(value)) {
+        auto &present = key == "assets" ? hasAssets : hasScene;
+        auto &path = key == "assets" ? assets : scene;
+        if ((key != "assets" && key != "scene") || present)
+            throw std::runtime_error("starter project contains an unknown or duplicate field");
+        present = true;
+        path = std::filesystem::path(value);
+        if (path.empty() || path.is_absolute() || path.has_root_path())
+            throw std::runtime_error("starter project paths must be relative");
+        for (const auto &part : path)
+            if (part == ".." || part == ".")
+                throw std::runtime_error("starter project path escapes its project root");
+    }
+    if (!input.eof() || !hasAssets || !hasScene || scene.extension() != ".fps")
+        throw std::runtime_error("starter project manifest is malformed or incomplete");
+    const auto root = std::filesystem::canonical(manifest).parent_path();
+    const auto assetRoot = std::filesystem::canonical(root / assets);
+    const auto sceneFile = std::filesystem::canonical(root / scene);
+    const auto insideRoot = [&](const std::filesystem::path &path) {
+        return std::mismatch(root.begin(), root.end(), path.begin(), path.end()).first ==
+               root.end();
+    };
+    if (!insideRoot(assetRoot) || !std::filesystem::is_directory(assetRoot) ||
+        !insideRoot(sceneFile) || !std::filesystem::is_regular_file(sceneFile))
+        throw std::runtime_error(
+            "starter project asset root or startup scene is missing/outside project");
+    return {assetRoot, sceneFile};
+}
+
+std::vector<scene::Entity> resolveScene(resources::ResourceManager &resources,
+                                        const scene::Scene &scene) {
+    auto entities = scene.worldEntities();
+    for (auto &entity : entities)
+        if (entity.gameObject)
+            entity = scene::resolveGameObjectInstance(resources, entity).entity;
+    return entities;
+}
+
+} // namespace
 
 void runApplication(const ApplicationOptions &options) {
     Log log(options.logFile);
-    log.info("subsystem=application event=startup milestone=M2-player");
+    log.info("subsystem=application event=startup milestone=M4-VS1-starter-fps");
     log.info("subsystem=core event=initialized");
     {
         platform::WindowConfig config;
         config.vulkan = options.render;
-        config.title = options.render ? "FPS Engine - Vulkan scene" : "FPS Engine - SDL3 shell";
+        config.title =
+            options.render ? "FPS Starter - Space: Start | X: Quit" : "FPS Starter - SDL3 shell";
         platform::Window window(config, options.bindings);
         log.info("subsystem=platform event=window-created width=1280 height=720");
-        {
-            const auto saved = scene::Scene::defaultArena();
-            const auto path = std::filesystem::temp_directory_path() / "fps-engine-scene-check.fps";
-            saved.save(path);
-            const auto loaded = scene::Scene::load(path);
-            log.info("subsystem=scene event=roundtrip version=" +
-                     std::to_string(scene::Scene::formatVersion) +
-                     " entities=" + std::to_string(loaded.entities().size()));
-            std::error_code error;
-            std::filesystem::remove(path, error);
-        }
+        const auto project =
+            loadStarterProject(platform::executableDirectory() / "starter-project/starter.fpsproj");
+        auto authoredScene = scene::Scene::load(project.scene);
         std::unique_ptr<renderer::Renderer> renderer;
         std::unique_ptr<gameplay::Player> player;
+        std::vector<scene::Entity> runtimeEntities;
+        gameplay::PlayerConfig playerTuning;
+        scene::WeaponComponent starterWeapon;
         float weaponReloadSeconds = 1;
+        bool started = false;
+        bool paused = false;
         if (options.render) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
-            const auto assets = platform::executableDirectory() / "assets";
-            const auto tuning = gameplay::loadPlayerConfig(assets);
-            const auto weapon =
-                scene::loadWeaponComponent(renderer->resourceManager(), "test-rifle.fpsobj");
-            weaponReloadSeconds = weapon.reloadSeconds;
-            player = std::make_unique<gameplay::Player>(tuning, weapon);
-            log.info("subsystem=physics event=initialized library=Jolt-5.3.0 bodies=13 tick-hz=60");
-            log.info("subsystem=weapon event=initialized name=" + weapon.displayName +
-                     " damage=" + std::to_string(weapon.damage) +
-                     " magazine=" + std::to_string(weapon.magazine) +
-                     " reserve=" + std::to_string(weapon.reserve) +
-                     " reload-seconds=" + std::to_string(weapon.reloadSeconds));
+            renderer->setAssetRoot(project.assets);
+            runtimeEntities = resolveScene(renderer->resourceManager(), authoredScene);
+            playerTuning = gameplay::loadPlayerConfig(project.assets);
+            starterWeapon = scene::loadWeaponComponent(renderer->resourceManager(), options.weapon);
+            weaponReloadSeconds = starterWeapon.reloadSeconds;
+            renderer->setScenario(runtimeEntities);
+            log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
+                     " entities=" + std::to_string(runtimeEntities.size()));
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }
@@ -66,9 +123,9 @@ void runApplication(const ApplicationOptions &options) {
         FrameClock clock;
         FrameTiming timing;
         double titleElapsed = 0;
-        float lookX = 0;
-        float lookY = 0;
-        Camera camera;
+        std::string gameTitle = "Start | Space: Start | X: Quit";
+        Camera camera{.position = {0, 1.6f, 3}, .pitch = .1f};
+        const Camera startCamera = camera;
         gameplay::PlayerFrame playerFrame;
         std::array<std::array<float, 4>, 3> targetTints{};
         float hitMarker = 0;
@@ -122,37 +179,70 @@ void runApplication(const ApplicationOptions &options) {
                     break;
                 }
             }
-            lookX += window.input().mouseX();
-            lookY += window.input().mouseY();
-            if (!window.input().focused()) {
-                lookX = 0;
-                lookY = 0;
-            }
             if (renderer) {
-                playerFrame = player->advance(window.input(), frame.clampedSeconds);
-                camera = playerFrame.camera;
-                if (playerFrame.droppedSeconds > 0) {
+                const auto &input = window.input();
+                const auto &startAction = input.action(InputAction::Jump);
+                if (!started && startAction.pressed) {
+                    player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
+                                                                starterWeapon);
+                    started = true;
+                    paused = false;
+                    lastKills = 0;
+                    hitMarker = 0;
+                    window.setMouseCaptured(true);
+                    log.info("subsystem=game event=started weapon=" + starterWeapon.weaponId);
+                    gameTitle = "Playing " + starterWeapon.displayName +
+                                " | P: Pause | F: Restart | Q: Return";
+                } else if (started && input.action(InputAction::Pause).pressed) {
+                    paused = !paused;
+                    if (paused)
+                        window.setMouseCaptured(false);
+                    else
+                        window.setMouseCaptured(true);
+                    log.info(paused ? "subsystem=game event=paused"
+                                    : "subsystem=game event=resumed");
+                    gameTitle = paused ? "Paused | P: Resume | F: Restart | Q: Return"
+                                       : "Playing | P: Pause | F: Restart | Q: Return";
+                }
+                if (started && input.action(InputAction::ReturnToMenu).pressed) {
+                    player.reset();
+                    started = false;
+                    paused = false;
+                    camera = startCamera;
+                    window.setMouseCaptured(false);
+                    targetTints.fill({.85f, .2f, .2f, 1});
+                    renderer->setTargetTints(targetTints);
+                    gameTitle = "Start | Space: Start | X: Quit";
+                    log.info("subsystem=game event=returned-to-start");
+                }
+                if (started && !paused && player) {
+                    playerFrame = player->advance(input, frame.clampedSeconds);
+                    camera = playerFrame.camera;
+                }
+                if (started && player && playerFrame.droppedSeconds > 0) {
                     log.info("subsystem=timing event=catch-up-dropped seconds=" +
                              std::to_string(playerFrame.droppedSeconds));
                 }
-                if (playerFrame.combat.startedReload) {
+                if (started && player && playerFrame.combat.startedReload) {
                     log.info("subsystem=weapon event=reload-started magazine=" +
                              std::to_string(playerFrame.weapon.magazine) +
                              " reserve=" + std::to_string(playerFrame.weapon.reserve));
                 }
-                if (playerFrame.combat.hits > 0) {
+                if (started && player && playerFrame.combat.hits > 0) {
                     hitMarker = .12f;
                     log.info("subsystem=combat event=hit hits=" +
                              std::to_string(playerFrame.combat.hits) +
                              " distance=" + std::to_string(playerFrame.combat.lastHitDistance));
                 }
-                if (playerFrame.combat.kills > 0) {
+                if (started && player && playerFrame.combat.kills > 0) {
                     log.info("subsystem=combat event=target-down total-kills=" +
                              std::to_string(lastKills + playerFrame.combat.kills));
                 }
-                lastKills += playerFrame.combat.kills;
+                if (started && player)
+                    lastKills += playerFrame.combat.kills;
                 hitMarker = std::max(0.f, hitMarker - static_cast<float>(frame.realSeconds));
-                for (std::size_t i = 0; i < targetTints.size() && i < playerFrame.targets.size();
+                for (std::size_t i = 0;
+                     started && player && i < targetTints.size() && i < playerFrame.targets.size();
                      ++i) {
                     const auto &target = playerFrame.targets[i];
                     const float ratio = target.maxHealth > 0 ? target.health / target.maxHealth : 0;
@@ -161,59 +251,50 @@ void runApplication(const ApplicationOptions &options) {
                             ? std::array<float, 4>{.1f + .75f * ratio, .2f * ratio, .2f * ratio, 1}
                             : std::array<float, 4>{.12f, .12f, .12f, 1};
                 }
-                renderer->setTargetTints(targetTints);
+                if (started && player)
+                    renderer->setTargetTints(targetTints);
                 const float reloadProgress =
-                    playerFrame.weapon.reloading
+                    started && player && playerFrame.weapon.reloading
                         ? std::clamp(1.f - playerFrame.weapon.reloadRemaining / weaponReloadSeconds,
                                      0.f, 1.f)
                         : -1.f;
                 int targetHealth = 0;
-                for (const auto &target : playerFrame.targets) {
-                    targetHealth += static_cast<int>(target.health);
-                }
-                renderer->setHud({.crosshair = true,
-                                  .hitMarkerSeconds = hitMarker,
-                                  .reloadProgress = reloadProgress,
-                                  .outOfAmmo = playerFrame.weapon.magazine == 0 &&
-                                               playerFrame.weapon.reserve == 0 &&
-                                               !playerFrame.weapon.reloading,
-                                  .magazine = playerFrame.weapon.magazine,
-                                  .reserve = playerFrame.weapon.reserve,
-                                  .targetHealth = targetHealth});
+                if (started && player)
+                    for (const auto &target : playerFrame.targets)
+                        targetHealth += static_cast<int>(target.health);
+                renderer->setHud(
+                    {.crosshair = started && player && !paused,
+                     .hitMarkerSeconds = hitMarker,
+                     .reloadProgress = reloadProgress,
+                     .outOfAmmo = started && player && playerFrame.weapon.magazine == 0 &&
+                                  playerFrame.weapon.reserve == 0 && !playerFrame.weapon.reloading,
+                     .magazine = started && player ? playerFrame.weapon.magazine : -1,
+                     .reserve = started && player ? playerFrame.weapon.reserve : -1,
+                     .targetHealth = started && player ? targetHealth : -1,
+                     .playerHealth = started && player ? playerFrame.health : -1});
+                if (started && player && !playerFrame.alive)
+                    gameTitle = "Defeated | F: Restart | Q: Return";
+                if (started && player)
+                    camera = playerFrame.camera;
                 renderer->setCamera(camera);
             }
-            if (titleElapsed >= 0.25) {
-                const auto stats = timing.statistics();
+            if (titleElapsed >= .25) {
                 std::ostringstream title;
-                title << std::fixed << std::setprecision(1)
-                      << (renderer ? "FPS Engine - Vulkan scene | frame="
-                                   : "FPS Engine - SDL3 shell | frame=")
-                      << frame.realSeconds * 1000 << "ms avg=" << stats.averageSeconds * 1000
-                      << "ms fps=" << (stats.averageSeconds > 0 ? 1 / stats.averageSeconds : 0)
+                title << std::fixed << std::setprecision(1) << "FPS Starter - " << gameTitle
+                      << " | frame=" << frame.realSeconds * 1000
+                      << "ms avg=" << timing.statistics().averageSeconds * 1000 << "ms fps="
+                      << (timing.statistics().averageSeconds > 0
+                              ? 1 / timing.statistics().averageSeconds
+                              : 0)
                       << " | move=" << window.input().moveX() << ',' << window.input().moveY()
-                      << " fire=" << window.input().action(InputAction::Fire).held
-                      << " look=" << lookX << ',' << lookY
-                      << " capture=" << (window.mouseCaptured() ? "on" : "off")
-                      << " presented=" << (renderer ? renderer->statistics().presentedFrames : 0)
-                      << " draws=" << (renderer ? renderer->statistics().drawCalls : 0)
-                      << " camera=" << camera.position.x << ',' << camera.position.z
-                      << " feet=" << playerFrame.state.feet.x << ',' << playerFrame.state.feet.y
-                      << ',' << playerFrame.state.feet.z
-                      << " grounded=" << playerFrame.state.grounded
-                      << " vy=" << playerFrame.state.velocity.y << " ticks=" << playerFrame.ticks
-                      << " | ammo=" << playerFrame.weapon.magazine << '/'
-                      << playerFrame.weapon.reserve
-                      << " reloading=" << playerFrame.weapon.reloading;
-                for (const auto &target : playerFrame.targets) {
-                    title << " t" << target.id << '='
-                          << (target.alive ? static_cast<int>(target.health) : 0);
-                }
-                title << " kills=" << lastKills
-                      << " | LMB fire, R reload, Space jump, F reset, Tab capture, Esc release";
+                      << " camera=" << camera.position.x << ',' << camera.position.z;
+                if (player)
+                    title << " feet=" << playerFrame.state.feet.x << ',' << playerFrame.state.feet.y
+                          << ',' << playerFrame.state.feet.z
+                          << " grounded=" << playerFrame.state.grounded;
+                title << " capture=" << (window.mouseCaptured() ? "on" : "off");
                 window.setTitle(title.str());
                 titleElapsed = 0;
-                lookX = 0;
-                lookY = 0;
             }
             const bool presented = running && renderer && renderer->render();
             if (options.frameLimit && ++frames >= *options.frameLimit) {

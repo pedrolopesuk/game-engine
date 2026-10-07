@@ -138,6 +138,8 @@ struct Player::Impl {
     core::Camera camera;
     core::Vec3 previous;
     std::uint64_t ticks = 0;
+    int health = 100;
+    bool alive = true;
     bool jump = false;
     bool reset = false;
     bool reload = false;
@@ -193,13 +195,25 @@ struct Player::Impl {
         CombatEvents combatEvents;
         for (unsigned tick = 0; tick < plan.count; ++tick) {
             previous = world.state().feet;
-            if (reset || previous.y < -20) {
+            if (reset) {
                 world.reset();
                 combat.reset();
+                health = 100;
+                alive = true;
                 previous = world.state().feet;
                 camera.yaw = 0;
                 camera.pitch = -.12f;
                 reset = false;
+                jump = false;
+                reload = false;
+            } else if (!alive) {
+                jump = false;
+                reload = false;
+            } else if (previous.y < -20) {
+                // Falling out of the authored arena is the starter game's single environmental
+                // damage/death path. Reset remains explicit so the HUD can show the defeated state.
+                health = 0;
+                alive = false;
                 jump = false;
                 reload = false;
             } else {
@@ -212,6 +226,16 @@ struct Player::Impl {
                 const core::Vec3 aim{-std::sin(camera.yaw) * std::cos(camera.pitch),
                                      std::sin(camera.pitch),
                                      -std::cos(camera.yaw) * std::cos(camera.pitch)};
+                if (world.state().feet.y < -20) {
+                    health = 0;
+                    alive = false;
+                    world.reset();
+                    previous = world.state().feet;
+                    jump = false;
+                    reload = false;
+                    ++ticks;
+                    continue;
+                }
                 const auto events = combat.tick(world, eye, aim, fireHeld, reload,
                                                 static_cast<float>(core::simulationStepSeconds));
                 combatEvents.shots += events.shots;
@@ -231,8 +255,9 @@ struct Player::Impl {
         camera.position = {previous.x + (state.feet.x - previous.x) * alpha,
                            previous.y + (state.feet.y - previous.y) * alpha + 1.6f,
                            previous.z + (state.feet.z - previous.z) * alpha};
-        return {camera,       state, combat.weapon(),    combat.targets(),
-                combatEvents, ticks, plan.droppedSeconds};
+        return {camera,       state, combat.weapon(),     combat.targets(),
+                combatEvents, ticks, plan.droppedSeconds, health,
+                alive};
     }
 };
 

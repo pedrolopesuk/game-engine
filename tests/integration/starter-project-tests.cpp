@@ -1,0 +1,198 @@
+#include "engine/core/input.hpp"
+#include "engine/resources/resource-manager.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/scene.hpp"
+#include "gameplay/fps/player.hpp"
+#include "projects/fps-editor/project.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+struct TemporaryRoot {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("fps-starter-project-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    TemporaryRoot() {
+        require(std::filesystem::create_directory(path), "starter fixture root must be new");
+    }
+    ~TemporaryRoot() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+std::vector<fps::scene::Entity> resolve(fps::resources::ResourceManager &resources,
+                                        const fps::scene::Scene &scene) {
+    auto entities = scene.worldEntities();
+    for (auto &entity : entities)
+        if (entity.gameObject)
+            entity = fps::scene::resolveGameObjectInstance(resources, entity).entity;
+    return entities;
+}
+
+fps::gameplay::PlayerFrame fireOnce(const std::vector<fps::scene::Entity> &entities,
+                                    const fps::scene::WeaponComponent &weapon) {
+    fps::gameplay::Player player(entities, {}, weapon);
+    fps::core::InputState input;
+    input.setFocused(true);
+    input.addMouseMotion(0, -101);
+    player.advance(input, 0);
+    input.beginFrame();
+    input.setButton(fps::core::InputButton::MouseLeft, true);
+    return player.advance(input, 1.0 / 60);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        require(argc == 2, "Usage: fps_starter_project_tests <starter-project-root>");
+        using namespace fps;
+        const auto project =
+            editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
+        resources::ResourceManager resources(project.assetRoot());
+        auto authored = scene::Scene::load(project.sceneFile());
+        require(authored.entities().size() == 12,
+                "starter scene must contain the authored floor, walls, cover and three targets");
+        require(
+            std::all_of(authored.entities().begin(), authored.entities().end(),
+                        [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
+            "every starter arena object must be a GameObjectInstance");
+        auto entities = resolve(resources, authored);
+        const auto targetCount =
+            std::count_if(entities.begin(), entities.end(),
+                          [](const auto &entity) { return entity.collider.target != 0; });
+        require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        const auto rifleA = scene::loadWeaponComponent(resources, "gameobjects/rifle-a.fpsobj");
+        const auto rifleB = scene::loadWeaponComponent(resources, "gameobjects/rifle-b.fpsobj");
+        require(rifleA.weaponId != rifleB.weaponId && rifleA.damage == 25 && rifleB.damage == 50 &&
+                    rifleA.magazine == 30 && rifleB.magazine == 12 &&
+                    rifleA.fireInterval != rifleB.fireInterval,
+                "both Blueprint assets must supply distinct validated Combat configuration");
+        const auto hitA = fireOnce(entities, rifleA);
+        const auto hitB = fireOnce(entities, rifleB);
+        const auto centerA = std::find_if(hitA.targets.begin(), hitA.targets.end(),
+                                          [](const auto &target) { return target.id == 2; });
+        const auto centerB = std::find_if(hitB.targets.begin(), hitB.targets.end(),
+                                          [](const auto &target) { return target.id == 2; });
+        require(hitA.combat.hits == 1 && centerA != hitA.targets.end() && centerA->health == 75 &&
+                    hitA.weapon.magazine == 29,
+                "Rifle A must shoot the authored target and apply its configured damage/ammo");
+        require(hitB.combat.hits == 1 && centerB != hitB.targets.end() && centerB->health == 50 &&
+                    hitB.weapon.magazine == 11,
+                "Rifle B must use the same Combat path with its different data");
+
+        gameplay::Player reloadPlayer(entities, {}, rifleB);
+        core::InputState reloadInput;
+        reloadInput.setFocused(true);
+        reloadInput.addMouseMotion(0, -101);
+        reloadPlayer.advance(reloadInput, 0);
+        reloadInput.beginFrame();
+        reloadInput.setButton(core::InputButton::MouseLeft, true);
+        reloadPlayer.advance(reloadInput, 1.0 / 60);
+        reloadInput.beginFrame();
+        reloadInput.setButton(core::InputButton::MouseLeft, false);
+        reloadInput.setButton(core::InputButton::R, true);
+        auto reloadState = reloadPlayer.advance(reloadInput, 1.0 / 60);
+        require(reloadState.weapon.reloading, "Blueprint weapon must start a manual reload");
+        for (int tick = 0; tick < 100; ++tick) {
+            reloadInput.beginFrame();
+            reloadState = reloadPlayer.advance(reloadInput, 1.0 / 60);
+        }
+        require(!reloadState.weapon.reloading && reloadState.weapon.magazine == rifleB.magazine,
+                "Blueprint reload duration/capacity must affect runtime ammunition");
+
+        gameplay::Player targetPlayer(entities, {}, rifleB);
+        core::InputState targetInput;
+        targetInput.setFocused(true);
+        targetInput.addMouseMotion(0, -101);
+        targetPlayer.advance(targetInput, 0);
+        targetInput.beginFrame();
+        targetInput.setButton(core::InputButton::MouseLeft, true);
+        gameplay::PlayerFrame targetState;
+        for (int tick = 0; tick < 20; ++tick) {
+            targetInput.beginFrame();
+            targetInput.setButton(core::InputButton::MouseLeft, true);
+            targetState = targetPlayer.advance(targetInput, 1.0 / 60);
+        }
+        const auto defeated = std::find_if(targetState.targets.begin(), targetState.targets.end(),
+                                           [](const auto &target) { return target.id == 2; });
+        require(defeated != targetState.targets.end() && !defeated->alive && defeated->health == 0,
+                "Rifle B must defeat a target using Blueprint-configured damage");
+        targetInput.beginFrame();
+        targetInput.setButton(core::InputButton::MouseLeft, false);
+        targetInput.setButton(core::InputButton::F, true);
+        targetState = targetPlayer.advance(targetInput, 1.0 / 60);
+        const auto restored = std::find_if(targetState.targets.begin(), targetState.targets.end(),
+                                           [](const auto &target) { return target.id == 2; });
+        require(restored != targetState.targets.end() && restored->alive &&
+                    restored->health == restored->maxHealth &&
+                    targetState.weapon.magazine == rifleB.magazine,
+                "restart must restore target health and weapon state");
+
+        gameplay::Player mover(entities);
+        core::InputState movement;
+        movement.setFocused(true);
+        movement.setButton(core::InputButton::A, true);
+        gameplay::PlayerFrame moved;
+        for (int tick = 0; tick < 30; ++tick) {
+            movement.beginFrame();
+            moved = mover.advance(movement, 1.0 / 60);
+        }
+        require(std::abs(moved.state.feet.x + 2) < .03f && moved.state.grounded,
+                "starter scene colliders must support the existing FPS player movement");
+
+        gameplay::Player emptyWorldPlayer(std::span<const scene::Entity>{});
+        core::InputState fallInput;
+        fallInput.setFocused(true);
+        gameplay::PlayerFrame fallen;
+        for (int tick = 0; tick < 300 && fallen.alive; ++tick) {
+            fallInput.beginFrame();
+            fallen = emptyWorldPlayer.advance(fallInput, 1.0 / 60);
+        }
+        require(!fallen.alive && fallen.health == 0,
+                "falling outside the arena must reach the bounded player death state");
+        fallInput.beginFrame();
+        fallInput.setButton(core::InputButton::F, true);
+        const auto restarted = emptyWorldPlayer.advance(fallInput, 1.0 / 60);
+        require(restarted.alive && restarted.health == 100 &&
+                    std::abs(restarted.state.feet.z - 3) < .01f,
+                "the existing reset control must restore player health and spawn state");
+
+        TemporaryRoot copy;
+        std::filesystem::copy(project.root(), copy.path / "project",
+                              std::filesystem::copy_options::recursive);
+        const auto copiedProject =
+            editor::ProjectDocument::load(copy.path / "project/starter.fpsproj");
+        auto reloadedScene = scene::Scene::load(copiedProject.sceneFile());
+        const auto before = reloadedScene;
+        reloadedScene.save(copiedProject.sceneFile());
+        reloadedScene = scene::Scene::load(copiedProject.sceneFile());
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 12,
+                "starter project scene must survive project-backed save/reload unchanged");
+        resources::ResourceManager copiedResources(copiedProject.assetRoot());
+        for (const auto *weaponPath : {"gameobjects/rifle-a.fpsobj", "gameobjects/rifle-b.fpsobj"})
+            require(scene::loadWeaponComponent(copiedResources, weaponPath).magazine > 0,
+                    "copied project weapon Blueprints must reload through ResourceManager");
+
+        std::cout
+            << "Starter project/scene, Blueprint arena resolution, two Combat weapon variants, "
+               "movement, reload, fall-death/reset and save/reload passed\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

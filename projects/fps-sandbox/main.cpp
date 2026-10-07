@@ -15,21 +15,22 @@ int main(int argc, char **argv) {
         }
         const auto options = fps::core::parseCommandLine(arguments);
         if (options.showHelp) {
-            std::cout << "FPS Engine Vulkan bootstrap\n"
+            std::cout << "FPS Starter - project-backed FPS sandbox\n"
                          "Usage: fps_sandbox [--help] [--version] [--log-file PATH] [--frames N] "
-                         "[--bind action=button]\n"
+                         "[--weapon rifle-a|rifle-b] [--bind action=button]\n"
                          "Opens a depth-tested 3D scene; close the window to exit.\n"
                          "--log-file appends logs; parent directory must already exist.\n"
                          "--frames bounds a test/demo launch (1..1000000 loop iterations).\n";
             std::cout
                 << "--bind action=button overrides one action; repeat for different actions.\n"
                    "Actions: move-forward, move-back, move-left, move-right, jump, sprint, fire, "
-                   "reload, reset.\n"
+                   "reload, reset, pause, return-to-menu.\n"
                    "Buttons: a..z, space, left-shift, left-ctrl, mouse-left/right/middle.\n"
                    "Defaults: WASD, Space jump, Left Shift sprint, F reset, LMB fire, R reload.\n"
                    "Tab toggles mouse capture; Esc releases it; focus loss resets input.\n"
-                   "WASD walks with collision/gravity; captured mouse aims at three test targets.\n"
-                   "Tuning is versioned assets/player.cfg and assets/weapon.cfg; simulation uses "
+                   "Start with Space, pause with P, restart with F, return with Q.\n"
+                   "WASD walks with collision/gravity; captured mouse aims at authored targets.\n"
+                   "Choose the data-backed rifle with --weapon rifle-a|rifle-b; simulation uses "
                    "60 Hz ticks.\n";
             std::cout << "--no-render runs the SDL-only shell (headless/dummy video tests).\n"
                          "--require-validation fails if Khronos validation/debug layers are "

@@ -34,6 +34,8 @@ struct PlayerFrame {
     CombatEvents combat;
     std::uint64_t ticks = 0;
     double droppedSeconds = 0;
+    int health = 100;
+    bool alive = true;
 };
 
 // Presentation look consumes each mouse count once. Simulation buffers jump/reset press

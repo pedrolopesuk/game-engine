@@ -17,6 +17,8 @@ enum class InputAction {
     Fire,
     Reload,
     Reset,
+    Pause,
+    ReturnToMenu,
     Count
 };
 enum class InputButton {

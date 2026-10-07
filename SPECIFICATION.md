@@ -843,9 +843,10 @@ A feature is done only when:
 
 Milestones are dependency ordered. Dates are intentionally omitted because duration depends on the
 developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
-2026): M0–M3 are complete, including the professional M3 editor UI pass. M4 is active; M4.1 and
-M4.2 are complete, and M4.3 is next. M5 is intentionally deferred until M4 establishes the engine
-concepts and runtime consumers it will use.**
+2026): M0–M3 and M4.1–M4.3 are complete, including the professional M3 editor UI pass and the M4.3
+Blueprint authoring/instance vertical slice. M4-VS1 Starter FPS Vertical Slice is complete; M4.4
+Animation Foundation is next. M5 is intentionally deferred until M4 establishes the engine concepts
+and runtime consumers it will use.**
 
 ## M0 — Repository and build foundation — COMPLETE
 
@@ -990,6 +991,36 @@ Acceptance:
 - prefab edits have defined propagation behavior and do not silently overwrite overrides;
 - invalid versions, components, or asset references fail safely with actionable diagnostics;
 - serialization and editor workflows have automated/native coverage.
+
+### M4-VS1 — Starter FPS Vertical Slice
+
+**Purpose:** establish a small, coherent, project-backed FPS reference game using the M0–M4.3
+systems already in the repository. This integration milestone precedes M4.4 without changing the
+scope or acceptance criteria of the later M4 subsystems.
+
+Deliver:
+- a project-backed editable starter scene containing a readable, collidable graybox arena;
+- the existing FPS player, hitscan Combat, targets, and HUD operating on that authored scene;
+- at least two ResourceManager-backed weapon GameObjectBlueprint assets whose data changes runtime
+  behavior through the same Combat implementation;
+- the minimum player-health/damage/death/reset path needed for this vertical slice, without a general
+  attribute or respawn framework;
+- a simple starter-game start/pause/restart/return flow that remains distinct from editor Play/Stop;
+- editor open/edit/save/play/stop and project/scene save/reload compatibility for the starter content.
+
+Acceptance:
+- launching the sandbox clearly identifies the starter FPS and enters its playable project scene;
+- the scene and Game Object resources load, save, and reload through existing project/resource APIs;
+- movement, look, shooting, reload, damage, target defeat/reset, and both Blueprint weapon variants
+  are exercised by focused automated integration tests;
+- basic HUD state follows runtime health, ammo, weapon, and hit state without owning gameplay data;
+- editor Play/Stop leaves authored scene state unchanged, and starter content remains editable;
+- applicable Debug/Release, integration, formatting, and renderer/editor visual checks pass;
+- no M4.4+ or M5 subsystem is implemented as part of this vertical slice.
+
+Intentional limits: no bots, navigation, animation, audio, packaging, multiplayer, generic UI framework,
+advanced player attributes, or high-detail art. The executable remains the development sandbox; M4.8
+owns reproducible packaged distribution.
 
 ### M4.4 — Animation Foundation
 

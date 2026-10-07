@@ -10,7 +10,8 @@ param(
     [switch]$ExerciseInspectorHistory,
     [switch]$ExerciseProjectWorkflow,
     [switch]$ExerciseLayout,
-    [switch]$ExerciseBlueprintWorkflow
+    [switch]$ExerciseBlueprintWorkflow,
+    [switch]$ExerciseStarterProject
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,7 @@ $runSceneInteraction = $ExerciseViewport -or $ExerciseEditorTools -or $ExerciseP
 if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     $ExerciseInspectorHistory -or $ExerciseEditorTools -or $ExercisePlayTuning -or
     $ExerciseHierarchy -or $ExerciseProjectWorkflow -or $ExerciseLayout -or
-    $ExerciseBlueprintWorkflow) {
+    $ExerciseBlueprintWorkflow -or $ExerciseStarterProject) {
     $fixture = "$image.fixture"
     if (Test-Path $fixture) { throw 'Choose a new fixture path.' }
     $source = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Executable))
@@ -76,6 +77,10 @@ if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     Copy-Item ([IO.Path]::GetFullPath($Executable)) "$fixture/fps_editor.exe"
     Copy-Item "$source/assets" "$fixture/assets" -Recurse
     Copy-Item "$source/shaders" "$fixture/shaders" -Recurse
+    if ($ExerciseStarterProject) {
+        Copy-Item "$source/starter-project" "$fixture/starter-project" -Recurse
+        $env:FPS_ENGINE_TEST_PROJECT = "$fixture/starter-project/starter.fpsproj"
+    }
     $Executable = "$fixture/fps_editor.exe"
 
     if ($ExerciseUnsavedChanges) {
@@ -310,6 +315,24 @@ try {
     $height = $rect.Bottom - $rect.Top
     $bitmap = New-Object Drawing.Bitmap($width, $height)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
+
+    if ($ExerciseStarterProject) {
+        $log = Get-Content "$image.stdout.log" -Raw
+        if ($log -notmatch 'event=project-opened file=[^\r\n]*starter\.fpsproj scene=scenes/starter_arena\.fps') {
+            throw 'Editor did not open the project-backed starter arena.'
+        }
+        $scenePath = "$fixture/starter-project/scenes/starter_arena.fps"
+        $baseline = Get-Content $scenePath -Raw
+        Click-At 70 60 # Play the authored starter scene.
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-started') {
+            throw 'Editor Play did not start the project-backed starter scene.'
+        }
+        Tap-Key 0x79 # F10 stops Play.
+        if ((Get-Content $scenePath -Raw) -cne $baseline) {
+            throw 'Editor Play/Stop changed the authored starter scene file.'
+        }
+        Write-Output 'Starter project opened in the editor; Play/Stop preserved its authored scene.'
+    }
 
     if ($ExerciseProjectWorkflow) {
         $log = Get-Content "$image.stdout.log" -Raw

@@ -6,14 +6,15 @@
 namespace fps::core {
 
 InputBindings defaultInputBindings() {
-    return {InputButton::W,         InputButton::S,     InputButton::A,
-            InputButton::D,         InputButton::Space, InputButton::LeftShift,
-            InputButton::MouseLeft, InputButton::R,     InputButton::F};
+    return {InputButton::W,     InputButton::S,         InputButton::A,         InputButton::D,
+            InputButton::Space, InputButton::LeftShift, InputButton::MouseLeft, InputButton::R,
+            InputButton::F,     InputButton::P,         InputButton::Q};
 }
 
 std::optional<InputAction> parseInputAction(std::string_view name) {
-    constexpr std::array names{"move-forward", "move-back", "move-left", "move-right", "jump",
-                               "sprint",       "fire",      "reload",    "reset"};
+    constexpr std::array names{"move-forward", "move-back", "move-left",     "move-right",
+                               "jump",         "sprint",    "fire",          "reload",
+                               "reset",        "pause",     "return-to-menu"};
     for (std::size_t i = 0; i < names.size(); ++i) {
         if (name == names[i]) {
             return static_cast<InputAction>(i);

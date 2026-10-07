@@ -9,6 +9,7 @@ namespace fps::core {
 ApplicationOptions parseCommandLine(std::span<const std::string_view> arguments) {
     ApplicationOptions options;
     std::array<bool, inputActionCount> rebound{};
+    bool weaponSpecified = false;
     for (std::size_t i = 0; i < arguments.size(); ++i) {
         const auto argument = arguments[i];
         if (argument == "--help" && !options.showHelp) {
@@ -32,6 +33,17 @@ ApplicationOptions parseCommandLine(std::span<const std::string_view> arguments)
                 throw std::invalid_argument("--frames requires an integer from 1 to 1000000");
             }
             options.frameLimit = frames;
+        } else if (argument == "--weapon" && !weaponSpecified) {
+            if (++i == arguments.size() || arguments[i].empty() || arguments[i].starts_with("--")) {
+                throw std::invalid_argument("--weapon requires rifle-a or rifle-b");
+            }
+            if (arguments[i] == "rifle-a")
+                options.weapon = "gameobjects/rifle-a.fpsobj";
+            else if (arguments[i] == "rifle-b")
+                options.weapon = "gameobjects/rifle-b.fpsobj";
+            else
+                throw std::invalid_argument("--weapon must be rifle-a or rifle-b");
+            weaponSpecified = true;
         } else if (argument == "--no-render" && options.render) {
             options.render = false;
         } else if (argument == "--require-validation" && !options.requireValidation) {
@@ -63,6 +75,8 @@ ApplicationOptions parseCommandLine(std::span<const std::string_view> arguments)
     if (!options.render && options.requireValidation) {
         throw std::invalid_argument("--require-validation cannot be combined with --no-render");
     }
+    if (weaponSpecified && !options.render)
+        throw std::invalid_argument("--weapon requires rendered gameplay");
     return options;
 }
 

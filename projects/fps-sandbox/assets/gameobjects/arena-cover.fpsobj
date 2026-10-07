@@ -1,0 +1,14 @@
+fps-game-object 1
+name "Arena Cover"
+component mesh
+mesh ""
+texture ""
+tint 0.10 0.34 0.42 1
+tiling 1
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+endcomponent
