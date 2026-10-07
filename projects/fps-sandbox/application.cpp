@@ -36,6 +36,8 @@ struct StarterProject {
 };
 
 StarterProject loadStarterProject(const std::filesystem::path &manifest) {
+    if (!std::filesystem::is_regular_file(manifest))
+        throw std::runtime_error("starter project manifest is missing: " + manifest.string());
     std::ifstream input(manifest, std::ios::binary);
     std::string magic;
     unsigned version = 0;
@@ -63,8 +65,15 @@ StarterProject loadStarterProject(const std::filesystem::path &manifest) {
     if (!input.eof() || !hasAssets || !hasScene || scene.extension() != ".fps")
         throw std::runtime_error("starter project manifest is malformed or incomplete");
     const auto root = std::filesystem::canonical(manifest).parent_path();
-    const auto assetRoot = std::filesystem::canonical(root / assets);
-    const auto sceneFile = std::filesystem::canonical(root / scene);
+    const auto assetPath = root / assets;
+    const auto scenePath = root / scene;
+    if (!std::filesystem::is_directory(assetPath))
+        throw std::runtime_error("starter project asset directory is missing: " +
+                                 assetPath.string());
+    if (!std::filesystem::is_regular_file(scenePath))
+        throw std::runtime_error("starter project startup scene is missing: " + scenePath.string());
+    const auto assetRoot = std::filesystem::canonical(assetPath);
+    const auto sceneFile = std::filesystem::canonical(scenePath);
     const auto insideRoot = [&](const std::filesystem::path &path) {
         return std::mismatch(root.begin(), root.end(), path.begin(), path.end()).first ==
                root.end();
@@ -136,6 +145,8 @@ void runApplication(const ApplicationOptions &options) {
         const auto project =
             loadStarterProject(platform::executableDirectory() / "starter-project/starter.fpsproj");
         auto authoredScene = scene::Scene::load(project.scene);
+        log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
+                 " entities=" + std::to_string(authoredScene.entities().size()));
         fps::audio::AudioSystem audio(options.render);
         log.info(audio.status().available
                      ? "subsystem=audio event=initialized backend=miniaudio"
@@ -256,8 +267,6 @@ void runApplication(const ApplicationOptions &options) {
                          firing.info.diagnostic.describe());
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
-            log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
-                     " entities=" + std::to_string(runtimeEntities.size()));
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }

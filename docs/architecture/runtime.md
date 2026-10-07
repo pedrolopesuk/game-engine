@@ -301,6 +301,28 @@ Opening a project validates its scene and asset root before switching renderer/b
 updates the active project's scene reference. Dirty scene switches/exits use Save/Discard/Cancel, and
 Inspector edits use actual scene snapshots for Undo/Redo and saved-state comparison.
 
+## M4.8 Windows sandbox package
+
+`scripts/package.cmd [windows-debug|windows-release] [output-directory]` stages `fps_sandbox.exe`,
+the six compiled SPIR-V shaders, the generated checker texture and a copy of the build-tree starter
+project. It runs the small `fps_package_nav` build tool against that staged copy; the tool resolves
+the authored scene's Blueprint colliders and writes the versioned `assets/navigation/scenes/`
+`.fpsnav` resource. The source project and editor are not package inputs at runtime, and the runtime
+continues to resolve its project by the executable-relative `starter-project/starter.fpsproj` path.
+Project/scene/asset references remain relative. Re-running the command replaces only a directory
+previously marked as an FPS package; it refuses arbitrary existing output directories.
+
+SDL3, Jolt, miniaudio and Recast/Detour are statically linked in this build. The package includes no
+editor executable or ImGui library. On Release builds the packager inspects PE imports and includes
+the required redistributable MSVC CRT DLLs from the installed toolchain; Windows system components
+and Vulkan drivers remain machine-provided. Debug CRTs are development-only and are not copied, so
+Release is the distributable configuration. The clean-machine checklist in `docs/agent/status.md`
+records validation requirements. `--no-render`
+still initializes SDL and loads/logs the packaged project and scene, while skipping renderer-only
+resource consumers. Missing manifest, asset directory or startup scene errors identify the expected
+packaged path. This is a relocatable loose-file distribution only: no cooking, archive, installer,
+patching, or crash service is added.
+
 ## M4.1 project resource identity and lifecycle
 
 `engine/resources/resource-manager.*` supplies the synchronous CPU resource cache used by the renderer

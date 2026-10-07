@@ -198,6 +198,11 @@ target_compile_definitions(fps_sandbox PRIVATE FPS_ENGINE_VERSION="${PROJECT_VER
 set_target_properties(fps_sandbox PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_sandbox)
 
+add_executable(fps_package_nav tools/package-nav.cpp)
+target_link_libraries(fps_package_nav PRIVATE fps_game_objects fps_navigation)
+set_target_properties(fps_package_nav PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_package_nav)
+
 add_executable(fps_editor projects/fps-editor/main.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
     fps_resources fps_animation fps_audio fps_navigation fps_imgui SDL3::SDL3-static)
@@ -295,6 +300,11 @@ if(BUILD_TESTING)
     add_test(NAME integration.application
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/application-test.py
                 $<TARGET_FILE:fps_sandbox>)
+    add_test(NAME integration.package-smoke
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/package-smoke-test.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/scripts/package.py
+                $<TARGET_FILE:fps_sandbox> $<TARGET_FILE:fps_package_nav>
+                ${CMAKE_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
     add_executable(fps_platform_tests tests/integration/platform-tests.cpp)
     target_link_libraries(fps_platform_tests PRIVATE fps_application fps_platform SDL3::SDL3-static)
     target_compile_definitions(fps_platform_tests PRIVATE SDL_MAIN_HANDLED)
@@ -312,7 +322,8 @@ if(BUILD_TESTING)
         set_tests_properties(integration.renderer integration.renderer-failures
             PROPERTIES TIMEOUT 60 LABELS "gpu")
     endif()
-    set_tests_properties(core.command-line core.input-timing integration.application integration.platform
+    set_tests_properties(core.command-line core.input-timing integration.application
+        integration.package-smoke integration.platform
         PROPERTIES TIMEOUT 30)
     set_tests_properties(integration.platform PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 endif()

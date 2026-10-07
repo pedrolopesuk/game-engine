@@ -4,8 +4,9 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.7 and M4-VS1 are implemented.
-- **Next:** M4.8 Packaged Sandbox, in specification order.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.8 and M4-VS1 are implemented;
+  M4.8 clean-machine and rendered-play verification remains pending.
+- **Next:** M4 exit review; M5 remains deferred until all M4 exit checks are accepted.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
@@ -72,6 +73,43 @@ human-like behavior. **Pending human verification:** launch the sandbox, press S
 Starter Bot move and fire at the arena targets; open the starter project in `fps_editor`, use Play,
 observe the runtime bot, then Stop and confirm the authored scene is unchanged. Visually inspect bot
 movement and target response in both applications.
+
+## M4.8 Packaged Sandbox — implemented; clean-machine and rendered-play verification pending
+
+`scripts\package.cmd [windows-debug|windows-release] [output-directory]` creates a relocatable
+loose-file package from the selected CMake build output (default Release). It contains
+`fps_sandbox.exe`, the six compiled SPIR-V shaders, the generated checker texture, and the complete
+build-tree starter project with scene, Blueprint assets, bot/player/weapon configuration, WAV audio,
+and animated mesh. `fps_package_nav` resolves the project scene and Blueprints and writes a matching
+versioned `.fpsnav` into the staged project; source/build project data is not modified. The packager
+inspects executable imports and copies the installed Release MSVC CRT DLLs. SDL3, Jolt, miniaudio and
+Recast/Detour are static. No editor executable or ImGui is included. Debug packages are developer
+smoke artifacts; the non-redistributable debug CRT is not bundled. No cooking, archive, installer or
+patching is included.
+
+The sandbox locates the project beside its executable, not from the current directory. Missing
+manifest, asset directory and startup scene diagnostics name the expected path. In `--no-render` mode
+the application still loads/logs the packaged project and scene while skipping GPU initialization.
+`integration.package-smoke` builds a package from build output in a temporary path containing spaces,
+launches from an unrelated working directory, verifies project/scene startup and required runtime
+payloads, confirms the editor is absent, then hides the startup scene and manifest in separate runs
+and checks nonzero exit plus actionable diagnostics. This is headless packaging/startup verification,
+not a claim that the playable rendered loop or audio was visually/audibly checked in the package.
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` pass with
+CTest **19/19** each; package smoke confirms Release MSVC CRT collection. clang-format 20.1.8,
+`python scripts/check-format.py`, and `git diff --check` pass. Strict GPU CTest and rendered package
+play were not run for this slice.
+
+Design/ownership: `docs/architecture/runtime.md` and ADR 0018. **Pending human verification:**
+1. Run `scripts\package.cmd windows-release` and launch `dist\fps-sandbox\fps_sandbox.exe` from a
+   different working directory on a clean supported Windows x64 machine with no checkout, editor,
+   build tools, developer preferences or credentials available. Confirm startup works with the
+   machine's supported Vulkan driver and Windows components; confirm missing required runtime
+   dependency diagnostics where the OS permits reporting them.
+2. In the rendered package, verify the authored arena, animation, nav overlay, and audio emitter;
+   press Space, walk/look/fire/reload, observe the Starter Bot engage, pause/resume with P, restart
+   with F, return with Q, then quit with X/window close. Confirm there are no source-tree paths in
+   logs and that moving the package to a path with spaces still works.
 
 ## M4.5 Audio Foundation — accepted (6 October 2026)
 
