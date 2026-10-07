@@ -1,17 +1,40 @@
 #pragma once
 
 #include "engine/scene/scene.hpp"
+#include "projects/fps-editor/selection-set.hpp"
 
 #include <imgui.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace fps::editor {
 
-// Right-clicking a row selects it and, when `contextEntity` is set, reports the entity so the
-// caller can open the shared actor context menu.
-float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_t &selected,
-                   const ImGuiTextFilter &filter, float guideX = -1,
-                   std::uint64_t *contextEntity = nullptr);
+// What the user did in the Outliner this frame. The caller applies clicks after the whole tree
+// is drawn, so a Shift+click range can use the complete visible row order.
+struct OutlinerEvents {
+    std::uint64_t clicked = 0; // left-clicked row (0 = none)
+    bool shift = false;
+    bool ctrl = false;
+    std::uint64_t context = 0;          // right-clicked row (0 = none)
+    std::vector<std::uint64_t> visible; // drawn rows, top to bottom
+};
+
+// Draws the hierarchy rows under `parent`; selected rows are highlighted.
+float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const SelectionSet &selection,
+                   const ImGuiTextFilter &filter, OutlinerEvents &events, float guideX = -1);
+
+// Applies a recorded left click: plain = only that row, Ctrl = toggle, Shift = visible range.
+// A right-clicked row outside the selection becomes the only selection; inside it, the primary.
+inline void applyOutlinerEvents(SelectionSet &selection, const OutlinerEvents &events) {
+    if (events.clicked != 0)
+        selection.outlinerClick(events.visible, events.clicked, events.shift, events.ctrl);
+    if (events.context != 0) {
+        if (selection.contains(events.context))
+            selection.setPrimary(events.context);
+        else
+            selection.selectOnly(events.context);
+    }
+}
 
 } // namespace fps::editor

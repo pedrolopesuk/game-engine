@@ -332,7 +332,7 @@ struct Renderer::Impl {
     std::unordered_map<std::uint64_t, AnimatedGpuMesh> animatedMeshes;
     VkDeviceSize importedMeshBytes = 0;
     bool useScenario = false;
-    std::uint64_t selectedEntity = 0;
+    std::unordered_set<std::uint64_t> selectedEntities;
     bool viewportConstrained = false;
     VkRect2D viewportRect{};
 
@@ -2173,7 +2173,7 @@ struct Renderer::Impl {
             }
             // Inverted hull, drawn after scene depth: only the expanded silhouette survives.
             for (const auto &entity : scenario) {
-                if (!entity.mesh || entity.id != selectedEntity ||
+                if (!entity.mesh || !selectedEntities.contains(entity.id) ||
                     failedEntities.contains(entity.id)) {
                     continue;
                 }
@@ -3221,7 +3221,16 @@ void Renderer::setAnimatedMesh(std::uint64_t entity, const std::string &asset,
 }
 
 void Renderer::setSelectedEntity(std::uint64_t id) {
-    impl->selectedEntity = id;
+    impl->selectedEntities.clear();
+    if (id != 0)
+        impl->selectedEntities.insert(id);
+}
+
+void Renderer::setSelectedEntities(std::span<const std::uint64_t> ids) {
+    impl->selectedEntities.clear();
+    for (const auto id : ids)
+        if (id != 0)
+            impl->selectedEntities.insert(id);
 }
 
 void Renderer::setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,

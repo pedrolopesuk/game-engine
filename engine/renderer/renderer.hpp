@@ -119,6 +119,8 @@ class Renderer {
                          std::span<const resources::MeshVertex> vertices);
     // Depth-tested, thin selected-mesh silhouette; 0 clears. Scenario path only.
     void setSelectedEntity(std::uint64_t id);
+    // Multi-selection (ADR 0042): every listed entity gets the same silhouette; empty clears.
+    void setSelectedEntities(std::span<const std::uint64_t> ids);
     // Confine the 3D scene (and optional UI) to a pixel rectangle for a contained editor viewport.
     // Zero width/height clears the constraint and uses the full attachment. Coordinates are in
     // framebuffer pixels with the origin at the top-left.

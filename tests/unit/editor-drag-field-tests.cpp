@@ -41,12 +41,14 @@ void speedScaling() {
 }
 
 void resetRule() {
-    require(dragFieldResetRequested(true, true), "Alt+double-click resets");
-    require(!dragFieldResetRequested(false, true), "plain double-click types instead");
+    require(dragFieldResetRequested(true, true), "Alt+click resets");
+    require(!dragFieldResetRequested(false, true), "plain click drags or types instead");
     require(!dragFieldResetRequested(true, false), "Alt alone does nothing");
-    require(std::string_view(dragFieldHint).find("Alt+double-click: reset") !=
-                std::string_view::npos,
+    require(std::string_view(dragFieldHint).find("Alt+click: reset") != std::string_view::npos,
             "hint documents the reset");
+    require(std::string_view(dragFieldHint).find("double-click: reset") == std::string_view::npos,
+            "hint no longer mentions the old gesture");
+    require(std::string_view(mixedValueText) == "--", "mixed values render in ASCII");
 }
 
 void interiorPointerStays() {

@@ -82,7 +82,7 @@ inline bool validationSafe(const resources::DataTable &table, std::string &messa
 } // namespace detail
 
 // Returns true after a successful save so the caller can reload the resource.
-// Values for a newly added row; also what Alt+double-click resets a cell to.
+// Values for a newly added row; also what Alt+click resets a cell to.
 inline resources::BotTuningRow newBotTuningRow() {
     return {"NewBot", 2.5f, 30, .35f, 3, 7};
 }

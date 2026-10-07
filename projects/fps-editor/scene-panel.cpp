@@ -25,8 +25,8 @@ bool outlinerSubtreeMatches(const scene::Scene &scene, std::uint64_t parent,
 }
 } // namespace
 
-float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_t &selected,
-                   const ImGuiTextFilter &filter, float guideX, std::uint64_t *contextEntity) {
+float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const SelectionSet &selection,
+                   const ImGuiTextFilter &filter, OutlinerEvents &events, float guideX) {
     namespace ui = fps::editor::ui;
     float lastMiddle = -1;
     for (const auto &entity : scene.entities()) {
@@ -46,7 +46,8 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
                      ImGuiTreeNodeFlags_DefaultOpen;
         if (!children)
             flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-        const bool isSelected = selected == entity.id;
+        const bool isSelected = selection.contains(entity.id);
+        const bool isPrimary = selection.multiple() && selection.primary() == entity.id;
         if (isSelected)
             flags |= ImGuiTreeNodeFlags_Selected;
         ImGui::TableNextRow();
@@ -55,12 +56,14 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
         ImGui::AlignTextToFramePadding();
         const ImVec2 cursor = ImGui::GetCursorScreenPos();
         const bool open = ImGui::TreeNodeEx("##actor", flags);
-        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
-            selected = entity.id;
-        if (contextEntity && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
-            selected = entity.id;
-            *contextEntity = entity.id;
+        events.visible.push_back(entity.id);
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+            events.clicked = entity.id;
+            events.shift = ImGui::GetIO().KeyShift;
+            events.ctrl = ImGui::GetIO().KeyCtrl;
         }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            events.context = entity.id;
         const ImVec2 rowMin = ImGui::GetItemRectMin();
         const ImVec2 rowMax = ImGui::GetItemRectMax();
         const float middle = std::floor((rowMin.y + rowMax.y) * .5f) + .5f;
@@ -76,7 +79,10 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
                      : scene::builtinShapeFromReference(entity.meshAsset) ? ui::Icon::Primitive
                                                                           : ui::Icon::Mesh,
                      {textX + 7, middle},
-                     isSelected ? ui::color::textPrimary : ui::color::textTertiary, 14);
+                     isPrimary    ? ui::color::accent
+                     : isSelected ? ui::color::textPrimary
+                                  : ui::color::textTertiary,
+                     14);
         const float textY = middle - ImGui::GetFontSize() * .5f;
         draw->AddText({textX + 20, textY}, ui::color::textPrimary, entity.name.c_str());
         const auto id = "#" + std::to_string(entity.id);
@@ -89,9 +95,8 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, std::uint64_
         ImGui::TextUnformatted(type);
         ImGui::PopStyleColor();
         if (children && open) {
-            const float childLast =
-                drawOutliner(scene, entity.id, selected, filter,
-                             cursor.x + ImGui::GetFontSize() * .5f + 2, contextEntity);
+            const float childLast = drawOutliner(scene, entity.id, selection, filter, events,
+                                                 cursor.x + ImGui::GetFontSize() * .5f + 2);
             if (childLast >= 0)
                 draw->AddLine({cursor.x + ImGui::GetFontSize() * .5f + 2, rowMax.y},
                               {cursor.x + ImGui::GetFontSize() * .5f + 2, childLast},

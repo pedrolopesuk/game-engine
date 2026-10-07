@@ -371,6 +371,16 @@ Every runtime capability added overnight that has editable data now has editor U
   table legs) can move out; 0.1 mm contact slop lets flush objects slide. Plane mesh is now a
   closed unit-box slab (Scale Y = thickness) for a clean selection outline (ADR 0040/0041
   amendments).
+- Multi-selection (level editor, ADR 0042, Proposed): ordered selection with a primary (last
+  clicked). Viewport click / Shift or Ctrl+click toggle / empty click clears; Outliner adds
+  Shift+click visible range and Ctrl+click toggle. All selected actors get the outline; the
+  gizmo sits on the primary and move/rotate/scale apply to every selection root as one undo
+  entry (Solid in Editor clamps with the most restrictive stop). Delete, Duplicate, Copy/Paste,
+  Drop to Surface, Unparent, Reset Transform and Frame (F) act on the selection. Details shows
+  shared sections with "--" mixed values; edits write only the edited field/axis to all.
+  Status bar shows the count. Numeric field reset is now Alt+click (was Alt+double-click).
+  Pure helpers `selection-set.hpp`, `multi-edit.hpp`, `clampGroupMove`; test
+  `editor.selection`. Native check pending.
 - Audio emitter: mixer bus, attenuation curve, priority.
 - World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
   saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.

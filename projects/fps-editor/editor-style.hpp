@@ -675,28 +675,52 @@ inline DragFieldInput &dragFieldInput() {
     return input;
 }
 
+// The next numeric field (or ui::combo) shows a mixed value: the selected actors differ
+// (ADR 0042). Consumed by that field.
+inline bool &nextFieldMixed() {
+    static bool mixed = false;
+    return mixed;
+}
+inline void setNextFieldMixed(bool mixed) {
+    nextFieldMixed() = mixed;
+}
+inline bool takeNextFieldMixed() {
+    const bool mixed = nextFieldMixed();
+    nextFieldMixed() = false;
+    return mixed;
+}
+
 // Shared numeric drag field used by every editor panel: fast plain drag, Shift = precise, ImGui's
-// own speed tweaks off, double-click/Ctrl+click types, Alt+double-click resets to `resetValue`,
-// and a hover hint (appended to the field's own tooltip when given).
+// own speed tweaks off, double-click/Ctrl+click types, Alt+click resets to `resetValue`, and a
+// hover hint (appended to the field's own tooltip when given). A mixed field shows "--" until it
+// is dragged or typed into.
 template <typename T>
 bool numericField(const char *id, ImGuiDataType type, T *value, T resetValue, float speed,
                   T minimum, T maximum, const char *format, ImGuiSliderFlags flags,
                   const char *tooltip) {
     const ImGuiIO &io = ImGui::GetIO();
+    const bool mixed = takeNextFieldMixed();
     const bool bounded = maximum > minimum;
     const float effective = dragFieldSpeed(speed, static_cast<double>(minimum),
                                            static_cast<double>(maximum), io.KeyShift);
+    const ImGuiID item = ImGui::GetID(id);
+    // Typing needs the real format to parse; only an idle mixed field shows the placeholder.
+    const char *shown = mixed && ImGui::GetActiveID() != item ? mixedValueText : format;
+    const T before = *value;
     bool changed = ImGui::DragScalar(id, type, value, effective, bounded ? &minimum : nullptr,
-                                     bounded ? &maximum : nullptr, format,
+                                     bounded ? &maximum : nullptr, shown,
                                      flags | ImGuiSliderFlags_NoSpeedTweaks);
-    const ImGuiID item = ImGui::GetItemID();
     if (dragFieldResetRequested(dragFieldInput().alt,
                                 ImGui::IsItemHovered() &&
-                                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
-        // The double-click also opened text editing this frame; close it so the reset sticks.
+                                    ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+        // The press activated the field this frame (drag, or text editing on a double press);
+        // release it so Alt+click is only a reset.
         if (ImGui::GetActiveID() == item)
             ImGui::ClearActiveID();
-        if (*value != resetValue) {
+        *value = before;
+        changed = false;
+        // A mixed field always writes, so every selected actor takes the default.
+        if (*value != resetValue || mixed) {
             *value = resetValue;
             changed = true;
         }
@@ -724,10 +748,13 @@ inline bool dragInt(const char *id, int *value, int resetValue, float speed, int
                         flags, tooltip);
 }
 
-// X/Y/Z drag fields with an axis-colored edge, as in engine transform editors. Alt+double-click
-// resets the clicked axis to the matching entry of `defaults`.
+// X/Y/Z drag fields with an axis-colored edge, as in engine transform editors. Alt+click resets
+// the clicked axis to the matching entry of `defaults`. `mixed` (optional, three flags) marks axes
+// whose value differs between the selected actors; `written` (optional, three flags) reports
+// which axes were written this frame.
 inline bool vectorField(const char *id, float *values, const float *defaults, float speed,
-                        float minimum = 0, float maximum = 0, const char *format = "%.3f") {
+                        float minimum = 0, float maximum = 0, const char *format = "%.3f",
+                        const bool *mixed = nullptr, bool *written = nullptr) {
     constexpr ImU32 axes[]{color::axisX, color::axisY, color::axisZ};
     const float gap = 4;
     const float width = (ImGui::GetContentRegionAvail().x - gap * 2) / 3;
@@ -739,8 +766,12 @@ inline bool vectorField(const char *id, float *values, const float *defaults, fl
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         ImGui::SetNextItemWidth(width);
         ImGui::PushID(axis);
-        changed |=
+        setNextFieldMixed(mixed && mixed[axis]);
+        const bool axisChanged =
             dragFloat("##axis", &values[axis], defaults[axis], speed, minimum, maximum, format);
+        if (written)
+            written[axis] = axisChanged;
+        changed |= axisChanged;
         ImGui::PopID();
         // Stripe follows the field's rounded left edge.
         ImGui::GetWindowDrawList()->AddRectFilled(
@@ -765,7 +796,10 @@ inline bool beginCombo(const char *id, const char *preview) {
 
 inline bool combo(const char *id, int *current, const char *const items[], int count) {
     bool changed = false;
-    if (beginCombo(id, *current >= 0 && *current < count ? items[*current] : "")) {
+    const bool mixed = takeNextFieldMixed();
+    if (beginCombo(id, mixed                               ? mixedValueText
+                       : *current >= 0 && *current < count ? items[*current]
+                                                           : "")) {
         for (int index = 0; index < count; ++index) {
             const bool chosen = index == *current;
             if (ImGui::Selectable(items[index], chosen) && !chosen) {

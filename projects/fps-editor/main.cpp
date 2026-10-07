@@ -29,9 +29,11 @@
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
+#include "projects/fps-editor/multi-edit.hpp"
 #include "projects/fps-editor/placement.hpp"
 #include "projects/fps-editor/project.hpp"
 #include "projects/fps-editor/scene-panel.hpp"
+#include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
@@ -86,6 +88,11 @@ struct ViewportDrag {
     std::vector<fps::editor::Aabb> solids;
     std::vector<std::uint64_t> excluded;
     std::vector<fps::scene::Entity> surfaceEntities;
+    // Multi-selection (ADR 0042): selection roots moved with the primary (`entity`), their world
+    // transforms and placement bounds when the drag started.
+    std::vector<std::uint64_t> members;
+    std::vector<fps::scene::Transform> memberOrigins;
+    std::vector<fps::editor::Aabb> memberBounds;
 };
 
 // Axis index of the gizmo's centre handle, shown for Move while Surface Snap is on.
@@ -94,40 +101,63 @@ constexpr int surfaceHandle = 3;
 struct PlacementContext {
     std::vector<std::uint64_t> moving;
     fps::editor::Aabb bounds;
+    std::vector<fps::editor::Aabb> rootBounds; // per root, in `roots` order
     std::vector<fps::editor::Aabb> solids;
     std::vector<fps::editor::Aabb> surfaces;
 };
 
-// Bounds of the subtree rooted at `root` (visible meshes, or the root alone when none are
-// visible), plus Solid in Editor obstacles and visible surfaces outside that subtree.
-PlacementContext placementContext(const fps::scene::Scene &scene, std::uint64_t root,
+// Bounds of the subtrees rooted at `roots` (each: visible meshes, or the root alone when none are
+// visible; `bounds` merges them), plus Solid in Editor obstacles and visible surfaces outside
+// those subtrees.
+PlacementContext placementContext(const fps::scene::Scene &scene,
+                                  std::span<const std::uint64_t> roots,
                                   const std::vector<fps::scene::Entity> &world) {
     PlacementContext context;
-    context.moving = fps::editor::subtree(scene, root);
-    const auto inSubtree = [&](std::uint64_t id) {
+    std::vector<std::vector<std::uint64_t>> subtrees;
+    for (const auto root : roots) {
+        subtrees.push_back(fps::editor::subtree(scene, root));
+        context.moving.insert(context.moving.end(), subtrees.back().begin(), subtrees.back().end());
+    }
+    const auto inMoving = [&](std::uint64_t id) {
         return std::find(context.moving.begin(), context.moving.end(), id) != context.moving.end();
     };
-    bool hasBounds = false;
-    fps::editor::Aabb rootBounds;
-    for (const auto &entity : world) {
-        const auto bounds = fps::editor::placementBounds(entity);
-        if (inSubtree(entity.id)) {
-            if (entity.id == root)
-                rootBounds = bounds;
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto &members = subtrees[index];
+        bool hasBounds = false;
+        fps::editor::Aabb bounds;
+        fps::editor::Aabb rootBounds;
+        for (const auto &entity : world) {
+            if (std::find(members.begin(), members.end(), entity.id) == members.end())
+                continue;
+            const auto box = fps::editor::placementBounds(entity);
+            if (entity.id == roots[index])
+                rootBounds = box;
             if (entity.mesh) {
-                context.bounds = hasBounds ? fps::editor::merged(context.bounds, bounds) : bounds;
+                bounds = hasBounds ? fps::editor::merged(bounds, box) : box;
                 hasBounds = true;
             }
-            continue;
         }
+        context.rootBounds.push_back(hasBounds ? bounds : rootBounds);
+        context.bounds = index == 0
+                             ? context.rootBounds.back()
+                             : fps::editor::merged(context.bounds, context.rootBounds.back());
+    }
+    for (const auto &entity : world) {
+        if (inMoving(entity.id))
+            continue;
+        const auto bounds = fps::editor::placementBounds(entity);
         if (entity.solidInEditor)
             context.solids.push_back(bounds);
         if (entity.mesh)
             context.surfaces.push_back(bounds);
     }
-    if (!hasBounds)
-        context.bounds = rootBounds;
     return context;
+}
+
+PlacementContext placementContext(const fps::scene::Scene &scene, std::uint64_t root,
+                                  const std::vector<fps::scene::Entity> &world) {
+    const std::uint64_t roots[]{root};
+    return placementContext(scene, roots, world);
 }
 
 enum class PendingDocumentAction { None, Load, OpenScene, OpenProject, CreateProject, Exit };
@@ -236,10 +266,36 @@ struct InteractOptions {
     bool surfaceSnap = false;
 };
 
-void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
-                      const fps::core::Camera &camera, fps::editor::Viewport viewport,
-                      ViewportDrag &drag, EditHistory &history, bool &dirty,
-                      const InteractOptions &options,
+// Writes the drag result: the primary's new world transform, and every other selection root
+// following it (ADR 0042). Returns false when the scene rejected a transform.
+bool applyGroupTransform(fps::scene::Scene &scene, const ViewportDrag &drag,
+                         const fps::scene::Transform &primary) {
+    try {
+        bool primaryIsRoot = false;
+        for (std::size_t index = 0; index < drag.members.size(); ++index) {
+            if (drag.members[index] == drag.entity) {
+                primaryIsRoot = true;
+                continue;
+            }
+            scene.setWorldTransform(
+                drag.members[index],
+                fps::editor::followPrimary(drag.memberOrigins[index], drag.origin, primary));
+        }
+        // A primary nested under a selected parent already moved with that parent.
+        if (primaryIsRoot || drag.members.empty())
+            scene.setWorldTransform(drag.entity, primary);
+        return true;
+    } catch (const std::exception &error) {
+        std::cout << "editor event=transform-rejected detail=" << error.what() << '\n'
+                  << std::flush;
+        return false;
+    }
+}
+
+void interactViewport(fps::scene::Scene &scene, fps::editor::SelectionSet &selection,
+                      std::uint64_t &selected, const fps::core::Camera &camera,
+                      fps::editor::Viewport viewport, ViewportDrag &drag, EditHistory &history,
+                      bool &dirty, const InteractOptions &options,
                       const std::function<std::vector<fps::scene::Entity>()> &pickableEntities) {
     const auto &io = ImGui::GetIO();
     const fps::editor::Point pointer{io.MousePos.x, io.MousePos.y};
@@ -255,10 +311,12 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
         }
         if (!entity || entity->id != selected || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (entity && entity->id == selected) {
-                // Record the pre-drag scene so one Ctrl+Z restores the whole move/rotate/scale.
+                // Record the pre-drag scene so one Ctrl+Z restores the whole move/rotate/scale of
+                // every selected actor.
                 history.recordScene(drag.sceneBefore);
                 dirty = true;
                 std::cout << "editor event=transform-committed tool=" << static_cast<int>(drag.tool)
+                          << " actors=" << std::max<std::size_t>(1, drag.members.size())
                           << " rotation=" << entity->transform.rotation.x << ','
                           << entity->transform.rotation.y << ',' << entity->transform.rotation.z
                           << " scale=" << entity->transform.scale.x << ','
@@ -275,16 +333,11 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
             // Surface Snap: rest the dragged bounds on whatever is under the cursor (ADR 0041).
             const auto hit = fps::editor::raycastSurfaces(ray, drag.surfaceEntities, drag.excluded,
                                                           camera.nearPlane);
-            if (hit) {
-                try {
-                    scene.setWorldTransform(
-                        drag.entity, fps::editor::placeOnSurface(drag.origin, drag.movingBounds,
-                                                                 hit->point, hit->normal));
-                } catch (const std::exception &error) {
-                    std::cout << "editor event=transform-rejected detail=" << error.what() << '\n'
-                              << std::flush;
-                }
-            }
+            if (hit)
+                (void)applyGroupTransform(scene, drag,
+                                          fps::editor::placeOnSurface(drag.origin,
+                                                                      drag.movingBounds, hit->point,
+                                                                      hit->normal));
             return;
         }
         const auto coordinate =
@@ -299,19 +352,17 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
                 drag.origin, drag.tool, drag.axis, drag.direction, delta, drag.length,
                 keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT], options.snapStep,
                 options.local);
-            // Solid in Editor: translation stops at contact and slides; Alt ignores it.
+            // Solid in Editor: translation stops at contact and slides; Alt ignores it. With
+            // several actors the most restrictive stop wins (ADR 0042).
             if (fps::editor::placementCollisionActive(drag.tool, alt, !drag.solids.empty())) {
-                const auto allowed = fps::editor::clampMove(
-                    drag.movingBounds,
-                    fps::editor::subtract(transform.position, drag.origin.position), drag.solids);
+                const auto wanted = fps::editor::subtract(transform.position, drag.origin.position);
+                const auto allowed =
+                    drag.memberBounds.size() > 1
+                        ? fps::editor::clampGroupMove(drag.memberBounds, wanted, drag.solids)
+                        : fps::editor::clampMove(drag.movingBounds, wanted, drag.solids);
                 transform.position = fps::editor::add(drag.origin.position, allowed);
             }
-            try {
-                scene.setWorldTransform(drag.entity, transform);
-            } catch (const std::exception &error) {
-                std::cout << "editor event=transform-rejected detail=" << error.what() << '\n'
-                          << std::flush;
-            }
+            (void)applyGroupTransform(scene, drag, transform);
         }
         return;
     }
@@ -320,6 +371,11 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
         !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         return;
     }
+    const auto *keys = SDL_GetKeyboardState(nullptr);
+    const bool shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+    const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+    // A gizmo handle wins over picking (Shift+drag on a Scale handle is uniform scale); elsewhere
+    // Shift/Ctrl+click edits the selection.
     if (!options.selectionOnly) {
         if (const auto *entity = scene.find(selected)) {
             auto worldEntity = *entity;
@@ -337,7 +393,8 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
             }
             if (axis >= 0) {
                 const auto world = pickableEntities();
-                auto context = placementContext(scene, selected, world);
+                const auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                auto context = placementContext(scene, roots, world);
                 ViewportDrag started;
                 started.entity = selected;
                 started.axis = axis;
@@ -345,7 +402,17 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
                 started.tool = options.tool;
                 started.sceneBefore = scene;
                 started.dirtyBefore = dirty;
+                started.members = roots;
+                for (const auto root : roots)
+                    started.memberOrigins.push_back(scene.worldTransform(root));
+                started.memberBounds = context.rootBounds;
+                // Surface Snap rests the bounds of the primary's own selection root.
                 started.movingBounds = context.bounds;
+                for (std::size_t index = 0; index < roots.size(); ++index) {
+                    const auto members = fps::editor::subtree(scene, roots[index]);
+                    if (std::find(members.begin(), members.end(), selected) != members.end())
+                        started.movingBounds = context.rootBounds[index];
+                }
                 started.solids = std::move(context.solids);
                 started.excluded = context.moving;
                 for (const auto &candidate : world)
@@ -380,8 +447,13 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
     }
     // Game Object instances keep their mesh in the referenced Blueprint; pick against the same
     // resolved entities the renderer draws, or every Blueprint instance would be unclickable.
-    selected = fps::editor::pick(pickableEntities(), camera, viewport, pointer);
-    std::cout << "editor event=selection-changed entity=" << selected << '\n' << std::flush;
+    // Click = only the hit; Shift/Ctrl+click toggles it; empty space clears unless modified.
+    const auto hit = fps::editor::pick(pickableEntities(), camera, viewport, pointer);
+    selection.viewportClick(hit, shift, ctrl);
+    selected = selection.primary();
+    std::cout << "editor event=selection-changed entity=" << selected
+              << " count=" << selection.size() << '\n'
+              << std::flush;
 }
 
 void drawViewportSelection(const fps::scene::Entity &entity, const fps::core::Camera &camera,
@@ -572,9 +644,13 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
 // physics/query switches, object channel, "Responds To" channels and physics material.
 template <typename ColliderData>
 bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable,
-                         std::optional<float> automaticMass = std::nullopt) {
+                         std::optional<float> automaticMass = std::nullopt,
+                         const fps::editor::ColliderMixed *mixed = nullptr) {
     namespace ui = fps::editor::ui;
-    // Alt+double-click resets a field to the component's default-constructed value.
+    // Fields whose values differ between the selected actors (ADR 0042).
+    const fps::editor::ColliderMixed unmixed{};
+    const auto &mix = mixed ? *mixed : unmixed;
+    // Alt+click resets a field to the component's default-constructed value.
     const ColliderData defaults{};
     bool changed = false;
     ImGui::BeginDisabled(!editable);
@@ -582,6 +658,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     static constexpr const char *motions[]{"Static", "Kinematic", "Dynamic"};
     int shape = static_cast<int>(collider.shape);
     ui::propertyLabel("Shape", labelWidth);
+    ui::setNextFieldMixed(mix.shape);
     if (ui::combo("##collision-shape", &shape, shapes, IM_ARRAYSIZE(shapes))) {
         collider.shape = static_cast<fps::scene::ColliderShape>(shape);
         if (collider.shape == fps::scene::ColliderShape::None) {
@@ -595,6 +672,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     }
     int motion = static_cast<int>(collider.motion);
     ui::propertyLabel("Motion", labelWidth);
+    ui::setNextFieldMixed(mix.motion);
     if (ui::combo("##collision-motion", &motion, motions, IM_ARRAYSIZE(motions))) {
         collider.motion = static_cast<fps::scene::ColliderMotion>(motion);
         changed = true;
@@ -603,6 +681,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         fps::editor::collisionEnabled(collider.collisionEnabled, collider.queryEnabled));
     ui::propertyLabel("Collision Enabled", labelWidth);
     ImGui::BeginDisabled(collider.shape == fps::scene::ColliderShape::None);
+    ui::setNextFieldMixed(mix.enabled);
     if (ui::combo("##collision-enabled", &enabled, fps::editor::collisionEnabledNames,
                   IM_ARRAYSIZE(fps::editor::collisionEnabledNames))) {
         fps::editor::applyCollisionEnabled(static_cast<fps::editor::CollisionEnabled>(enabled),
@@ -614,7 +693,8 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
 
     ui::propertyLabel("Object Channel", labelWidth);
     const auto channel = fps::editor::collisionChannelIndex(collider.layer);
-    const char *channelLabel = channel && *channel < fps::editor::namedCollisionChannels
+    const char *channelLabel = mix.layer ? fps::editor::mixedValueText
+                               : channel && *channel < fps::editor::namedCollisionChannels
                                    ? fps::editor::collisionChannelNames[*channel]
                                    : "Custom channel";
     if (ui::beginCombo("##collision-channel", channelLabel)) {
@@ -635,10 +715,13 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
             ImGui::TableNextColumn();
             bool responds = (collider.mask & fps::editor::collisionChannelBit(index)) != 0;
             ImGui::PushID(static_cast<int>(index));
+            ImGui::PushItemFlag(ImGuiItemFlags_MixedValue,
+                                (mix.maskBits & fps::editor::collisionChannelBit(index)) != 0);
             if (ImGui::Checkbox(fps::editor::collisionChannelNames[index], &responds)) {
                 collider.mask = fps::editor::withCollisionResponse(collider.mask, index, responds);
                 changed = true;
             }
+            ImGui::PopItemFlag();
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -649,15 +732,24 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     ImGui::Dummy({0, 2});
     ImGui::TextDisabled("Physics Material");
     ui::propertyLabel("Friction", labelWidth);
+    ui::setNextFieldMixed(mix.friction);
     changed |= ui::dragFloat("##collision-friction", &collider.friction, defaults.friction, .01f, 0,
                              4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ui::propertyLabel("Restitution", labelWidth);
+    ui::setNextFieldMixed(mix.restitution);
     changed |= ui::dragFloat("##collision-restitution", &collider.restitution, defaults.restitution,
                              .01f, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
                              "Bounciness: 0 = no bounce, 1 = perfectly elastic.");
     ui::propertyLabel("Surface Id", labelWidth);
     int surface = static_cast<int>(collider.surfaceId);
-    if (ImGui::InputInt("##collision-surface", &surface, 1, 10) && surface >= 0) {
+    if (mix.surfaceId)
+        ImGui::SetNextItemWidth(-64);
+    const bool surfaceEdited = ImGui::InputInt("##collision-surface", &surface, 1, 10);
+    if (mix.surfaceId) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(mixed)");
+    }
+    if (surfaceEdited && surface >= 0) {
         collider.surfaceId = static_cast<std::uint32_t>(surface);
         changed = true;
     }
@@ -669,7 +761,11 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ImGui::TextDisabled("Physics");
         ui::propertyLabel("Mass (kg)", labelWidth);
         bool overrideMass = collider.massKg > 0;
-        if (ImGui::Checkbox("Override##collision-mass-override", &overrideMass)) {
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.massKg);
+        const bool overrideToggled =
+            ImGui::Checkbox("Override##collision-mass-override", &overrideMass);
+        ImGui::PopItemFlag();
+        if (overrideToggled) {
             collider.massKg = overrideMass ? (automaticMass && *automaticMass >= .01f
                                                   ? std::min(*automaticMass, 100000.f)
                                                   : 1.f)
@@ -681,6 +777,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ImGui::SameLine();
         if (overrideMass) {
             ImGui::SetNextItemWidth(-1);
+            ui::setNextFieldMixed(mix.massKg);
             changed |= ui::dragFloat(
                 "##collision-mass", &collider.massKg, defaults.massKg, .1f, .01f, 100000, "%.2f",
                 ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
@@ -691,20 +788,25 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
             ImGui::TextDisabled("Auto");
         }
         ui::propertyLabel("Linear Damping", labelWidth);
+        ui::setNextFieldMixed(mix.linearDamping);
         changed |=
             ui::dragFloat("##collision-linear-damping", &collider.linearDamping,
                           defaults.linearDamping, .01f, 0, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
                           "Drag that slows linear motion (0..10). Engine default 0.05.");
         ui::propertyLabel("Angular Damping", labelWidth);
+        ui::setNextFieldMixed(mix.angularDamping);
         changed |= ui::dragFloat("##collision-angular-damping", &collider.angularDamping,
                                  defaults.angularDamping, .01f, 0, 10, "%.2f",
                                  ImGuiSliderFlags_AlwaysClamp,
                                  "Drag that slows spinning (0..10). Engine default 0.05.");
         ui::propertyLabel("Enable Gravity", labelWidth);
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enableGravity);
         changed |= ImGui::Checkbox("##collision-gravity", &collider.enableGravity);
+        ImGui::PopItemFlag();
         ImGui::SetItemTooltip("When off, the body ignores world gravity (floats until pushed).");
         // ADR 0039: air drag and launch velocity.
         ui::propertyLabel("Drag Coefficient", labelWidth);
+        ui::setNextFieldMixed(mix.dragCoefficient);
         changed |= ui::dragFloat(
             "##collision-drag", &collider.dragCoefficient, defaults.dragCoefficient, .01f, 0, 5,
             "%.2f", ImGuiSliderFlags_AlwaysClamp,
@@ -721,7 +823,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
             velocity[2] = collider.initialVelocityZ;
         constexpr float zeroVelocity[3]{};
         if (ui::vectorField("##collision-initial-velocity", velocity, zeroVelocity, .1f, -1000,
-                            1000, "%.2f")) {
+                            1000, "%.2f", mix.initialVelocity.data())) {
             for (auto &axis : velocity)
                 axis = std::clamp(axis, -1000.f, 1000.f);
             if constexpr (requires { collider.initialVelocity.x; })
@@ -2062,6 +2164,10 @@ int main() {
         camera.pitch = -0.15f;
 
         std::uint64_t selected = scene.entities().size() > 1 ? scene.entities()[1].id : 0;
+        // Multi-selection (ADR 0042). `selected` stays the primary for single-selection code
+        // paths; syncSelection() adopts any id they assign.
+        fps::editor::SelectionSet selection;
+        selection.selectOnly(selected);
         ViewportDrag viewportDrag;
         EditHistory history;
         std::optional<fps::scene::Scene> inspectorTransactionBefore;
@@ -2124,7 +2230,8 @@ int main() {
         std::string selectedAsset;
         // Right-click menus and their keyboard shortcuts raise requests; the shared popups open
         // after the Outliner in one stable ID context (see "Shared right-click menus").
-        fps::editor::EntityClipboard entityClipboard;
+        // One clipboard per copied selection root (ADR 0042).
+        std::vector<fps::editor::EntityClipboard> entityClipboard;
         std::filesystem::path requestedDataEdit;
         fps::editor::DataTableEditor dataTableEditor;
         fps::editor::GameplayTagEditor gameplayTagEditor;
@@ -2763,6 +2870,34 @@ int main() {
                     log.flush();
                 }
             };
+            const auto syncSelection = [&] {
+                selection.adopt(selected);
+                selection.prune([&](std::uint64_t id) { return scene.find(id) != nullptr; });
+                selected = selection.primary();
+            };
+            const auto selectAll = [&](const std::vector<std::uint64_t> &ids) {
+                selection.clear();
+                for (const auto id : ids)
+                    selection.add(id);
+                selected = selection.primary();
+            };
+            // Deletes every selected actor as one undo entry (children of a deleted actor are
+            // kept at their world poses, as for a single delete).
+            const auto deleteSelection = [&] {
+                syncSelection();
+                if (selection.empty())
+                    return;
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                const auto count = selection.size();
+                for (const auto id : selection.ids())
+                    scene.destroy(id);
+                selection.clear();
+                selected = 0;
+                sceneDirty = true;
+                status = count == 1 ? "Deleted selected actor"
+                                    : "Deleted " + std::to_string(count) + " actors";
+            };
             const auto finishBlueprintTransaction = [&] {
                 if (blueprintTransactionBefore) {
                     history.recordBlueprint(*blueprintTransactionBefore);
@@ -2862,8 +2997,8 @@ int main() {
                 if (history.undo(scene, blueprintDocument)) {
                     sceneDirty = !scene.sameContent(savedScene);
                     status = "Undo";
-                    if (!scene.find(selected))
-                        selected = 0;
+                    selection.prune([&](std::uint64_t id) { return scene.find(id) != nullptr; });
+                    selected = selection.primary();
                 }
             };
             const auto redoScene = [&] {
@@ -2872,6 +3007,8 @@ int main() {
                 if (history.redo(scene, blueprintDocument)) {
                     sceneDirty = !scene.sameContent(savedScene);
                     status = "Redo";
+                    selection.prune([&](std::uint64_t id) { return scene.find(id) != nullptr; });
+                    selected = selection.primary();
                 }
             };
             const auto startPlaying = [&] {
@@ -3080,12 +3217,7 @@ int main() {
                     addActor();
                     consoleLines.push_back(status);
                 } else if (command == "delete" && !playing && selected != 0) {
-                    finishInspectorTransaction();
-                    history.recordScene(scene);
-                    scene.destroy(selected);
-                    selected = 0;
-                    sceneDirty = true;
-                    status = "Deleted selected actor";
+                    deleteSelection();
                     consoleLines.push_back(status);
                 } else if (command.rfind("select ", 0) == 0 && !playing) {
                     std::uint64_t id = 0;
@@ -3130,6 +3262,7 @@ int main() {
                                      static_cast<std::uint32_t>(viewportHeight * pixelScale));
 
             ImGui::NewFrame();
+            syncSelection();
             documentHost.upsert({"scene", scenePath.filename().string() + (sceneDirty ? " *" : ""),
                                  fps::editor::AssetEditorKind::Scene, sceneDirty});
             if (blueprintDocument.open) {
@@ -3157,44 +3290,82 @@ int main() {
                 if (!selection)
                     activeTool = tool;
             };
+            // Frame Selected (F): the merged placement bounds of every selected actor.
             const auto frameSelection = [&] {
-                if (const auto *entity = scene.find(selected))
-                    fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
-                                             viewportWidth / viewportHeight);
+                syncSelection();
+                const auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                if (roots.empty())
+                    return;
+                const auto bounds =
+                    placementContext(scene, roots, resolvedNavigationEntities()).bounds;
+                fps::scene::Transform framed;
+                framed.position = fps::editor::center(bounds);
+                framed.scale = fps::editor::scale(fps::editor::halfExtents(bounds), 2);
+                if (roots.size() == 1)
+                    framed = scene.worldTransform(roots.front());
+                fps::editor::frameCamera(camera, framed, viewportWidth / viewportHeight);
             };
-            // Drop to Surface (ADR 0041): straight down onto the first visible bounds below.
+            // Drop to Surface (ADR 0041): straight down onto the first visible bounds below. With
+            // several actors each selection root drops on its own, lowest first, so stacked
+            // actors land on the ones already dropped; one undo entry (ADR 0042).
             const auto dropSelectionToSurface = [&] {
-                if (playing || scene.find(selected) == nullptr) {
+                syncSelection();
+                auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                if (playing || roots.empty()) {
                     status = "Drop to Surface: select an actor first";
                     return;
                 }
-                const auto context =
-                    placementContext(scene, selected, resolvedNavigationEntities());
-                const auto distance = fps::editor::dropDistance(context.bounds, context.surfaces);
-                if (!distance) {
-                    status = "Drop to Surface: nothing below the selection";
-                    return;
-                }
-                if (*distance <= 0) {
-                    status = "Drop to Surface: already resting on a surface";
-                    return;
+                {
+                    const auto world = resolvedNavigationEntities();
+                    std::vector<std::pair<float, std::uint64_t>> order;
+                    for (const auto root : roots)
+                        order.emplace_back(placementContext(scene, root, world).bounds.min.y, root);
+                    std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
+                        return a.first < b.first;
+                    });
+                    for (std::size_t index = 0; index < order.size(); ++index)
+                        roots[index] = order[index].second;
                 }
                 finishInspectorTransaction();
                 const auto before = scene;
+                std::size_t dropped = 0;
+                bool nothingBelow = false;
                 try {
-                    auto world = scene.worldTransform(selected);
-                    world.position.y -= *distance;
-                    scene.setWorldTransform(selected, world);
-                    history.recordScene(before);
-                    sceneDirty = true;
-                    status = "Dropped to surface";
-                    std::cout << "editor event=drop-to-surface entity=" << selected
-                              << " distance=" << *distance << '\n'
-                              << std::flush;
+                    for (const auto root : roots) {
+                        const auto context =
+                            placementContext(scene, root, resolvedNavigationEntities());
+                        const auto distance =
+                            fps::editor::dropDistance(context.bounds, context.surfaces);
+                        if (!distance) {
+                            nothingBelow = true;
+                            continue;
+                        }
+                        if (*distance <= 0)
+                            continue;
+                        auto world = scene.worldTransform(root);
+                        world.position.y -= *distance;
+                        scene.setWorldTransform(root, world);
+                        ++dropped;
+                        std::cout << "editor event=drop-to-surface entity=" << root
+                                  << " distance=" << *distance << '\n'
+                                  << std::flush;
+                    }
                 } catch (const std::exception &error) {
                     scene = before;
                     status = std::string("Drop to Surface failed: ") + error.what();
+                    return;
                 }
+                if (dropped == 0) {
+                    status = nothingBelow && roots.size() == 1
+                                 ? "Drop to Surface: nothing below the selection"
+                                 : "Drop to Surface: already resting on a surface";
+                    return;
+                }
+                history.recordScene(before);
+                sceneDirty = true;
+                status = roots.size() == 1 ? "Dropped to surface"
+                                           : "Dropped " + std::to_string(dropped) + " of " +
+                                                 std::to_string(roots.size()) + " actors";
             };
             const auto toggleSurfaceSnap = [&] {
                 layoutSettings.surfaceSnap = !layoutSettings.surfaceSnap;
@@ -3311,13 +3482,8 @@ int main() {
                         addShape(static_cast<fps::scene::BuiltinShape>(command - MenuCreateCube));
                     break;
                 case MenuDeleteSelected:
-                    if (editable && selected != 0) {
-                        finishInspectorTransaction();
-                        history.recordScene(scene);
-                        scene.destroy(selected);
-                        selected = 0;
-                        sceneDirty = true;
-                    }
+                    if (editable && selected != 0)
+                        deleteSelection();
                     break;
                 case MenuDropToSurface:
                     if (editable)
@@ -3726,11 +3892,14 @@ int main() {
                     ImGui::TextUnformatted(ImGui::TableGetColumnName(column));
                     ImGui::PopStyleColor();
                 }
-                std::uint64_t outlinerContext = 0;
-                drawOutliner(scene, 0, selected, outlinerFilter, -1, &outlinerContext);
+                syncSelection();
+                fps::editor::OutlinerEvents outlinerEvents;
+                drawOutliner(scene, 0, selection, outlinerFilter, outlinerEvents);
                 ImGui::EndTable();
-                if (!playing && outlinerContext != 0) {
-                    contextEntity = outlinerContext;
+                fps::editor::applyOutlinerEvents(selection, outlinerEvents);
+                selected = selection.primary();
+                if (!playing && outlinerEvents.context != 0) {
+                    contextEntity = outlinerEvents.context;
                     actorContextRequested = true;
                 }
             }
@@ -3764,41 +3933,64 @@ int main() {
             const auto pasteOffset = [&] {
                 return fps::core::Vec3{snapStep > 0 ? snapStep : 0.5f, 0, 0};
             };
-            const auto duplicateEntity = [&](std::uint64_t id) {
-                applySceneEdit("Duplicated actor", [&] {
-                    selected = fps::editor::duplicateSubtree(scene, id, pasteOffset());
-                });
+            // Duplicate / Copy / Paste / Delete act on the whole selection (its roots), each as one
+            // undo entry; the new actors become the selection (ADR 0042).
+            const auto duplicateSelection = [&] {
+                syncSelection();
+                const auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                if (roots.empty())
+                    return;
+                std::vector<std::uint64_t> created;
+                applySceneEdit(roots.size() == 1
+                                   ? "Duplicated actor"
+                                   : "Duplicated " + std::to_string(roots.size()) + " actors",
+                               [&] {
+                                   for (const auto root : roots)
+                                       created.push_back(fps::editor::duplicateSubtree(
+                                           scene, root, pasteOffset()));
+                               });
+                if (scene.find(created.empty() ? 0 : created.back()))
+                    selectAll(created);
             };
-            const auto copyEntity = [&](std::uint64_t id) {
-                if (const auto *entity = scene.find(id)) {
-                    entityClipboard = fps::editor::copySubtree(scene, id);
-                    status = "Copied " + entity->name + " (" +
-                             std::to_string(entityClipboard.entities.size()) + " actors)";
+            const auto copySelection = [&] {
+                syncSelection();
+                const auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                if (roots.empty())
+                    return;
+                entityClipboard.clear();
+                std::size_t actors = 0;
+                for (const auto root : roots) {
+                    entityClipboard.push_back(fps::editor::copySubtree(scene, root));
+                    actors += entityClipboard.back().entities.size();
                 }
+                status = roots.size() == 1
+                             ? "Copied " + scene.find(roots.front())->name + " (" +
+                                   std::to_string(actors) + " actors)"
+                             : "Copied " + std::to_string(roots.size()) + " selected actors (" +
+                                   std::to_string(actors) + " actors)";
             };
             const auto pasteEntities = [&](std::uint64_t parent) {
                 if (entityClipboard.empty()) {
                     status = "Nothing to paste: copy an actor first (Ctrl+C)";
                     return;
                 }
-                applySceneEdit("Pasted actor", [&] {
-                    selected =
-                        fps::editor::pasteClipboard(scene, entityClipboard, parent, pasteOffset());
-                });
-            };
-            const auto deleteEntity = [&](std::uint64_t id) {
-                applySceneEdit("Deleted actor", [&] {
-                    if (!scene.destroy(id))
-                        throw std::invalid_argument("actor no longer exists");
-                    if (selected == id)
-                        selected = 0;
-                });
+                std::vector<std::uint64_t> created;
+                applySceneEdit(entityClipboard.size() == 1
+                                   ? "Pasted actor"
+                                   : "Pasted " + std::to_string(entityClipboard.size()) + " actors",
+                               [&] {
+                                   for (const auto &clipboard : entityClipboard)
+                                       created.push_back(fps::editor::pasteClipboard(
+                                           scene, clipboard, parent, pasteOffset()));
+                               });
+                if (scene.find(created.empty() ? 0 : created.back()))
+                    selectAll(created);
             };
             if (!playing) {
                 if (duplicateRequested && selected != 0)
-                    duplicateEntity(selected);
+                    duplicateSelection();
                 if (copyRequested && selected != 0)
-                    copyEntity(selected);
+                    copySelection();
                 if (pasteRequested) {
                     const auto *anchorEntity = scene.find(selected);
                     pasteEntities(anchorEntity ? anchorEntity->parent : 0);
@@ -3826,34 +4018,53 @@ int main() {
                     const auto name = entity->name;
                     const auto blueprint =
                         entity->gameObject ? entity->gameObject->blueprintResource : std::string{};
+                    // The clicked actor is the primary; a multi-selection is kept when the
+                    // menu was opened on one of its actors.
+                    if (!selection.contains(id))
+                        selection.selectOnly(id);
+                    selection.setPrimary(id);
                     selected = id;
-                    ImGui::TextDisabled("%s  #%llu", name.c_str(),
-                                        static_cast<unsigned long long>(id));
+                    const auto count = selection.size();
+                    const auto roots = fps::editor::selectionRoots(scene, selection.ids());
+                    const auto selectedIds = selection.ids();
+                    const bool anyParented = std::any_of(
+                        selectedIds.begin(), selectedIds.end(), [&](std::uint64_t selectedId) {
+                            return scene.find(selectedId)->parent != 0;
+                        });
+                    if (count > 1)
+                        ImGui::TextDisabled("%zu actors selected", count);
+                    else
+                        ImGui::TextDisabled("%s  #%llu", name.c_str(),
+                                            static_cast<unsigned long long>(id));
                     ImGui::Separator();
-                    if (ImGui::MenuItem("Rename", "F2"))
+                    if (ImGui::MenuItem("Rename", "F2", false, count == 1))
                         renameRequested = true;
                     if (ImGui::MenuItem("Duplicate", "Ctrl+D"))
-                        duplicateEntity(id);
+                        duplicateSelection();
                     if (ImGui::MenuItem("Copy", "Ctrl+C"))
-                        copyEntity(id);
+                        copySelection();
                     if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
                         pasteEntities(parent);
                     if (ImGui::MenuItem("Paste as Child", nullptr, false, !entityClipboard.empty()))
                         pasteEntities(id);
                     if (ImGui::MenuItem("Delete", "Del"))
-                        deleteEntity(id);
+                        deleteSelection();
                     ImGui::Separator();
                     if (ImGui::MenuItem("Frame Selected", "F"))
                         frameSelection();
                     if (ImGui::MenuItem("Drop to Surface", "End"))
                         dropSelectionToSurface();
                     if (ImGui::MenuItem("Reset Transform"))
-                        applySceneEdit("Reset transform",
-                                       [&] { fps::editor::resetTransform(scene, id); });
-                    if (ImGui::MenuItem("Unparent", nullptr, false, parent != 0))
-                        applySceneEdit("Unparented actor",
-                                       [&] { fps::editor::unparent(scene, id); });
-                    if (ImGui::MenuItem("Add Child Actor"))
+                        applySceneEdit(count == 1 ? "Reset transform" : "Reset transforms", [&] {
+                            for (const auto selectedId : selectedIds)
+                                fps::editor::resetTransform(scene, selectedId);
+                        });
+                    if (ImGui::MenuItem("Unparent", nullptr, false, anyParented))
+                        applySceneEdit(count == 1 ? "Unparented actor" : "Unparented actors", [&] {
+                            for (const auto selectedId : selectedIds)
+                                fps::editor::unparent(scene, selectedId);
+                        });
+                    if (ImGui::MenuItem("Add Child Actor", nullptr, false, count == 1))
                         applySceneEdit("Added child actor", [&] {
                             selected = fps::editor::createEmptyChild(scene, id);
                         });
@@ -4023,9 +4234,7 @@ int main() {
                 if (pressed(SDL_SCANCODE_F)) {
                     std::cout << "editor event=camera-framed entity=" << selected << '\n'
                               << std::flush;
-                    if (const auto *entity = scene.find(selected))
-                        fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
-                                                 viewportWidth / viewportHeight);
+                    frameSelection();
                 }
                 if (pressed(SDL_SCANCODE_P) && !keys[SDL_SCANCODE_LALT] &&
                     !keys[SDL_SCANCODE_RALT] && !keys[SDL_SCANCODE_LCTRL] &&
@@ -4085,13 +4294,8 @@ int main() {
                 if (ctrl && pressed(SDL_SCANCODE_S) && !keys[SDL_SCANCODE_LSHIFT] &&
                     !keys[SDL_SCANCODE_RSHIFT])
                     saveScene();
-                if (levelKeys && pressed(SDL_SCANCODE_DELETE) && selected != 0) {
-                    finishInspectorTransaction();
-                    history.recordScene(scene);
-                    scene.destroy(selected);
-                    selected = 0;
-                    sceneDirty = true;
-                }
+                if (levelKeys && pressed(SDL_SCANCODE_DELETE) && selected != 0)
+                    deleteSelection();
                 if (ctrl && (pressed(SDL_SCANCODE_Z) || pressed(SDL_SCANCODE_Y))) {
                     const bool redo = pressed(SDL_SCANCODE_Y) || keys[SDL_SCANCODE_LSHIFT];
                     if (redo) {
@@ -4106,8 +4310,9 @@ int main() {
                                           localSpace,          !playing && navigation == 0,
                                           pointerOverViewport, window.input().focused(),
                                           selectionMode,       layoutSettings.surfaceSnap};
-            interactViewport(scene, selected, camera, viewport, viewportDrag, history, sceneDirty,
-                             options, resolvedNavigationEntities);
+            syncSelection();
+            interactViewport(scene, selection, selected, camera, viewport, viewportDrag, history,
+                             sceneDirty, options, resolvedNavigationEntities);
             // A quick right-click that did not fly the camera opens the actor (or empty-scene)
             // context menu; holding the right button still flies as before.
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
@@ -4124,6 +4329,11 @@ int main() {
                 const auto hit = fps::editor::pick(resolvedNavigationEntities(), camera, viewport,
                                                    {io.MousePos.x, io.MousePos.y});
                 if (hit != 0) {
+                    // Right-clicking a selected actor keeps the multi-selection.
+                    if (selection.contains(hit))
+                        selection.setPrimary(hit);
+                    else
+                        selection.selectOnly(hit);
                     selected = hit;
                     contextEntity = hit;
                     actorContextRequested = true;
@@ -4136,7 +4346,11 @@ int main() {
             ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
                                      ImGuiCond_Always);
             ImGui::Begin("Inspector", nullptr, fixedPanel);
-            const std::string detailContext = selected ? "Actor" : "No selection";
+            syncSelection();
+            const std::string detailContext =
+                selection.multiple() ? std::to_string(selection.size()) + " actors selected"
+                : selected           ? "Actor"
+                                     : "No selection";
             ui::panelHeader("Details", detailContext.c_str());
             const ImVec2 inspectorPosition = ImGui::GetWindowPos();
             ImGui::SetCursorScreenPos({inspectorPosition.x + 100, inspectorPosition.y + 1});
@@ -4257,6 +4471,20 @@ int main() {
                         }
                     }
                 }
+                // Multi-selection (ADR 0042): the primary's fields are drawn, limited to what every
+                // selected actor shares; differing values show as mixed, and the fields edited on
+                // the primary are copied to the others after the panel is drawn.
+                const bool multi = selection.multiple();
+                std::vector<const fps::scene::Entity *> selectedEntities;
+                for (const auto id : selection.ids())
+                    if (const auto *member = scene.find(id))
+                        selectedEntities.push_back(member);
+                const auto shared = fps::editor::sharedSections(selectedEntities);
+                const auto mixed =
+                    multi ? fps::editor::mixedFields(selectedEntities) : fps::editor::EntityMixed{};
+                // Axes written this frame, even to the primary's current value (Alt+click reset
+                // or typing on a mixed axis), so they still reach every selected actor.
+                fps::editor::TransformWrites transformWrites;
                 if (auto *entity = scene.find(selected)) {
                     // Changing viewport selection must not reuse another actor's active text
                     // buffer.
@@ -4269,7 +4497,13 @@ int main() {
                     const bool showActor =
                         !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Actor") ||
                         inspectorFilter.PassFilter("Name") || inspectorFilter.PassFilter("Parent");
-                    if (showActor && ui::section("Actor")) {
+                    if (multi && showActor && ui::section("Actor")) {
+                        fieldLabel("Selection");
+                        ImGui::TextDisabled("%zu actors selected", selection.size());
+                        fieldLabel("Primary");
+                        ImGui::TextDisabled("%s  #%llu", entity->name.c_str(),
+                                            static_cast<unsigned long long>(entity->id));
+                    } else if (showActor && ui::section("Actor")) {
                         fieldLabel("Name");
                         char name[64];
                         std::snprintf(name, sizeof(name), "%s", entity->name.c_str());
@@ -4341,25 +4575,32 @@ int main() {
                                                inspectorFilter.PassFilter("Scale");
                     if (showTransform && ui::section("Transform")) {
                         const auto beforeTransform = entity->transform;
-                        // Alt+double-click resets an axis to the default-constructed transform.
+                        // Alt+click resets an axis to the default-constructed transform.
                         const fps::scene::Transform defaultTransform{};
                         const auto defaultAngles =
                             fps::editor::scale(defaultTransform.rotation, 57.2957795f);
                         fieldLabel("Location");
                         bool transformEdited =
                             ui::vectorField("location", &entity->transform.position.x,
-                                            &defaultTransform.position.x, 0.05f);
+                                            &defaultTransform.position.x, 0.05f, 0, 0, "%.3f",
+                                            mixed.position.data(), transformWrites.position.data());
                         auto angles = fps::editor::scale(entity->transform.rotation, 57.2957795f);
                         fieldLabel("Rotation");
                         if (ui::vectorField("rotation", &angles.x, &defaultAngles.x, .5f, 0, 0,
-                                            "%.2f")) {
-                            entity->transform.rotation = fps::editor::scale(angles, .0174532925f);
+                                            "%.2f", mixed.rotation.data(),
+                                            transformWrites.rotation.data())) {
+                            // Only the written axis changes, so the degree round trip never
+                            // rewrites the other axes (and never leaks into a multi-edit).
+                            for (int axis = 0; axis < 3; ++axis)
+                                if (transformWrites.rotation[axis])
+                                    (&entity->transform.rotation.x)[axis] =
+                                        (&angles.x)[axis] * .0174532925f;
                             transformEdited = true;
                         }
                         fieldLabel("Scale");
-                        transformEdited |=
-                            ui::vectorField("scale", &entity->transform.scale.x,
-                                            &defaultTransform.scale.x, 0.05f, 0.01f, 1000);
+                        transformEdited |= ui::vectorField(
+                            "scale", &entity->transform.scale.x, &defaultTransform.scale.x, 0.05f,
+                            0.01f, 1000, "%.3f", mixed.scale.data(), transformWrites.scale.data());
                         const auto editedTransform = entity->transform;
                         entity->transform = beforeTransform;
                         if (transformEdited) {
@@ -4376,7 +4617,7 @@ int main() {
                         inspectorFilter.PassFilter("Material") ||
                         inspectorFilter.PassFilter("Tint") ||
                         inspectorFilter.PassFilter("Texture") || inspectorFilter.PassFilter("Mesh");
-                    if (!entity->gameObject && showRendering && ui::section("Rendering")) {
+                    if (shared.rendering && showRendering && ui::section("Rendering")) {
                         fieldLabel("Static Mesh");
                         // ADR 0040: built-in shapes plus the actor's current project mesh.
                         const auto shapeLabel = [](fps::scene::BuiltinShape shape) {
@@ -4387,8 +4628,10 @@ int main() {
                         };
                         const auto currentShape =
                             fps::scene::builtinShapeFromReference(entity->meshAsset);
-                        const auto currentMeshLabel =
-                            currentShape ? shapeLabel(*currentShape) : entity->meshAsset;
+                        const auto currentMeshLabel = mixed.meshAsset
+                                                          ? std::string(fps::editor::mixedValueText)
+                                                      : currentShape ? shapeLabel(*currentShape)
+                                                                     : entity->meshAsset;
                         if (ui::beginCombo("##static-mesh", currentMeshLabel.c_str())) {
                             for (const auto shape : fps::scene::builtinShapes) {
                                 if (ImGui::Selectable(shapeLabel(shape).c_str(),
@@ -4414,6 +4657,10 @@ int main() {
                         if (ImGui::ColorEdit4("##tint", entity->tint.data(),
                                               ImGuiColorEditFlags_NoInputs))
                             inspectorChanged = true;
+                        if (mixed.tint) {
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("%s  (mixed)", fps::editor::mixedValueText);
+                        }
                         fieldLabel("Texture");
                         ImGui::TextWrapped("%s", entity->textureAsset.empty()
                                                      ? "assets/checker.bmp"
@@ -4432,9 +4679,10 @@ int main() {
                                              inspectorFilter.PassFilter("Gravity") ||
                                              inspectorFilter.PassFilter("Drag") ||
                                              inspectorFilter.PassFilter("Velocity");
-                    if (!entity->gameObject && showPhysics && ui::section("Collision")) {
+                    if (shared.collision && showPhysics && ui::section("Collision")) {
                         if (drawCollisionFields(entity->collider, labelWidth, true,
-                                                fps::physics::automaticBodyMass(*entity)))
+                                                fps::physics::automaticBodyMass(*entity),
+                                                multi ? &mixed.collider : nullptr))
                             inspectorChanged = true;
                         ImGui::TextDisabled("%s", entity->collider.shape ==
                                                           fps::scene::ColliderShape::None
@@ -4447,7 +4695,14 @@ int main() {
                     if (showGameplay && ui::section("Gameplay")) {
                         fieldLabel("Target Id");
                         int targetId = static_cast<int>(entity->collider.target);
-                        if (ImGui::InputInt("##target-id", &targetId, 0, 0) && targetId >= 0) {
+                        if (mixed.target)
+                            ImGui::SetNextItemWidth(-64);
+                        const bool targetEdited = ImGui::InputInt("##target-id", &targetId, 0, 0);
+                        if (mixed.target) {
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("(mixed)");
+                        }
+                        if (targetEdited && targetId >= 0) {
                             entity->collider.target = static_cast<std::uint32_t>(targetId);
                             entity->target =
                                 entity->collider.target; // keep the legacy mirror in sync
@@ -4457,7 +4712,8 @@ int main() {
                             }
                         }
                     }
-                    if (entity->gameObject && ui::section("Game Object Instance")) {
+                    if (entity->gameObject && (!multi || shared.gameObject) &&
+                        ui::section("Game Object Instance")) {
                         fieldLabel("Blueprint");
                         ImGui::TextWrapped("%s", entity->gameObject->blueprintResource.c_str());
                         try {
@@ -4568,7 +4824,7 @@ int main() {
                                 auto &weaponOverrides = instance.overrides.weapon;
                                 const auto editOverride = [&](const char *label, const char *id,
                                                               auto &optional, auto defaultValue,
-                                                              auto widget) {
+                                                              auto widget, bool mixedValue) {
                                     bool enabled = optional.has_value();
                                     fieldLabel(label);
                                     if (ImGui::Checkbox((std::string("Override##") + id).c_str(),
@@ -4583,8 +4839,13 @@ int main() {
                                         inspectorChanged = true;
                                     }
                                     ImGui::SameLine();
+                                    if (mixedValue) {
+                                        ImGui::SameLine();
+                                        ImGui::TextDisabled("(mixed)");
+                                    }
                                     if (optional) {
                                         auto value = *optional;
+                                        ui::setNextFieldMixed(mixedValue);
                                         if (widget((std::string("##override-") + id).c_str(),
                                                    &value, defaultValue)) {
                                             optional = value;
@@ -4597,40 +4858,54 @@ int main() {
                                                             static_cast<double>(defaultValue));
                                     }
                                 };
-                                editOverride("Damage", "damage", weaponOverrides.emplace().damage,
-                                             defaults.damage,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragFloat(id, value, reset, .25f, .01f,
-                                                                      1000, "%.2f");
-                                             });
-                                editOverride("Cadence (s)", "cadence",
-                                             weaponOverrides->fireInterval, defaults.fireInterval,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragFloat(id, value, reset, .005f,
-                                                                      .001f, 10, "%.3f");
-                                             });
-                                editOverride("Magazine", "magazine", weaponOverrides->magazine,
-                                             defaults.magazine,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragInt(id, value, reset, 1, 1, 100000);
-                                             });
-                                editOverride("Reserve", "reserve", weaponOverrides->reserve,
-                                             defaults.reserve,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragInt(id, value, reset, 1, 0, 100000);
-                                             });
-                                editOverride("Reload (s)", "reload", weaponOverrides->reloadSeconds,
-                                             defaults.reloadSeconds,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragFloat(id, value, reset, .05f, .01f,
-                                                                      60, "%.2f");
-                                             });
-                                editOverride("Range", "range", weaponOverrides->range,
-                                             defaults.range,
-                                             [](const char *id, auto *value, auto reset) {
-                                                 return ui::dragFloat(id, value, reset, .5f, .01f,
-                                                                      1000, "%.1f");
-                                             });
+                                // emplace() would rebuild the overrides every frame and wipe saved
+                                // values; only create the block when the instance has none.
+                                if (!weaponOverrides)
+                                    weaponOverrides.emplace();
+                                editOverride(
+                                    "Damage", "damage", weaponOverrides->damage, defaults.damage,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragFloat(id, value, reset, .25f, .01f, 1000,
+                                                             "%.2f");
+                                    },
+                                    mixed.weapon.damage);
+                                editOverride(
+                                    "Cadence (s)", "cadence", weaponOverrides->fireInterval,
+                                    defaults.fireInterval,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragFloat(id, value, reset, .005f, .001f, 10,
+                                                             "%.3f");
+                                    },
+                                    mixed.weapon.fireInterval);
+                                editOverride(
+                                    "Magazine", "magazine", weaponOverrides->magazine,
+                                    defaults.magazine,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragInt(id, value, reset, 1, 1, 100000);
+                                    },
+                                    mixed.weapon.magazine);
+                                editOverride(
+                                    "Reserve", "reserve", weaponOverrides->reserve,
+                                    defaults.reserve,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragInt(id, value, reset, 1, 0, 100000);
+                                    },
+                                    mixed.weapon.reserve);
+                                editOverride(
+                                    "Reload (s)", "reload", weaponOverrides->reloadSeconds,
+                                    defaults.reloadSeconds,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragFloat(id, value, reset, .05f, .01f, 60,
+                                                             "%.2f");
+                                    },
+                                    mixed.weapon.reloadSeconds);
+                                editOverride(
+                                    "Range", "range", weaponOverrides->range, defaults.range,
+                                    [](const char *id, auto *value, auto reset) {
+                                        return ui::dragFloat(id, value, reset, .5f, .01f, 1000,
+                                                             "%.1f");
+                                    },
+                                    mixed.weapon.range);
                                 if (weaponOverrides && !weaponOverrides->damage &&
                                     !weaponOverrides->fireInterval && !weaponOverrides->magazine &&
                                     !weaponOverrides->reserve && !weaponOverrides->reloadSeconds &&
@@ -4649,25 +4924,54 @@ int main() {
                          inspectorFilter.PassFilter("Id") || inspectorFilter.PassFilter("Solid")) &&
                         ui::section("Advanced", false)) {
                         fieldLabel("Solid in Editor");
+                        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.solidInEditor);
                         if (ImGui::Checkbox("##solid-in-editor", &entity->solidInEditor))
                             inspectorChanged = true;
+                        ImGui::PopItemFlag();
                         ImGui::SetItemTooltip(
                             "Editor only: Move gizmo drags stop at this actor's bounds instead "
                             "of passing through (hold Alt to ignore). Does not affect Play or "
                             "physics.");
-                        fieldLabel("Entity Id");
-                        ImGui::TextDisabled("%llu", static_cast<unsigned long long>(entity->id));
+                        if (!multi) {
+                            fieldLabel("Entity Id");
+                            ImGui::TextDisabled("%llu",
+                                                static_cast<unsigned long long>(entity->id));
+                        }
                         ImGui::TextDisabled("Scene values are versioned and project-relative.");
                     }
                     ImGui::Dummy({0, 4});
-                    if (ImGui::Button("Delete Actor", {ImGui::GetContentRegionAvail().x, 0})) {
-                        finishInspectorTransaction();
-                        history.recordScene(scene);
-                        scene.destroy(entity->id);
-                        selected = 0;
-                        sceneDirty = true;
-                    }
+                    const auto deleteLabel =
+                        multi ? "Delete " + std::to_string(selection.size()) + " Actors"
+                              : std::string("Delete Actor");
+                    const bool deletePressed =
+                        ImGui::Button(deleteLabel.c_str(), {ImGui::GetContentRegionAvail().x, 0});
                     ImGui::PopID();
+                    if (deletePressed)
+                        deleteSelection();
+                    // Copy the fields edited on the primary this frame to every other selected
+                    // actor; the inspector transaction records them as one undo entry.
+                    const auto *primaryBefore = inspectorFrameScene.find(selected);
+                    const auto *primaryAfter = scene.find(selected);
+                    if (multi && inspectorChanged && !deletePressed && primaryBefore &&
+                        primaryAfter) {
+                        const auto before = *primaryBefore;
+                        const auto after = *primaryAfter;
+                        for (const auto id : selection.ids()) {
+                            auto *target = id == selected ? nullptr : scene.find(id);
+                            if (!target)
+                                continue;
+                            auto edited = *target;
+                            fps::editor::propagateEdit(before, after, edited, &transformWrites);
+                            const auto local = edited.transform;
+                            edited.transform = target->transform;
+                            *target = std::move(edited);
+                            try {
+                                scene.setLocalTransform(id, local);
+                            } catch (const std::exception &error) {
+                                status = std::string("Transform edit failed: ") + error.what();
+                            }
+                        }
+                    }
                 } else {
                     ImGui::Dummy({0, 6});
                     ImGui::TextDisabled("Select an actor in the Outliner or viewport to edit its "
@@ -5040,7 +5344,7 @@ int main() {
                             } else if (auto *weaponComponent =
                                            std::get_if<fps::scene::WeaponComponent>(&component)) {
                                 auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
-                                // Alt+double-click resets to the default-constructed component.
+                                // Alt+click resets to the default-constructed component.
                                 const auto reflectedDefaults =
                                     fps::scene::GameObjectComponent{fps::scene::WeaponComponent{}};
                                 const auto *type = fps::scene::propertyType(reflected);
@@ -5619,6 +5923,13 @@ int main() {
                                    : ui::color::textTertiary);
             ui::statusSeparator();
             ui::statusItem((projectLabel + "  /  " + sceneLabel).c_str(), ui::color::textSecondary);
+            if (!playing && !selection.empty()) {
+                ImGui::SameLine(0, 8);
+                const auto selectionLabel =
+                    selection.size() == 1 ? std::string("1 actor selected")
+                                          : std::to_string(selection.size()) + " actors selected";
+                ui::statusItem(selectionLabel.c_str(), ui::color::textSecondary);
+            }
             if (sceneDirty) {
                 ImGui::SameLine(0, 8);
                 ui::statusItem("Unsaved", ui::color::warning);
@@ -6268,7 +6579,11 @@ int main() {
                 }
                 renderer.setScenario(authoredRenderEntities);
             }
-            renderer.setSelectedEntity(playing ? 0 : selected);
+            syncSelection();
+            if (playing)
+                renderer.setSelectedEntity(0);
+            else
+                renderer.setSelectedEntities(selection.ids());
             try {
                 renderer.setPostProcess(
                     fps::renderer::postProcessFromWorld(scene.world().postProcess));

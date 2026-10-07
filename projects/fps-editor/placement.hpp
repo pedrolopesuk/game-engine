@@ -182,6 +182,28 @@ inline core::Vec3 clampMove(const Aabb &moving, core::Vec3 delta, std::span<cons
     return allowed;
 }
 
+// Multi-selection (ADR 0042): one translation shared by several boxes. Each box clamps the
+// candidate in turn, so the most restrictive stop (and slide) wins; passes repeat until every box
+// accepts the same delta unchanged. If they never agree (opposing slides), nothing moves.
+inline core::Vec3 clampGroupMove(std::span<const Aabb> moving, core::Vec3 delta,
+                                 std::span<const Aabb> obstacles) {
+    auto allowed = delta;
+    for (int pass = 0; pass < 6; ++pass) {
+        bool stable = true;
+        for (const auto &box : moving) {
+            const auto clamped = clampMove(box, allowed, obstacles);
+            const auto change = subtract(clamped, allowed);
+            if (dot(change, change) > 1e-12f) {
+                allowed = clamped;
+                stable = false;
+            }
+        }
+        if (stable)
+            return allowed;
+    }
+    return {};
+}
+
 // Gizmo/nudge collision applies to translation only, and Alt bypasses it for the current drag.
 inline bool placementCollisionActive(TransformTool tool, bool altHeld, bool anySolid) {
     return tool == TransformTool::Move && !altHeld && anySolid;

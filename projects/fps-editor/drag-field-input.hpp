@@ -36,15 +36,20 @@ constexpr float dragFieldSpeed(float authoredSpeed, double minimum, double maxim
     return base * dragModifierScale(precise);
 }
 
-// Alt + double-click on a numeric field resets it to its default value instead of typing.
-constexpr bool dragFieldResetRequested(bool alt, bool doubleClicked) {
-    return alt && doubleClicked;
+// Alt + click (a single left press while Alt is held) on a numeric field resets it to its
+// default value; the press starts neither a drag nor text editing.
+constexpr bool dragFieldResetRequested(bool alt, bool clicked) {
+    return alt && clicked;
 }
 
 // Hover hint shown on every numeric drag field (U+00B7 middle dot is in the default font range).
 inline constexpr const char *dragFieldHint =
     "Drag: fast \xC2\xB7 Shift+drag: precise \xC2\xB7 Double-click: type \xC2\xB7 "
-    "Alt+double-click: reset";
+    "Alt+click: reset";
+
+// Text shown in a field whose value differs between the selected actors (ADR 0042). ASCII, as
+// the editor font only carries Latin-1 glyphs.
+inline constexpr const char *mixedValueText = "--";
 
 struct DragWrap {
     bool warped = false;
