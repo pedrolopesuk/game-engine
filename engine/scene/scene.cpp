@@ -1,5 +1,6 @@
 #include "engine/scene/scene.hpp"
 #include "engine/scene/arena.hpp"
+#include "engine/scene/builtin-shapes.hpp"
 #include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
@@ -41,6 +42,17 @@ void validateAsset(const std::string &asset, const char *extension) {
     for (const auto &part : path)
         if (part == "..")
             fail("mesh asset path outside project root");
+}
+
+// Built-in shape ids (ADR 0040) or a project .fpsmesh; unknown "builtin:" names are rejected.
+void validateMeshAsset(const std::string &asset) {
+    if (isBuiltinMeshReference(asset)) {
+        if (!builtinShapeFromReference(asset))
+            fail("unknown built-in mesh '" + asset +
+                 "' (expected builtin:cube, sphere, cylinder, capsule or plane)");
+        return;
+    }
+    validateAsset(asset, ".fpsmesh");
 }
 
 void validateTextureAsset(const std::string &asset) {
@@ -87,6 +99,11 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
             // Automatic mass, engine default damping, gravity enabled (ADR 0038).
             const auto end = line.find_last_not_of(" \t\r");
             line = line.substr(0, end + 1) + " 0 0.05 0.05 1";
+        }
+        if (fromVersion == 9 && line.rfind("collider ", 0) == 0) {
+            // No air drag, no initial velocity (ADR 0039). The world-physics record is optional.
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 0 0 0 0";
         }
         if (line.rfind("mesh ", 0) == 0)
             meshLine = line;
@@ -291,7 +308,11 @@ bool Scene::sameContent(const Scene &other) const {
             a.collider.mask != b.collider.mask || a.collider.massKg != b.collider.massKg ||
             a.collider.linearDamping != b.collider.linearDamping ||
             a.collider.angularDamping != b.collider.angularDamping ||
-            a.collider.enableGravity != b.collider.enableGravity)
+            a.collider.enableGravity != b.collider.enableGravity ||
+            a.collider.dragCoefficient != b.collider.dragCoefficient ||
+            a.collider.initialVelocity.x != b.collider.initialVelocity.x ||
+            a.collider.initialVelocity.y != b.collider.initialVelocity.y ||
+            a.collider.initialVelocity.z != b.collider.initialVelocity.z)
             return false;
         if (a.transform.position.x != b.transform.position.x ||
             a.transform.position.y != b.transform.position.y ||
@@ -446,6 +467,11 @@ void validateWorldSettings(const WorldSettings &settings) {
     requireWorldRange(post.contrast, 0, 4, "contrast");
     requireWorldRange(post.saturation, 0, 4, "saturation");
     requireWorldRange(post.vignette, 0, 1, "vignette");
+    const auto &physics = settings.physics;
+    if (!std::isfinite(physics.gravity) || physics.gravity < -100 || physics.gravity > 100)
+        fail("world physics gravity is outside -100..100 m/s^2");
+    if (!std::isfinite(physics.airDensity) || physics.airDensity < 0 || physics.airDensity > 2000)
+        fail("world physics air density is outside 0..2000 kg/m^3");
 }
 
 void Scene::save(const std::filesystem::path &path) const {
@@ -458,6 +484,8 @@ void Scene::save(const std::filesystem::path &path) const {
     const auto &post = worldSettings.postProcess;
     text << "world-post " << post.exposure << ' ' << post.tonemapper << ' ' << post.contrast << ' '
          << post.saturation << ' ' << post.vignette << '\n';
+    text << "world-physics " << worldSettings.physics.gravity << ' '
+         << worldSettings.physics.airDensity << '\n';
     std::vector<const Entity *> orderedEntities;
     orderedEntities.reserve(items.size());
     for (const auto &entity : items)
@@ -466,7 +494,7 @@ void Scene::save(const std::filesystem::path &path) const {
               [](const Entity *left, const Entity *right) { return left->id < right->id; });
     for (const auto *entityPointer : orderedEntities) {
         const auto &entity = *entityPointer;
-        validateAsset(entity.meshAsset, ".fpsmesh");
+        validateMeshAsset(entity.meshAsset);
         validateTextureAsset(entity.textureAsset);
         validateAsset(entity.gameObject ? entity.gameObject->blueprintResource : "", ".fpsobj");
         if (entity.gameObject)
@@ -488,7 +516,9 @@ void Scene::save(const std::filesystem::path &path) const {
              << entity.collider.surfaceId << ' ' << entity.collider.layer << ' '
              << entity.collider.mask << ' ' << entity.collider.massKg << ' '
              << entity.collider.linearDamping << ' ' << entity.collider.angularDamping << ' '
-             << (entity.collider.enableGravity ? 1 : 0) << '\n';
+             << (entity.collider.enableGravity ? 1 : 0) << ' ' << entity.collider.dragCoefficient
+             << ' ' << entity.collider.initialVelocity.x << ' ' << entity.collider.initialVelocity.y
+             << ' ' << entity.collider.initialVelocity.z << '\n';
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
@@ -588,6 +618,14 @@ Scene Scene::load(const std::filesystem::path &path) {
             validateWorldSettings(scene.worldSettings);
             continue;
         }
+        if (keyword == "world-physics") {
+            auto &physics = scene.worldSettings.physics;
+            if (!(entityLine >> physics.gravity >> physics.airDensity) ||
+                !(entityLine >> std::ws).eof())
+                fail("malformed world-physics line");
+            validateWorldSettings(scene.worldSettings);
+            continue;
+        }
         if (keyword != "entity") {
             fail("unexpected keyword " + keyword);
         }
@@ -661,11 +699,14 @@ Scene Scene::load(const std::filesystem::path &path) {
         float linearDamping = 0;
         float angularDamping = 0;
         int gravity = 0;
+        float dragCoefficient = 0;
+        core::Vec3 initialVelocity{};
         std::istringstream colliderStream(colliderLine);
         std::string colliderKeyword;
         colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >> queryEnabled >>
             colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask >> massKg >>
-            linearDamping >> angularDamping >> gravity;
+            linearDamping >> angularDamping >> gravity >> dragCoefficient >> initialVelocity.x >>
+            initialVelocity.y >> initialVelocity.z;
         if (!colliderStream || !std::isfinite(friction) || friction < 0 || friction > 4 ||
             !std::isfinite(restitution) || restitution < 0 || restitution > 1 || layer == 0 ||
             (layer & (layer - 1)) != 0)
@@ -677,6 +718,11 @@ Scene Scene::load(const std::filesystem::path &path) {
             (gravity != 0 && gravity != 1))
             fail("malformed collider line: mass must be 0 (automatic) or 0.01..100000 kg, "
                  "damping 0..10 and gravity 0 or 1");
+        if (!std::isfinite(dragCoefficient) || dragCoefficient < 0 || dragCoefficient > 5 ||
+            !finite(initialVelocity) || std::abs(initialVelocity.x) > 1000 ||
+            std::abs(initialVelocity.y) > 1000 || std::abs(initialVelocity.z) > 1000)
+            fail("malformed collider line: drag coefficient must be 0..5 and each initial "
+                 "velocity axis -1000..1000 m/s");
         if (colliderKeyword != "collider" || !colliderStream ||
             shape < static_cast<int>(ColliderShape::None) ||
             shape > static_cast<int>(ColliderShape::Capsule) ||
@@ -700,6 +746,8 @@ Scene Scene::load(const std::filesystem::path &path) {
         collider.linearDamping = linearDamping;
         collider.angularDamping = angularDamping;
         collider.enableGravity = gravity == 1;
+        collider.dragCoefficient = dragCoefficient;
+        collider.initialVelocity = initialVelocity;
         scene.nextId = id;
         const auto created =
             scene.create(name, transform, mesh == 1, tint, tiling, target, collider);
@@ -719,7 +767,7 @@ Scene Scene::load(const std::filesystem::path &path) {
         if (!(assetStream >> assetKeyword >> std::quoted(asset)) || assetKeyword != "asset" ||
             !(assetStream >> std::ws).eof())
             fail("malformed asset line");
-        validateAsset(asset, ".fpsmesh");
+        validateMeshAsset(asset);
         scene.find(created)->meshAsset = asset;
         std::istringstream textureStream(textureLine);
         std::string textureKeyword, texture;

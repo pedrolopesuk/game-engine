@@ -1,3 +1,4 @@
+#include "engine/scene/builtin-shapes.hpp"
 #include "engine/scene/scene.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
@@ -323,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..9");
+                "unsupported version 99 for fps-scene; expected 1..10");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -479,6 +480,79 @@ int main() {
             write(v9Entity(bad));
             rejects([&] { scene::Scene::load(file); }, "mass must be 0 (automatic)");
         }
+        // v10 (ADR 0039): air drag + initial velocity on colliders, optional world-physics.
+        write(v9Entity("collider 1 2 1 1 0 0.2 0 0 1 1 12 0.5 0.5 0"));
+        const auto version9 = scene::Scene::load(file);
+        const auto &migrated9 = version9.find(9)->collider;
+        require(migrated9.massKg == 12 && !migrated9.enableGravity &&
+                    migrated9.dragCoefficient == 0 && migrated9.initialVelocity.x == 0 &&
+                    migrated9.initialVelocity.y == 0 && migrated9.initialVelocity.z == 0 &&
+                    version9.world().physics == scene::WorldPhysics{} &&
+                    version9.world().physics.gravity == -9.81f &&
+                    version9.world().physics.airDensity == 1.225f,
+                "version-9 migration must keep body physics and supply drag/velocity defaults");
+        auto launched = version9;
+        launched.find(9)->collider.dragCoefficient = .47f;
+        launched.find(9)->collider.initialVelocity = {3, -2.5f, 1000};
+        launched.world().physics = {-1.62f, 1000};
+        require(!launched.sameContent(version9), "drag/velocity edits must mark content changed");
+        launched.save(file);
+        const auto reloadedLaunched = scene::Scene::load(file);
+        require(reloadedLaunched.sameContent(launched) &&
+                    reloadedLaunched.find(9)->collider.initialVelocity.z == 1000 &&
+                    reloadedLaunched.world().physics.gravity == -1.62f,
+                "drag, initial velocity and world physics must survive a version-10 save/load");
+        const auto v10Entity = [](const std::string &collider) {
+            return "fps-scene 10\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+                   "mesh 1 1 1 1 1 1 0\n" +
+                   collider +
+                   "\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                   "weapon-overrides 0\nend\n";
+        };
+        for (const auto *bad : {"collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 -0.1 0 0 0",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 5.5 0 0 0",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 1001 0 0",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 0 0 -1001"}) {
+            write(v10Entity(bad));
+            rejects([&] { scene::Scene::load(file); }, "drag coefficient must be 0..5");
+        }
+        for (const auto *bad : {"fps-scene 10\nworld-physics -101 1.225\n",
+                                "fps-scene 10\nworld-physics 101 1.225\n"}) {
+            write(bad);
+            rejects([&] { scene::Scene::load(file); }, "gravity is outside");
+        }
+        write("fps-scene 10\nworld-physics -9.81 -1\n");
+        rejects([&] { scene::Scene::load(file); }, "air density is outside");
+        write("fps-scene 10\nworld-physics -9.81\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed world-physics line");
+        auto badWorld = version9;
+        badWorld.world().physics.airDensity = 2001;
+        rejects([&] { badWorld.save(file); }, "air density is outside");
+        // ADR 0040: built-in shape mesh references.
+        auto shapes = version9;
+        for (const auto shape : scene::builtinShapes) {
+            shapes.find(9)->meshAsset = std::string(scene::builtinShapeReference(shape));
+            shapes.save(file);
+            const auto reloadedShape = scene::Scene::load(file);
+            require(reloadedShape.find(9)->meshAsset == scene::builtinShapeReference(shape) &&
+                        scene::builtinShapeFromReference(reloadedShape.find(9)->meshAsset) == shape,
+                    "built-in shape ids must survive save/load");
+        }
+        require(scene::builtinShapeFromReference("") == scene::BuiltinShape::Cube &&
+                    version9.find(9)->meshAsset.empty(),
+                "a legacy empty mesh reference must stay the built-in cube");
+        require(!scene::builtinShapeFromReference("builtin:torus") &&
+                    !scene::builtinShapeFromReference("meshes/a.fpsmesh") &&
+                    scene::isBuiltinMeshReference("builtin:torus"),
+                "unknown built-in ids and project meshes must not resolve to a shape");
+        {
+            std::string invalid = v10Entity("collider 1 0 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 0 0 0");
+            invalid.replace(invalid.find("asset \"\""), 8, "asset \"builtin:torus\"");
+            write(invalid);
+            rejects([&] { scene::Scene::load(file); }, "unknown built-in mesh");
+        }
+        shapes.find(9)->meshAsset = "builtin:torus";
+        rejects([&] { shapes.save(file); }, "unknown built-in mesh");
         // World settings: post-process persists per scene; defaults are the identity.
         require(version7.world() == scene::WorldSettings{},
                 "scenes without a world record get identity post-process settings");

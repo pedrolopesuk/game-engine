@@ -481,7 +481,8 @@ void runApplication(const ApplicationOptions &options) {
                 if (!started && startAction.pressed) {
                     playStartEntities = runtimeEntities;
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
-                                                                starterWeapon);
+                                                                starterWeapon,
+                                                                authoredScene.world().physics);
                     auto botWorld = runtimeEntities;
                     std::erase_if(botWorld,
                                   [&](const auto &item) { return item.id == botEntityId; });

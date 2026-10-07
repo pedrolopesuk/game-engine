@@ -14,6 +14,10 @@ struct CharacterSettings {
     core::Vec3 spawn{0, 0, 3};
     float gravity = 9.81f;
     float jumpSpeed = 5;
+    // Scene World Settings physics (ADR 0039): body gravity (vertical m/s^2, applied with
+    // Jolt's system gravity to Dynamic bodies) and air density for collider quadratic drag. The
+    // character keeps its own `gravity` tuning above.
+    scene::WorldPhysics world;
 };
 
 struct CharacterState {
@@ -120,6 +124,8 @@ class World {
     std::optional<core::Vec3> bodyPosition(std::uint64_t entity) const;
     // Effective mass (kg) of a Dynamic scene body; nullopt for static/kinematic or unknown ids.
     std::optional<float> bodyMass(std::uint64_t entity) const;
+    // Linear velocity (m/s) of a scene-built body; nullopt for unknown ids.
+    std::optional<core::Vec3> bodyVelocity(std::uint64_t entity) const;
     // Current poses of every dynamic/kinematic scene-built body, in scene entity order. Static
     // bodies are never reported, so callers can write the result back without moving them.
     std::vector<BodyTransform> dynamicBodyTransforms() const;
@@ -133,5 +139,9 @@ class World {
 // Mass Jolt computes for a Dynamic collider with automatic mass (massKg 0): shape volume from the
 // entity scale at the default 1000 kg/m^3 density. nullopt for shape None. Pure, no world needed.
 std::optional<float> automaticBodyMass(const scene::Entity &entity);
+
+// Cross-sectional reference area (m^2) used for air drag (ADR 0039): box = mean face area,
+// sphere = pi r^2, capsule = mean of end-on and broadside projections. 0 for shape None.
+float dragReferenceArea(const scene::Entity &entity);
 
 } // namespace fps::physics

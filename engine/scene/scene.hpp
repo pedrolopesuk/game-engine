@@ -45,8 +45,18 @@ struct WorldPostProcess {
     bool operator==(const WorldPostProcess &) const = default;
 };
 
+// Level-wide physics (ADR 0039). gravity is vertical acceleration in m/s^2 (-100..100);
+// airDensity in kg/m^3 (0..2000; 0 = vacuum, 1.225 = air, ~1000 = water). Air drag only acts on
+// Dynamic bodies whose collider dragCoefficient > 0, so the defaults leave older scenes unchanged.
+struct WorldPhysics {
+    float gravity = -9.81f;
+    float airDensity = 1.225f;
+    bool operator==(const WorldPhysics &) const = default;
+};
+
 struct WorldSettings {
     WorldPostProcess postProcess;
+    WorldPhysics physics;
     bool operator==(const WorldSettings &) const = default;
 };
 
@@ -59,8 +69,10 @@ class Scene {
   public:
     // v8: collider records carry physics material (friction, restitution, surface) and
     // collision channels (object layer bit, response mask). v9: collider records append body
-    // physics (mass override, linear/angular damping, gravity); v1-v8 files migrate with defaults.
-    static constexpr std::uint32_t formatVersion = 9;
+    // // physics (mass override, linear/angular damping, gravity). v10: collider records append air
+    // drag coefficient and initial velocity, an optional `world-physics` record holds gravity and
+    // air density, and meshAsset may name a built-in shape ("builtin:sphere"); v1-v9 migrate.
+    static constexpr std::uint32_t formatVersion = 10;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

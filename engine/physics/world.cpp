@@ -184,12 +184,20 @@ struct World::Impl {
     std::vector<BodyMetadata> bodyMetadata;
     std::vector<JPH::Ref<JPH::TwoBodyConstraint>> constraints;
     std::vector<DebugShape> debugShapes;
+    // Dynamic bodies with air drag: 0.5 * rho * Cd * A, multiplied by |v| * v every step.
+    struct DragBody {
+        JPH::BodyID id;
+        float factor = 0;
+    };
+    std::vector<DragBody> dragBodies;
     CharacterSettings tuning;
 
     explicit Impl(std::span<const scene::Entity> entities, const CharacterSettings &settings)
         : tuning(settings) {
         system.Init(64, 0, 128, 128, broadLayers, broadPairs, layerPairs);
-        system.SetGravity({0, -settings.gravity, 0});
+        // ADR 0039: scene bodies fall with the World Settings gravity; the character integrates
+        // its own tuned gravity in step().
+        system.SetGravity({0, settings.world.gravity, 0});
         // ADR 0036: friction combines as the geometric mean (Jolt default), restitution as the
         // max of both bodies so a bouncy body bounces on a default 0-restitution floor.
         system.SetCombineFriction(
@@ -260,12 +268,23 @@ struct World::Impl {
                 body.mLinearDamping = entity.collider.linearDamping;
                 body.mAngularDamping = entity.collider.angularDamping;
                 body.mGravityFactor = entity.collider.enableGravity ? 1.f : 0.f;
+                // ADR 0039: the authored launch velocity applies once, when Play builds the body.
+                const auto &v = entity.collider.initialVelocity;
+                body.mLinearVelocity = JPH::Vec3(v.x, v.y, v.z);
             }
             const auto id = interface.CreateAndAddBody(body, motion == JPH::EMotionType::Dynamic
                                                                  ? JPH::EActivation::Activate
                                                                  : JPH::EActivation::DontActivate);
             if (id.IsInvalid()) {
                 throw std::runtime_error("physics failed to create scene collision body");
+            }
+            if (motion == JPH::EMotionType::Dynamic && entity.collider.dragCoefficient > 0 &&
+                settings.world.airDensity > 0) {
+                // F = 0.5 * rho * Cd * A * |v|^2; the constant part is cached per body.
+                const float factor = .5f * settings.world.airDensity *
+                                     entity.collider.dragCoefficient * dragReferenceArea(entity);
+                if (factor > 0)
+                    dragBodies.push_back({id, factor});
             }
             bodies.push_back(id);
             bodyMetadata.push_back({id, entity.id, entity.collider.target, entity.collider.layer,
@@ -352,6 +371,19 @@ struct World::Impl {
 
     void step(core::Vec3 horizontal, bool jump) {
         constexpr auto seconds = static_cast<float>(core::simulationStepSeconds);
+        if (!dragBodies.empty()) {
+            // Quadratic air drag as a force (ADR 0039): equal-size bodies feel the same force,
+            // so the heavier one decelerates less. Jolt clears accumulated forces after Update.
+            auto &interface = system.GetBodyInterfaceNoLock();
+            for (const auto &drag : dragBodies) {
+                if (!interface.IsActive(drag.id))
+                    continue;
+                const JPH::Vec3 velocity = interface.GetLinearVelocity(drag.id);
+                const float speed = velocity.Length();
+                if (speed > 1e-6f)
+                    interface.AddForce(drag.id, -drag.factor * speed * velocity);
+            }
+        }
         const auto updated = system.Update(seconds, 1, &allocator, &jobs);
         if (updated != JPH::EPhysicsUpdateError::None) {
             throw std::runtime_error("physics fixed update exceeded body/contact capacity");
@@ -366,7 +398,7 @@ struct World::Impl {
         JPH::CharacterVirtual::ExtendedUpdateSettings update;
         update.mWalkStairsStepUp = JPH::Vec3::sZero();
         update.mStickToFloorStepDown = JPH::Vec3(0, -.15f, 0);
-        character->ExtendedUpdate(seconds, system.GetGravity(), update,
+        character->ExtendedUpdate(seconds, JPH::Vec3(0, -tuning.gravity, 0), update,
                                   system.GetDefaultBroadPhaseLayerFilter(characterQueryLayer),
                                   system.GetDefaultLayerFilter(characterQueryLayer), {}, {},
                                   allocator);
@@ -382,6 +414,11 @@ void validateCharacter(const CharacterSettings &settings) {
         !std::isfinite(settings.jumpSpeed) || settings.jumpSpeed < 1 || settings.jumpSpeed > 10) {
         throw std::runtime_error("physics character spawn/gravity/jump settings are invalid");
     }
+    if (!std::isfinite(settings.world.gravity) || std::abs(settings.world.gravity) > 100 ||
+        !std::isfinite(settings.world.airDensity) || settings.world.airDensity < 0 ||
+        settings.world.airDensity > 2000)
+        throw std::runtime_error(
+            "physics world gravity must be within -100..100 and air density within 0..2000");
 }
 
 void validateQueryFilter(const QueryFilter &filter) {
@@ -613,6 +650,40 @@ std::optional<float> automaticBodyMass(const scene::Entity &entity) {
     case scene::ColliderShape::None:
         return std::nullopt;
     }
+    return std::nullopt;
+}
+
+float dragReferenceArea(const scene::Entity &entity) {
+    const auto s = entity.transform.scale;
+    constexpr float pi = 3.14159265f;
+    switch (entity.collider.shape) {
+    case scene::ColliderShape::Box:
+        // Orientation-independent approximation: the mean of the three face areas.
+        return (std::abs(s.x * s.y) + std::abs(s.y * s.z) + std::abs(s.x * s.z)) / 3;
+    case scene::ColliderShape::Sphere: {
+        const float r = std::abs(s.x) * .5f;
+        return pi * r * r;
+    }
+    case scene::ColliderShape::Capsule: {
+        // Mean of the end-on disc and the broadside silhouette (rectangle plus two half discs).
+        const float r = std::min(std::abs(s.x), std::abs(s.z)) * .5f;
+        const float h = std::max(0.f, std::abs(s.y) - 2 * r);
+        return (pi * r * r + (2 * r * h + pi * r * r)) * .5f;
+    }
+    case scene::ColliderShape::None:
+        return 0;
+    }
+    return 0;
+}
+
+std::optional<core::Vec3> World::bodyVelocity(std::uint64_t entity) const {
+    for (const auto &metadata : impl->bodyMetadata)
+        if (metadata.entity == entity) {
+            JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), metadata.id);
+            if (!lock.Succeeded())
+                return std::nullopt;
+            return value(lock.GetBody().GetLinearVelocity());
+        }
     return std::nullopt;
 }
 

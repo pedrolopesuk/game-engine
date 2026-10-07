@@ -41,6 +41,12 @@ enum MenuCommand : int {
     MenuNavigationOverlay,
     MenuPreviewRoute,
     MenuToggleBlueprintHost,
+    // Create > Shape (ADR 0040), in scene::BuiltinShape order.
+    MenuCreateCube,
+    MenuCreateSphere,
+    MenuCreateCylinder,
+    MenuCreateCapsule,
+    MenuCreatePlane,
 };
 
 struct EditorCommand {
@@ -52,8 +58,8 @@ struct EditorCommand {
 };
 
 // Display order of command palette groups.
-inline constexpr const char *editorCommandCategories[]{"File",   "Edit",  "View", "Build",  "Play",
-                                                       "Assets", "Tools", "Help", "General"};
+inline constexpr const char *editorCommandCategories[]{
+    "File", "Edit", "Create", "View", "Build", "Play", "Assets", "Tools", "Help", "General"};
 
 class EditorCommandRegistry {
   public:

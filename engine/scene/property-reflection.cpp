@@ -125,7 +125,14 @@ constexpr PropertyFieldDescriptor colliderFields[]{
     FIELD(ColliderComponent, linearDamping, "linear-damping", Number, "Physics", 0.0, 10.0),
     FIELD(ColliderComponent, angularDamping, "angular-damping", Number, "Physics", 0.0, 10.0),
     FIELD(ColliderComponent, enableGravity, "gravity", Boolean, "Physics", std::nullopt,
-          std::nullopt)};
+          std::nullopt),
+    FIELD(ColliderComponent, dragCoefficient, "drag", Number, "Physics", 0.0, 5.0),
+    FIELD(ColliderComponent, initialVelocityX, "initial-velocity-x", Number, "Physics", -1000.0,
+          1000.0),
+    FIELD(ColliderComponent, initialVelocityY, "initial-velocity-y", Number, "Physics", -1000.0,
+          1000.0),
+    FIELD(ColliderComponent, initialVelocityZ, "initial-velocity-z", Number, "Physics", -1000.0,
+          1000.0)};
 constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, weaponId, "id", String, "Weapon", std::nullopt, std::nullopt),
     FIELD(WeaponComponent, displayName, "name", String, "Weapon", std::nullopt, std::nullopt),

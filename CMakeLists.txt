@@ -96,7 +96,7 @@ set_target_properties(fps_stb_image PROPERTIES CXX_EXTENSIONS OFF)
 
 add_library(fps_resources STATIC engine/resources/image.cpp engine/resources/mesh.cpp
     engine/resources/audio-clip.cpp engine/resources/navigation-data.cpp
-    engine/resources/data-table.cpp
+    engine/resources/data-table.cpp engine/resources/builtin-mesh.cpp
     engine/resources/resource-manager.cpp)
 target_include_directories(fps_resources PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_resources PUBLIC cxx_std_20)
@@ -383,6 +383,11 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_resource_manager_tests)
     add_test(NAME resources.lifecycle COMMAND fps_resource_manager_tests)
     set_tests_properties(resources.lifecycle PROPERTIES TIMEOUT 30)
+    add_executable(fps_builtin_mesh_tests tests/unit/builtin-mesh-tests.cpp)
+    target_link_libraries(fps_builtin_mesh_tests PRIVATE fps_resources fps_scene)
+    fps_target_warnings(fps_builtin_mesh_tests)
+    add_test(NAME resources.builtin-meshes COMMAND fps_builtin_mesh_tests)
+    set_tests_properties(resources.builtin-meshes PROPERTIES TIMEOUT 30)
     add_executable(fps_asset_registry_tests tests/unit/asset-registry-tests.cpp)
     target_link_libraries(fps_asset_registry_tests PRIVATE fps_asset_registry)
     fps_target_warnings(fps_asset_registry_tests)

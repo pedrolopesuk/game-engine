@@ -152,8 +152,9 @@ struct Player::Impl {
     }
 
     Impl(std::span<const scene::Entity> entities, const PlayerConfig &config,
-         const scene::WeaponComponent &weapon)
-        : config(config), world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed}) {
+         const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics)
+        : config(config),
+          world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed, worldPhysics}) {
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
             // Combat requires a target; a targetless scene still plays movement with no boards.
@@ -276,9 +277,9 @@ Player::Player(const PlayerConfig &config, const scene::WeaponComponent &weapon)
     impl = std::make_unique<Impl>(config, weapon);
 }
 Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &config,
-               const scene::WeaponComponent &weapon) {
+               const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics) {
     validate(config);
-    impl = std::make_unique<Impl>(entities, config, weapon);
+    impl = std::make_unique<Impl>(entities, config, weapon, worldPhysics);
 }
 Player::~Player() = default;
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {

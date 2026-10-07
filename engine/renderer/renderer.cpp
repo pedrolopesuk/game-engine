@@ -5,10 +5,12 @@
 #include "engine/platform/window.hpp"
 #include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
+#include "engine/resources/builtin-mesh.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/arena.hpp"
+#include "engine/scene/builtin-shapes.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -316,6 +318,7 @@ struct Renderer::Impl {
         std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuMesh> importedMeshes;
+    std::unordered_map<std::string, GpuMesh> builtinMeshes; // "builtin:<shape>" -> geometry
     // CPU-skinned meshes keep one buffer per frame slot. New vertices are staged on the CPU and
     // copied into a slot's buffer only after that slot's fence wait, so an update never writes
     // memory a submitted frame may still be reading.
@@ -878,6 +881,70 @@ struct Renderer::Impl {
         }
     }
 
+    // ADR 0040: non-cube built-in shapes are generated once and live for the renderer's lifetime
+    // (the cube keeps its dedicated 16-bit buffer). Project cache clears never release them.
+    void createBuiltinMeshes() {
+        for (const auto shape : scene::builtinShapes) {
+            if (shape == scene::BuiltinShape::Cube)
+                continue;
+            const auto mesh = resources::generateBuiltinMesh(shape);
+            const VkDeviceSize vertexBytes = mesh.vertices.size() * sizeof(Vertex);
+            const VkDeviceSize indexBytes = mesh.indices.size() * sizeof(std::uint32_t);
+            GpuMesh gpu;
+            VkBufferCreateInfo create{};
+            create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            create.size = vertexBytes + 2 * indexBytes;
+            create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
+                  "create built-in mesh buffer");
+            // Track before allocating so shutdown releases partial work on failure.
+            auto &stored = builtinMeshes[std::string(scene::builtinShapeReference(shape))];
+            stored = gpu;
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, stored.buffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     stored.memory);
+            check(vkBindBufferMemory(device, stored.buffer, stored.memory, 0),
+                  "bind built-in mesh buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, stored.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map built-in mesh buffer");
+            std::memcpy(mapped, mesh.vertices.data(), static_cast<std::size_t>(vertexBytes));
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes, mesh.indices.data(),
+                        static_cast<std::size_t>(indexBytes));
+            auto reversed = mesh.indices;
+            for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
+                std::swap(reversed[triangle + 1], reversed[triangle + 2]);
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
+                        static_cast<std::size_t>(indexBytes));
+            vkUnmapMemory(device, stored.memory);
+            stored.indexOffset = vertexBytes;
+            stored.hullOffset = vertexBytes + indexBytes;
+            stored.bytes = create.size;
+            stored.indices = static_cast<std::uint32_t>(mesh.indices.size());
+            stored.hullIndices = stored.indices;
+        }
+    }
+
+    // Built-in non-cube shape for a "builtin:" reference; nullptr for the cube and project meshes.
+    const GpuMesh *builtinMesh(const std::string &reference) const {
+        if (!scene::isBuiltinMeshReference(reference))
+            return nullptr;
+        const auto found = builtinMeshes.find(reference);
+        if (found != builtinMeshes.end())
+            return &found->second;
+        if (scene::builtinShapeFromReference(reference) == scene::BuiltinShape::Cube)
+            return nullptr;
+        throw std::runtime_error("renderer built-in mesh is unknown: " + reference);
+    }
+
+    // Empty and "builtin:cube" both draw the fallback cube buffer.
+    static bool drawsFallbackCube(const std::string &reference) {
+        return scene::builtinShapeFromReference(reference) == scene::BuiltinShape::Cube;
+    }
+
     void setAnimatedMesh(std::uint64_t entity, const std::string &asset,
                          std::span<const resources::MeshVertex> vertices) {
         if (!entity)
@@ -1405,7 +1472,8 @@ struct Renderer::Impl {
             }
         }
         for (const auto &entity : scenario) {
-            if (!entity.mesh || entity.meshAsset.empty())
+            if (!entity.mesh || entity.meshAsset.empty() ||
+                scene::isBuiltinMeshReference(entity.meshAsset))
                 continue;
             try {
                 (void)importedMesh(entity.meshAsset);
@@ -1665,6 +1733,7 @@ struct Renderer::Impl {
         std::memcpy(static_cast<char *>(mapped) + sizeof(vertices), indices.data(),
                     sizeof(indices));
         vkUnmapMemory(device, meshMemory);
+        createBuiltinMeshes();
         loadShader("scene.vert.spv", vertexShader);
         loadShader("scene.frag.spv", fragmentShader);
         loadShader("overlay.vert.spv", overlayVertex);
@@ -2077,10 +2146,15 @@ struct Renderer::Impl {
                     continue;
                 }
                 try {
-                    if (entity.meshAsset.empty()) {
+                    if (drawsFallbackCube(entity.meshAsset)) {
                         draw(materialFor(entity), meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
                              entity.transform.position, entity.transform.scale, entity.tint,
                              entity.tiling, entity.transform.rotation);
+                    } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
+                        draw(materialFor(entity), builtin->buffer, builtin->indexOffset,
+                             VK_INDEX_TYPE_UINT32, builtin->indices, entity.transform.position,
+                             entity.transform.scale, entity.tint, entity.tiling,
+                             entity.transform.rotation);
                     } else {
                         const auto animated = animatedMeshes.find(entity.id);
                         const auto &mesh = animated == animatedMeshes.end()
@@ -2117,7 +2191,19 @@ struct Renderer::Impl {
                 VkDeviceSize selectedIndexOffset = indexOffset;
                 VkIndexType selectedIndexType = VK_INDEX_TYPE_UINT16;
                 std::uint32_t selectedIndexCount = 36;
-                if (!entity.meshAsset.empty()) {
+                const GpuMesh *builtin = nullptr;
+                try {
+                    builtin = builtinMesh(entity.meshAsset);
+                } catch (const std::exception &error) {
+                    (void)error;
+                    break;
+                }
+                if (builtin) {
+                    selectedBuffer = builtin->buffer;
+                    selectedIndexOffset = builtin->hullOffset;
+                    selectedIndexType = VK_INDEX_TYPE_UINT32;
+                    selectedIndexCount = builtin->hullIndices;
+                } else if (!drawsFallbackCube(entity.meshAsset)) {
                     const auto animated = animatedMeshes.find(entity.id);
                     const auto &mesh = animated == animatedMeshes.end()
                                            ? cachedMesh(entity.meshAsset)
@@ -2920,6 +3006,14 @@ struct Renderer::Impl {
                     vkFreeMemory(device, mesh.memory, nullptr);
             }
             importedMeshes.clear();
+            for (auto &[reference, mesh] : builtinMeshes) {
+                (void)reference;
+                if (mesh.buffer)
+                    vkDestroyBuffer(device, mesh.buffer, nullptr);
+                if (mesh.memory)
+                    vkFreeMemory(device, mesh.memory, nullptr);
+            }
+            builtinMeshes.clear();
             for (auto &[entity, animated] : animatedMeshes) {
                 (void)entity;
                 for (const auto &slot : animated.slots) {
@@ -3108,7 +3202,8 @@ void Renderer::drawUi(std::span<const UiVertex> vertices, std::span<const std::u
 void Renderer::setScenario(std::span<const scene::Entity> entities) {
     std::vector<std::pair<resources::ResourceId, resources::ResourceId>> dependencies;
     for (const auto &entity : entities) {
-        if (!entity.meshAsset.empty() && !entity.textureAsset.empty())
+        if (!entity.meshAsset.empty() && !scene::isBuiltinMeshReference(entity.meshAsset) &&
+            !entity.textureAsset.empty())
             dependencies.emplace_back(
                 impl->resourceManager.identify(resources::ResourceKind::Mesh, entity.meshAsset),
                 impl->resourceManager.identify(resources::ResourceKind::Image,

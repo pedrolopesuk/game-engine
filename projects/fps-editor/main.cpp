@@ -31,6 +31,7 @@
 #include "projects/fps-editor/editor-transactions.hpp"
 #include "projects/fps-editor/project.hpp"
 #include "projects/fps-editor/scene-panel.hpp"
+#include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
 #include <SDL3/SDL.h>
@@ -591,6 +592,35 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ui::propertyLabel("Enable Gravity", labelWidth);
         changed |= ImGui::Checkbox("##collision-gravity", &collider.enableGravity);
         ImGui::SetItemTooltip("When off, the body ignores world gravity (floats until pushed).");
+        // ADR 0039: air drag and launch velocity.
+        ui::propertyLabel("Drag Coefficient", labelWidth);
+        changed |= ui::dragFloat(
+            "##collision-drag", &collider.dragCoefficient, defaults.dragCoefficient, .01f, 0, 5,
+            "%.2f", ImGuiSliderFlags_AlwaysClamp,
+            "Air drag coefficient (0..5). 0 = no air drag. Sphere ~0.47, cube ~1.05. Drag force "
+            "scales with World Settings Air Density, so heavier bodies of the same size fall "
+            "faster.");
+        ui::propertyLabel("Initial Velocity", labelWidth);
+        float velocity[3]{};
+        if constexpr (requires { collider.initialVelocity.x; })
+            velocity[0] = collider.initialVelocity.x, velocity[1] = collider.initialVelocity.y,
+            velocity[2] = collider.initialVelocity.z;
+        else
+            velocity[0] = collider.initialVelocityX, velocity[1] = collider.initialVelocityY,
+            velocity[2] = collider.initialVelocityZ;
+        constexpr float zeroVelocity[3]{};
+        if (ui::vectorField("##collision-initial-velocity", velocity, zeroVelocity, .1f, -1000,
+                            1000, "%.2f")) {
+            for (auto &axis : velocity)
+                axis = std::clamp(axis, -1000.f, 1000.f);
+            if constexpr (requires { collider.initialVelocity.x; })
+                collider.initialVelocity = {velocity[0], velocity[1], velocity[2]};
+            else
+                collider.initialVelocityX = velocity[0], collider.initialVelocityY = velocity[1],
+                collider.initialVelocityZ = velocity[2];
+            changed = true;
+        }
+        ImGui::SetItemTooltip("Linear velocity in m/s the body starts with when Play begins.");
     }
     ImGui::EndDisabled();
     return changed;
@@ -2665,6 +2695,20 @@ int main() {
                 log.info("subsystem=editor event=actor-created id=" + std::to_string(selected));
                 log.flush();
             };
+            // Create > Shape (ADR 0040): built-in mesh plus matching static collider at the
+            // same spawn point Add Actor uses.
+            const auto addShape = [&](fps::scene::BuiltinShape shape) {
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                selected = fps::editor::createShapeActor(scene, shape, {0, 1, 0});
+                sceneDirty = true;
+                status = "Added " + std::string(fps::scene::builtinShapeName(shape)) + " #" +
+                         std::to_string(selected);
+                log.info("subsystem=editor event=shape-created shape=" +
+                         std::string(fps::scene::builtinShapeName(shape)) +
+                         " id=" + std::to_string(selected));
+                log.flush();
+            };
             const auto instantiateBlueprint = [&](const std::filesystem::path &path) {
                 try {
                     const auto definition =
@@ -2803,7 +2847,8 @@ int main() {
                         *candidateScene.find(entityId) = resolved.entity;
                     }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
-                        candidateScene.worldEntities(), tuning, loadedWeapon);
+                        candidateScene.worldEntities(), tuning, loadedWeapon,
+                        candidateScene.world().physics);
                     candidateGraphRuntime.start(renderer.resourceManager(),
                                                 candidateScene.worldEntities());
                     if (!candidateGraphRuntime.diagnostics().empty())
@@ -3016,6 +3061,8 @@ int main() {
             nativeMenu.setEnabled(MenuUndo, !playing && history.canUndo());
             nativeMenu.setEnabled(MenuRedo, !playing && history.canRedo());
             nativeMenu.setEnabled(MenuAddActor, !playing);
+            for (int create = MenuCreateCube; create <= MenuCreatePlane; ++create)
+                nativeMenu.setEnabled(create, !playing);
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
@@ -3096,6 +3143,14 @@ int main() {
                 case MenuAddActor:
                     if (editable)
                         addActor();
+                    break;
+                case MenuCreateCube:
+                case MenuCreateSphere:
+                case MenuCreateCylinder:
+                case MenuCreateCapsule:
+                case MenuCreatePlane:
+                    if (editable)
+                        addShape(static_cast<fps::scene::BuiltinShape>(command - MenuCreateCube));
                     break;
                 case MenuDeleteSelected:
                     if (editable && selected != 0) {
@@ -3665,6 +3720,19 @@ int main() {
                 } else {
                     if (ImGui::MenuItem("Add Actor", "Ctrl+Shift+A"))
                         addActor();
+                    if (ImGui::BeginMenu("Create")) {
+                        if (ImGui::BeginMenu("Shape")) {
+                            for (const auto shape : fps::scene::builtinShapes) {
+                                auto label = std::string(fps::scene::builtinShapeName(shape));
+                                label[0] = static_cast<char>(
+                                    std::toupper(static_cast<unsigned char>(label[0])));
+                                if (ImGui::MenuItem(label.c_str()))
+                                    addShape(shape);
+                            }
+                            ImGui::EndMenu();
+                        }
+                        ImGui::EndMenu();
+                    }
                     if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
                         pasteEntities(0);
                     ImGui::Separator();
@@ -3985,6 +4053,38 @@ int main() {
                         ImGui::TextDisabled("Saved with the scene; Play and packaged builds use "
                                             "the same values.");
                     }
+                    const bool showPhysics =
+                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
+                        inspectorFilter.PassFilter("Physics") ||
+                        inspectorFilter.PassFilter("Gravity") || inspectorFilter.PassFilter("Air");
+                    if (showPhysics && ui::section("World Settings  /  Physics")) {
+                        // ADR 0039: level gravity and air density for simulated bodies.
+                        auto &physics = scene.world().physics;
+                        const fps::scene::WorldPhysics physicsDefaults{};
+                        ui::propertyLabel("Gravity", worldLabelWidth);
+                        if (ui::dragFloat("##world-gravity", &physics.gravity,
+                                          physicsDefaults.gravity, .05f, -100, 100, "%.2f m/s2",
+                                          ImGuiSliderFlags_AlwaysClamp,
+                                          "Vertical acceleration for Dynamic bodies (-100..100). "
+                                          "-9.81 = Earth, -1.62 = Moon, 0 = zero-g, positive = "
+                                          "up. The player keeps its own tuned gravity."))
+                            inspectorChanged = true;
+                        ui::propertyLabel("Air Density", worldLabelWidth);
+                        if (ui::dragFloat("##world-air-density", &physics.airDensity,
+                                          physicsDefaults.airDensity, .01f, 0, 2000, "%.3f kg/m3",
+                                          ImGuiSliderFlags_AlwaysClamp |
+                                              ImGuiSliderFlags_Logarithmic,
+                                          "Fluid density for air drag (kg/m^3): 0 = vacuum, "
+                                          "1.225 = air, ~1000 = water. Only bodies with a Drag "
+                                          "Coefficient above 0 feel it."))
+                            inspectorChanged = true;
+                        if (ImGui::Button("Reset Physics",
+                                          {ImGui::GetContentRegionAvail().x, 26}) &&
+                            !(physics == physicsDefaults)) {
+                            physics = physicsDefaults;
+                            inspectorChanged = true;
+                        }
+                    }
                 }
                 if (auto *entity = scene.find(selected)) {
                     // Changing viewport selection must not reuse another actor's active text
@@ -4018,9 +4118,11 @@ int main() {
                             }
                         }
                         fieldLabel("Type");
-                        const char *type = entity->gameObject          ? "Game Object Instance"
-                                           : entity->meshAsset.empty() ? "Primitive Actor"
-                                                                       : "Static Mesh Actor";
+                        const char *type =
+                            entity->gameObject ? "Game Object Instance"
+                            : fps::scene::builtinShapeFromReference(entity->meshAsset)
+                                ? "Primitive Actor"
+                                : "Static Mesh Actor";
                         ImGui::TextDisabled("%s  #%llu", type,
                                             static_cast<unsigned long long>(entity->id));
                         const auto *parent = scene.find(entity->parent);
@@ -4105,9 +4207,38 @@ int main() {
                         inspectorFilter.PassFilter("Texture") || inspectorFilter.PassFilter("Mesh");
                     if (!entity->gameObject && showRendering && ui::section("Rendering")) {
                         fieldLabel("Static Mesh");
-                        ImGui::TextWrapped("%s", entity->meshAsset.empty()
-                                                     ? "Built-in primitive"
-                                                     : entity->meshAsset.c_str());
+                        // ADR 0040: built-in shapes plus the actor's current project mesh.
+                        const auto shapeLabel = [](fps::scene::BuiltinShape shape) {
+                            auto label = std::string(fps::scene::builtinShapeName(shape));
+                            label[0] = static_cast<char>(
+                                std::toupper(static_cast<unsigned char>(label[0])));
+                            return label + " (built-in)";
+                        };
+                        const auto currentShape =
+                            fps::scene::builtinShapeFromReference(entity->meshAsset);
+                        const auto currentMeshLabel =
+                            currentShape ? shapeLabel(*currentShape) : entity->meshAsset;
+                        if (ui::beginCombo("##static-mesh", currentMeshLabel.c_str())) {
+                            for (const auto shape : fps::scene::builtinShapes) {
+                                if (ImGui::Selectable(shapeLabel(shape).c_str(),
+                                                      currentShape == shape) &&
+                                    currentShape != shape) {
+                                    // Legacy empty stays the cube; an explicit pick is stored
+                                    // as its builtin id.
+                                    entity->meshAsset =
+                                        std::string(fps::scene::builtinShapeReference(shape));
+                                    inspectorChanged = true;
+                                }
+                            }
+                            if (!currentShape) {
+                                ImGui::Separator();
+                                ImGui::Selectable(entity->meshAsset.c_str(), true);
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::SetItemTooltip("Mesh drawn for this actor. Project meshes are "
+                                              "assigned by dragging a model from the Content "
+                                              "Browser. The collider is edited separately.");
                         fieldLabel("Tint");
                         if (ImGui::ColorEdit4("##tint", entity->tint.data(),
                                               ImGuiColorEditFlags_NoInputs))
@@ -4127,7 +4258,9 @@ int main() {
                                              inspectorFilter.PassFilter("Material") ||
                                              inspectorFilter.PassFilter("Mass") ||
                                              inspectorFilter.PassFilter("Damping") ||
-                                             inspectorFilter.PassFilter("Gravity");
+                                             inspectorFilter.PassFilter("Gravity") ||
+                                             inspectorFilter.PassFilter("Drag") ||
+                                             inspectorFilter.PassFilter("Velocity");
                     if (!entity->gameObject && showPhysics && ui::section("Collision")) {
                         if (drawCollisionFields(entity->collider, labelWidth, true,
                                                 fps::physics::automaticBodyMass(*entity)))

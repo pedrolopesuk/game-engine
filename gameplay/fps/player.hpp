@@ -48,8 +48,10 @@ class Player {
     explicit Player(const PlayerConfig &config = {}, const scene::WeaponComponent &weapon = {});
     // Runs over world-space colliders/targets instead of the built-in arena. Resolve an authored
     // hierarchy with Scene::worldEntities() before passing this standalone runtime snapshot.
+    // worldPhysics carries the scene's World Settings gravity/air density (ADR 0039) so editor
+    // Play and the sandbox build the physics world through this one shared path.
     Player(std::span<const scene::Entity> entities, const PlayerConfig &config = {},
-           const scene::WeaponComponent &weapon = {});
+           const scene::WeaponComponent &weapon = {}, const scene::WorldPhysics &worldPhysics = {});
     ~Player();
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;

@@ -31,6 +31,10 @@ struct Collider {
     float linearDamping = 0.05f;
     float angularDamping = 0.05f;
     bool enableGravity = true;
+    // Air drag (ADR 0039, Dynamic only): quadratic drag coefficient 0..5 (0 = no drag) and the
+    // linear velocity (m/s, each axis -1000..1000) the body starts with when Play builds it.
+    float dragCoefficient = 0;
+    core::Vec3 initialVelocity{};
 };
 
 inline Collider disabledCollider() {
@@ -93,6 +97,11 @@ struct ColliderComponent {
     float linearDamping = 0.05f;
     float angularDamping = 0.05f;
     bool enableGravity = true;
+    // Air drag (ADR 0039). Velocity axes are separate scalars so reflection can address them.
+    float dragCoefficient = 0;
+    float initialVelocityX = 0;
+    float initialVelocityY = 0;
+    float initialVelocityZ = 0;
     bool operator==(const ColliderComponent &) const = default;
 };
 

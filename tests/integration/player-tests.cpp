@@ -606,6 +606,88 @@ int main(int argc, char **argv) {
                     "a heavy dynamic box must move much less than a light one when pushed");
         }
         {
+            // ADR 0039 world physics: World Settings gravity, quadratic air drag, launch velocity.
+            const auto fallDistance = [](float massKg, float drag, scene::WorldPhysics air,
+                                         int ticks) {
+                scene::Scene fallScene;
+                scene::Collider box{scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true,
+                                    true, 0};
+                box.massKg = massKg;
+                box.linearDamping = 0;
+                box.dragCoefficient = drag;
+                const auto id = fallScene.create("faller", {{0, 400, 0}, {1, 1, 1}}, false,
+                                                 {1, 1, 1, 1}, 1, 0, box);
+                physics::CharacterSettings settings{{60, 0, 60}, 9.81f, 5};
+                settings.world = air;
+                physics::World world(fallScene.entities(), settings);
+                for (int tick = 0; tick < ticks; ++tick)
+                    world.step({}, false);
+                return 400 - world.bodyPosition(id)->y;
+            };
+            const float earthDrop = fallDistance(10, 0, {}, 60);
+            const float moonDrop = fallDistance(10, 0, {-1.62f, 1.225f}, 60);
+            require(std::abs(earthDrop - 4.9f) < .3f && std::abs(moonDrop - .81f) < .1f,
+                    "World Settings gravity must set how far a dynamic body falls in one second");
+            const float lightInAir = fallDistance(1, 1.05f, {-9.81f, 1.225f}, 120);
+            const float heavyInAir = fallDistance(1000, 1.05f, {-9.81f, 1.225f}, 120);
+            require(heavyInAir > 17 && lightInAir < heavyInAir * .6f,
+                    "with air drag a 1000 kg box must fall farther than a 1 kg box of equal size");
+            const float lightInVacuum = fallDistance(1, 1.05f, {-9.81f, 0}, 120);
+            const float heavyInVacuum = fallDistance(1000, 1.05f, {-9.81f, 0}, 120);
+            require(std::abs(lightInVacuum - heavyInVacuum) < .001f,
+                    "in vacuum (air density 0) heavy and light boxes must fall equally");
+            require(std::abs(fallDistance(1, 0, {-9.81f, 1.225f}, 120) - lightInVacuum) < .001f,
+                    "drag coefficient 0 must leave the fall unchanged in air (legacy behavior)");
+            scene::Entity sizing;
+            sizing.collider.shape = scene::ColliderShape::Sphere;
+            sizing.transform.scale = {2, 2, 2};
+            require(std::abs(physics::dragReferenceArea(sizing) - 3.14159f) < .001f,
+                    "sphere drag area must be pi r^2");
+
+            scene::Scene launchScene;
+            scene::Collider launched{scene::ColliderShape::Box, scene::ColliderMotion::Dynamic,
+                                     true, true, 0};
+            launched.enableGravity = false;
+            launched.linearDamping = 0;
+            launched.initialVelocity = {5, 0, -2};
+            const auto launchedId = launchScene.create("launched", {{0, 5, 0}, {1, 1, 1}}, false,
+                                                       {1, 1, 1, 1}, 1, 0, launched);
+            physics::World launchWorld(launchScene.entities(), {{60, 0, 60}, 9.81f, 5});
+            for (int tick = 0; tick < 60; ++tick)
+                launchWorld.step({}, false);
+            const auto launchedAt = *launchWorld.bodyPosition(launchedId);
+            const auto launchedVelocity = *launchWorld.bodyVelocity(launchedId);
+            require(std::abs(launchedAt.x - 5) < .05f && std::abs(launchedAt.z + 2) < .05f &&
+                        std::abs(launchedAt.y - 5) < .001f &&
+                        std::abs(launchedVelocity.x - 5) < .001f,
+                    "initial velocity must move a gravity-off body at that speed from Play start");
+
+            // A light body thrown at a resting heavy one barely moves it; swapped masses do.
+            const auto targetSpeed = [](float throwerMass, float targetMass) {
+                scene::Scene throwScene;
+                scene::Collider body{scene::ColliderShape::Sphere, scene::ColliderMotion::Dynamic,
+                                     true, true, 0};
+                body.enableGravity = false;
+                body.linearDamping = 0;
+                body.massKg = throwerMass;
+                body.initialVelocity = {10, 0, 0};
+                (void)throwScene.create("thrower", {{0, 5, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1,
+                                        0, body);
+                body.massKg = targetMass;
+                body.initialVelocity = {};
+                const auto target = throwScene.create("target", {{3, 5, 0}, {1, 1, 1}}, false,
+                                                      {1, 1, 1, 1}, 1, 0, body);
+                physics::World world(throwScene.entities(), {{60, 0, 60}, 9.81f, 5});
+                for (int tick = 0; tick < 60; ++tick)
+                    world.step({}, false);
+                return world.bodyVelocity(target)->x;
+            };
+            const float heavyTarget = targetSpeed(1, 1000);
+            const float lightTarget = targetSpeed(1000, 1);
+            require(lightTarget > 5 && heavyTarget > -.01f && heavyTarget < lightTarget * .05f,
+                    "a light thrown body must transfer much less velocity to a heavy target");
+        }
+        {
             // Editor Play uses both loaded configs with scene-authored colliders.
             {
                 std::ofstream file(fixture.path / "player.cfg");

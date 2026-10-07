@@ -355,6 +355,13 @@ Every runtime capability added overnight that has editable data now has editor U
 - Body physics (Dynamic colliders): mass override, linear/angular damping, enable gravity.
   Scene v9 / `.fpsobj` collider fields, applied in `physics::World`, `World::bodyMass` exposes
   effective mass (ADR 0038, Proposed; v8 migrates with defaults). Native check pending.
+- World physics + air drag: World Settings > Physics (gravity, air density); Dynamic colliders
+  add drag coefficient and initial velocity. Scene v10 (v9 migrates; optional `world-physics`
+  record), quadratic drag force per step, shared Player path for editor Play and sandbox
+  (ADR 0039, Proposed). Native check pending.
+- Built-in shapes: `builtin:cube|sphere|cylinder|capsule|plane` mesh ids (empty = cube),
+  procedural meshes cached by the renderer, Create > Shape menu/palette/context menu with
+  matching colliders, Static Mesh picker (ADR 0040, Proposed). Native visual check pending.
 - Audio emitter: mixer bus, attenuation curve, priority.
 - World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
   saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.

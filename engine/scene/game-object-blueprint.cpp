@@ -246,6 +246,16 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         value.linearDamping > 10 || !std::isfinite(value.angularDamping) ||
                         value.angularDamping < 0 || value.angularDamping > 10)
                         add("collider.damping", "damping must be finite and within 0..10");
+                    if (!std::isfinite(value.dragCoefficient) || value.dragCoefficient < 0 ||
+                        value.dragCoefficient > 5)
+                        add("collider.drag", "drag coefficient must be finite and within 0..5");
+                    for (const float axis :
+                         {value.initialVelocityX, value.initialVelocityY, value.initialVelocityZ})
+                        if (!std::isfinite(axis) || axis < -1000 || axis > 1000) {
+                            add("collider.initial-velocity",
+                                "initial velocity axes must be finite and within -1000..1000");
+                            break;
+                        }
                 } else if constexpr (std::is_same_v<T, WeaponComponent>) {
                     ++weaponCount;
                     if (value.weaponId.empty() || value.weaponId.size() > 48 ||
@@ -575,6 +585,9 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.linearDamping = collider->linearDamping;
             resolvedEntity.collider.angularDamping = collider->angularDamping;
             resolvedEntity.collider.enableGravity = collider->enableGravity;
+            resolvedEntity.collider.dragCoefficient = collider->dragCoefficient;
+            resolvedEntity.collider.initialVelocity = {
+                collider->initialVelocityX, collider->initialVelocityY, collider->initialVelocityZ};
         }
     }
     return {std::move(resolvedEntity), std::move(composition)};
