@@ -137,3 +137,13 @@ PCM16 mono only (16 MiB source, 30 seconds, 8–192 kHz); it rejects malformed o
 instead of adapting or truncating it. AudioEmitter Blueprint dependencies use the existing resource
 index. No compressed format or streaming resource category is introduced. See
 `docs/architecture/audio.md` and ADR 0015.
+
+## M4.6 navigation extension
+
+`ResourceKind::Navigation` identifies versioned `.fpsnav` data as `nav://` resources. Its bounded,
+little-endian payload contains a Recast/Detour 1.6.0 generator version, one serialized Detour tile,
+bake settings, a deterministic source signature and engine-owned debug triangles. ResourceManager
+provides the same project confinement, stable snapshots, cache accounting, revision/reload and
+diagnostics as other CPU resources. The signature covers resolved supported static collider geometry
+and bake settings; editor comparison labels loaded data Stale without making the resource unreadable.
+See `docs/architecture/navigation.md` and ADR 0016.

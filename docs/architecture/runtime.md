@@ -285,6 +285,17 @@ emitters by stable entity ID; Pause and Stop control transient handles. Spatial 
 right-handed meters (+Y up, -Z forward), inverse-distance attenuation and equal-power stereo panning.
 See `docs/architecture/audio.md`.
 
+## M4.6 navigation boundary
+
+`fps_navigation` consumes engine-owned `.fpsnav` ResourceManager snapshots. Recast baking converts
+resolved static collision-enabled box colliders to a single Detour tile; Detour path-query results and
+fixed-step waypoint following expose only engine vectors/status values. Recast/Detour stay private to
+the module. The editor bakes the current in-memory scene to a separate project resource and draws its
+stored triangle soup; the optional sandbox overlay loads the project's `navigation/<scene-path>.fpsnav`
+and displays it during runtime. Source-signature mismatch is reported as stale in the editor and
+prevents the sandbox from presenting stale debug geometry. Missing nav data does not affect normal
+gameplay startup. This is static single-agent navigation, not an AI bot or crowd solution.
+
 The editor's version-1 `.fpsproj` manifest records project-relative asset and startup-scene paths.
 Opening a project validates its scene and asset root before switching renderer/browser roots. Save As
 updates the active project's scene reference. Dirty scene switches/exits use Save/Discard/Cancel, and

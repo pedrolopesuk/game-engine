@@ -18,7 +18,8 @@ PRIORITIES = {
     "p4": ("Specialized / optional Unreal capability", "1d76db"),
     "p5": ("Experimental / research", "5319e7"),
 }
-STATUSES = ["foundation", "planned", "deferred", "experimental", "blocked", "next", "optional"]
+STATUSES = ["done", "foundation", "planned", "deferred", "experimental", "blocked", "next",
+            "optional"]
 
 MILESTONES = {
     "R1": ("R1 - M4 Completion", "Finish spec M4: M4.5 audible check, M4.6 Navigation, M4.7 Bots, M4.8 Packaged Sandbox."),
@@ -57,16 +58,16 @@ def I(key, title, area, pri, ms, status, goal, why, scope, out, deps, *rest):
 
 
 # ----------------------------------------------------------------------------- R1
-I("m45-audible", "M4.5 closeout: human audible device verification", "audio", "p0", "R1", "next",
-  "Complete the only open M4.5 acceptance item: a human confirms firing sound, looping emitter, stop and distance falloff on a real device.",
-  "SPECIFICATION/status.md mark M4.5 as implemented but audibly unverified; the task brief calls it COMPLETE. Roadmap must not claim it until verified.",
-  "Run documented manual steps | Record result in docs/agent/status.md and ADR 0015 | Flip status to COMPLETE",
+I("m45-audible", "M4.5 closeout: human audible device verification", "audio", "p0", "R1", "done",
+  "Closed: physical listening acceptance passed for firing sound, looping emitter, stop, pause/resume and distance falloff on 2026-10-06.",
+  "SPECIFICATION/status.md and ADR 0015 now record physical-device acceptance; implementation commit 0c28b4d is complete.",
+  "Physical-device checklist passed | Record PASS in docs/agent/status.md and ADR 0015 | Close the issue",
   "Any audio feature work (mixer, streaming)", [],
   "Manual checklist only; no code unless the check fails.", "None.", "Headless-safe audio path unchanged.", "Existing headless audio tests stay green.",
   "Listener hears fire + loop; stop silences; falloff audible; recorded evidence committed.",
   "Audio baseline sign-off.")
 
-I("m46-nav", "M4.6 Navigation Foundation", "navigation", "p0", "R1", "next",
+I("m46-nav", "M4.6 Navigation Foundation", "navigation", "p0", "R1", "foundation",
   "Generate/load a versioned navigation representation from the arena; path query and path-following with validated failures; debug visualization.",
   "Prerequisite for bots (M4.7) and every later AI system. Spec section 11 M4.6.",
   "Select/pin nav solution (Recast/Detour candidate, review under 3.1) | Nav data resource through ResourceManager | Query + follow API | Editor/runtime debug draw",

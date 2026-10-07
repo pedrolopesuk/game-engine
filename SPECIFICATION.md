@@ -845,9 +845,10 @@ Milestones are dependency ordered. Dates are intentionally omitted because durat
 developer's available time, hardware, and debugging complexity. **Current roadmap status (6 October
 2026): M0–M3, M4.1–M4.3 and M4-VS1 Starter FPS Vertical Slice are complete, including the professional
 M3 editor UI pass and M4.3 Blueprint authoring/instance vertical slice. M4.4 Animation Foundation is
-complete; M4.5 Audio Foundation implementation is active, with native audible verification still
-required. M5 is intentionally deferred until M4 establishes the engine concepts and runtime consumers
-it will use.**
+complete; M4.5 Audio Foundation is accepted, including the reported physical-device listening check;
+M4.6 Navigation Foundation is complete (6 October 2026). M4.7/M4.8 and M5 remain in specification
+order. M5 is intentionally deferred until M4 establishes the engine concepts and runtime consumers it
+will use.**
 
 ## M0 — Repository and build foundation — COMPLETE
 
@@ -1037,7 +1038,7 @@ Acceptance:
 - Debug/Release tests cover import failures and deterministic playback state;
 - no empty animation API or full authoring graph is claimed complete.
 
-### M4.5 — Audio Foundation
+### M4.5 — Audio Foundation — COMPLETE (6 October 2026)
 
 Deliver:
 - a maintained audio dependency selected and reviewed under §3.1;
@@ -1052,7 +1053,12 @@ Acceptance:
 - unit/integration tests cover state and resource errors without requiring audible assertions;
 - existing no-audio/headless behavior remains safe; no full mixer is required.
 
-### M4.6 — Navigation Foundation
+Manual physical-device acceptance reported PASS on 6 October 2026: firing `rifle-shot.wav` was audible;
+`signal-loop.wav` was audible and changed perceived level with distance; pause/resume behaved correctly;
+returning with Q stopped the loop. Automated coverage and build results are recorded in
+`docs/agent/status.md` and ADR 0015.
+
+### M4.6 — Navigation Foundation — COMPLETE (6 October 2026)
 
 Deliver:
 - select and pin a maintained navigation solution if it materially fits the sandbox;
@@ -1065,6 +1071,10 @@ Acceptance:
   and path following reaches its destination within a defined tolerance;
 - generated/loaded data is versioned and reports stale or invalid inputs;
 - tests cover route correctness and failure cases; visualization is manually inspected.
+
+Verification and implementation limits are recorded in `docs/architecture/navigation.md`, ADR 0016,
+and `docs/agent/status.md`. The native editor/runtime navigation visualization was manually inspected;
+the supported bake input is static collision-enabled box colliders in a single tile.
 
 ### M4.7 — Basic Bot Foundation
 

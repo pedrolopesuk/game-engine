@@ -25,10 +25,10 @@ Priority: **P0** foundation/architectural blocker - **P1** required for producti
 | M4.2 / M4.3 Game objects / Blueprint authoring | COMPLETE | DONE as typed composition + Inspector authoring. **Not** visual scripting. |
 | M4-VS1 Starter FPS | COMPLETE | DONE |
 | M4.4 Animation Foundation | COMPLETE | DONE as foundation: CPU skinning, one skin, one clip component. |
-| **M4.5 Audio Foundation** | COMPLETE | **IMPLEMENTED, NOT SIGNED OFF.** `status.md`, ADR 0015 and SPECIFICATION require a human audible check that has not been done. Commit `0c28b4d` exists. Tracked as issue "M4.5 closeout". |
-| M4.6 Navigation | NEXT | NEXT (kept; no dependency reason to change) |
+| **M4.5 Audio Foundation** | COMPLETE | **ACCEPTED.** Physical-device listening passed 2026-10-06: rifle shot, positional loop/distance attenuation, pause/resume and stop. Commit `0c28b4d`. |
+| **M4.6 Navigation** | COMPLETE (foundation) | **ACCEPTED.** Recast/Detour bake, versioned nav resource, path query/follow, editor bake/stale workflow and editor/runtime visualization. Static box colliders/single tile only. |
 
-Repository facts that shape the plan: ~157 tracked files; `engine/` has animation, audio, core, physics, platform, renderer, resources, scene; `gameplay/fps` = Player + Combat; `projects/fps-editor` is dominated by one ~4.3k-line `main.cpp`; `engine/renderer/renderer.cpp` is ~2.6k lines with no render graph; animation vertex updates wait for device idle. 19 CTest suites. Deps: spdlog, SDL3, Vulkan-Headers, Jolt, Dear ImGui, cgltf, stb, miniaudio. EnTT is *not* currently in use. No CI GitHub issues/milestones existed.
+Repository facts that shape the plan: `engine/` has animation, audio, core, navigation, physics, platform, renderer, resources and scene; `gameplay/fps` = Player + Combat; `projects/fps-editor` is dominated by one ~4.3k-line `main.cpp`; `engine/renderer/renderer.cpp` is ~2.6k lines with no render graph; animation vertex updates wait for device idle. 20 CTest suites. Deps: spdlog, SDL3, Vulkan-Headers, Jolt, Dear ImGui, cgltf, stb, miniaudio, Recast and Detour. EnTT is *not* currently in use. No CI GitHub issues/milestones existed.
 
 ### What each foundation is NOT
 
@@ -61,7 +61,7 @@ Future work is reorganized from dependency analysis. Completed milestones M0-M4.
 
 | GitHub milestone | Scope | Spec mapping | Gate |
 |---|---|---|---|
-| **R1 M4 Completion** | M4.5 audible sign-off, M4.6 Nav, M4.7 Bots, M4.8 Packaged Sandbox | M4.5-M4.8 | M4 exit criteria |
+| **R1 M4 Completion** | M4.6 Navigation, M4.7 Bots, M4.8 Packaged Sandbox (M4.5 sign-off passed 2026-10-06) | M4.5-M4.8 | M4 exit criteria |
 | **R2 Engine & Editor Platform** | Reflection, serialization/versioning, modules/plugins, transactions, editor architecture, asset registry, content browser, import pipeline, level tools, editor scripting | new (spec M3/M4 follow-ups) | P0 blockers cleared |
 | **R3 Gameplay Framework & Visual Scripting** | Game framework, input, tags/data, Blueprint runtime/editor/debug, abilities, save | new (spec "full visual scripting" deferred) | |
 | **R4 Renderer Production Core** | Render graph, PBR, material graph, lighting/shadows, post, mesh/texture pipelines, GPU debug | spec M7 (part) | |
@@ -190,7 +190,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 
 | Unreal | Ours | Status | Current | Missing | Pri | Depends | Ph | Ed/RT/Plug |
 |---|---|---|---|---|---|---|---|---|
-| Navigation / Recast | Navigation | NEXT (M4.6) | - | all | P0 | - | R1 | Y/Y/N |
+| Navigation / Recast | Navigation | FOUNDATION ONLY (M4.6) | Recast bake from static box colliders, versioned `.fpsnav`, Detour query/follow, editor overlay | dynamic/streamed nav, non-box colliders, links, multi-agent | P0 | - | R1 | Y/Y/N |
 | AI Controller / simple bot | M4.7 bots | PLANNED | - | all | P1 | nav | R1 | Y/Y/N |
 | Perception / BT / Blackboard (+editors) | AI framework | MISSING | - | all | P2 | bots, graph editor | R13 | Y/Y/N |
 | State Tree / EQS / Smart Objects | - | MISSING | - | all | P2 | BT | R13 | Y/Y/N |
@@ -218,13 +218,12 @@ Spec M5 is preserved as issue `ai-dev-core` (agent tool interface, bounded conte
 
 ## 8. Highest-priority next work
 
-1. Human audible check to close M4.5 (<30 min, no code).
-2. M4.6 Navigation (unchanged).
-3. M4.7 Bots, M4.8 Packaged Sandbox (finish M4 exit criteria).
-4. Start **R2 P0 ADRs in parallel**: reflection, serialization/versioning, module/plugin boundary, editor architecture split. These are the biggest architectural risk if deferred, because each new component/editor increases migration cost.
-5. Render graph ADR (R4) - gates all rendering and thumbnails.
+1. M4.7 Basic Bot Foundation, consuming the accepted M4.6 navigation path.
+2. M4.8 Packaged Sandbox (finish the remaining M4 exit criteria).
+3. Start **R2 P0 ADRs in parallel**: reflection, serialization/versioning, module/plugin boundary, editor architecture split. These are the biggest architectural risk if deferred, because each new component/editor increases migration cost.
+4. Render graph ADR (R4) - gates all rendering and thumbnails.
 
-Per AGENTS.md, **M4.6 is not started by this roadmap**, and R2+ work must not begin until M4 exit unless the owner explicitly approves ADR-only work.
+M4.6 is accepted. M4.7 and M4.8 remain in R1 specification order. R2+ implementation must not begin until M4 exit unless the owner explicitly approves ADR-only work.
 
 ## 9. Intentionally excluded or deferred
 
@@ -240,7 +239,7 @@ Source/ABI compatibility with Unreal; UObject/GC replication; proprietary consol
 6. **GI/virtual geometry strategy** (own implementation vs staged simplified) - research ADR at R11 start.
 7. **Networking library** and **navigation library** selection (spec 3.1 dependency reviews).
 8. **Hardware floor** (Vulkan 1.1 today) vs ray tracing/mesh shaders.
-9. Treat M4.5 as COMPLETE only after the audible check - confirm.
+9. M4.5 physical audible acceptance passed 2026-10-06; Recast/Detour admission is recorded in `LICENSES.md` and ADR 0016.
 
 ## 11. GitHub artifacts
 

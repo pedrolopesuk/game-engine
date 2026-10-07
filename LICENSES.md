@@ -182,6 +182,30 @@ before distribution. Original scope documents remain owner-authored content.
   Review upstream source, release notes, CMake switches and license before changing the full pin;
   then run clean Debug/Release builds, headless lifecycle tests and real audible verification.
 
+## Recast & Detour 1.6.0
+
+- **Capability:** Recast bakes static scene-collider geometry into a walkable navmesh; Detour owns
+  runtime tile loading, nearest-poly queries and pathfinding behind `fps::navigation`.
+- **Source/pin:** https://github.com/recastnavigation/recastnavigation, release `v1.6.0`, immutable
+  peeled commit `6dc1667f580357e8a2154c28b7867bea7e8ad3a7`; the annotated tag object is
+  `b4554541b658630816dba41466eb1cefb624519e` and is unsigned. The release is a 1.x-compatible
+  baseline; the repository had active upstream commits/CI at admission.
+- **License:** Zlib (`License.txt`). Preserve the notice, do not misrepresent upstream origin, and
+  identify altered upstream source if any. No upstream files are modified here.
+- **Compatibility/health:** upstream documents a dependency-free C++98 baseline and publishes
+  Windows, macOS and Linux CI. The pinned static Recast/Detour sources compile in our Windows x64
+  MSVC/C++20 build; other platforms are not certified by this integration.
+- **Build/cost:** compile only `Recast/Source` and `Detour/Source` into static libraries. No SDL demo,
+  Catch2 suite, DetourCrowd, DetourTileCache or DebugUtils target is built. No third-party runtime
+  dependency or DLL is introduced; source/build and tile-memory cost have not been separately
+  benchmarked.
+- **Overlap:** Jolt provides collision, not navmesh baking or polygon path queries. No custom A* or
+  solver is introduced.
+- **Testing/upgrades:** actual Recast bake, Detour route/unreachable queries, runtime path following,
+  malformed data and resource lifecycle tests run in CTest. Review upstream release/source/license
+  and bake compatibility before changing the immutable pin; rerun Debug/Release and editor visual
+  checks. `.fpsnav` generator-version metadata makes prior data explicitly reject after upgrades.
+
 ## Development tools
 
 - MSVC/Windows SDK, CMake, Ninja, Git, Python: installed tools, not runtime dependencies;

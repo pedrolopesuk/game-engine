@@ -4,14 +4,45 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.4 and M4-VS1 are complete; M4.5 Audio
-  implementation is underway.
-- **Next:** finish M4.5's real audible device check; then M4.6 Navigation, M4.7 Basic Bots, and
-  M4.8 Packaged Sandbox remain in specification order.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.6 and M4-VS1 are complete.
+- **Next:** M4.7 Basic Bot Foundation, then M4.8 Packaged Sandbox, in specification order.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
-## M4.5 Audio Foundation — implementation active
+## M4.6 Navigation Foundation — complete (6 October 2026)
+
+`fps_navigation` pins Recast/Detour 1.6.0 and keeps vendor types behind an engine-owned boundary.
+The editor resolves world transforms and GameObjectBlueprint colliders, bakes supported static
+collision-enabled box colliders, and saves a versioned `.fpsnav` through `ResourceManager` as a stable
+`nav://` resource. Data includes generator version, bake settings, Detour tile, debug triangles and a
+source signature; changed scene geometry/settings show as Stale in Content Drawer. Saving/rebuilding
+does not save or mutate the `.fps` scene.
+
+Runtime queries return Detour straight paths with explicit invalid-start, invalid-goal, unreachable
+and failed states. Fixed-step path following advances retained waypoint state while leaving collision
+to the caller. Viewport **Bake Nav**, **Nav**, and **Route** controls bake the active scene, render the
+nav polygons and preview the starter cross-cover path. The sandbox loads an optional matching
+`navigation/scenes/starter_arena.fpsnav` and displays a translucent runtime overlay; absent data leaves
+normal startup unchanged and stale data is diagnosed instead of displayed.
+
+Verification: `scripts\build.cmd windows-debug --gpu-tests` and
+`scripts\build.cmd windows-release --gpu-tests` passed with CTest **20/20** each, including strict
+Vulkan core/synchronization validation and renderer-failure tests. `gameplay.navigation` covers Recast
+bake, Detour obstacle routing/unreachable/invalid failures, debug triangles, static collision despite
+queries-disabled, fixed-step follow tolerance, corrupt/out-of-root/unsupported resources, stale
+signatures and ResourceManager serialization round-trip. `editor.assets` covers stale/current Content
+Drawer states. `integration.starter-project` bakes and loads the actual starter arena and verifies
+byte-for-byte authored-scene preservation. Native `editor-visual-test.ps1 -ExerciseNavigation` passed
+in Debug and Release: Bake Nav, successful Route query, sandbox resource load/runtime overlay, and
+scene byte preservation. Both editor and sandbox viewport captures were visually inspected.
+`python scripts/check-format.py` and `git diff --check` passed.
+
+Limits: one static tile, one fixed agent profile and static box colliders only. Dynamic nav, sphere/
+capsule nav obstacles, multiple agent sizes/areas, links, streaming, crowd avoidance and bots remain
+later work. Path following supplies desired waypoint advancement but does not replace the caller's
+Jolt collision/movement policy. Full M4 remains active until M4.7 and M4.8 are complete.
+
+## M4.5 Audio Foundation — accepted (6 October 2026)
 
 `ResourceKind::Audio` loads bounded uncompressed PCM16 mono RIFF/WAVE through ResourceManager. Decoded
 `AudioClip` snapshots carry sample rate, one channel, frame count and derived duration; 16 MiB source,
@@ -33,10 +64,11 @@ including strict renderer and renderer-failure suites. `python scripts/check-for
 `git diff --check` passed. Native starter-project editor Play/Pause/Resume/Stop checks passed in Debug
 and Release and confirmed the authored scene is preserved. Focused resource/runtime/Blueprint/starter
 tests cover WAV decoding/reload, headless voice state, stale handles, spatial math, a real combat-shot
-request, emitter resolution/start/stop and byte-for-byte scene stability. A human audible device check
-has **not** been performed; firing audibility, loop audibility, stop-by-listener observation and
-distance falloff remain the final M4.5 acceptance check. No audible outcome is claimed from these
-offline/native workflow tests.
+request, emitter resolution/start/stop and byte-for-byte scene stability. The project owner reports
+physical audio-device acceptance **PASS**: `rifle-shot.wav` was audible when firing; `signal-loop.wav`
+was audible and changed perceived level with distance; pause/resume behaved correctly; and returning
+with Q stopped the looping playback. M4.5 acceptance is complete; this user-reported listening check is
+distinct from the automated/offline tests above.
 
 ## M4-VS1 Starter FPS Vertical Slice — complete
 

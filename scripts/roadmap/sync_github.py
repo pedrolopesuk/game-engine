@@ -26,7 +26,8 @@ def bullets(s, empty="Not specified at roadmap level; define when the issue is s
 
 
 PRI_TXT = {k: f"{k.upper()} - {v[0]}" for k, v in d.PRIORITIES.items()}
-LABEL_STATUS = {"next": "status:planned", "planned": "status:planned", "deferred": "status:deferred",
+LABEL_STATUS = {"done": "status:done", "next": "status:planned", "planned": "status:planned",
+                "deferred": "status:deferred",
                 "optional": "status:deferred", "experimental": "status:experimental",
                 "foundation": "status:foundation", "blocked": "status:blocked"}
 by_key = {i["key"]: i for i in d.ISSUES}

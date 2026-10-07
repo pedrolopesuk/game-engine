@@ -5,6 +5,7 @@
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -83,6 +84,41 @@ std::vector<scene::Entity> resolveScene(resources::ResourceManager &resources,
     return entities;
 }
 
+std::pair<std::vector<renderer::UiVertex>, std::vector<std::uint32_t>>
+navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &camera,
+                  float aspect) {
+    std::vector<renderer::UiVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    const auto triangles = navigation.debugTriangles();
+    vertices.reserve(triangles.size() * 3);
+    indices.reserve(triangles.size() * 3);
+    const auto matrix = core::cameraMatrix(camera, aspect);
+    for (const auto &triangle : triangles) {
+        std::array<renderer::UiVertex, 3> projected{};
+        bool visible = true;
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const auto point = triangle.vertices[corner];
+            float clip[4]{};
+            const float values[]{point.x, point.y, point.z, 1};
+            for (int row = 0; row < 4; ++row)
+                for (int column = 0; column < 4; ++column)
+                    clip[row] += matrix.at(row, column) * values[column];
+            if (clip[3] <= 0 || clip[2] < 0 || clip[2] > clip[3]) {
+                visible = false;
+                break;
+            }
+            projected[corner] = {
+                clip[0] / clip[3], clip[1] / clip[3], 0, 0, .04f, .86f, .14f, .42f};
+        }
+        if (!visible)
+            continue;
+        const auto base = static_cast<std::uint32_t>(vertices.size());
+        vertices.insert(vertices.end(), projected.begin(), projected.end());
+        indices.insert(indices.end(), {base, base + 1, base + 2});
+    }
+    return {std::move(vertices), std::move(indices)};
+}
+
 } // namespace
 
 void runApplication(const ApplicationOptions &options) {
@@ -104,6 +140,8 @@ void runApplication(const ApplicationOptions &options) {
                      ? "subsystem=audio event=initialized backend=miniaudio"
                      : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);
         std::unique_ptr<renderer::Renderer> renderer;
+        std::unique_ptr<navigation::NavigationSystem> navigationDebug;
+        bool navigationOverlayReported = false;
         std::unique_ptr<gameplay::Player> player;
         std::vector<scene::Entity> runtimeEntities;
         struct AnimatedActor {
@@ -133,6 +171,27 @@ void runApplication(const ApplicationOptions &options) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
             renderer->setAssetRoot(project.assets);
             runtimeEntities = resolveScene(renderer->resourceManager(), authoredScene);
+            auto sceneRelative = project.scene.lexically_relative(project.assets.parent_path());
+            sceneRelative.replace_extension(".fpsnav");
+            const auto navigationPath = std::filesystem::path("navigation") / sceneRelative;
+            if (std::filesystem::is_regular_file(project.assets / navigationPath)) {
+                const auto navResource = renderer->resourceManager().loadNavigation(navigationPath);
+                if (!navResource)
+                    throw std::runtime_error("starter navigation data could not be loaded: " +
+                                             navResource.info.diagnostic.describe());
+                if (navigation::isStale(*navResource.data, runtimeEntities)) {
+                    log.info("subsystem=navigation event=runtime-resource-stale resource=" +
+                             navResource.info.id.value +
+                             " action=rebake_in_editor_before_runtime_use");
+                } else {
+                    navigationDebug =
+                        std::make_unique<navigation::NavigationSystem>(*navResource.data);
+                    constexpr std::array<std::uint8_t, 4> whitePixel{255, 255, 255, 255};
+                    renderer->setUiTexture(1, 1, whitePixel);
+                    log.info("subsystem=navigation event=runtime-debug-overlay-enabled resource=" +
+                             navResource.info.id.value);
+                }
+            }
             for (const auto &entity : runtimeEntities) {
                 if (!entity.gameObject)
                     continue;
@@ -191,6 +250,7 @@ void runApplication(const ApplicationOptions &options) {
         FrameTiming timing;
         double titleElapsed = 0;
         std::string gameTitle = "Start | Space: Start | X: Quit";
+        float viewportAspect = static_cast<float>(config.width) / config.height;
         Camera camera{.position = {0, 1.6f, 3}, .pitch = .1f};
         const Camera startCamera = camera;
         gameplay::PlayerFrame playerFrame;
@@ -215,6 +275,8 @@ void runApplication(const ApplicationOptions &options) {
                     if (renderer) {
                         renderer->requestResize();
                     }
+                    if (event->height > 0)
+                        viewportAspect = static_cast<float>(event->width) / event->height;
                     log.info("subsystem=platform event=window-resized width=" +
                              std::to_string(event->width) +
                              " height=" + std::to_string(event->height));
@@ -386,6 +448,18 @@ void runApplication(const ApplicationOptions &options) {
                 if (started && player)
                     camera = playerFrame.camera;
                 renderer->setCamera(camera);
+                if (navigationDebug) {
+                    auto [vertices, indices] =
+                        navigationOverlay(*navigationDebug, camera, viewportAspect);
+                    if (!navigationOverlayReported) {
+                        log.info("subsystem=navigation event=runtime-overlay-geometry vertices=" +
+                                 std::to_string(vertices.size()) +
+                                 " triangles=" + std::to_string(indices.size() / 3));
+                        log.flush();
+                        navigationOverlayReported = true;
+                    }
+                    renderer->drawUi(vertices, indices);
+                }
                 const float cosinePitch = std::cos(camera.pitch);
                 audio.setListener({camera.position,
                                    {std::sin(camera.yaw) * cosinePitch, std::sin(camera.pitch),

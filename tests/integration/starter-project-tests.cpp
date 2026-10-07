@@ -1,6 +1,7 @@
 #include "engine/animation/animation-system.hpp"
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/input.hpp"
+#include "engine/navigation/navigation-system.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
@@ -271,10 +272,28 @@ int main(int argc, char **argv) {
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
         require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 14,
                 "starter project scene must survive project-backed save/reload unchanged");
+        const auto copiedSceneBytesBeforeNavigation = fileContents(copiedProject.sceneFile());
         resources::ResourceManager copiedResources(copiedProject.assetRoot());
         for (const auto *weaponPath : {"gameobjects/rifle-a.fpsobj", "gameobjects/rifle-b.fpsobj"})
             require(scene::loadWeaponComponent(copiedResources, weaponPath).magazine > 0,
                     "copied project weapon Blueprints must reload through ResourceManager");
+        const auto navigationData = navigation::NavigationSystem::bake(entities);
+        const auto navPath = std::filesystem::path("navigation/scenes/starter_arena.fpsnav");
+        resources::saveNavigationData(copiedProject.assetRoot() / navPath, navigationData);
+        const auto loadedNavigation = copiedResources.loadNavigation(navPath);
+        require(static_cast<bool>(loadedNavigation),
+                "starter arena bake must reload through the project's ResourceManager");
+        navigation::NavigationSystem starterNavigation(*loadedNavigation.data);
+        const auto starterRoute = starterNavigation.findPath({-5, 0, -4}, {5, 0, -4});
+        require(starterRoute && starterRoute.points.size() > 2,
+                "starter arena navigation must route around the authored center cover");
+        require(std::any_of(starterRoute.points.begin(), starterRoute.points.end(),
+                            [](core::Vec3 point) {
+                                return std::abs(point.x) < 1.1f && std::abs(point.z + 4) > 1.f;
+                            }),
+                "starter route must turn around the center cover instead of crossing it");
+        require(fileContents(copiedProject.sceneFile()) == copiedSceneBytesBeforeNavigation,
+                "baking navigation must not modify the authored starter scene");
         require(offlineAudio.stop(emitterPlayback.handle) &&
                     offlineAudio.stop(firingPlayback.handle) &&
                     fileContents(project.sceneFile()) == authoredSceneBytes,
@@ -283,7 +302,7 @@ int main(int argc, char **argv) {
 
         std::cout
             << "Starter project/scene, Blueprint arena resolution, two Combat weapon variants, "
-               "movement, reload, fall-death/reset and save/reload passed\n";
+               "navigation bake/query, movement, reload, fall-death/reset and save/reload passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

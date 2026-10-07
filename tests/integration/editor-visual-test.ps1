@@ -11,7 +11,8 @@ param(
     [switch]$ExerciseProjectWorkflow,
     [switch]$ExerciseLayout,
     [switch]$ExerciseBlueprintWorkflow,
-    [switch]$ExerciseStarterProject
+    [switch]$ExerciseStarterProject,
+    [switch]$ExerciseNavigation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,18 @@ public static class EditorWindow {
         }, IntPtr.Zero);
         return result;
     }
+    public static IntPtr FindSandbox(int process) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((window, ignored) => {
+            uint owner; GetWindowThreadProcessId(window, out owner);
+            var title = new StringBuilder(1024); GetWindowText(window, title, title.Capacity);
+            if (owner == process && title.ToString().StartsWith("FPS Starter") && IsWindowVisible(window)) {
+                result = window; return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
 }
 '@
 
@@ -69,7 +82,7 @@ $runSceneInteraction = $ExerciseViewport -or $ExerciseEditorTools -or $ExerciseP
 if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     $ExerciseInspectorHistory -or $ExerciseEditorTools -or $ExercisePlayTuning -or
     $ExerciseHierarchy -or $ExerciseProjectWorkflow -or $ExerciseLayout -or
-    $ExerciseBlueprintWorkflow -or $ExerciseStarterProject) {
+    $ExerciseBlueprintWorkflow -or $ExerciseStarterProject -or $ExerciseNavigation) {
     $fixture = "$image.fixture"
     if (Test-Path $fixture) { throw 'Choose a new fixture path.' }
     $source = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Executable))
@@ -77,10 +90,11 @@ if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     Copy-Item ([IO.Path]::GetFullPath($Executable)) "$fixture/fps_editor.exe"
     Copy-Item "$source/assets" "$fixture/assets" -Recurse
     Copy-Item "$source/shaders" "$fixture/shaders" -Recurse
-    if ($ExerciseStarterProject) {
+    if ($ExerciseStarterProject -or $ExerciseNavigation) {
         Copy-Item "$source/starter-project" "$fixture/starter-project" -Recurse
         $env:FPS_ENGINE_TEST_PROJECT = "$fixture/starter-project/starter.fpsproj"
     }
+    if ($ExerciseNavigation) { Copy-Item "$source/fps_sandbox.exe" "$fixture/fps_sandbox.exe" }
     $Executable = "$fixture/fps_editor.exe"
 
     if ($ExerciseUnsavedChanges) {
@@ -208,6 +222,7 @@ endcomponent
 
 $process = Start-Process -FilePath ([IO.Path]::GetFullPath($Executable)) -PassThru `
     -RedirectStandardOutput "$image.stdout.log" -RedirectStandardError "$image.stderr.log"
+$sandbox = $null
 $null = $process.Handle
 $window = [IntPtr]::Zero
 $bitmap = $null
@@ -229,6 +244,9 @@ function Activate-Editor {
     if ([EditorWindow]::GetForegroundWindow() -ne $window) { throw 'Editor lost foreground focus.' }
 }
 function Translate-EditorPoint([int]$x, [int]$y) {
+    if ($ExerciseNavigation -and $y -eq 60) {
+        return [Drawing.Point]::new($x, $y)
+    }
     if ($y -eq 60) {
         if ($x -le 100) { return [Drawing.Point]::new(606, 20) }       # centered Play
         if ($x -le 250) { return [Drawing.Point]::new(176, 20) }       # Add Actor
@@ -345,6 +363,61 @@ try {
             throw 'Editor Play/Stop changed the authored starter scene file.'
         }
         Write-Output 'Starter project animation rendered; Play/Pause/Resume/Stop preserved its authored scene.'
+    }
+
+    if ($ExerciseNavigation) {
+        $scenePath = "$fixture/starter-project/scenes/starter_arena.fps"
+        $baseline = Get-Content $scenePath -Raw
+        Click-At 724 60 # Bake Nav from the resolved starter scene colliders.
+        $navigationPath = "$fixture/starter-project/assets/navigation/scenes/starter_arena.fpsnav"
+        if (-not (Test-Path $navigationPath)) { throw 'Bake Nav did not create its versioned resource.' }
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=baked path=navigation/scenes/starter_arena\.fpsnav') {
+            throw 'Bake Nav did not report a successful resource reload.'
+        }
+        Click-At 836 60 # Query and draw the cross-cover starter route.
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=path-preview status=Success points=') {
+            throw 'Detour route preview did not return a successful path.'
+        }
+        Start-Sleep -Milliseconds 300
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
+        $sandbox = Start-Process -FilePath "$fixture/fps_sandbox.exe" -PassThru `
+            -RedirectStandardOutput "$image.sandbox.stdout.log" `
+            -RedirectStandardError "$image.sandbox.stderr.log"
+        $sandboxWindow = [IntPtr]::Zero
+        $sandboxDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $sandboxDeadline -and -not $sandbox.HasExited) {
+            $sandboxWindow = [EditorWindow]::FindSandbox($sandbox.Id)
+            if ($sandboxWindow -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 50
+            $sandbox.Refresh()
+        }
+        if ($sandboxWindow -eq [IntPtr]::Zero) { throw 'Sandbox did not create a visible runtime window.' }
+        [void][EditorWindow]::SetWindowPos($sandboxWindow, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+        [void][EditorWindow]::SetForegroundWindow($sandboxWindow)
+        Start-Sleep -Seconds 1
+        $sandboxOrigin = New-Object EditorWindow+Point
+        $sandboxRect = New-Object EditorWindow+Rect
+        if (-not [EditorWindow]::ClientToScreen($sandboxWindow, [ref]$sandboxOrigin) -or
+            -not [EditorWindow]::GetClientRect($sandboxWindow, [ref]$sandboxRect)) {
+            throw 'Could not capture the sandbox navigation-debug viewport.'
+        }
+        $graphics.CopyFromScreen($sandboxOrigin.X, $sandboxOrigin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save("$image.sandbox.png", [Drawing.Imaging.ImageFormat]::Png)
+        $sandboxLog = Get-Content "$image.sandbox.stdout.log" -Raw
+        if ($sandboxLog -notmatch 'event=runtime-debug-overlay-enabled resource=nav://navigation/scenes/starter_arena\.fpsnav') {
+            throw 'Sandbox did not load the baked navmesh for runtime visualization.'
+        }
+        if ($sandboxLog -notmatch 'event=runtime-overlay-geometry vertices=([1-9][0-9]*) triangles=([1-9][0-9]*)') {
+            throw 'Sandbox did not project any navigation triangles into its runtime viewport.'
+        }
+        [void][EditorWindow]::PostMessage($sandboxWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $sandbox.WaitForExit(5000) | Out-Null
+        if (-not $sandbox.HasExited) { Stop-Process -Id $sandbox.Id -Force }
+        if ((Get-Content $scenePath -Raw) -cne $baseline) {
+            throw 'Baking or previewing navigation changed the authored starter scene.'
+        }
+        Write-Output 'Starter navigation baked and queried in the editor; runtime nav overlay loaded; authored scene bytes preserved.'
     }
 
     if ($ExerciseProjectWorkflow) {
@@ -1017,13 +1090,22 @@ endcomponent
         Write-Output 'PNG/JPEG validation, image/model thumbnails, invalid diagnostics, GLTF model drag and JPEG texture drag passed.'
     }
 
-    $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
-    $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
+    if (-not $ExerciseNavigation) {
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
+    }
     if ($width -lt 800 -or $height -lt 600) { throw 'Editor window size was unexpectedly small.' }
     Write-Output "Captured $width x $height editor window: $image"
 } finally {
     if ($graphics) { $graphics.Dispose() }
     if ($bitmap) { $bitmap.Dispose() }
+    if ($sandbox -and -not $sandbox.HasExited) {
+        $sandboxWindow = [EditorWindow]::FindSandbox($sandbox.Id)
+        if ($sandboxWindow -ne [IntPtr]::Zero) {
+            [void][EditorWindow]::PostMessage($sandboxWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
+        if (-not $sandbox.WaitForExit(4000)) { $sandbox.Kill(); $sandbox.WaitForExit() }
+    }
     if (-not $process.HasExited) {
         if ($window -ne [IntPtr]::Zero) { [void][EditorWindow]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
         if (-not $process.WaitForExit(4000)) { $process.Kill(); $process.WaitForExit() }

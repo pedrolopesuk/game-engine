@@ -111,3 +111,25 @@ FetchContent_Declare(miniaudio
     GIT_PROGRESS TRUE
 )
 FetchContent_MakeAvailable(miniaudio)
+
+# Recast & Detour 1.6.0, zlib license. Fetch source-only and build just the static bake/query
+# libraries; the upstream SDL demo, Catch2 tests, crowd and tile-cache systems are not consumers yet.
+FetchContent_Declare(recastnavigation
+    GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git
+    GIT_TAG 6dc1667f580357e8a2154c28b7867bea7e8ad3a7
+    GIT_PROGRESS TRUE
+)
+FetchContent_GetProperties(recastnavigation)
+if(NOT recastnavigation_POPULATED)
+    # We consume only Recast and Detour source targets, not the upstream CMake project (which
+    # also builds its SDL demo, tests, crowd and tile-cache libraries). CMP0169 is available in
+    # newer CMake but this project's minimum is 3.25, where Populate is the supported path.
+    if(POLICY CMP0169)
+        cmake_policy(PUSH)
+        cmake_policy(SET CMP0169 OLD)
+    endif()
+    FetchContent_Populate(recastnavigation)
+    if(POLICY CMP0169)
+        cmake_policy(POP)
+    endif()
+endif()

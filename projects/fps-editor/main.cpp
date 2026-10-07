@@ -2,6 +2,7 @@
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
+#include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
@@ -503,6 +504,35 @@ void drawViewportCollision(std::span<const fps::scene::Entity> entities,
     draw->PopClipRect();
 }
 
+void drawViewportNavigation(const fps::navigation::NavigationSystem &navigation,
+                            const fps::navigation::PathResult &path,
+                            const fps::core::Camera &camera, fps::editor::Viewport viewport,
+                            bool stale) {
+    auto *draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect({viewport.x, viewport.y},
+                       {viewport.x + viewport.width, viewport.y + viewport.height});
+    const auto fill = stale ? IM_COL32(230, 155, 55, 42) : IM_COL32(72, 205, 130, 48);
+    const auto edge = stale ? IM_COL32(245, 170, 70, 170) : IM_COL32(90, 230, 150, 190);
+    for (const auto &triangle : navigation.debugTriangles()) {
+        const auto a = fps::editor::project(camera, viewport, triangle.vertices[0]);
+        const auto b = fps::editor::project(camera, viewport, triangle.vertices[1]);
+        const auto c = fps::editor::project(camera, viewport, triangle.vertices[2]);
+        if (!a || !b || !c)
+            continue;
+        draw->AddTriangleFilled({a->x, a->y}, {b->x, b->y}, {c->x, c->y}, fill);
+        draw->AddTriangle({a->x, a->y}, {b->x, b->y}, {c->x, c->y}, edge, 1.f);
+    }
+    if (path) {
+        for (std::size_t point = 1; point < path.points.size(); ++point) {
+            const auto a = fps::editor::project(camera, viewport, path.points[point - 1]);
+            const auto b = fps::editor::project(camera, viewport, path.points[point]);
+            if (a && b)
+                draw->AddLine({a->x, a->y}, {b->x, b->y}, IM_COL32(255, 216, 86, 255), 3.f);
+        }
+    }
+    draw->PopClipRect();
+}
+
 void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
                       fps::editor::Viewport viewport, const fps::scene::Entity *selected,
                       int &navigation, float wheel, float seconds, bool enabled,
@@ -849,12 +879,16 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             return ui::color::error;
         if (asset.status == fps::editor::AssetStatus::Loading)
             return ui::color::warning;
+        if (asset.status == fps::editor::AssetStatus::Stale)
+            return ui::color::warning;
         if (asset.type == "Image")
             return IM_COL32(196, 92, 92, 255); // texture red, as engine browsers use
         if (asset.type == "3D Model")
             return IM_COL32(64, 168, 222, 255);
         if (asset.type == "Audio")
             return IM_COL32(168, 116, 220, 255);
+        if (asset.type == "Navigation")
+            return IM_COL32(84, 190, 128, 255);
         if (asset.type == "Scene")
             return IM_COL32(230, 160, 60, 255);
         if (asset.type == "Unsupported")
@@ -866,6 +900,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             return ui::Icon::Image;
         if (asset.type == "3D Model")
             return ui::Icon::Primitive;
+        if (asset.type == "Navigation")
+            return ui::Icon::Scene;
         if (asset.type == "Scene")
             return ui::Icon::Scene;
         return ui::Icon::Document;
@@ -875,6 +911,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         case fps::editor::AssetStatus::Ready:
             return ui::color::success;
         case fps::editor::AssetStatus::Loading:
+        case fps::editor::AssetStatus::Stale:
             return ui::color::warning;
         case fps::editor::AssetStatus::Failed:
         case fps::editor::AssetStatus::Missing:
@@ -1211,8 +1248,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         row("Type", found->type.c_str(), typeColor(*found));
         if (!found->resourceId.empty())
             row("Resource ID", found->resourceId.c_str(), ui::color::textPrimary);
-        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model" ||
-                                   found->type == "Game Object" || found->type == "Audio")) {
+        if (found->source == 0 &&
+            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
+             found->type == "Audio" || found->type == "Navigation")) {
             const auto info =
                 browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
             if (!info.sourceReferences.empty()) {
@@ -1241,7 +1279,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
             (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
-             found->type == "Audio") &&
+             found->type == "Audio" || found->type == "Navigation") &&
             ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
@@ -1623,6 +1661,14 @@ int main() {
         fps::editor::TransformTool activeTool = fps::editor::TransformTool::Move;
         bool selectionMode = false;
         bool showCollision = false;
+        bool showNavigation = false;
+        std::optional<fps::resources::NavigationData> navigationData;
+        std::unique_ptr<fps::navigation::NavigationSystem> navigationSystem;
+        std::uint64_t navigationResourceRevision = 0;
+        fps::navigation::PathResult navigationPreview;
+        std::string loadedNavigationPath;
+        std::string navigationDiagnostic;
+        bool navigationStale = false;
         bool localSpace = false;
         float snapStep = 0.5f;
         float lastSnapStep = snapStep;
@@ -1699,6 +1745,167 @@ int main() {
             log.info("subsystem=editor event=project-opened file=" +
                      projectSession->file.generic_string() +
                      " scene=" + projectSession->startupScene.generic_string());
+            log.flush();
+        };
+        const auto navigationAssetPath = [&] {
+            std::filesystem::path sceneRelative = scenePath.stem();
+            if (projectSession) {
+                const auto relative = scenePath.lexically_relative(projectSession->root());
+                if (!relative.empty() && !relative.is_absolute() && !relative.has_root_path())
+                    sceneRelative = relative;
+            }
+            if (sceneRelative.empty())
+                sceneRelative = "active-scene";
+            sceneRelative.replace_extension(".fpsnav");
+            return std::filesystem::path("navigation") / sceneRelative;
+        };
+        const auto resolvedNavigationEntities = [&] {
+            auto entities = scene.worldEntities();
+            for (auto &entity : entities)
+                if (entity.gameObject)
+                    entity =
+                        fps::scene::resolveGameObjectInstance(renderer.resourceManager(), entity)
+                            .entity;
+            return entities;
+        };
+        const auto syncNavigationResource = [&] {
+            const auto entities = resolvedNavigationEntities();
+            const auto signature = fps::navigation::NavigationSystem::sourceSignature(entities);
+            assetBrowser.updateNavigationStaleness(signature);
+            const auto relative = navigationAssetPath();
+            const auto key = relative.generic_string();
+            if (loadedNavigationPath != key) {
+                loadedNavigationPath = key;
+                navigationData.reset();
+                navigationSystem.reset();
+                navigationResourceRevision = 0;
+                navigationPreview = {};
+                navigationDiagnostic.clear();
+            }
+            std::error_code pathError;
+            const bool navigationFileExists =
+                std::filesystem::is_regular_file(assets / relative, pathError);
+            if (pathError) {
+                navigationData.reset();
+                navigationSystem.reset();
+                navigationResourceRevision = 0;
+                navigationStale = true;
+                navigationDiagnostic =
+                    "Navigation asset metadata is inaccessible: " + pathError.message();
+                return;
+            }
+            if (!navigationFileExists) {
+                navigationData.reset();
+                navigationSystem.reset();
+                navigationResourceRevision = 0;
+                navigationStale = false;
+                navigationDiagnostic = "No baked navigation resource for this scene.";
+                return;
+            }
+            const auto resource = renderer.resourceManager().loadNavigation(relative);
+            if (resource) {
+                if (!navigationData || resource.info.revision != navigationResourceRevision) {
+                    try {
+                        auto candidate =
+                            std::make_unique<fps::navigation::NavigationSystem>(*resource.data);
+                        navigationData = *resource.data;
+                        navigationSystem = std::move(candidate);
+                    } catch (const std::exception &error) {
+                        const auto validation = renderer.resourceManager().reportFailure(
+                            resource.info.id, "validate navigation mesh", error.what(),
+                            "Repair the baked tile or use Bake Nav to rebuild it.");
+                        navigationData.reset();
+                        navigationSystem.reset();
+                        navigationDiagnostic = validation.diagnostic.describe();
+                        navigationStale = true;
+                        navigationResourceRevision = resource.info.revision;
+                        return;
+                    }
+                    navigationResourceRevision = resource.info.revision;
+                }
+                navigationStale = fps::navigation::isStale(*navigationData, entities);
+                navigationDiagnostic =
+                    navigationStale ? "Navigation data is stale; rebake after scene or agent "
+                                      "settings change."
+                                    : "Navigation data is current.";
+            } else {
+                navigationData.reset();
+                navigationSystem.reset();
+                navigationResourceRevision = 0;
+                navigationPreview = {};
+                navigationStale = true;
+                navigationDiagnostic = resource.info.state == fps::resources::ResourceState::Missing
+                                           ? "No baked navigation resource for this scene."
+                                           : resource.info.diagnostic.describe();
+            }
+        };
+        const auto bakeNavigation = [&] {
+            try {
+                const auto entities = resolvedNavigationEntities();
+                auto data = fps::navigation::NavigationSystem::bake(entities);
+                const auto relative = navigationAssetPath();
+                fps::resources::saveNavigationData(assets / relative, data);
+                const auto resource = renderer.resourceManager().reloadNavigation(relative);
+                if (!resource)
+                    throw std::runtime_error(resource.info.diagnostic.describe());
+                std::unique_ptr<fps::navigation::NavigationSystem> candidate;
+                try {
+                    candidate = std::make_unique<fps::navigation::NavigationSystem>(*resource.data);
+                } catch (const std::exception &error) {
+                    (void)renderer.resourceManager().reportFailure(
+                        resource.info.id, "validate baked navigation mesh", error.what(),
+                        "Use Bake Nav to rebuild this resource.");
+                    throw;
+                }
+                navigationData = *resource.data;
+                navigationSystem = std::move(candidate);
+                navigationResourceRevision = resource.info.revision;
+                loadedNavigationPath = relative.generic_string();
+                navigationStale = false;
+                navigationPreview = {};
+                showNavigation = true;
+                navigationDiagnostic = "Baked " + relative.generic_string();
+                assetBrowser.refresh();
+                assetBrowser.updateNavigationStaleness(
+                    fps::navigation::NavigationSystem::sourceSignature(entities));
+                status = navigationDiagnostic;
+                log.info("subsystem=navigation event=baked path=" + relative.generic_string() +
+                         " tile-bytes=" + std::to_string(navigationData->tileData.size()));
+                log.flush();
+            } catch (const std::exception &error) {
+                navigationDiagnostic = std::string("Navigation bake failed: ") + error.what();
+                navigationPreview = {};
+                status = navigationDiagnostic;
+                log.error("subsystem=navigation event=bake-failed detail=" +
+                          std::string(error.what()));
+                log.flush();
+            }
+        };
+        const auto previewNavigationRoute = [&] {
+            try {
+                syncNavigationResource();
+            } catch (const std::exception &error) {
+                navigationPreview = {};
+                navigationDiagnostic = std::string("Navigation query unavailable: ") + error.what();
+                status = navigationDiagnostic;
+                return;
+            }
+            if (!navigationSystem || navigationStale) {
+                status = navigationDiagnostic;
+                return;
+            }
+            navigationPreview = navigationSystem->findPath({-5, 0, -4}, {5, 0, -4});
+            status = navigationPreview
+                         ? "Navigation route preview ready"
+                         : std::string("Navigation route ") +
+                               fps::navigation::queryStatusName(navigationPreview.status) + ": " +
+                               navigationPreview.diagnostic;
+            log.info(std::string("subsystem=navigation event=path-preview status=") +
+                     fps::navigation::queryStatusName(navigationPreview.status) +
+                     " points=" + std::to_string(navigationPreview.points.size()) +
+                     (navigationPreview.diagnostic.empty()
+                          ? std::string{}
+                          : " detail=" + navigationPreview.diagnostic));
             log.flush();
         };
         const auto createProjectAt = [&](const std::filesystem::path &path) {
@@ -2003,6 +2210,12 @@ int main() {
                        state == fps::audio::PlaybackState::Stopped ||
                        state == fps::audio::PlaybackState::Invalid;
             });
+            try {
+                syncNavigationResource();
+            } catch (const std::exception &error) {
+                navigationDiagnostic = std::string("Navigation resource error: ") + error.what();
+                navigationStale = true;
+            }
             const auto *drawerKeys = SDL_GetKeyboardState(nullptr);
             if (!playing && window.input().focused() && !io.WantTextInput &&
                 viewportDrag.axis < 0 && navigation == 0 &&
@@ -2720,8 +2933,8 @@ int main() {
             ImGui::TextUnformatted("Lit");
             ImGui::PopStyleColor();
             constexpr float snapFieldWidth = 54;
-            const float rightGroupWidth = viewportButton * 3 + snapFieldWidth +
-                                          ui::metric::buttonGap * 2 + ui::metric::groupGap + 1;
+            const float rightGroupWidth = viewportButton * 5 + snapFieldWidth + 170 +
+                                          ui::metric::buttonGap * 6 + ui::metric::groupGap + 1;
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 16.f,
                                      layout.viewportToolbar.width - rightGroupWidth - 8));
             if (ui::toolButton({.id = "space",
@@ -2751,6 +2964,21 @@ int main() {
                                 .active = showCollision,
                                 .size = {viewportButton, viewportButton}}))
                 showCollision = !showCollision;
+            ImGui::SameLine();
+            if (ImGui::Button("Bake Nav", {70, viewportButton}))
+                bakeNavigation();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!navigationSystem);
+            if (ImGui::Checkbox("Nav", &showNavigation)) {
+                if (showNavigation && !navigationSystem)
+                    showNavigation = false;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!navigationSystem || navigationStale);
+            if (ImGui::Button("Route", {52, viewportButton}))
+                previewNavigationRoute();
+            ImGui::EndDisabled();
             ui::panelEdges(false, false, true, false);
             ImGui::End();
             ImGui::PopStyleColor();
@@ -3828,6 +4056,9 @@ int main() {
                 if (showCollision) {
                     drawViewportCollision(scene.worldEntities(), camera, viewport);
                 }
+                if (showNavigation && navigationSystem)
+                    drawViewportNavigation(*navigationSystem, navigationPreview, camera, viewport,
+                                           navigationStale);
                 if (const auto *entity = scene.find(selected); entity && entity->mesh) {
                     auto worldEntity = *entity;
                     worldEntity.transform = scene.worldTransform(entity->id);

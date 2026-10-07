@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/navigation/navigation-system.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/resources/resource-manager.hpp"
@@ -27,7 +28,7 @@
 
 namespace fps::editor {
 
-enum class AssetStatus { Unchecked, Loading, Ready, Failed, Unsupported, Missing };
+enum class AssetStatus { Unchecked, Loading, Ready, Stale, Failed, Unsupported, Missing };
 
 struct AssetEntry {
     // Project-relative path is the browser identity; never serialize developer-specific paths.
@@ -67,6 +68,28 @@ class AssetBrowser {
     const std::vector<AssetEntry> &entries() const {
         return items;
     }
+    void updateNavigationStaleness(std::uint64_t sourceSignature) {
+        if (!resourceManager)
+            return;
+        for (auto &entry : items) {
+            if (entry.source != 0 || entry.type != "Navigation")
+                continue;
+            const auto resource = resourceManager->loadNavigation(entry.relativePath);
+            entry.resourceId = resource.info.id.value;
+            if (!resource) {
+                entry.status = statusFor(resource.info.state);
+                entry.detail = resource.info.diagnostic.describe();
+            } else if (resource.data->sourceSignature != sourceSignature) {
+                entry.status = AssetStatus::Stale;
+                entry.detail = "Stale: source collider/settings signature differs from the active "
+                               "scene. Use Bake Navigation to rebuild this resource.";
+            } else {
+                entry.status = AssetStatus::Ready;
+                entry.detail = "Ready: versioned Detour navigation tile; source signature matches "
+                               "the active scene.";
+            }
+        }
+    }
     const std::string &scanError() const {
         return error;
     }
@@ -74,7 +97,7 @@ class AssetBrowser {
         const auto &entry = items.at(index);
         if (!resourceManager || entry.source != 0 ||
             (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object" &&
-             entry.type != "Audio"))
+             entry.type != "Audio" && entry.type != "Navigation"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -224,7 +247,8 @@ class AssetBrowser {
                         }
                         if (source == 0 && resourceManager &&
                             (asset.type == "Image" || asset.type == "3D Model" ||
-                             asset.type == "Game Object" || asset.type == "Audio")) {
+                             asset.type == "Game Object" || asset.type == "Audio" ||
+                             asset.type == "Navigation")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -293,7 +317,8 @@ class AssetBrowser {
             const auto extension = lower(entry.relativePath.extension().string());
             const auto name = lower(entry.relativePath.filename().string());
             if (entry.source == 0 && resourceManager &&
-                (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio")) {
+                (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio" ||
+                 entry.type == "Navigation")) {
                 if (entry.type == "Image") {
                     const auto resource = resourceManager->loadImage(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
@@ -316,6 +341,23 @@ class AssetBrowser {
                                        " triangles; Ready.";
                     else
                         entry.detail = resource.info.diagnostic.describe();
+                } else if (entry.type == "Navigation") {
+                    const auto resource = resourceManager->loadNavigation(entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource) {
+                        navigation::NavigationSystem runtime(*resource.data);
+                        if (runtime.debugTriangles().empty())
+                            throw std::runtime_error(
+                                "navigation tile contains no walkable polygons");
+                        entry.detail = "Resource " + entry.resourceId +
+                                       ": versioned Detour tile, " +
+                                       std::to_string(resource.data->tileData.size()) + " bytes; " +
+                                       "source signature " +
+                                       std::to_string(resource.data->sourceSignature) + ".";
+                    } else {
+                        entry.detail = resource.info.diagnostic.describe();
+                    }
                 } else {
                     const auto resource = resourceManager->loadAudio(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
@@ -396,7 +438,7 @@ class AssetBrowser {
                 entry.detail =
                     "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
                     "PCM16 mono WAV, static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
-                    "weapon.cfg and .fps scenes.";
+                    "weapon.cfg, navigation .fpsnav and .fps scenes.";
                 return;
             }
             entry.status = AssetStatus::Ready;
@@ -414,7 +456,7 @@ class AssetBrowser {
         auto &entry = items.at(index);
         if (resourceManager && entry.source == 0 &&
             (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object" ||
-             entry.type == "Audio")) {
+             entry.type == "Audio" || entry.type == "Navigation")) {
             const auto id = resourceIdFor(entry);
             const auto info = resourceManager->reload(id);
             entry.resourceId = info.id.value;
@@ -423,6 +465,8 @@ class AssetBrowser {
                                ? "Resource " + info.id.value + " reloaded successfully."
                                : info.diagnostic.describe();
             if (entry.type == "Game Object")
+                validate(index);
+            else if (entry.type == "Navigation")
                 validate(index);
             return;
         }
@@ -462,6 +506,9 @@ class AssetBrowser {
                                              entry.relativePath);
         if (entry.type == "Audio")
             return resourceManager->identify(resources::ResourceKind::Audio, entry.relativePath);
+        if (entry.type == "Navigation")
+            return resourceManager->identify(resources::ResourceKind::Navigation,
+                                             entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -481,6 +528,10 @@ class AssetBrowser {
                 .value;
         if (resourceManager && entry.type == "Audio")
             return resourceManager->identify(resources::ResourceKind::Audio, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Navigation")
+            return resourceManager
+                ->identify(resources::ResourceKind::Navigation, entry.relativePath)
                 .value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
@@ -655,6 +706,8 @@ class AssetBrowser {
             return "Game Object";
         if (extension == ".wav")
             return "Audio";
+        if (extension == ".fpsnav")
+            return "Navigation";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")
@@ -691,6 +744,8 @@ inline const char *assetStatusName(AssetStatus status) {
         return "Loading";
     case AssetStatus::Ready:
         return "Ready";
+    case AssetStatus::Stale:
+        return "Stale";
     case AssetStatus::Failed:
         return "Failed";
     case AssetStatus::Unsupported:

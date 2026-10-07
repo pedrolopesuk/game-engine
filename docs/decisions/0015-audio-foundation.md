@@ -1,7 +1,7 @@
 # ADR 0015: Bounded audio foundation
 
 - Date: 2026-10-06
-- Status: Implemented; native audible verification pending
+- Status: Accepted; native audible verification passed (6 October 2026)
 - Owner: FPS Engine project
 
 ## Context
@@ -44,5 +44,7 @@ verification is a manual acceptance step and is not inferred from compilation or
 `resources.audio`, `gameplay.audio`, `gameplay.game-objects` and `integration.starter-project` cover
 bounded decoding, ResourceManager lifecycle, Blueprint persistence/dependency resolution, headless
 playback controls, voice reuse, stale handles, spatial math, real starter assets, shot-to-audio request,
-emitter start/stop and authored-scene byte preservation. Debug/Release builds and native audible
-play/stop/distance checks remain required for sign-off.
+emitter start/stop and authored-scene byte preservation. Debug/Release builds and the focused tests
+passed as recorded in `docs/agent/status.md`. The project owner reports physical-device listening
+acceptance **PASS** (6 October 2026): the rifle shot was audible; the positional loop was audible and
+its perceived level changed with distance; pause/resume behaved correctly; and Q stopped the loop.

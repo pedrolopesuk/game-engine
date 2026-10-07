@@ -487,6 +487,10 @@ int main(int argc, char **argv) {
         writeTestWave(fixture.path / "tone.wav");
         writeTestWave(fixture.path / "bad.wav", false);
         scene::Scene::defaultArena().save(fixture.path / "arena.fps");
+        const auto navScene = scene::Scene::defaultArena();
+        const auto navEntities = navScene.worldEntities();
+        const auto navData = navigation::NavigationSystem::bake(navEntities);
+        resources::saveNavigationData(fixture.path / "navigation/arena.fpsnav", navData);
         write(fixture.path / "broken.bmp", "bad BMP");
         write(fixture.path / "broken.fps", "fps-scene 99\n");
         write(fixture.path / "mesh.fbx", "unsupported mesh");
@@ -498,6 +502,19 @@ int main(int argc, char **argv) {
             require(browser.entries()[index].status == editor::AssetStatus::Ready,
                     "nested/case-normalized BMP and versioned scene must validate");
         }
+        const auto navigationIndex = indexOf(browser, "navigation/arena.fpsnav");
+        browser.validate(navigationIndex);
+        require(browser.entries()[navigationIndex].status == editor::AssetStatus::Ready &&
+                    browser.entries()[navigationIndex].resourceId ==
+                        "nav://navigation/arena.fpsnav",
+                "Content Drawer must validate baked navigation as a stable project resource");
+        browser.updateNavigationStaleness(navData.sourceSignature + 1);
+        require(browser.entries()[navigationIndex].status == editor::AssetStatus::Stale &&
+                    browser.entries()[navigationIndex].detail.find("Stale:") != std::string::npos,
+                "Content Drawer must diagnose navigation data baked from stale scene geometry");
+        browser.updateNavigationStaleness(navData.sourceSignature);
+        require(browser.entries()[navigationIndex].status == editor::AssetStatus::Ready,
+                "Content Drawer must clear stale status when the active source matches");
         for (const auto *path : {"broken.bmp", "broken.fps"}) {
             const auto index = indexOf(browser, path);
             browser.validate(index);
