@@ -33,6 +33,11 @@ struct RendererStats {
     bool synchronizationValidation = false;
     std::uint32_t drawCalls = 0;
     std::uint32_t textureUploads = 0;
+    // Full-device stalls (vkDeviceWaitIdle) taken outside shutdown. Per-frame paths such as
+    // CPU-skinned vertex updates, mesh reloads and UI buffer growth must not add to this.
+    std::uint64_t deviceIdleWaits = 0;
+    // GPU buffers whose release was deferred until the frames that used them completed.
+    std::uint64_t deferredReleases = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts

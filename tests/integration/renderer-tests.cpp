@@ -256,6 +256,32 @@ int main(int argc, char **argv) {
                             renderer.statistics().validationWarnings == 0,
                         "CPU-skinned vertices and selection hull must draw under strict Vulkan "
                         "validation");
+                // Per-frame skinned updates are staged and uploaded per frame slot after its
+                // fence wait: no full-device stall, still validation- and sync-clean.
+                const auto beforeUpdates = renderer.statistics();
+                for (int frame = 0; frame < 24; ++frame) {
+                    playback.advance(1.0 / 60.0);
+                    renderer.setAnimatedMesh(flagEntity, flagPath, playback.deform(flagEntity));
+                    renderFrames(window, renderer, 1);
+                }
+                const auto afterUpdates = renderer.statistics();
+                require(afterUpdates.deviceIdleWaits == beforeUpdates.deviceIdleWaits,
+                        "per-frame CPU-skinned updates must not stall the whole device");
+                require(afterUpdates.presentedFrames >= beforeUpdates.presentedFrames + 20,
+                        "animated update frames must keep presenting");
+                // Removing and recreating the override while frames are in flight retires the
+                // old buffers instead of waiting for the device.
+                renderer.setAnimatedMesh(flagEntity, flagPath, {});
+                renderer.setAnimatedMesh(flagEntity, flagPath, playback.deform(flagEntity));
+                renderFrames(window, renderer, 4);
+                const auto afterReplace = renderer.statistics();
+                require(afterReplace.deviceIdleWaits == beforeUpdates.deviceIdleWaits,
+                        "replacing a CPU-skinned override must not stall the whole device");
+                require(afterReplace.deferredReleases > afterUpdates.deferredReleases,
+                        "in-flight skinned buffers must be retired through deferred release");
+                require(afterReplace.validationErrors == 0 && afterReplace.validationWarnings == 0,
+                        "deferred release and per-slot uploads must stay validation-clean "
+                        "including synchronization validation");
                 renderer.setAnimatedMesh(flagEntity, flagPath, {});
                 renderer.setSelectedEntity(0);
                 renderer.setScenario({});

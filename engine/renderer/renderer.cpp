@@ -263,8 +263,23 @@ struct Renderer::Impl {
         VkDeviceMemory uiIndexMemory = VK_NULL_HANDLE;
         VkDeviceSize uiIndexCapacity = 0;
     };
-    std::array<Frame, 2> frames{};
+    static constexpr std::size_t framesInFlight = 2;
+    std::array<Frame, framesInFlight> frames{};
     std::size_t currentFrame = 0;
+    // Frame-lifetime tracking. Every frame submission gets a monotonically increasing index;
+    // a fence wait on a slot proves its submission, and (queue submission order) every earlier
+    // one, has completed. Buffers retired while frames are in flight are released only once all
+    // submissions recorded before the retirement have completed, so no per-frame path needs a
+    // full-device stall.
+    std::uint64_t submittedFrames = 0;
+    std::uint64_t completedFrames = 0;
+    std::array<std::uint64_t, framesInFlight> slotSubmission{};
+    struct RetiredBuffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        std::uint64_t releaseAfter = 0;
+    };
+    std::vector<RetiredBuffer> retiredBuffers;
     bool resizeRequested = true;
     std::vector<scene::Entity> scenario;
     struct GpuMesh {
@@ -278,10 +293,15 @@ struct Renderer::Impl {
         std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuMesh> importedMeshes;
+    // CPU-skinned meshes keep one buffer per frame slot. New vertices are staged on the CPU and
+    // copied into a slot's buffer only after that slot's fence wait, so an update never writes
+    // memory a submitted frame may still be reading.
     struct AnimatedGpuMesh {
         std::string asset;
-        GpuMesh gpu;
+        std::array<GpuMesh, framesInFlight> slots{};
         std::size_t vertexCount = 0;
+        std::vector<resources::MeshVertex> pending;
+        std::array<bool, framesInFlight> slotStale{};
     };
     std::unordered_map<std::uint64_t, AnimatedGpuMesh> animatedMeshes;
     VkDeviceSize importedMeshBytes = 0;
@@ -304,7 +324,8 @@ struct Renderer::Impl {
         if (!device ||
             (importedMeshes.empty() && importedTextures.empty() && animatedMeshes.empty()))
             return;
-        check(vkDeviceWaitIdle(device), "wait before clearing project resource cache");
+        waitDeviceIdle("wait before clearing project resource cache");
+        releaseAllRetiredBuffers();
         for (const auto &[key, mesh] : importedMeshes) {
             (void)key;
             if (mesh.buffer)
@@ -316,10 +337,12 @@ struct Renderer::Impl {
         importedMeshBytes = 0;
         for (const auto &[entity, animated] : animatedMeshes) {
             (void)entity;
-            if (animated.gpu.buffer)
-                vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
-            if (animated.gpu.memory)
-                vkFreeMemory(device, animated.gpu.memory, nullptr);
+            for (const auto &slot : animated.slots) {
+                if (slot.buffer)
+                    vkDestroyBuffer(device, slot.buffer, nullptr);
+                if (slot.memory)
+                    vkFreeMemory(device, slot.memory, nullptr);
+            }
         }
         animatedMeshes.clear();
         for (const auto &[key, cachedTexture] : importedTextures) {
@@ -640,6 +663,92 @@ struct Renderer::Impl {
         check(vkAllocateMemory(device, &info, nullptr, &memory), "allocate GPU memory");
     }
 
+    // Counted full-device stall for rare, non-per-frame paths (asset-root change, texture reload,
+    // swapchain recreation). Shutdown/finish waits are not counted.
+    void waitDeviceIdle(std::string_view operation) {
+        check(vkDeviceWaitIdle(device), operation);
+        ++stats.deviceIdleWaits;
+    }
+
+    // Releases the buffer now when no frame has been submitted since the last completion
+    // proof; otherwise defers it until every frame submitted so far has completed.
+    void retireBuffer(VkBuffer buffer, VkDeviceMemory memory) noexcept {
+        if (!buffer && !memory)
+            return;
+        if (submittedFrames == completedFrames) {
+            if (buffer)
+                vkDestroyBuffer(device, buffer, nullptr);
+            if (memory)
+                vkFreeMemory(device, memory, nullptr);
+            return;
+        }
+        try {
+            retiredBuffers.push_back({buffer, memory, submittedFrames});
+            ++stats.deferredReleases;
+        } catch (...) {
+            // Out of host memory while deferring: fall back to a correct (but stalling) release.
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                std::fputs("renderer GPU wait failed during deferred-release fallback\n", stderr);
+            if (buffer)
+                vkDestroyBuffer(device, buffer, nullptr);
+            if (memory)
+                vkFreeMemory(device, memory, nullptr);
+        }
+    }
+
+    void retireMesh(GpuMesh &mesh) noexcept {
+        retireBuffer(mesh.buffer, mesh.memory);
+        mesh.buffer = VK_NULL_HANDLE;
+        mesh.memory = VK_NULL_HANDLE;
+    }
+
+    void releaseCompletedBuffers() noexcept {
+        auto keep = retiredBuffers.begin();
+        for (auto &retired : retiredBuffers) {
+            if (retired.releaseAfter <= completedFrames) {
+                if (retired.buffer)
+                    vkDestroyBuffer(device, retired.buffer, nullptr);
+                if (retired.memory)
+                    vkFreeMemory(device, retired.memory, nullptr);
+            } else {
+                *keep++ = retired;
+            }
+        }
+        retiredBuffers.erase(keep, retiredBuffers.end());
+    }
+
+    // Only valid once the device is idle (shutdown or after an explicit idle wait).
+    void releaseAllRetiredBuffers() noexcept {
+        completedFrames = submittedFrames;
+        releaseCompletedBuffers();
+    }
+
+    void releaseAnimatedMesh(AnimatedGpuMesh &animated) noexcept {
+        for (auto &slot : animated.slots) {
+            importedMeshBytes -= slot.bytes;
+            slot.bytes = 0;
+            retireMesh(slot);
+        }
+    }
+
+    // Called after the current slot's fence wait: that slot's buffers are no longer read by
+    // the GPU, so staged skinned vertices can be written in place.
+    void uploadStaleAnimatedSlots(std::size_t slot) {
+        for (auto &[entity, animated] : animatedMeshes) {
+            (void)entity;
+            if (!animated.slotStale[slot])
+                continue;
+            auto &gpu = animated.slots[slot];
+            void *mapped = nullptr;
+            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map CPU-skinned vertex buffer");
+            std::memcpy(mapped, animated.pending.data(),
+                        animated.pending.size() * sizeof(resources::MeshVertex));
+            vkUnmapMemory(device, gpu.memory);
+            animated.slotStale[slot] = false;
+        }
+    }
+
     GpuMesh &importedMesh(const std::string &asset) {
         const auto failureKey = assetRoot.generic_string() + "|mesh|" + asset;
         if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
@@ -655,12 +764,9 @@ struct Renderer::Impl {
         if (const auto found = importedMeshes.find(key); found != importedMeshes.end()) {
             if (found->second.revision == resource.info.revision)
                 return found->second;
-            check(vkDeviceWaitIdle(device), "wait before reloading imported mesh");
+            // In-flight frames may still draw the old revision; defer its release.
             importedMeshBytes -= found->second.bytes;
-            if (found->second.buffer)
-                vkDestroyBuffer(device, found->second.buffer, nullptr);
-            if (found->second.memory)
-                vkFreeMemory(device, found->second.memory, nullptr);
+            retireMesh(found->second);
             importedMeshes.erase(found);
         }
         const auto &mesh = *resource.data;
@@ -727,10 +833,7 @@ struct Renderer::Impl {
         const auto existing = animatedMeshes.find(entity);
         if (vertices.empty()) {
             if (existing != animatedMeshes.end()) {
-                check(vkDeviceWaitIdle(device), "wait before removing animated mesh override");
-                importedMeshBytes -= existing->second.gpu.bytes;
-                vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
-                vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+                releaseAnimatedMesh(existing->second);
                 animatedMeshes.erase(existing);
             }
             return;
@@ -745,69 +848,75 @@ struct Renderer::Impl {
                 "CPU-skinned vertices do not match a skeletal mesh resource");
         if (existing != animatedMeshes.end() && existing->second.asset == asset &&
             existing->second.vertexCount == vertices.size()) {
-            check(vkDeviceWaitIdle(device), "wait before updating CPU-skinned vertex buffer");
-            void *mapped = nullptr;
-            check(vkMapMemory(device, existing->second.gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
-                  "map CPU-skinned vertex buffer");
-            std::memcpy(mapped, vertices.data(), vertices.size_bytes());
-            vkUnmapMemory(device, existing->second.gpu.memory);
+            // Stage only; each slot's buffer is rewritten after its own fence wait in render().
+            existing->second.pending.assign(vertices.begin(), vertices.end());
+            existing->second.slotStale.fill(true);
             return;
         }
         if (existing != animatedMeshes.end()) {
-            check(vkDeviceWaitIdle(device), "wait before replacing CPU-skinned mesh");
-            importedMeshBytes -= existing->second.gpu.bytes;
-            vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
-            vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+            releaseAnimatedMesh(existing->second);
             animatedMeshes.erase(existing);
         }
         const VkDeviceSize vertexBytes = vertices.size_bytes();
         const VkDeviceSize indexBytes = source.indices.size() * sizeof(std::uint32_t);
         const VkDeviceSize hullBytes = indexBytes;
         const VkDeviceSize totalBytes = vertexBytes + indexBytes + hullBytes;
-        if (totalBytes > 64 * 1024 * 1024 || importedMeshBytes + totalBytes > 256 * 1024 * 1024)
+        const VkDeviceSize allSlotBytes = totalBytes * framesInFlight;
+        if (totalBytes > 64 * 1024 * 1024 || importedMeshBytes + allSlotBytes > 256 * 1024 * 1024)
             throw std::runtime_error("CPU-skinned mesh exceeds renderer GPU cache bounds");
-        GpuMesh gpu;
-        VkBufferCreateInfo create{};
-        create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        create.size = totalBytes;
-        create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
-              "create CPU-skinned mesh buffer");
+        auto reversed = source.indices;
+        for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
+            std::swap(reversed[triangle + 1], reversed[triangle + 2]);
+        AnimatedGpuMesh animated{};
+        animated.asset = asset;
+        animated.vertexCount = vertices.size();
+        animated.pending.assign(vertices.begin(), vertices.end());
         try {
-            VkMemoryRequirements requirements{};
-            vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
-            allocate(requirements,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     gpu.memory);
-            check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
-                  "bind CPU-skinned mesh buffer");
-            void *mapped = nullptr;
-            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
-                  "map CPU-skinned mesh buffer");
-            std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vertexBytes));
-            std::memcpy(static_cast<char *>(mapped) + vertexBytes, source.indices.data(),
-                        static_cast<std::size_t>(indexBytes));
-            auto reversed = source.indices;
-            for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
-                std::swap(reversed[triangle + 1], reversed[triangle + 2]);
-            std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
-                        static_cast<std::size_t>(hullBytes));
-            vkUnmapMemory(device, gpu.memory);
-            gpu.indexOffset = vertexBytes;
-            gpu.hullOffset = vertexBytes + indexBytes;
-            gpu.bytes = totalBytes;
-            gpu.indices = static_cast<std::uint32_t>(source.indices.size());
-            gpu.hullIndices = gpu.indices;
-            AnimatedGpuMesh animated{asset, gpu, vertices.size()};
-            if (!animatedMeshes.emplace(entity, std::move(animated)).second)
+            // Fresh buffers are not referenced by any submitted frame yet, so every slot can be
+            // filled immediately; nothing is stale.
+            for (auto &gpu : animated.slots) {
+                VkBufferCreateInfo create{};
+                create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+                create.size = totalBytes;
+                create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+                create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+                check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
+                      "create CPU-skinned mesh buffer");
+                VkMemoryRequirements requirements{};
+                vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
+                allocate(requirements,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                         gpu.memory);
+                check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
+                      "bind CPU-skinned mesh buffer");
+                void *mapped = nullptr;
+                check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                      "map CPU-skinned mesh buffer");
+                std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vertexBytes));
+                std::memcpy(static_cast<char *>(mapped) + vertexBytes, source.indices.data(),
+                            static_cast<std::size_t>(indexBytes));
+                std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
+                            static_cast<std::size_t>(hullBytes));
+                vkUnmapMemory(device, gpu.memory);
+                gpu.indexOffset = vertexBytes;
+                gpu.hullOffset = vertexBytes + indexBytes;
+                gpu.bytes = totalBytes;
+                gpu.indices = static_cast<std::uint32_t>(source.indices.size());
+                gpu.hullIndices = gpu.indices;
+            }
+            const auto [inserted, fresh] = animatedMeshes.emplace(entity, std::move(animated));
+            if (!fresh)
                 throw std::runtime_error("CPU-skinned entity cache insertion failed");
-            importedMeshBytes += totalBytes;
+            (void)inserted;
+            importedMeshBytes += allSlotBytes;
         } catch (...) {
-            if (gpu.buffer)
-                vkDestroyBuffer(device, gpu.buffer, nullptr);
-            if (gpu.memory)
-                vkFreeMemory(device, gpu.memory, nullptr);
+            // Never submitted: destroy directly.
+            for (auto &gpu : animated.slots) {
+                if (gpu.buffer)
+                    vkDestroyBuffer(device, gpu.buffer, nullptr);
+                if (gpu.memory)
+                    vkFreeMemory(device, gpu.memory, nullptr);
+            }
             throw;
         }
     }
@@ -816,10 +925,7 @@ struct Renderer::Impl {
         for (auto iterator = animatedMeshes.begin(); iterator != animatedMeshes.end();) {
             if (std::none_of(entities.begin(), entities.end(),
                              [&](const auto &entity) { return entity.id == iterator->first; })) {
-                check(vkDeviceWaitIdle(device), "wait before removing animated entity mesh");
-                importedMeshBytes -= iterator->second.gpu.bytes;
-                vkDestroyBuffer(device, iterator->second.gpu.buffer, nullptr);
-                vkFreeMemory(device, iterator->second.gpu.memory, nullptr);
+                releaseAnimatedMesh(iterator->second);
                 iterator = animatedMeshes.erase(iterator);
             } else {
                 ++iterator;
@@ -1029,7 +1135,7 @@ struct Renderer::Impl {
         if (replacing && found->second.revision == resource.info.revision)
             return found->second.descriptor;
         if (replacing)
-            check(vkDeviceWaitIdle(device), "wait before reloading imported texture");
+            waitDeviceIdle("wait before reloading imported texture");
         if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
         const auto &pixels = *resource.data;
@@ -1297,7 +1403,7 @@ struct Renderer::Impl {
             rgba.size() != static_cast<std::size_t>(width) * height * 4) {
             throw std::invalid_argument("UI texture requires width*height*4 RGBA bytes");
         }
-        check(vkDeviceWaitIdle(device), "wait before UI texture upload");
+        waitDeviceIdle("wait before UI texture upload");
         if (uiView) {
             vkDestroyImageView(device, uiView, nullptr);
             uiView = VK_NULL_HANDLE;
@@ -1420,7 +1526,8 @@ struct Renderer::Impl {
         if (frame.uiVertexCapacity >= vertexBytes && frame.uiIndexCapacity >= indexBytes) {
             return;
         }
-        check(vkDeviceWaitIdle(device), "wait before resizing UI buffers");
+        // These buffers belong to this frame slot only. render() calls this after the slot's
+        // fence wait, so the GPU no longer reads them; no device-wide stall is needed.
         if (frame.uiVertexBuffer) {
             vkDestroyBuffer(device, frame.uiVertexBuffer, nullptr);
             vkFreeMemory(device, frame.uiVertexMemory, nullptr);
@@ -1790,7 +1897,7 @@ struct Renderer::Impl {
                         const auto animated = animatedMeshes.find(entity.id);
                         const auto &mesh = animated == animatedMeshes.end()
                                                ? cachedMesh(entity.meshAsset)
-                                               : animated->second.gpu;
+                                               : animated->second.slots[currentFrame];
                         draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
                              VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
                              entity.transform.scale, entity.tint, entity.tiling,
@@ -1826,7 +1933,7 @@ struct Renderer::Impl {
                     const auto animated = animatedMeshes.find(entity.id);
                     const auto &mesh = animated == animatedMeshes.end()
                                            ? cachedMesh(entity.meshAsset)
-                                           : animated->second.gpu;
+                                           : animated->second.slots[currentFrame];
                     selectedBuffer = mesh.buffer;
                     selectedIndexOffset = mesh.hullOffset;
                     selectedIndexType = VK_INDEX_TYPE_UINT32;
@@ -2107,7 +2214,7 @@ struct Renderer::Impl {
                 break;
             }
         }
-        check(vkDeviceWaitIdle(device), "wait before swapchain recreation");
+        waitDeviceIdle("wait before swapchain recreation");
         destroySwapchain();
         const std::array families{graphicsFamily, presentFamily};
         VkSwapchainCreateInfoKHR info{};
@@ -2237,6 +2344,11 @@ struct Renderer::Impl {
         auto &frame = frames[currentFrame];
         constexpr std::uint64_t timeout = 5'000'000'000ULL;
         check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, timeout), "wait for frame fence");
+        // This slot's last submission (and every earlier one) is complete: retire what it held
+        // and refresh its CPU-skinned vertex copies before recording reuses them.
+        completedFrames = std::max(completedFrames, slotSubmission[currentFrame]);
+        releaseCompletedBuffers();
+        uploadStaleAnimatedSlots(currentFrame);
         std::uint32_t image = 0;
         const auto acquired = vkAcquireNextImageKHR(device, swapchain, timeout, frame.acquired,
                                                     VK_NULL_HANDLE, &image);
@@ -2309,6 +2421,7 @@ struct Renderer::Impl {
         // Reset only after successful acquisition/recording; out-of-date does not orphan a fence.
         check(vkResetFences(device, 1, &frame.fence), "reset frame fence");
         check(vkQueueSubmit(graphicsQueue, 1, &submit, frame.fence), "submit clear frame");
+        slotSubmission[currentFrame] = ++submittedFrames;
         VkPresentInfoKHR present{};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
@@ -2380,11 +2493,14 @@ struct Renderer::Impl {
             importedMeshes.clear();
             for (auto &[entity, animated] : animatedMeshes) {
                 (void)entity;
-                if (animated.gpu.buffer)
-                    vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
-                if (animated.gpu.memory)
-                    vkFreeMemory(device, animated.gpu.memory, nullptr);
+                for (const auto &slot : animated.slots) {
+                    if (slot.buffer)
+                        vkDestroyBuffer(device, slot.buffer, nullptr);
+                    if (slot.memory)
+                        vkFreeMemory(device, slot.memory, nullptr);
+                }
             }
+            releaseAllRetiredBuffers();
             animatedMeshes.clear();
             importedMeshBytes = 0;
             if (meshMemory) {

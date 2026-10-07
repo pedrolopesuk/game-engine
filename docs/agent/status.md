@@ -10,6 +10,24 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R4 issue #24 — Frame-lifetime resource retirement (render graph groundwork)
+
+The renderer now tracks a submission index per frame slot and releases replaced GPU buffers only
+after every frame submitted before the release has completed (ADR 0028, Proposed). CPU-skinned
+overrides own one buffer per frame slot; `setAnimatedMesh` stages vertices and `render()` uploads
+into the current slot right after its fence wait. Per-frame animated updates, override
+replacement/removal, imported-mesh revision reloads and UI buffer growth no longer call
+`vkDeviceWaitIdle`. `RendererStats` gains `deviceIdleWaits` (remaining non-shutdown stalls) and
+`deferredReleases`.
+
+Verification: strict Debug and Release `--gpu-tests` (validation + synchronization validation)
+assert zero device-idle waits across 24 animated update frames and across an in-flight override
+replacement, with no validation warnings or errors.
+
+Limits: no render graph yet (declared passes, automatic barriers); images and descriptor sets are
+still replaced after a device wait; `renderer.cpp` is not split yet. Pending human verification:
+watch the animated banner in sandbox/editor Play for flicker or stale frames.
+
 ## R2 issue #5 — Property reflection first vertical slice
 
 `engine/scene/property-reflection.hpp/.cpp` adds engine-owned C++20 type/field descriptors with typed

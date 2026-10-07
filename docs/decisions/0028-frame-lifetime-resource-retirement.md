@@ -1,0 +1,59 @@
+# ADR 0028: Frame-lifetime resource retirement (render graph groundwork)
+
+- Date: 2026-10-07
+- Status: Proposed - needs human review
+- Owner: FPS Engine project
+- Roadmap: issue #24 "Renderer architecture: render graph, resource & shader systems" (first slice)
+
+## Context
+
+The Vulkan renderer records one forward render pass per frame with two frames in flight. Several
+per-frame paths protected GPU resource lifetimes with `vkDeviceWaitIdle`: every CPU-skinned vertex
+update, animated-override replacement/removal, imported-mesh revision reloads and UI buffer growth.
+A full-device stall per animated frame serializes CPU and GPU and was recorded as a known limit of
+M4.4. A render graph also needs a way to release transient and replaced resources safely, so this
+lifetime model is a prerequisite rather than a side task.
+
+## Decision
+
+1. **Submission tracking.** Each frame submission receives a monotonically increasing index stored
+   per frame slot. After `vkWaitForFences` on a slot, `completedFrames` advances to that slot's
+   index. A fence signal covers its batch and all batches submitted earlier on the same queue, so
+   every submission up to that index is complete.
+2. **Deferred release.** `retireBuffer` releases immediately when no submission is outstanding,
+   otherwise queues the buffer/memory with `releaseAfter = submittedFrames`. Queued entries are
+   released when `completedFrames >= releaseAfter`. Device-idle points (asset-root change, shutdown)
+   flush the queue. If queuing fails (host OOM) the code falls back to a correct idle-wait release.
+3. **Per-slot CPU-skinned buffers.** An animated override owns one vertex/index/hull buffer per frame
+   slot. `setAnimatedMesh` only stages vertices and marks every slot stale; `render()` uploads into the
+   current slot's buffer right after that slot's fence wait, and `drawScene` binds the current slot.
+4. **UI buffer growth** destroys the slot-owned buffers directly: they are only reachable from the
+   slot whose fence was just waited.
+5. **Observability.** `RendererStats::deviceIdleWaits` counts remaining non-shutdown stalls (texture
+   reload, UI texture upload, swapchain recreation, asset-root change);
+   `RendererStats::deferredReleases` counts deferred buffer releases.
+
+## Alternatives considered
+
+- **Keep `vkDeviceWaitIdle`** - simplest but stalls every animated frame.
+- **Timeline semaphores** - cleaner counters, but require Vulkan 1.2 or an extension; the engine
+  targets Vulkan 1.1 today. The submission index model maps directly onto timeline semaphores later.
+- **VMA / sub-allocation** - orthogonal; deferred to a later slice with its own dependency review.
+- **Full render graph now** - not attempted in this slice. Declared passes, resource usage and
+  automatic barriers need this lifetime model first; porting the single forward pass onto a graph
+  without changing output is the next slice.
+
+## Consequences
+
+- CPU-skinned meshes use `framesInFlight` times the GPU memory of a single copy (bounded by the
+  existing 256 MiB imported-mesh budget, which now accounts for all slots).
+- Texture/descriptor replacement still waits for the device; extending retirement to images and
+  descriptor sets is follow-up work.
+- Strict GPU tests assert zero device-idle waits across 24 animated update frames and across an
+  override replace while frames are in flight, under validation and synchronization validation.
+
+## Remaining for issue #24
+
+Render graph (declared passes/resources, automatic barriers/layouts), transient resources, image
+and descriptor retirement, GPU memory sub-allocation decision, shader permutation/cache, splitting
+`renderer.cpp` into cohesive translation units, multithreaded recording.
