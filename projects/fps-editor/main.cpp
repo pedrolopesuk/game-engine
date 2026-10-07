@@ -462,6 +462,8 @@ template <typename ColliderData>
 bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable,
                          std::optional<float> automaticMass = std::nullopt) {
     namespace ui = fps::editor::ui;
+    // Alt+double-click resets a field to the component's default-constructed value.
+    const ColliderData defaults{};
     bool changed = false;
     ImGui::BeginDisabled(!editable);
     static constexpr const char *shapes[]{"None", "Box", "Sphere", "Capsule"};
@@ -535,12 +537,12 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     ImGui::Dummy({0, 2});
     ImGui::TextDisabled("Physics Material");
     ui::propertyLabel("Friction", labelWidth);
-    changed |= ImGui::DragFloat("##collision-friction", &collider.friction, .01f, 0, 4, "%.2f",
-                                ImGuiSliderFlags_AlwaysClamp);
+    changed |= ui::dragFloat("##collision-friction", &collider.friction, defaults.friction, .01f, 0,
+                             4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ui::propertyLabel("Restitution", labelWidth);
-    changed |= ImGui::DragFloat("##collision-restitution", &collider.restitution, .01f, 0, 1,
-                                "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SetItemTooltip("Bounciness: 0 = no bounce, 1 = perfectly elastic.");
+    changed |= ui::dragFloat("##collision-restitution", &collider.restitution, defaults.restitution,
+                             .01f, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "Bounciness: 0 = no bounce, 1 = perfectly elastic.");
     ui::propertyLabel("Surface Id", labelWidth);
     int surface = static_cast<int>(collider.surfaceId);
     if (ImGui::InputInt("##collision-surface", &surface, 1, 10) && surface >= 0) {
@@ -567,23 +569,25 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ImGui::SameLine();
         if (overrideMass) {
             ImGui::SetNextItemWidth(-1);
-            changed |=
-                ImGui::DragFloat("##collision-mass", &collider.massKg, .1f, .01f, 100000, "%.2f",
-                                 ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-            ImGui::SetItemTooltip("Explicit body mass in kilograms (0.01..100000).");
+            changed |= ui::dragFloat(
+                "##collision-mass", &collider.massKg, defaults.massKg, .1f, .01f, 100000, "%.2f",
+                ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
+                "Explicit body mass in kilograms (0.01..100000). Reset returns to automatic.");
         } else if (automaticMass) {
             ImGui::TextDisabled("Auto (%.2f)", *automaticMass);
         } else {
             ImGui::TextDisabled("Auto");
         }
         ui::propertyLabel("Linear Damping", labelWidth);
-        changed |= ImGui::DragFloat("##collision-linear-damping", &collider.linearDamping, .01f, 0,
-                                    10, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("Drag that slows linear motion (0..10). Engine default 0.05.");
+        changed |=
+            ui::dragFloat("##collision-linear-damping", &collider.linearDamping,
+                          defaults.linearDamping, .01f, 0, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                          "Drag that slows linear motion (0..10). Engine default 0.05.");
         ui::propertyLabel("Angular Damping", labelWidth);
-        changed |= ImGui::DragFloat("##collision-angular-damping", &collider.angularDamping, .01f,
-                                    0, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("Drag that slows spinning (0..10). Engine default 0.05.");
+        changed |= ui::dragFloat("##collision-angular-damping", &collider.angularDamping,
+                                 defaults.angularDamping, .01f, 0, 10, "%.2f",
+                                 ImGuiSliderFlags_AlwaysClamp,
+                                 "Drag that slows spinning (0..10). Engine default 0.05.");
         ui::propertyLabel("Enable Gravity", labelWidth);
         changed |= ImGui::Checkbox("##collision-gravity", &collider.enableGravity);
         ImGui::SetItemTooltip("When off, the body ignores world gravity (floats until pushed).");
@@ -1646,20 +1650,17 @@ void routeKey(void *context, std::uint32_t keycode, bool pressed) {
     ImGuiIO &io = ImGui::GetIO();
     const bool shiftKey = keycode == SDLK_LSHIFT || keycode == SDLK_RSHIFT;
     const bool ctrlKey = keycode == SDLK_LCTRL || keycode == SDLK_RCTRL;
-    const bool altKey = keycode == SDLK_LALT || keycode == SDLK_RALT;
     if (shiftKey) {
         routing.shift = pressed;
         io.AddKeyEvent(ImGuiMod_Shift, pressed);
     } else if (ctrlKey) {
         io.AddKeyEvent(ImGuiMod_Ctrl, pressed);
-    } else if (altKey) {
-        io.AddKeyEvent(ImGuiMod_Alt, pressed);
     }
     // Releases always reach ImGui: the press that commits a field (Enter/Tab/Esc) turns
     // WantTextInput off, and a dropped release would leave the key "held" so the next text edit
-    // auto-repeats it and exits at once. Modifiers always reach it so Ctrl+click works.
-    if (!fps::editor::forwardKeyToUi(routing.wantTextInput, pressed,
-                                     shiftKey || ctrlKey || altKey)) {
+    // auto-repeats it and exits at once. Shift/Ctrl always reach it so Ctrl+click works. Alt is
+    // never forwarded (ImGui would toggle its menu nav layer); fields read it via dragFieldInput.
+    if (!fps::editor::forwardKeyToUi(routing.wantTextInput, pressed, shiftKey || ctrlKey)) {
         return;
     }
     if (const auto key = toImGuiKey(keycode); key != ImGuiKey_None) {
@@ -1936,7 +1937,8 @@ int main() {
         std::string navigationDiagnostic;
         bool navigationStale = false;
         bool localSpace = false;
-        float snapStep = 0.5f;
+        constexpr float defaultSnapStep = 0.5f;
+        float snapStep = defaultSnapStep;
         float lastSnapStep = snapStep;
         int navigation = 0;
         fps::editor::AssetBrowser assetBrowser(assets, &renderer.resourceManager());
@@ -2547,6 +2549,9 @@ int main() {
                 navigationStale = true;
             }
             const auto *drawerKeys = SDL_GetKeyboardState(nullptr);
+            fps::editor::ui::dragFieldInput().alt =
+                window.input().focused() &&
+                (drawerKeys[SDL_SCANCODE_LALT] || drawerKeys[SDL_SCANCODE_RALT]);
             if (!playing && window.input().focused() && !io.WantTextInput &&
                 viewportDrag.axis < 0 && navigation == 0 &&
                 (drawerKeys[SDL_SCANCODE_LCTRL] || drawerKeys[SDL_SCANCODE_RCTRL]) &&
@@ -3792,7 +3797,7 @@ int main() {
                 if (pressed(SDL_SCANCODE_X))
                     localSpace = !localSpace;
                 if (pressed(SDL_SCANCODE_C))
-                    snapStep = snapStep > 0 ? 0 : 0.5f;
+                    snapStep = snapStep > 0 ? 0 : defaultSnapStep;
             }
             // Undo/Redo works anywhere in edit mode, except while typing into a text field.
             if (!playing && navigation == 0 && viewportDrag.axis < 0 && window.input().focused() &&
@@ -3945,13 +3950,13 @@ int main() {
                         static constexpr const char *tonemappers[]{"None (clamp)", "Reinhard",
                                                                    "ACES (filmic)"};
                         ui::propertyLabel("Exposure", worldLabelWidth);
-                        if (ImGui::DragFloat("##world-exposure", &post.exposure, .01f, 1.0f / 64.0f,
-                                             64.0f, "%.2f",
-                                             ImGuiSliderFlags_AlwaysClamp |
-                                                 ImGuiSliderFlags_Logarithmic))
+                        if (ui::dragFloat(
+                                "##world-exposure", &post.exposure,
+                                fps::scene::WorldPostProcess{}.exposure, .01f, 1.0f / 64.0f, 64.0f,
+                                "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
+                                "Scales scene light before tonemapping (1 = "
+                                "unchanged)."))
                             inspectorChanged = true;
-                        ImGui::SetItemTooltip("Scales scene light before tonemapping (1 = "
-                                              "unchanged).");
                         int tonemapper = static_cast<int>(post.tonemapper);
                         ui::propertyLabel("Tonemapper", worldLabelWidth);
                         if (ui::combo("##world-tonemapper", &tonemapper, tonemappers,
@@ -4063,18 +4068,25 @@ int main() {
                                                inspectorFilter.PassFilter("Scale");
                     if (showTransform && ui::section("Transform")) {
                         const auto beforeTransform = entity->transform;
+                        // Alt+double-click resets an axis to the default-constructed transform.
+                        const fps::scene::Transform defaultTransform{};
+                        const auto defaultAngles =
+                            fps::editor::scale(defaultTransform.rotation, 57.2957795f);
                         fieldLabel("Location");
                         bool transformEdited =
-                            ui::vectorField("location", &entity->transform.position.x, 0.05f);
+                            ui::vectorField("location", &entity->transform.position.x,
+                                            &defaultTransform.position.x, 0.05f);
                         auto angles = fps::editor::scale(entity->transform.rotation, 57.2957795f);
                         fieldLabel("Rotation");
-                        if (ui::vectorField("rotation", &angles.x, .5f, 0, 0, "%.2f")) {
+                        if (ui::vectorField("rotation", &angles.x, &defaultAngles.x, .5f, 0, 0,
+                                            "%.2f")) {
                             entity->transform.rotation = fps::editor::scale(angles, .0174532925f);
                             transformEdited = true;
                         }
                         fieldLabel("Scale");
-                        transformEdited |= ui::vectorField("scale", &entity->transform.scale.x,
-                                                           0.05f, 0.01f, 1000);
+                        transformEdited |=
+                            ui::vectorField("scale", &entity->transform.scale.x,
+                                            &defaultTransform.scale.x, 0.05f, 0.01f, 1000);
                         const auto editedTransform = entity->transform;
                         entity->transform = beforeTransform;
                         if (transformEdited) {
@@ -4270,7 +4282,7 @@ int main() {
                                     if (optional) {
                                         auto value = *optional;
                                         if (widget((std::string("##override-") + id).c_str(),
-                                                   &value)) {
+                                                   &value, defaultValue)) {
                                             optional = value;
                                             inspectorChanged = true;
                                         }
@@ -4282,33 +4294,38 @@ int main() {
                                     }
                                 };
                                 editOverride("Damage", "damage", weaponOverrides.emplace().damage,
-                                             defaults.damage, [](const char *id, auto *value) {
-                                                 return ImGui::DragFloat(id, value, .25f, .01f,
-                                                                         1000, "%.2f");
+                                             defaults.damage,
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragFloat(id, value, reset, .25f, .01f,
+                                                                      1000, "%.2f");
                                              });
                                 editOverride("Cadence (s)", "cadence",
                                              weaponOverrides->fireInterval, defaults.fireInterval,
-                                             [](const char *id, auto *value) {
-                                                 return ImGui::DragFloat(id, value, .005f, .001f,
-                                                                         10, "%.3f");
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragFloat(id, value, reset, .005f,
+                                                                      .001f, 10, "%.3f");
                                              });
                                 editOverride("Magazine", "magazine", weaponOverrides->magazine,
-                                             defaults.magazine, [](const char *id, auto *value) {
-                                                 return ImGui::DragInt(id, value, 1, 1, 100000);
+                                             defaults.magazine,
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragInt(id, value, reset, 1, 1, 100000);
                                              });
                                 editOverride("Reserve", "reserve", weaponOverrides->reserve,
-                                             defaults.reserve, [](const char *id, auto *value) {
-                                                 return ImGui::DragInt(id, value, 1, 0, 100000);
+                                             defaults.reserve,
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragInt(id, value, reset, 1, 0, 100000);
                                              });
-                                editOverride(
-                                    "Reload (s)", "reload", weaponOverrides->reloadSeconds,
-                                    defaults.reloadSeconds, [](const char *id, auto *value) {
-                                        return ImGui::DragFloat(id, value, .05f, .01f, 60, "%.2f");
-                                    });
+                                editOverride("Reload (s)", "reload", weaponOverrides->reloadSeconds,
+                                             defaults.reloadSeconds,
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragFloat(id, value, reset, .05f, .01f,
+                                                                      60, "%.2f");
+                                             });
                                 editOverride("Range", "range", weaponOverrides->range,
-                                             defaults.range, [](const char *id, auto *value) {
-                                                 return ImGui::DragFloat(id, value, .5f, .01f, 1000,
-                                                                         "%.1f");
+                                             defaults.range,
+                                             [](const char *id, auto *value, auto reset) {
+                                                 return ui::dragFloat(id, value, reset, .5f, .01f,
+                                                                      1000, "%.1f");
                                              });
                                 if (weaponOverrides && !weaponOverrides->damage &&
                                     !weaponOverrides->fireInterval && !weaponOverrides->magazine &&
@@ -4701,8 +4718,9 @@ int main() {
                                     ImGui::ColorEdit4("##blueprint-tint", value.tint.data(),
                                                       ImGuiColorEditFlags_NoInputs);
                                 fieldLabel("Tiling");
-                                blueprintChanged |= ImGui::DragFloat(
-                                    "##blueprint-tiling", &value.tiling, .05f, .01f, 64, "%.2f");
+                                blueprintChanged |= ui::dragFloat(
+                                    "##blueprint-tiling", &value.tiling,
+                                    fps::scene::MeshComponent{}.tiling, .05f, .01f, 64, "%.2f");
                                 component = std::move(value);
                             } else if (auto *collider =
                                            std::get_if<fps::scene::ColliderComponent>(&component)) {
@@ -4711,6 +4729,9 @@ int main() {
                             } else if (auto *weaponComponent =
                                            std::get_if<fps::scene::WeaponComponent>(&component)) {
                                 auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
+                                // Alt+double-click resets to the default-constructed component.
+                                const auto reflectedDefaults =
+                                    fps::scene::GameObjectComponent{fps::scene::WeaponComponent{}};
                                 const auto *type = fps::scene::propertyType(reflected);
                                 ImGui::TextDisabled("%s properties", type->category);
                                 for (std::size_t propertyIndex = 0;
@@ -4738,8 +4759,11 @@ int main() {
                                                fps::scene::ComponentPropertyType::Number) {
                                         float number = static_cast<float>(std::get<double>(value));
                                         fieldLabel(label.c_str());
-                                        changed = ImGui::DragFloat(
-                                            id.c_str(), &number, .05f,
+                                        changed = ui::dragFloat(
+                                            id.c_str(), &number,
+                                            static_cast<float>(
+                                                std::get<double>(field.get(reflectedDefaults))),
+                                            .05f,
                                             static_cast<float>(field.minimum.value_or(-100000)),
                                             static_cast<float>(field.maximum.value_or(100000)),
                                             "%.3f");
@@ -4749,9 +4773,11 @@ int main() {
                                         int number =
                                             static_cast<int>(std::get<std::int64_t>(value));
                                         fieldLabel(label.c_str());
-                                        changed = ImGui::DragInt(
-                                            id.c_str(), &number, 1,
-                                            static_cast<int>(field.minimum.value_or(-100000)),
+                                        changed = ui::dragInt(
+                                            id.c_str(), &number,
+                                            static_cast<int>(std::get<std::int64_t>(
+                                                field.get(reflectedDefaults))),
+                                            1, static_cast<int>(field.minimum.value_or(-100000)),
                                             static_cast<int>(field.maximum.value_or(100000)));
                                         value = static_cast<std::int64_t>(number);
                                     } else if (field.type ==
@@ -4877,8 +4903,9 @@ int main() {
                                 }
                                 fieldLabel("Playback Speed");
                                 blueprintChanged |=
-                                    ImGui::DragFloat("##animation-speed", &animation->playbackSpeed,
-                                                     .05f, 0, 16, "%.2f");
+                                    ui::dragFloat("##animation-speed", &animation->playbackSpeed,
+                                                  fps::scene::AnimationComponent{}.playbackSpeed,
+                                                  .05f, 0, 16, "%.2f");
                                 fieldLabel("Loop");
                                 blueprintChanged |=
                                     ImGui::Checkbox("##animation-loop", &animation->loop);
@@ -4897,18 +4924,21 @@ int main() {
                                                        clip.info.diagnostic.describe().c_str());
                                 }
                                 fieldLabel("Gain");
-                                blueprintChanged |= ImGui::DragFloat(
-                                    "##emitter-gain", &emitter->gain, .02f, 0, 4, "%.2f");
+                                const fps::scene::AudioEmitterComponent emitterDefaults{};
+                                blueprintChanged |=
+                                    ui::dragFloat("##emitter-gain", &emitter->gain,
+                                                  emitterDefaults.gain, .02f, 0, 4, "%.2f");
                                 fieldLabel("Loop");
                                 blueprintChanged |=
                                     ImGui::Checkbox("##emitter-loop", &emitter->loop);
                                 fieldLabel("Min Distance (m)");
-                                blueprintChanged |= ImGui::DragFloat("##emitter-min-distance",
-                                                                     &emitter->minimumDistance,
-                                                                     .05f, .01f, 10000, "%.2f");
+                                blueprintChanged |= ui::dragFloat(
+                                    "##emitter-min-distance", &emitter->minimumDistance,
+                                    emitterDefaults.minimumDistance, .05f, .01f, 10000, "%.2f");
                                 fieldLabel("Max Distance (m)");
-                                blueprintChanged |= ImGui::DragFloat(
-                                    "##emitter-max-distance", &emitter->maximumDistance, .1f,
+                                blueprintChanged |= ui::dragFloat(
+                                    "##emitter-max-distance", &emitter->maximumDistance,
+                                    emitterDefaults.maximumDistance, .1f,
                                     emitter->minimumDistance + .01f, 10000, "%.2f");
                                 static constexpr const char *buses[]{"SFX", "Ambient"};
                                 static constexpr const char *curves[]{"Inverse Distance (natural)",
@@ -5331,9 +5361,8 @@ int main() {
                     }
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(snapFieldWidth);
-                    ImGui::DragFloat("##snap", &snapStep, .05f, 0.f, 45.f,
-                                     snapStep > 0 ? "%.2f" : "off");
-                    ImGui::SetItemTooltip("Snap step (units / degrees)");
+                    ui::dragFloat("##snap", &snapStep, defaultSnapStep, .05f, 0.f, 45.f,
+                                  snapStep > 0 ? "%.2f" : "off", 0, "Snap step (units / degrees)");
                     ImGui::EndDisabled();
                     ImGui::PopStyleVar(2);
                     ImGui::PushFont(ui::fonts().caption);

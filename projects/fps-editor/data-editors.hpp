@@ -82,6 +82,11 @@ inline bool validationSafe(const resources::DataTable &table, std::string &messa
 } // namespace detail
 
 // Returns true after a successful save so the caller can reload the resource.
+// Values for a newly added row; also what Alt+double-click resets a cell to.
+inline resources::BotTuningRow newBotTuningRow() {
+    return {"NewBot", 2.5f, 30, .35f, 3, 7};
+}
+
 inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
     namespace ui = fps::editor::ui;
     if (!editor.open)
@@ -120,18 +125,20 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
             ImGui::SetNextItemWidth(-1);
             if (ImGui::InputText("##name", name.data(), name.size()))
                 row.name = name.data();
-            const auto field = [](const char *id, float *value, float minimum, float maximum,
-                                  float speed) {
+            const auto field = [](const char *id, float *value, float resetValue, float minimum,
+                                  float maximum, float speed) {
                 ImGui::TableNextColumn();
                 ImGui::SetNextItemWidth(-1);
-                ImGui::DragFloat(id, value, speed, minimum, maximum, "%.2f",
-                                 ImGuiSliderFlags_AlwaysClamp);
+                ui::dragFloat(id, value, resetValue, speed, minimum, maximum, "%.2f",
+                              ImGuiSliderFlags_AlwaysClamp);
             };
-            field("##speed", &row.speed, .1f, 10, .05f);
-            field("##perception", &row.perceptionRange, 1, 100, .25f);
-            field("##reaction", &row.reactionSeconds, 0, 10, .01f);
-            field("##aim", &row.aimErrorDegrees, 0, 45, .1f);
-            field("##engage", &row.engageDistance, 1, row.perceptionRange, .1f);
+            const auto defaults = newBotTuningRow();
+            field("##speed", &row.speed, defaults.speed, .1f, 10, .05f);
+            field("##perception", &row.perceptionRange, defaults.perceptionRange, 1, 100, .25f);
+            field("##reaction", &row.reactionSeconds, defaults.reactionSeconds, 0, 10, .01f);
+            field("##aim", &row.aimErrorDegrees, defaults.aimErrorDegrees, 0, 45, .1f);
+            field("##engage", &row.engageDistance, defaults.engageDistance, 1, row.perceptionRange,
+                  .1f);
             ImGui::TableNextColumn();
             if (ui::toolButton({.id = "duplicate-row",
                                 .icon = ui::Icon::AddActor,
@@ -171,7 +178,7 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
     std::string validation;
     const bool valid = detail::validationSafe(editor.table, validation);
     if (ImGui::Button("Add Row", {110, 28})) {
-        resources::BotTuningRow row{"NewBot", 2.5f, 30, .35f, 3, 7};
+        auto row = newBotTuningRow();
         for (int suffix = 2;
              std::any_of(editor.table.botTuningRows.begin(), editor.table.botTuningRows.end(),
                          [&](const auto &existing) { return existing.name == row.name; });

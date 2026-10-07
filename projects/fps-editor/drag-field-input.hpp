@@ -15,6 +15,37 @@ constexpr bool forwardKeyToUi(bool wantTextInput, bool pressed, bool modifier) {
     return wantTextInput || !pressed || modifier;
 }
 
+// Drag speed relative to each field's authored per-pixel speed. A plain drag is 4x the authored
+// speed: authored speeds were tuned for ImGui's default, which needed ~250 px for one unit of
+// location; 4x covers a typical inspector range in one wrap of the screen. Shift is precise at
+// 1/10 of the plain drag. ImGui's own Shift=fast/Alt=slow tweaks are disabled on every field.
+inline constexpr float dragFastMultiplier = 4.0f;
+inline constexpr float dragPreciseMultiplier = 0.1f;
+// ImGui's fallback when a bounded field passes speed 0 (DragSpeedDefaultRatio).
+inline constexpr float dragDefaultRangeRatio = 0.01f;
+
+constexpr float dragModifierScale(bool precise) {
+    return precise ? dragFastMultiplier * dragPreciseMultiplier : dragFastMultiplier;
+}
+
+// Effective per-pixel speed handed to ImGui for an authored speed and bounds.
+constexpr float dragFieldSpeed(float authoredSpeed, double minimum, double maximum, bool precise) {
+    float base = authoredSpeed;
+    if (base == 0 && maximum > minimum)
+        base = static_cast<float>((maximum - minimum) * dragDefaultRangeRatio);
+    return base * dragModifierScale(precise);
+}
+
+// Alt + double-click on a numeric field resets it to its default value instead of typing.
+constexpr bool dragFieldResetRequested(bool alt, bool doubleClicked) {
+    return alt && doubleClicked;
+}
+
+// Hover hint shown on every numeric drag field (U+00B7 middle dot is in the default font range).
+inline constexpr const char *dragFieldHint =
+    "Drag: fast \xC2\xB7 Shift+drag: precise \xC2\xB7 Double-click: type \xC2\xB7 "
+    "Alt+double-click: reset";
+
 struct DragWrap {
     bool warped = false;
     float x = 0;

@@ -4,6 +4,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using namespace fps::editor;
@@ -24,6 +25,28 @@ void keyRouting() {
             "a release after the field committed still reaches the UI");
     require(forwardKeyToUi(false, true, true), "modifiers always reach the UI for Ctrl+click");
     require(forwardKeyToUi(false, false, true), "modifier releases always reach the UI");
+}
+
+void speedScaling() {
+    require(near(dragFieldSpeed(.05f, 0, 0, false), .2f), "plain drag is 4x the authored speed");
+    require(near(dragFieldSpeed(.05f, 0, 0, true), .02f), "Shift drag is 1/10 of plain drag");
+    require(near(dragFieldSpeed(.5f, 0, 0, true) / dragFieldSpeed(.5f, 0, 0, false), .1f),
+            "precise ratio is independent of the field");
+    require(dragFieldSpeed(.01f, 0, 1, false) > .01f, "fast drag beats ImGui's old speed");
+    require(near(dragFieldSpeed(0, 0, 10, false), .4f),
+            "zero speed on a bounded field uses 1% of the range, then scales");
+    require(near(dragFieldSpeed(0, 0, 0, false), 0), "zero speed unbounded stays ImGui default");
+    require(dragModifierScale(true) < 1 && dragModifierScale(false) > 1,
+            "Shift slows, plain speeds up: modifiers never stack the wrong way");
+}
+
+void resetRule() {
+    require(dragFieldResetRequested(true, true), "Alt+double-click resets");
+    require(!dragFieldResetRequested(false, true), "plain double-click types instead");
+    require(!dragFieldResetRequested(true, false), "Alt alone does nothing");
+    require(std::string_view(dragFieldHint).find("Alt+double-click: reset") !=
+                std::string_view::npos,
+            "hint documents the reset");
 }
 
 void interiorPointerStays() {
@@ -81,6 +104,8 @@ void trackerKeepsTravelContinuous() {
 int main() {
     try {
         keyRouting();
+        speedScaling();
+        resetRule();
         interiorPointerStays();
         edgesWrapToOppositeSide();
         wrappedPointerDoesNotRewrap();

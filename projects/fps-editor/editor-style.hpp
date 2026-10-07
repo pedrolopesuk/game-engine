@@ -4,12 +4,16 @@
 // primitives (tool buttons, panel headers, sections, property rows, dock tabs, status items) that
 // main.cpp composes. Colors and metrics live here only; panels never hard-code their own.
 
+#include "projects/fps-editor/drag-field-input.hpp"
+
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <numbers>
+#include <string>
 
 namespace fps::editor::ui {
 
@@ -652,9 +656,69 @@ inline float propertyLabelWidth(float panelWidth) {
     return std::clamp(panelWidth * .36f, 88.f, 132.f);
 }
 
-// X/Y/Z drag fields with an axis-colored edge, as in engine transform editors.
-inline bool vectorField(const char *id, float *values, float speed, float minimum = 0,
-                        float maximum = 0, const char *format = "%.3f") {
+// Modifier state the editor loop samples from the platform each frame. Alt is deliberately not
+// forwarded to ImGui (it would toggle ImGui's menu nav layer), so fields read it from here.
+struct DragFieldInput {
+    bool alt = false;
+};
+inline DragFieldInput &dragFieldInput() {
+    static DragFieldInput input;
+    return input;
+}
+
+// Shared numeric drag field used by every editor panel: fast plain drag, Shift = precise, ImGui's
+// own speed tweaks off, double-click/Ctrl+click types, Alt+double-click resets to `resetValue`,
+// and a hover hint (appended to the field's own tooltip when given).
+template <typename T>
+bool numericField(const char *id, ImGuiDataType type, T *value, T resetValue, float speed,
+                  T minimum, T maximum, const char *format, ImGuiSliderFlags flags,
+                  const char *tooltip) {
+    const ImGuiIO &io = ImGui::GetIO();
+    const bool bounded = maximum > minimum;
+    const float effective = dragFieldSpeed(speed, static_cast<double>(minimum),
+                                           static_cast<double>(maximum), io.KeyShift);
+    bool changed = ImGui::DragScalar(id, type, value, effective, bounded ? &minimum : nullptr,
+                                     bounded ? &maximum : nullptr, format,
+                                     flags | ImGuiSliderFlags_NoSpeedTweaks);
+    const ImGuiID item = ImGui::GetItemID();
+    if (dragFieldResetRequested(dragFieldInput().alt,
+                                ImGui::IsItemHovered() &&
+                                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
+        // The double-click also opened text editing this frame; close it so the reset sticks.
+        if (ImGui::GetActiveID() == item)
+            ImGui::ClearActiveID();
+        if (*value != resetValue) {
+            *value = resetValue;
+            changed = true;
+        }
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsItemActive()) {
+        if (tooltip)
+            ImGui::SetTooltip("%s\n\n%s", tooltip, dragFieldHint);
+        else
+            ImGui::SetTooltip("%s", dragFieldHint);
+    }
+    return changed;
+}
+
+inline bool dragFloat(const char *id, float *value, float resetValue, float speed,
+                      float minimum = 0, float maximum = 0, const char *format = "%.3f",
+                      ImGuiSliderFlags flags = 0, const char *tooltip = nullptr) {
+    return numericField(id, ImGuiDataType_Float, value, resetValue, speed, minimum, maximum, format,
+                        flags, tooltip);
+}
+
+inline bool dragInt(const char *id, int *value, int resetValue, float speed, int minimum = 0,
+                    int maximum = 0, const char *format = "%d", ImGuiSliderFlags flags = 0,
+                    const char *tooltip = nullptr) {
+    return numericField(id, ImGuiDataType_S32, value, resetValue, speed, minimum, maximum, format,
+                        flags, tooltip);
+}
+
+// X/Y/Z drag fields with an axis-colored edge, as in engine transform editors. Alt+double-click
+// resets the clicked axis to the matching entry of `defaults`.
+inline bool vectorField(const char *id, float *values, const float *defaults, float speed,
+                        float minimum = 0, float maximum = 0, const char *format = "%.3f") {
     constexpr ImU32 axes[]{color::axisX, color::axisY, color::axisZ};
     const float gap = 4;
     const float width = (ImGui::GetContentRegionAvail().x - gap * 2) / 3;
@@ -666,7 +730,8 @@ inline bool vectorField(const char *id, float *values, float speed, float minimu
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         ImGui::SetNextItemWidth(width);
         ImGui::PushID(axis);
-        changed |= ImGui::DragFloat("##axis", &values[axis], speed, minimum, maximum, format);
+        changed |=
+            dragFloat("##axis", &values[axis], defaults[axis], speed, minimum, maximum, format);
         ImGui::PopID();
         // Stripe follows the field's rounded left edge.
         ImGui::GetWindowDrawList()->AddRectFilled(
