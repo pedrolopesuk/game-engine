@@ -174,7 +174,8 @@ struct InteractOptions {
 void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
                       const fps::core::Camera &camera, fps::editor::Viewport viewport,
                       ViewportDrag &drag, EditHistory &history, bool &dirty,
-                      const InteractOptions &options) {
+                      const InteractOptions &options,
+                      const std::function<std::vector<fps::scene::Entity>()> &pickableEntities) {
     const auto &io = ImGui::GetIO();
     const fps::editor::Point pointer{io.MousePos.x, io.MousePos.y};
     if (drag.axis >= 0) {
@@ -263,7 +264,9 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
             }
         }
     }
-    selected = fps::editor::pick(scene.worldEntities(), camera, viewport, pointer);
+    // Game Object instances keep their mesh in the referenced Blueprint; pick against the same
+    // resolved entities the renderer draws, or every Blueprint instance would be unclickable.
+    selected = fps::editor::pick(pickableEntities(), camera, viewport, pointer);
     std::cout << "editor event=selection-changed entity=" << selected << '\n' << std::flush;
 }
 
@@ -2923,10 +2926,12 @@ int main() {
                 navigationEntity = *entity;
                 navigationEntity.transform = scene.worldTransform(selected);
             }
-            navigateViewport(window, camera, viewport,
-                             navigationEntity.id != 0 ? &navigationEntity : nullptr, navigation,
-                             wheel, deltaSeconds, !playing && viewportDrag.axis < 0,
-                             pointerOverViewport);
+            navigateViewport(
+                window, camera, viewport, navigationEntity.id != 0 ? &navigationEntity : nullptr,
+                navigation, wheel, deltaSeconds, !playing && viewportDrag.axis < 0,
+                // An open popup (command palette, menus, dialogs) owns the pointer:
+                // its scrolling and clicks must not also drive the viewport camera.
+                pointerOverViewport && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
             const auto *keys = SDL_GetKeyboardState(nullptr);
             const auto pressed = [&](SDL_Scancode key) { return keys[key] && !previousKeys[key]; };
             if (playing && pressed(SDL_SCANCODE_F9))
@@ -3026,7 +3031,7 @@ int main() {
                                           pointerOverViewport, window.input().focused(),
                                           selectionMode};
             interactViewport(scene, selected, camera, viewport, viewportDrag, history, sceneDirty,
-                             options);
+                             options, resolvedNavigationEntities);
 
             ImGui::SetNextWindowPos({layout.inspector.x, layout.inspector.y}, ImGuiCond_Always);
             ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
@@ -4008,12 +4013,22 @@ int main() {
 
             if (!playing) {
                 if (showCollision) {
-                    drawViewportCollision(scene.worldEntities(), camera, viewport);
+                    drawViewportCollision(resolvedNavigationEntities(), camera, viewport);
                 }
                 if (showNavigation && navigationSystem)
                     drawViewportNavigation(*navigationSystem, navigationPreview, camera, viewport,
                                            navigationStale);
-                if (const auto *entity = scene.find(selected); entity && entity->mesh) {
+                // Blueprint instances carry their mesh in the referenced Game Object; resolve it so
+                // the selection outline and transform gizmo also appear for instances.
+                const auto *selectedEntity = scene.find(selected);
+                const bool selectedHasMesh =
+                    selectedEntity &&
+                    (selectedEntity->mesh ||
+                     (selectedEntity->gameObject && fps::scene::resolveGameObjectInstance(
+                                                        renderer.resourceManager(), *selectedEntity)
+                                                        .entity.mesh));
+                // Select mode (Q) only selects; its handles are not draggable, so hide them.
+                if (const auto *entity = selectedEntity; selectedHasMesh && !selectionMode) {
                     auto worldEntity = *entity;
                     worldEntity.transform = scene.worldTransform(entity->id);
                     drawViewportSelection(worldEntity, camera, viewport, viewportDrag, activeTool,
