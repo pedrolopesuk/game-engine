@@ -33,11 +33,33 @@ struct Entity {
     std::optional<GameObjectInstance> gameObject;
 };
 
+// Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
+// post-process settings (tonemapper 0 = none, 1 = Reinhard, 2 = ACES fitted). Defaults are the
+// identity, so scenes without a world record look unchanged.
+struct WorldPostProcess {
+    float exposure = 1;
+    std::uint32_t tonemapper = 0;
+    float contrast = 1;
+    float saturation = 1;
+    float vignette = 0;
+    bool operator==(const WorldPostProcess &) const = default;
+};
+
+struct WorldSettings {
+    WorldPostProcess postProcess;
+    bool operator==(const WorldSettings &) const = default;
+};
+
+// Throws std::runtime_error naming the field for values outside the supported ranges.
+void validateWorldSettings(const WorldSettings &settings);
+
 // Versioned engine-owned scene document. Editing is explicit (create/destroy/find); save writes a
 // temporary file then atomically replaces the target; load rejects unknown versions and bad data.
 class Scene {
   public:
-    static constexpr std::uint32_t formatVersion = 7;
+    // v8: collider records carry physics material (friction, restitution, surface) and
+    // collision channels (object layer bit, response mask); v1-v7 files migrate with defaults.
+    static constexpr std::uint32_t formatVersion = 8;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();
@@ -63,6 +85,12 @@ class Scene {
     void setWorldTransform(std::uint64_t id, const Transform &transform);
     void setGameObjectInstance(std::uint64_t id, std::string resourcePath,
                                GameObjectOverrides overrides = {});
+    WorldSettings &world() {
+        return worldSettings;
+    }
+    const WorldSettings &world() const {
+        return worldSettings;
+    }
 
     void save(const std::filesystem::path &path) const;
     static Scene load(const std::filesystem::path &path);
@@ -70,6 +98,7 @@ class Scene {
   private:
     std::vector<Entity> items;
     std::uint64_t nextId = 1;
+    WorldSettings worldSettings;
 };
 
 } // namespace fps::scene

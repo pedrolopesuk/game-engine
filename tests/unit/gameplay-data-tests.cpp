@@ -114,6 +114,52 @@ int main() {
                     unsupported.info.diagnostic.code == resources::ResourceError::UnsupportedFormat,
                 "data table resource rejects unsupported extensions");
 
+        // Editor writers: canonical serialization, validation and atomic replacement.
+        const auto editedPath = fixture.path / "assets" / "edited.fpstable";
+        resources::DataTable edited;
+        edited.botTuningRows.push_back({"Scout", 4.5f, 40, .2f, 6.5f, 12});
+        edited.botTuningRows.push_back({"Heavy", 1.5f, 25, .6f, 2, 9});
+        resources::saveDataTable(editedPath, edited);
+        const auto reloadedTable = resources::loadDataTable(editedPath);
+        require(reloadedTable.botTuningRows.size() == 2 &&
+                    reloadedTable.findBotTuning("Scout")->aimErrorDegrees == 6.5f &&
+                    reloadedTable.findBotTuning("Heavy")->speed == 1.5f,
+                "saved data tables must reload with identical typed values");
+        require(resources::serializeDataTable(reloadedTable) ==
+                    resources::serializeDataTable(edited),
+                "data table serialization must be deterministic");
+        auto badTable = edited;
+        badTable.botTuningRows[1].name = "Scout";
+        bool tableRejected = false;
+        try {
+            resources::saveDataTable(editedPath, badTable);
+        } catch (const std::runtime_error &) {
+            tableRejected = true;
+        }
+        require(tableRejected &&
+                    resources::loadDataTable(editedPath).botTuningRows[1].name == "Heavy",
+                "invalid table edits must be rejected without touching the saved file");
+
+        const auto tagsPath = fixture.path / "assets" / "edited.fptags";
+        gameplay::GameplayTagRegistry::save(tagsPath,
+                                            {"Gameplay", "Gameplay.Bot", "Gameplay.Bot.Scout"});
+        gameplay::GameplayTagRegistry savedTags;
+        savedTags.load(tagsPath);
+        require(
+            savedTags.find("Gameplay.Bot.Scout") &&
+                savedTags.matches(savedTags.find("Gameplay.Bot.Scout"), savedTags.find("Gameplay")),
+            "saved gameplay tags must reload with their hierarchy");
+        bool tagsRejected = false;
+        try {
+            gameplay::GameplayTagRegistry::save(tagsPath, {"Orphan.Child"});
+        } catch (const std::exception &) {
+            tagsRejected = true;
+        }
+        gameplay::GameplayTagRegistry unchangedTags;
+        unchangedTags.load(tagsPath);
+        require(tagsRejected && unchangedTags.find("Gameplay.Bot.Scout"),
+                "invalid tag edits must be rejected without touching the saved file");
+
         std::cout << "Gameplay tags and data tables passed\n";
         return 0;
     } catch (const std::exception &error) {

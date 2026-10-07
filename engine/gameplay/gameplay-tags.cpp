@@ -1,5 +1,6 @@
 #include "engine/gameplay/gameplay-tags.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -119,5 +120,56 @@ bool GameplayTagRegistry::matches(TagId value, TagId parent) const noexcept {
         tag = get(tag->parent);
     }
     return false;
+}
+
+// Writes `text` next to `path`, re-validates it with `check`, then atomically replaces `path`.
+namespace {
+template <typename Check>
+void replaceFileAtomically(const std::filesystem::path &path, const std::string &text, Check check,
+                           const char *what) {
+    auto temporary = path;
+    temporary += ".tmp-edit";
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        if (!file || !(file << text))
+            throw std::runtime_error(std::string(what) + ": could not write temporary file");
+    }
+    try {
+        check(temporary);
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw std::runtime_error(std::string(what) + ": could not replace " + path.string());
+    }
+}
+} // namespace
+
+std::string GameplayTagRegistry::serialize(const std::vector<std::string> &names) {
+    std::string text =
+        "fps-gameplay-tags 1\n"
+        "# Canonical hierarchical project tags. Parent tags must be declared first.\n";
+    for (const auto &name : names)
+        text += name + "\n";
+    GameplayTagRegistry check;
+    check.loadText(text);
+    return text;
+}
+
+void GameplayTagRegistry::save(const std::filesystem::path &path,
+                               const std::vector<std::string> &names) {
+    replaceFileAtomically(
+        path, serialize(names),
+        [](const std::filesystem::path &written) {
+            GameplayTagRegistry check;
+            check.load(written);
+        },
+        "gameplay tags");
 }
 } // namespace fps::gameplay

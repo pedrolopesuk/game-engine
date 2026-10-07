@@ -14,8 +14,10 @@
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/collision-settings.hpp"
 #include "projects/fps-editor/content-browser.hpp"
 #include "projects/fps-editor/context-actions.hpp"
+#include "projects/fps-editor/data-editors.hpp"
 #include "projects/fps-editor/editor-commands.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
@@ -443,6 +445,102 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
     }
 }
 
+// Unreal-style Collision editor shared by scene actors, Blueprint collider components and the
+// read-only inherited view: shape/motion, one "Collision Enabled" choice mapped onto the engine's
+// physics/query switches, object channel, "Responds To" channels and physics material.
+template <typename ColliderData>
+bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable) {
+    namespace ui = fps::editor::ui;
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    static constexpr const char *shapes[]{"None", "Box", "Sphere", "Capsule"};
+    static constexpr const char *motions[]{"Static", "Kinematic", "Dynamic"};
+    int shape = static_cast<int>(collider.shape);
+    ui::propertyLabel("Shape", labelWidth);
+    if (ui::combo("##collision-shape", &shape, shapes, IM_ARRAYSIZE(shapes))) {
+        collider.shape = static_cast<fps::scene::ColliderShape>(shape);
+        if (collider.shape == fps::scene::ColliderShape::None) {
+            collider.collisionEnabled = false;
+            collider.queryEnabled = false;
+        } else if (!collider.collisionEnabled && !collider.queryEnabled) {
+            collider.collisionEnabled = true;
+            collider.queryEnabled = true;
+        }
+        changed = true;
+    }
+    int motion = static_cast<int>(collider.motion);
+    ui::propertyLabel("Motion", labelWidth);
+    if (ui::combo("##collision-motion", &motion, motions, IM_ARRAYSIZE(motions))) {
+        collider.motion = static_cast<fps::scene::ColliderMotion>(motion);
+        changed = true;
+    }
+    int enabled = static_cast<int>(
+        fps::editor::collisionEnabled(collider.collisionEnabled, collider.queryEnabled));
+    ui::propertyLabel("Collision Enabled", labelWidth);
+    ImGui::BeginDisabled(collider.shape == fps::scene::ColliderShape::None);
+    if (ui::combo("##collision-enabled", &enabled, fps::editor::collisionEnabledNames,
+                  IM_ARRAYSIZE(fps::editor::collisionEnabledNames))) {
+        fps::editor::applyCollisionEnabled(static_cast<fps::editor::CollisionEnabled>(enabled),
+                                           collider.collisionEnabled, collider.queryEnabled);
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Physics blocks movement; Query answers traces, hitscan and overlaps.");
+
+    ui::propertyLabel("Object Channel", labelWidth);
+    const auto channel = fps::editor::collisionChannelIndex(collider.layer);
+    const char *channelLabel = channel && *channel < fps::editor::namedCollisionChannels
+                                   ? fps::editor::collisionChannelNames[*channel]
+                                   : "Custom channel";
+    if (ui::beginCombo("##collision-channel", channelLabel)) {
+        for (std::size_t index = 0; index < fps::editor::namedCollisionChannels; ++index) {
+            if (ImGui::Selectable(fps::editor::collisionChannelNames[index],
+                                  channel && *channel == index)) {
+                collider.layer = fps::editor::collisionChannelBit(index);
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Which channel this body belongs to; queries filter by channel.");
+    ui::propertyLabel("Responds To", labelWidth);
+    ImGui::NewLine();
+    if (ImGui::BeginTable("##collision-responses", 2, ImGuiTableFlags_SizingStretchSame)) {
+        for (std::size_t index = 0; index < fps::editor::namedCollisionChannels; ++index) {
+            ImGui::TableNextColumn();
+            bool responds = (collider.mask & fps::editor::collisionChannelBit(index)) != 0;
+            ImGui::PushID(static_cast<int>(index));
+            if (ImGui::Checkbox(fps::editor::collisionChannelNames[index], &responds)) {
+                collider.mask = fps::editor::withCollisionResponse(collider.mask, index, responds);
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if ((collider.mask >> fps::editor::namedCollisionChannels) != 0)
+        ImGui::TextDisabled("Also responds to custom channels 9-32 (preserved).");
+
+    ImGui::Dummy({0, 2});
+    ImGui::TextDisabled("Physics Material");
+    ui::propertyLabel("Friction", labelWidth);
+    changed |= ImGui::DragFloat("##collision-friction", &collider.friction, .01f, 0, 4, "%.2f",
+                                ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Restitution", labelWidth);
+    changed |= ImGui::DragFloat("##collision-restitution", &collider.restitution, .01f, 0, 1,
+                                "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Bounciness: 0 = no bounce, 1 = perfectly elastic.");
+    ui::propertyLabel("Surface Id", labelWidth);
+    int surface = static_cast<int>(collider.surfaceId);
+    if (ImGui::InputInt("##collision-surface", &surface, 1, 10) && surface >= 0) {
+        collider.surfaceId = static_cast<std::uint32_t>(surface);
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Gameplay surface type (footsteps, impact effects).");
+    ImGui::EndDisabled();
+    return changed;
+}
+
 bool drawSplitter(const char *name, fps::editor::EditorRect rect, ImGuiMouseCursor cursor,
                   const std::function<void(ImVec2)> &drag) {
     // Widen only the grab area (3 px each side of the 5 px seam -> 11 px) so splitters are easy
@@ -689,7 +787,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                       std::filesystem::path &openBlueprintPath,
                       std::filesystem::path &instantiateBlueprintPath,
                       bool &createBlueprintRequested, fps::editor::ContentCollections *collections,
-                      std::string &selectedCollection) {
+                      std::string &selectedCollection, std::filesystem::path &editDataPath) {
     const auto validate = [&](std::size_t index) {
         browser.validate(index);
         const auto &asset = browser.entries()[index];
@@ -1074,6 +1172,10 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                     instantiateBlueprintPath = asset.relativePath;
                 ImGui::Separator();
             }
+            if ((asset.type == "Data Table" || asset.type == "Gameplay Tags") && projectAsset &&
+                ImGui::MenuItem(asset.type == "Data Table" ? "Edit Data Table"
+                                                           : "Edit Gameplay Tags"))
+                editDataPath = asset.relativePath;
             if (ImGui::MenuItem("Validate"))
                 validate(index);
             if (ImGui::MenuItem("Show References"))
@@ -1293,6 +1395,12 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                          : "Registry referencers: " + std::to_string(info.dependents.size());
         }
         ImGui::Dummy({0, 6});
+        if (found->source == 0 && found->type == "Data Table" &&
+            ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 28}))
+            editDataPath = found->relativePath;
+        if (found->source == 0 && found->type == "Gameplay Tags" &&
+            ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 28}))
+            editDataPath = found->relativePath;
         ImGui::BeginDisabled(batch.has_value());
         if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
@@ -1725,6 +1833,9 @@ int main() {
         // Right-click menus and their keyboard shortcuts raise requests; the shared popups open
         // after the Outliner in one stable ID context (see "Shared right-click menus").
         fps::editor::EntityClipboard entityClipboard;
+        std::filesystem::path requestedDataEdit;
+        fps::editor::DataTableEditor dataTableEditor;
+        fps::editor::GameplayTagEditor gameplayTagEditor;
         std::uint64_t contextEntity = 0;
         bool actorContextRequested = false;
         bool sceneContextRequested = false;
@@ -2497,7 +2608,18 @@ int main() {
                                       [&](const auto &item) { return item.id == candidateBotId; });
                         const auto botWeapon = fps::scene::loadWeaponComponent(
                             renderer.resourceManager(), "gameobjects/starter-bot.fpsobj");
-                        const auto botConfig = fps::gameplay::loadBotConfig(assets / "bot.cfg");
+                        // Same source as the packaged game: the project's bot tuning data table.
+                        // Reloaded at Play start so edits made in or outside the editor apply.
+                        const auto table =
+                            renderer.resourceManager().reloadDataTable("bot-tuning.fpstable");
+                        if (!table)
+                            throw std::runtime_error("bot tuning table failed to load: " +
+                                                     table.info.diagnostic.describe());
+                        const auto *botRow = table.data->findBotTuning("StarterBot");
+                        if (!botRow)
+                            throw std::runtime_error(
+                                "bot-tuning.fpstable is missing row StarterBot");
+                        const auto botConfig = fps::gameplay::botConfigFromTableRow(*botRow);
                         candidateBot = std::make_unique<fps::gameplay::Bot>(
                             botEntities, *candidateNavigation, spawn, botConfig, botWeapon);
                     }
@@ -3364,6 +3486,32 @@ int main() {
                 ImGui::EndPopup();
             }
 
+            if (!requestedDataEdit.empty()) {
+                const auto relative = requestedDataEdit;
+                requestedDataEdit.clear();
+                const auto absolute = assetBrowser.sourcePath(0) / relative;
+                try {
+                    if (relative.extension() == ".fpstable")
+                        dataTableEditor.openFile(absolute, relative);
+                    else
+                        gameplayTagEditor.openFile(absolute, relative);
+                } catch (const std::exception &error) {
+                    status = "Cannot open " + relative.generic_string() + ": " + error.what();
+                }
+            }
+            const auto reloadEdited = [&](const std::filesystem::path &relative) {
+                const auto &entries = assetBrowser.entries();
+                for (std::size_t index = 0; index < entries.size(); ++index)
+                    if (entries[index].source == 0 && entries[index].relativePath == relative) {
+                        assetBrowser.reload(index);
+                        break;
+                    }
+            };
+            if (fps::editor::drawDataTableEditor(dataTableEditor, status))
+                reloadEdited(dataTableEditor.relative);
+            if (fps::editor::drawGameplayTagEditor(gameplayTagEditor, status))
+                reloadEdited(gameplayTagEditor.relative);
+
             const fps::editor::Viewport viewport{viewportLeft, viewportTop, viewportWidth,
                                                  viewportHeight};
             fps::scene::Entity navigationEntity;
@@ -3664,30 +3812,7 @@ int main() {
                             component = std::move(value);
                         } else if (auto *collider =
                                        std::get_if<fps::scene::ColliderComponent>(&component)) {
-                            static constexpr const char *shapes[]{"None", "Box", "Sphere",
-                                                                  "Capsule"};
-                            static constexpr const char *motions[]{"Static", "Kinematic",
-                                                                   "Dynamic"};
-                            int shape = static_cast<int>(collider->shape);
-                            int motion = static_cast<int>(collider->motion);
-                            fieldLabel("Shape");
-                            if (ui::combo("##blueprint-shape", &shape, shapes,
-                                          IM_ARRAYSIZE(shapes))) {
-                                collider->shape = static_cast<fps::scene::ColliderShape>(shape);
-                                blueprintChanged = true;
-                            }
-                            fieldLabel("Motion");
-                            if (ui::combo("##blueprint-motion", &motion, motions,
-                                          IM_ARRAYSIZE(motions))) {
-                                collider->motion = static_cast<fps::scene::ColliderMotion>(motion);
-                                blueprintChanged = true;
-                            }
-                            fieldLabel("Blocks Movement");
-                            blueprintChanged |=
-                                ImGui::Checkbox("##blueprint-blocks", &collider->collisionEnabled);
-                            fieldLabel("Hitscan Query");
-                            blueprintChanged |=
-                                ImGui::Checkbox("##blueprint-query", &collider->queryEnabled);
+                            blueprintChanged |= drawCollisionFields(*collider, labelWidth, true);
                         } else if (auto *weaponComponent =
                                        std::get_if<fps::scene::WeaponComponent>(&component)) {
                             auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
@@ -3836,6 +3961,31 @@ int main() {
                             blueprintChanged |= ImGui::DragFloat(
                                 "##emitter-max-distance", &emitter->maximumDistance, .1f,
                                 emitter->minimumDistance + .01f, 10000, "%.2f");
+                            static constexpr const char *buses[]{"SFX", "Ambient"};
+                            static constexpr const char *curves[]{"Inverse Distance (natural)",
+                                                                  "Linear"};
+                            int bus = static_cast<int>(emitter->bus);
+                            fieldLabel("Mixer Bus");
+                            if (ui::combo("##emitter-bus", &bus, buses, IM_ARRAYSIZE(buses))) {
+                                emitter->bus = static_cast<fps::scene::AudioEmitterBus>(bus);
+                                blueprintChanged = true;
+                            }
+                            ImGui::SetItemTooltip("Routes this emitter through the SFX or Ambient "
+                                                  "bus before the Master output.");
+                            int curve = static_cast<int>(emitter->attenuationCurve);
+                            fieldLabel("Attenuation");
+                            if (ui::combo("##emitter-curve", &curve, curves,
+                                          IM_ARRAYSIZE(curves))) {
+                                emitter->attenuationCurve =
+                                    static_cast<fps::scene::AudioAttenuationCurve>(curve);
+                                blueprintChanged = true;
+                            }
+                            fieldLabel("Priority");
+                            blueprintChanged |=
+                                ImGui::SliderInt("##emitter-priority", &emitter->priority, -100,
+                                                 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SetItemTooltip("When all voices are busy, lower-priority "
+                                                  "sounds are stolen first.");
                         }
                         if (ImGui::Button("Remove Component"))
                             removeComponent = index;
@@ -3906,6 +4056,56 @@ int main() {
                 ImGui::PopID();
             }
             if (!blueprintDocument.open || !blueprintTabActive) {
+                // Nothing selected: the Inspector edits the level's World Settings.
+                if (!scene.find(selected)) {
+                    const float worldLabelWidth =
+                        ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
+                    const bool showWorld = !inspectorFilter.IsActive() ||
+                                           inspectorFilter.PassFilter("World") ||
+                                           inspectorFilter.PassFilter("Post") ||
+                                           inspectorFilter.PassFilter("Exposure") ||
+                                           inspectorFilter.PassFilter("Tonemap");
+                    if (showWorld && ui::section("World Settings  /  Post Process")) {
+                        auto &post = scene.world().postProcess;
+                        static constexpr const char *tonemappers[]{"None (clamp)", "Reinhard",
+                                                                   "ACES (filmic)"};
+                        ui::propertyLabel("Exposure", worldLabelWidth);
+                        if (ImGui::DragFloat("##world-exposure", &post.exposure, .01f, 1.0f / 64.0f,
+                                             64.0f, "%.2f",
+                                             ImGuiSliderFlags_AlwaysClamp |
+                                                 ImGuiSliderFlags_Logarithmic))
+                            inspectorChanged = true;
+                        ImGui::SetItemTooltip("Scales scene light before tonemapping (1 = "
+                                              "unchanged).");
+                        int tonemapper = static_cast<int>(post.tonemapper);
+                        ui::propertyLabel("Tonemapper", worldLabelWidth);
+                        if (ui::combo("##world-tonemapper", &tonemapper, tonemappers,
+                                      IM_ARRAYSIZE(tonemappers))) {
+                            post.tonemapper = static_cast<std::uint32_t>(tonemapper);
+                            inspectorChanged = true;
+                        }
+                        ui::propertyLabel("Contrast", worldLabelWidth);
+                        if (ImGui::SliderFloat("##world-contrast", &post.contrast, 0, 4, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp))
+                            inspectorChanged = true;
+                        ui::propertyLabel("Saturation", worldLabelWidth);
+                        if (ImGui::SliderFloat("##world-saturation", &post.saturation, 0, 4, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp))
+                            inspectorChanged = true;
+                        ui::propertyLabel("Vignette", worldLabelWidth);
+                        if (ImGui::SliderFloat("##world-vignette", &post.vignette, 0, 1, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp))
+                            inspectorChanged = true;
+                        if (ImGui::Button("Reset Post Process",
+                                          {ImGui::GetContentRegionAvail().x, 26}) &&
+                            !(post == fps::scene::WorldPostProcess{})) {
+                            post = {};
+                            inspectorChanged = true;
+                        }
+                        ImGui::TextDisabled("Saved with the scene; Play and packaged builds use "
+                                            "the same values.");
+                    }
+                }
                 if (auto *entity = scene.find(selected)) {
                     // Changing viewport selection must not reuse another actor's active text
                     // buffer.
@@ -4030,42 +4230,16 @@ int main() {
                                                      ? "assets/checker.bmp"
                                                      : entity->textureAsset.c_str());
                     }
-                    const bool showPhysics =
-                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Physics") ||
-                        inspectorFilter.PassFilter("Collision") ||
-                        inspectorFilter.PassFilter("Shape") || inspectorFilter.PassFilter("Motion");
-                    if (!entity->gameObject && showPhysics && ui::section("Physics")) {
-                        static constexpr const char *shapeNames[]{"None", "Box", "Sphere",
-                                                                  "Capsule"};
-                        static constexpr const char *motionNames[]{"Static", "Kinematic",
-                                                                   "Dynamic"};
-                        int shape = static_cast<int>(entity->collider.shape);
-                        int motion = static_cast<int>(entity->collider.motion);
-                        fieldLabel("Shape");
-                        if (ui::combo("##shape", &shape, shapeNames, IM_ARRAYSIZE(shapeNames))) {
-                            inspectorChanged = true;
-                            entity->collider.shape = static_cast<fps::scene::ColliderShape>(shape);
-                            if (entity->collider.shape == fps::scene::ColliderShape::None) {
-                                entity->collider.collisionEnabled = false;
-                                entity->collider.queryEnabled = false;
-                            } else if (!entity->collider.collisionEnabled &&
-                                       entity->collider.target == 0) {
-                                entity->collider.collisionEnabled = true;
-                                entity->collider.queryEnabled = true;
-                            }
-                        }
-                        fieldLabel("Motion");
-                        if (ui::combo("##motion", &motion, motionNames,
-                                      IM_ARRAYSIZE(motionNames))) {
-                            entity->collider.motion =
-                                static_cast<fps::scene::ColliderMotion>(motion);
-                            inspectorChanged = true;
-                        }
-                        fieldLabel("Blocks Movement");
-                        if (ImGui::Checkbox("##blocks", &entity->collider.collisionEnabled))
-                            inspectorChanged = true;
-                        fieldLabel("Hitscan Target");
-                        if (ImGui::Checkbox("##hitscan", &entity->collider.queryEnabled))
+                    const bool showPhysics = !inspectorFilter.IsActive() ||
+                                             inspectorFilter.PassFilter("Physics") ||
+                                             inspectorFilter.PassFilter("Collision") ||
+                                             inspectorFilter.PassFilter("Shape") ||
+                                             inspectorFilter.PassFilter("Motion") ||
+                                             inspectorFilter.PassFilter("Channel") ||
+                                             inspectorFilter.PassFilter("Friction") ||
+                                             inspectorFilter.PassFilter("Material");
+                    if (!entity->gameObject && showPhysics && ui::section("Collision")) {
+                        if (drawCollisionFields(entity->collider, labelWidth, true))
                             inspectorChanged = true;
                         ImGui::TextDisabled("%s", entity->collider.shape ==
                                                           fps::scene::ColliderShape::None
@@ -4117,25 +4291,9 @@ int main() {
                                 } else if (const auto *collider =
                                                std::get_if<fps::scene::ColliderComponent>(
                                                    &component)) {
-                                    static constexpr const char *shapeNames[]{"None", "Box",
-                                                                              "Sphere", "Capsule"};
-                                    static constexpr const char *motionNames[]{
-                                        "Static", "Kinematic", "Dynamic"};
-                                    ui::section("Collider  /  inherited");
-                                    fieldLabel("Shape");
-                                    ImGui::TextDisabled(
-                                        "%s  inherited",
-                                        shapeNames[static_cast<int>(collider->shape)]);
-                                    fieldLabel("Motion");
-                                    ImGui::TextDisabled(
-                                        "%s  inherited",
-                                        motionNames[static_cast<int>(collider->motion)]);
-                                    fieldLabel("Blocks Movement");
-                                    ImGui::TextDisabled("%s  inherited",
-                                                        collider->collisionEnabled ? "Yes" : "No");
-                                    fieldLabel("Hitscan Query");
-                                    ImGui::TextDisabled("%s  inherited",
-                                                        collider->queryEnabled ? "Yes" : "No");
+                                    ui::section("Collision  /  inherited");
+                                    auto inherited = *collider;
+                                    (void)drawCollisionFields(inherited, labelWidth, false);
                                 } else if (const auto *animation =
                                                std::get_if<fps::scene::AnimationComponent>(
                                                    &component)) {
@@ -4402,7 +4560,8 @@ int main() {
                                          selectedAssetFolder, assetFilter, folderDialog, native,
                                          assetValidationBatch, log, status, requestedBlueprintOpen,
                                          requestedBlueprintInstantiate, requestedBlueprintCreate,
-                                         contentCollections.get(), selectedCollection);
+                                         contentCollections.get(), selectedCollection,
+                                         requestedDataEdit);
                     else
                         ImGui::TextDisabled("Content browsing is paused during Play.");
                 } else if (layoutSettings.bottomTab == 1) {
@@ -5083,6 +5242,12 @@ int main() {
                 renderer.setScenario(authoredRenderEntities);
             }
             renderer.setSelectedEntity(playing ? 0 : selected);
+            try {
+                renderer.setPostProcess(
+                    fps::renderer::postProcessFromWorld(scene.world().postProcess));
+            } catch (const std::exception &error) {
+                status = std::string("World post-process ignored: ") + error.what();
+            }
             const bool presented = running && renderer.render();
             if (running && !presented) {
                 window.idle();

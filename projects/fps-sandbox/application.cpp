@@ -299,6 +299,9 @@ void runApplication(const ApplicationOptions &options) {
                          firing.info.diagnostic.describe());
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
+            // The level's World Settings drive the final image exactly as in the editor.
+            renderer->setPostProcess(
+                renderer::postProcessFromWorld(authoredScene.world().postProcess));
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }

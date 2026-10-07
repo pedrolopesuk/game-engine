@@ -350,6 +350,23 @@ rejected; CMake also rejects a violation during configure. clang-format **20.1.8
 `python scripts/check-format.py` and `git diff --check` passed. **Pending human verification:** review
 ADR 0020's static-first decision, inspect CMake domain annotations and confirm the starter sandbox's
 audio continues to initialize/play through its existing native workflow.
+## Editor UI exposure pass (2026-10-07)
+
+Every runtime capability added overnight that has editable data now has editor UI:
+- Collision section (actors, Blueprint colliders, inherited view): Collision Enabled, object
+  channel, Responds To channels, physics material. Scene v8 persists these for plain actors
+  (ADR 0034, Proposed; v1-v7 migrate).
+- Audio emitter: mixer bus, attenuation curve, priority.
+- World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
+  saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.
+  HUD and editor UI now draw after post-processing.
+- Data Table and Gameplay Tags editors (Edit buttons / right-click on the asset) with validated,
+  atomic saves (`saveDataTable`, `GameplayTagRegistry::save`).
+- Editor Play now reads `bot-tuning.fpstable` like the sandbox (it previously read `bot.cfg`).
+Verification: Debug/Release builds, CTest incl. new scene-v8/world/writer/collision tests, strict
+GPU tests, format/diff. Pending human verification: native UI walkthrough. Not yet exposed: script
+graph and animation graph assignment (needs runtime wiring), joints (runtime only).
+
 ## R4 issue #28 — HDR scene color and post-process first slice
 
 The scene renders to RGBA16F when supported (LDR swapchain-format fallback is logged). The

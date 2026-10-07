@@ -1,3 +1,4 @@
+#include "projects/fps-editor/collision-settings.hpp"
 #include "projects/fps-editor/context-actions.hpp"
 
 #include <cmath>
@@ -131,6 +132,31 @@ void uniqueNames() {
     require(unique.size() <= 64 && unique != longName && editor::validEntityName(unique),
             "suffixing a 64-character name stays valid");
 }
+void collisionPresentation() {
+    using editor::CollisionEnabled;
+    for (int i = 0; i < 4; ++i) {
+        bool physics = false;
+        bool query = false;
+        editor::applyCollisionEnabled(static_cast<CollisionEnabled>(i), physics, query);
+        require(editor::collisionEnabled(physics, query) == static_cast<CollisionEnabled>(i),
+                "collision enabled round-trips through the two engine switches");
+    }
+    bool physics = true;
+    bool query = true;
+    editor::applyCollisionEnabled(CollisionEnabled::QueryOnly, physics, query);
+    require(!physics && query, "query only answers traces without blocking movement");
+    require(editor::collisionChannelIndex(1) == 0u, "default world layer is channel 0");
+    require(editor::collisionChannelIndex(1u << 5) == 5u, "single bits map to their channel");
+    require(!editor::collisionChannelIndex(0) && !editor::collisionChannelIndex(3),
+            "zero or multi-bit layers have no single channel");
+    const std::uint32_t mask = 0xffffffffu;
+    const auto cleared = editor::withCollisionResponse(mask, 2, false);
+    require(cleared == (mask & ~4u), "clearing one response keeps every other bit");
+    require(editor::withCollisionResponse(cleared, 2, true) == mask,
+            "setting it restores the mask");
+    require(editor::withCollisionResponse(0x80000000u, 0, true) == 0x80000001u,
+            "custom high bits outside the named channels are preserved");
+}
 } // namespace
 
 int main() {
@@ -139,6 +165,7 @@ int main() {
         copyPasteRoundTrip();
         renameResetUnparentCreateChild();
         uniqueNames();
+        collisionPresentation();
         std::cout << "editor context action tests passed\n";
         return 0;
     } catch (const std::exception &error) {

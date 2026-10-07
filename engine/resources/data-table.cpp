@@ -3,7 +3,10 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -111,5 +114,68 @@ DataTable loadDataTable(const std::filesystem::path &path) {
     if (result.botTuningRows.empty())
         throw std::runtime_error("data table: at least one typed row is required");
     return result;
+}
+
+// Writes `text` next to `path`, re-validates it with `check`, then atomically replaces `path`.
+namespace {
+template <typename Check>
+void replaceFileAtomically(const std::filesystem::path &path, const std::string &text, Check check,
+                           const char *what) {
+    auto temporary = path;
+    temporary += ".tmp-edit";
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        if (!file || !(file << text))
+            throw std::runtime_error(std::string(what) + ": could not write temporary file");
+    }
+    try {
+        check(temporary);
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw std::runtime_error(std::string(what) + ": could not replace " + path.string());
+    }
+}
+} // namespace
+
+void validateDataTable(const DataTable &table) {
+    if (table.botTuningRows.empty())
+        throw std::runtime_error("data table: at least one typed row is required");
+    if (table.botTuningRows.size() > 1024)
+        throw std::runtime_error("data table exceeds 1024 rows");
+    std::unordered_set<std::string> names;
+    for (const auto &row : table.botTuningRows) {
+        validate(row);
+        if (!names.insert(row.name).second)
+            throw std::runtime_error("data table: duplicate row '" + row.name + "'");
+    }
+}
+
+std::string serializeDataTable(const DataTable &table) {
+    validateDataTable(table);
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::setprecision(std::numeric_limits<float>::max_digits10);
+    text << "fps-data-table 1\nschema=BotTuning\n"
+            "name\tspeed\tperception-range\treaction-seconds\taim-error-degrees\t"
+            "engage-distance\n";
+    for (const auto &row : table.botTuningRows)
+        text << row.name << '\t' << row.speed << '\t' << row.perceptionRange << '\t'
+             << row.reactionSeconds << '\t' << row.aimErrorDegrees << '\t' << row.engageDistance
+             << '\n';
+    return text.str();
+}
+
+void saveDataTable(const std::filesystem::path &path, const DataTable &table) {
+    replaceFileAtomically(
+        path, serializeDataTable(table),
+        [](const std::filesystem::path &written) { (void)loadDataTable(written); }, "data table");
 }
 } // namespace fps::resources

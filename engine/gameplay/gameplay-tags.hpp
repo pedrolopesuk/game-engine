@@ -38,6 +38,11 @@ class GameplayTagRegistry {
 
     static TagId stableId(std::string_view canonicalName) noexcept;
 
+    // Canonical file text for `names` (parents must precede children); validated by loadText.
+    static std::string serialize(const std::vector<std::string> &names);
+    // Validates through loadText, writes atomically; the existing file survives any failure.
+    static void save(const std::filesystem::path &path, const std::vector<std::string> &names);
+
   private:
     std::vector<GameplayTag> ordered;
     std::unordered_map<std::string, TagId> byName;

@@ -323,7 +323,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..7");
+                "unsupported version 99 for fps-scene; expected 1..8");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -405,6 +405,59 @@ int main() {
         const auto version6 = scene::Scene::load(file);
         require(version6.find(8)->gameObject == std::nullopt,
                 "version-6 migration must supply empty Game Object data");
+        // v8: physics material and collision channels on scene colliders.
+        const std::string v7Entity = "fps-scene 7\nentity 9 v7\ntransform 0 0 0 1 1 1 0 0 0\n"
+                                     "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
+                                     "asset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                                     "weapon-overrides 0\nend\n";
+        write(v7Entity);
+        const auto version7 = scene::Scene::load(file);
+        const auto &migratedCollider = version7.find(9)->collider;
+        require(migratedCollider.friction == .2f && migratedCollider.restitution == 0 &&
+                    migratedCollider.surfaceId == 0 && migratedCollider.layer == 1 &&
+                    migratedCollider.mask == 0xffffffffu,
+                "version-7 migration must supply default physics material and channels");
+        auto physical = version7;
+        auto &authoredCollider = physical.find(9)->collider;
+        authoredCollider.friction = 1.25f;
+        authoredCollider.restitution = .5f;
+        authoredCollider.surfaceId = 3;
+        authoredCollider.layer = 1u << 4;
+        authoredCollider.mask = 0x0000000bu;
+        require(!physical.sameContent(version7),
+                "physics material edits must mark content changed");
+        physical.save(file);
+        const auto reloadedPhysical = scene::Scene::load(file);
+        require(reloadedPhysical.sameContent(physical),
+                "physics material and channels must survive a version-8 save/load");
+        const auto v8Entity = [](const std::string &collider) {
+            return "fps-scene 8\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+                   "mesh 1 1 1 1 1 1 0\n" +
+                   collider +
+                   "\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                   "weapon-overrides 0\nend\n";
+        };
+        write(v8Entity("collider 1 0 1 1 0 9 0 0 1 1"));
+        rejects([&] { scene::Scene::load(file); }, "friction must be 0..4");
+        write(v8Entity("collider 1 0 1 1 0 1 0 0 3 1"));
+        rejects([&] { scene::Scene::load(file); }, "single channel bit");
+        // World settings: post-process persists per scene; defaults are the identity.
+        require(version7.world() == scene::WorldSettings{},
+                "scenes without a world record get identity post-process settings");
+        auto graded = version7;
+        graded.world().postProcess = {1.5f, 2, 1.1f, .8f, .35f};
+        require(!graded.sameContent(version7),
+                "world post-process edits must mark content changed");
+        graded.save(file);
+        const auto reloadedGraded = scene::Scene::load(file);
+        require(reloadedGraded.world() == graded.world(),
+                "world post-process settings must survive save/load");
+        graded.world().postProcess.exposure = 0;
+        rejects([&] { graded.save(file); }, "exposure is outside");
+        write("fps-scene 8\nworld-post 1 7 1 1 0\n");
+        rejects([&] { scene::Scene::load(file); }, "tonemapper must be 0");
+        write("fps-scene 8\nworld-post 1 0 1 1\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed world-post line");
         write("not-a-scene 1\n");
         rejects([&] { scene::Scene::load(file); }, "fps-scene header");
         write("fps-scene 1\nentity 1 a\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n"

@@ -73,6 +73,12 @@ struct HudState {
     int playerHealth = -1;
 };
 
+// Maps a scene's engine-level world post-process values onto renderer settings.
+inline PostProcessSettings postProcessFromWorld(const scene::WorldPostProcess &world) {
+    return {world.exposure, static_cast<Tonemapper>(world.tonemapper), world.contrast,
+            world.saturation, world.vignette};
+}
+
 // Single main-thread Vulkan backend. Window and log must outlive this owner. Constructor
 // failures unwind all initialized GPU resources; destruction waits for in-flight GPU work.
 // No Vulkan/SDL types enter this public API. Owns built-in/cached static meshes, shaders, depth and

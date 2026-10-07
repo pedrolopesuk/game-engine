@@ -78,6 +78,11 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     while (std::getline(input, line)) {
         if (fromVersion == 1 && line.rfind("transform ", 0) == 0)
             line += " 0 0 0";
+        if (fromVersion == 7 && line.rfind("collider ", 0) == 0) {
+            // Default physics material and channels: world layer, responds to every channel.
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 0.2 0 0 1 4294967295";
+        }
         if (line.rfind("mesh ", 0) == 0)
             meshLine = line;
         const auto recordEnd = line.find_last_not_of(" \t\r");
@@ -111,6 +116,12 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     if (input.bad())
         fail("scene migration could not read document body");
     return output.str();
+}
+
+void requireWorldRange(float value, float minimum, float maximum, const char *field) {
+    if (!std::isfinite(value) || value < minimum || value > maximum)
+        fail(std::string("world post-process ") + field + " is outside " + std::to_string(minimum) +
+             ".." + std::to_string(maximum));
 }
 
 const std::vector<DocumentMigration> &sceneMigrations() {
@@ -256,6 +267,8 @@ const std::vector<Entity> &Scene::entities() const {
 }
 
 bool Scene::sameContent(const Scene &other) const {
+    if (!(worldSettings == other.worldSettings))
+        return false;
     if (items.size() != other.items.size())
         return false;
     for (std::size_t i = 0; i < items.size(); ++i) {
@@ -267,7 +280,10 @@ bool Scene::sameContent(const Scene &other) const {
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
-            a.collider.target != b.collider.target)
+            a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
+            a.collider.restitution != b.collider.restitution ||
+            a.collider.surfaceId != b.collider.surfaceId || a.collider.layer != b.collider.layer ||
+            a.collider.mask != b.collider.mask)
             return false;
         if (a.transform.position.x != b.transform.position.x ||
             a.transform.position.y != b.transform.position.y ||
@@ -414,12 +430,26 @@ Scene Scene::defaultArena() {
     return scene;
 }
 
+void validateWorldSettings(const WorldSettings &settings) {
+    const auto &post = settings.postProcess;
+    requireWorldRange(post.exposure, 1.0f / 64.0f, 64.0f, "exposure");
+    if (post.tonemapper > 2)
+        fail("world post-process tonemapper must be 0 (none), 1 (Reinhard) or 2 (ACES)");
+    requireWorldRange(post.contrast, 0, 4, "contrast");
+    requireWorldRange(post.saturation, 0, 4, "saturation");
+    requireWorldRange(post.vignette, 0, 1, "vignette");
+}
+
 void Scene::save(const std::filesystem::path &path) const {
     (void)worldEntities(); // Validate hierarchy before writing or replacing any file.
     std::ostringstream text;
     text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-scene " << formatVersion << '\n';
+    validateWorldSettings(worldSettings);
+    const auto &post = worldSettings.postProcess;
+    text << "world-post " << post.exposure << ' ' << post.tonemapper << ' ' << post.contrast << ' '
+         << post.saturation << ' ' << post.vignette << '\n';
     std::vector<const Entity *> orderedEntities;
     orderedEntities.reserve(items.size());
     for (const auto &entity : items)
@@ -445,7 +475,10 @@ void Scene::save(const std::filesystem::path &path) const {
         text << "collider " << static_cast<int>(entity.collider.shape) << ' '
              << static_cast<int>(entity.collider.motion) << ' '
              << (entity.collider.collisionEnabled ? 1 : 0) << ' '
-             << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << '\n';
+             << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << ' '
+             << entity.collider.friction << ' ' << entity.collider.restitution << ' '
+             << entity.collider.surfaceId << ' ' << entity.collider.layer << ' '
+             << entity.collider.mask << '\n';
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
@@ -537,6 +570,14 @@ Scene Scene::load(const std::filesystem::path &path) {
         if (!(entityLine >> keyword)) {
             continue;
         }
+        if (keyword == "world-post") {
+            auto &post = scene.worldSettings.postProcess;
+            if (!(entityLine >> post.exposure >> post.tonemapper >> post.contrast >>
+                  post.saturation >> post.vignette))
+                fail("malformed world-post line");
+            validateWorldSettings(scene.worldSettings);
+            continue;
+        }
         if (keyword != "entity") {
             fail("unexpected keyword " + keyword);
         }
@@ -601,10 +642,20 @@ Scene Scene::load(const std::filesystem::path &path) {
         int collisionEnabled = 0;
         int queryEnabled = 0;
         std::uint32_t colliderTarget = 0;
+        float friction = 0;
+        float restitution = 0;
+        std::uint32_t surfaceId = 0;
+        std::uint32_t layer = 0;
+        std::uint32_t mask = 0;
         std::istringstream colliderStream(colliderLine);
         std::string colliderKeyword;
         colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >> queryEnabled >>
-            colliderTarget;
+            colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask;
+        if (!colliderStream || !std::isfinite(friction) || friction < 0 || friction > 4 ||
+            !std::isfinite(restitution) || restitution < 0 || restitution > 1 || layer == 0 ||
+            (layer & (layer - 1)) != 0)
+            fail("malformed collider line: friction must be 0..4, restitution 0..1 and the "
+                 "collision layer a single channel bit");
         if (colliderKeyword != "collider" || !colliderStream ||
             shape < static_cast<int>(ColliderShape::None) ||
             shape > static_cast<int>(ColliderShape::Capsule) ||
@@ -619,6 +670,11 @@ Scene Scene::load(const std::filesystem::path &path) {
         collider.collisionEnabled = collisionEnabled == 1;
         collider.queryEnabled = queryEnabled == 1;
         collider.target = colliderTarget;
+        collider.friction = friction;
+        collider.restitution = restitution;
+        collider.surfaceId = surfaceId;
+        collider.layer = layer;
+        collider.mask = mask;
         scene.nextId = id;
         const auto created =
             scene.create(name, transform, mesh == 1, tint, tiling, target, collider);

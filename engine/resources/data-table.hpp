@@ -23,5 +23,12 @@ struct DataTable {
 };
 
 DataTable loadDataTable(const std::filesystem::path &path);
+// Throws std::runtime_error with the loader's messages: per-row ranges, unique names, 1..1024 rows.
+void validateDataTable(const DataTable &table);
+// Canonical version-1 text (deterministic, tab-separated, shortest round-trip floats).
+std::string serializeDataTable(const DataTable &table);
+// Validates, writes a temporary file, reloads it through loadDataTable and atomically replaces
+// `path`. On failure the existing file is untouched.
+void saveDataTable(const std::filesystem::path &path, const DataTable &table);
 
 } // namespace fps::resources

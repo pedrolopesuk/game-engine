@@ -1845,6 +1845,8 @@ struct Renderer::Impl {
         overlayInfo.pVertexInputState = &overlayVertexInput;
         overlayInfo.pDepthStencilState = &depth;
         overlayInfo.layout = overlayLayout;
+        // HUD and editor UI draw after post-processing, straight onto the swapchain image.
+        overlayInfo.renderPass = presentRenderPass;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &overlayInfo, nullptr,
                                         &overlayPipeline),
               "create overlay graphics pipeline");
@@ -1897,6 +1899,7 @@ struct Renderer::Impl {
         uiInfo.pDepthStencilState = &depth;
         uiInfo.pColorBlendState = &uiBlendState;
         uiInfo.layout = uiLayout;
+        uiInfo.renderPass = presentRenderPass;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &uiInfo, nullptr, &uiPipeline),
               "create UI graphics pipeline");
         createCompositePipeline(raster, samples, viewport);
@@ -2717,17 +2720,19 @@ struct Renderer::Impl {
         pass.renderArea.extent = extent;
         pass.clearValueCount = 2;
         pass.pClearValues = clears.data();
-        // The frame graph is the authoritative pass list, order and transition source. Scene, HUD
-        // and editor UI share the offscreen scene render pass (its load/store ops and layouts
-        // realize their attachment transitions). The composite pass reads the scene color: its
-        // compiled color-attachment -> shader-read transition is recorded as an explicit barrier,
-        // and the present render pass realizes backbuffer undefined -> attachment -> present.
+        // The frame graph is the authoritative pass list, order and transition source. The scene
+        // renders into the offscreen HDR color (its render pass realizes the attachment
+        // transitions). The composite pass reads it - the compiled color-attachment -> shader-read
+        // transition is recorded as an explicit barrier - and post-processes it into the
+        // swapchain image. HUD and editor UI are written after composite into the same present
+        // render pass, so post-processing never touches interface pixels.
         FrameGraph graph;
         const auto backbuffer = graph.createResource(
             {"backbuffer", true, ResourceState::Undefined, ResourceState::Present});
         const auto sceneColor = graph.createResource({"scene-color"});
         const auto depthTarget = graph.createResource({"scene-depth"});
         bool scenePassOpen = false;
+        bool presentPassOpen = false;
         graph.addPass("scene",
                       {{sceneColor, ResourceState::ColorAttachment, true},
                        {depthTarget, ResourceState::DepthAttachment, true}},
@@ -2736,12 +2741,6 @@ struct Renderer::Impl {
                           scenePassOpen = true;
                           drawScene(frame.commands);
                       });
-        graph.addPass("hud", {{sceneColor, ResourceState::ColorAttachment, true}},
-                      [&](const CompiledFramePass &) { drawHud(frame.commands); });
-        const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
-        if (drawUiPass)
-            graph.addPass("editor-ui", {{sceneColor, ResourceState::ColorAttachment, true}},
-                          [&](const CompiledFramePass &) { recordUi(frame); });
         graph.addPass("composite",
                       {{sceneColor, ResourceState::ShaderRead, false},
                        {backbuffer, ResourceState::ColorAttachment, true}},
@@ -2758,9 +2757,18 @@ struct Renderer::Impl {
                                                    VK_IMAGE_ASPECT_COLOR_BIT, transition);
                           }
                           recordComposite(frame.commands, image);
+                          presentPassOpen = true;
                       });
+        graph.addPass("hud", {{backbuffer, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &) { drawHud(frame.commands); });
+        const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
+        if (drawUiPass)
+            graph.addPass("editor-ui", {{backbuffer, ResourceState::ColorAttachment, true}},
+                          [&](const CompiledFramePass &) { recordUi(frame); });
         const auto compiled = graph.execute();
         stats.framePasses = static_cast<std::uint32_t>(compiled.order.size());
+        if (presentPassOpen)
+            vkCmdEndRenderPass(frame.commands);
         if (scenePassOpen)
             throw std::logic_error("renderer frame graph left the scene render pass open");
         check(vkEndCommandBuffer(frame.commands), "end frame commands");
@@ -2793,7 +2801,7 @@ struct Renderer::Impl {
         vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                            &push);
         vkCmdDraw(commands, 3, 1, 0, 0);
-        vkCmdEndRenderPass(commands);
+        // The present pass stays open for the HUD and editor UI passes; render() ends it.
     }
 
     void recordUi(Frame &frame) {
