@@ -58,8 +58,9 @@ void validateWorldSettings(const WorldSettings &settings);
 class Scene {
   public:
     // v8: collider records carry physics material (friction, restitution, surface) and
-    // collision channels (object layer bit, response mask); v1-v7 files migrate with defaults.
-    static constexpr std::uint32_t formatVersion = 8;
+    // collision channels (object layer bit, response mask). v9: collider records append body
+    // physics (mass override, linear/angular damping, gravity); v1-v8 files migrate with defaults.
+    static constexpr std::uint32_t formatVersion = 9;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

@@ -352,6 +352,9 @@ Every runtime capability added overnight that has editable data now has editor U
 - Collision section (actors, Blueprint colliders, inherited view): Collision Enabled, object
   channel, Responds To channels, physics material. Scene v8 persists these for plain actors
   (ADR 0034, Proposed; v1-v7 migrate).
+- Body physics (Dynamic colliders): mass override, linear/angular damping, enable gravity.
+  Scene v9 / `.fpsobj` collider fields, applied in `physics::World`, `World::bodyMass` exposes
+  effective mass (ADR 0038, Proposed; v8 migrates with defaults). Native check pending.
 - Audio emitter: mixer bus, attenuation curve, priority.
 - World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
   saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.

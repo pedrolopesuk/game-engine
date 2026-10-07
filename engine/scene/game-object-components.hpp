@@ -25,6 +25,12 @@ struct Collider {
     std::uint32_t surfaceId = 0;
     std::uint32_t layer = 1;
     std::uint32_t mask = 0xffffffffu;
+    // Body physics (Dynamic only). massKg 0 = automatic from shape volume (1000 kg/m^3);
+    // otherwise 0.01..100000 kg. Damping 0..10; gravity off sets the gravity factor to 0.
+    float massKg = 0;
+    float linearDamping = 0.05f;
+    float angularDamping = 0.05f;
+    bool enableGravity = true;
 };
 
 inline Collider disabledCollider() {
@@ -81,6 +87,12 @@ struct ColliderComponent {
     std::uint32_t surfaceId = 0;
     std::uint32_t layer = 1;
     std::uint32_t mask = 0xffffffffu;
+    // Body physics (Dynamic only). massKg 0 = automatic from shape volume (1000 kg/m^3);
+    // otherwise 0.01..100000 kg. Damping 0..10; gravity off sets the gravity factor to 0.
+    float massKg = 0;
+    float linearDamping = 0.05f;
+    float angularDamping = 0.05f;
+    bool enableGravity = true;
     bool operator==(const ColliderComponent &) const = default;
 };
 

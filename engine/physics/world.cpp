@@ -250,6 +250,17 @@ struct World::Impl {
             body.mIsSensor = !entity.collider.collisionEnabled;
             body.mFriction = entity.collider.friction;
             body.mRestitution = entity.collider.restitution;
+            if (motion == JPH::EMotionType::Dynamic) {
+                // ADR 0038: explicit mass keeps the shape's inertia distribution; 0 = automatic
+                // from shape volume at Jolt's default density (1000 kg/m^3).
+                if (entity.collider.massKg > 0) {
+                    body.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                    body.mMassPropertiesOverride.mMass = entity.collider.massKg;
+                }
+                body.mLinearDamping = entity.collider.linearDamping;
+                body.mAngularDamping = entity.collider.angularDamping;
+                body.mGravityFactor = entity.collider.enableGravity ? 1.f : 0.f;
+            }
             const auto id = interface.CreateAndAddBody(body, motion == JPH::EMotionType::Dynamic
                                                                  ? JPH::EActivation::Activate
                                                                  : JPH::EActivation::DontActivate);
@@ -568,6 +579,40 @@ std::optional<core::Vec3> World::bodyPosition(std::uint64_t entity) const {
             if (lock.Succeeded())
                 return value(lock.GetBody().GetPosition());
         }
+    return std::nullopt;
+}
+
+std::optional<float> World::bodyMass(std::uint64_t entity) const {
+    for (const auto &metadata : impl->bodyMetadata)
+        if (metadata.entity == entity) {
+            JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), metadata.id);
+            if (!lock.Succeeded() || !lock.GetBody().IsDynamic())
+                return std::nullopt;
+            const float inverseMass = lock.GetBody().GetMotionProperties()->GetInverseMass();
+            return inverseMass > 0 ? std::optional<float>(1.f / inverseMass) : std::nullopt;
+        }
+    return std::nullopt;
+}
+
+std::optional<float> automaticBodyMass(const scene::Entity &entity) {
+    const auto s = entity.transform.scale;
+    constexpr float density = 1000;
+    constexpr float pi = 3.14159265f;
+    switch (entity.collider.shape) {
+    case scene::ColliderShape::Box:
+        return std::abs(s.x * s.y * s.z) * density;
+    case scene::ColliderShape::Sphere: {
+        const float r = std::abs(s.x) * .5f;
+        return 4.f / 3.f * pi * r * r * r * density;
+    }
+    case scene::ColliderShape::Capsule: {
+        const float r = std::min(std::abs(s.x), std::abs(s.z)) * .5f;
+        const float h = std::max(0.f, std::abs(s.y) - 2 * r);
+        return (pi * r * r * h + 4.f / 3.f * pi * r * r * r) * density;
+    }
+    case scene::ColliderShape::None:
+        return std::nullopt;
+    }
     return std::nullopt;
 }
 

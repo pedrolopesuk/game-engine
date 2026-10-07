@@ -83,6 +83,11 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
             const auto end = line.find_last_not_of(" \t\r");
             line = line.substr(0, end + 1) + " 0.2 0 0 1 4294967295";
         }
+        if (fromVersion == 8 && line.rfind("collider ", 0) == 0) {
+            // Automatic mass, engine default damping, gravity enabled (ADR 0038).
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 0 0.05 0.05 1";
+        }
         if (line.rfind("mesh ", 0) == 0)
             meshLine = line;
         const auto recordEnd = line.find_last_not_of(" \t\r");
@@ -283,7 +288,10 @@ bool Scene::sameContent(const Scene &other) const {
             a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
             a.collider.restitution != b.collider.restitution ||
             a.collider.surfaceId != b.collider.surfaceId || a.collider.layer != b.collider.layer ||
-            a.collider.mask != b.collider.mask)
+            a.collider.mask != b.collider.mask || a.collider.massKg != b.collider.massKg ||
+            a.collider.linearDamping != b.collider.linearDamping ||
+            a.collider.angularDamping != b.collider.angularDamping ||
+            a.collider.enableGravity != b.collider.enableGravity)
             return false;
         if (a.transform.position.x != b.transform.position.x ||
             a.transform.position.y != b.transform.position.y ||
@@ -478,7 +486,9 @@ void Scene::save(const std::filesystem::path &path) const {
              << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << ' '
              << entity.collider.friction << ' ' << entity.collider.restitution << ' '
              << entity.collider.surfaceId << ' ' << entity.collider.layer << ' '
-             << entity.collider.mask << '\n';
+             << entity.collider.mask << ' ' << entity.collider.massKg << ' '
+             << entity.collider.linearDamping << ' ' << entity.collider.angularDamping << ' '
+             << (entity.collider.enableGravity ? 1 : 0) << '\n';
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
@@ -647,15 +657,26 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::uint32_t surfaceId = 0;
         std::uint32_t layer = 0;
         std::uint32_t mask = 0;
+        float massKg = 0;
+        float linearDamping = 0;
+        float angularDamping = 0;
+        int gravity = 0;
         std::istringstream colliderStream(colliderLine);
         std::string colliderKeyword;
         colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >> queryEnabled >>
-            colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask;
+            colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask >> massKg >>
+            linearDamping >> angularDamping >> gravity;
         if (!colliderStream || !std::isfinite(friction) || friction < 0 || friction > 4 ||
             !std::isfinite(restitution) || restitution < 0 || restitution > 1 || layer == 0 ||
             (layer & (layer - 1)) != 0)
             fail("malformed collider line: friction must be 0..4, restitution 0..1 and the "
                  "collision layer a single channel bit");
+        if (!std::isfinite(massKg) || (massKg != 0 && (massKg < 0.01f || massKg > 100000)) ||
+            !std::isfinite(linearDamping) || linearDamping < 0 || linearDamping > 10 ||
+            !std::isfinite(angularDamping) || angularDamping < 0 || angularDamping > 10 ||
+            (gravity != 0 && gravity != 1))
+            fail("malformed collider line: mass must be 0 (automatic) or 0.01..100000 kg, "
+                 "damping 0..10 and gravity 0 or 1");
         if (colliderKeyword != "collider" || !colliderStream ||
             shape < static_cast<int>(ColliderShape::None) ||
             shape > static_cast<int>(ColliderShape::Capsule) ||
@@ -675,6 +696,10 @@ Scene Scene::load(const std::filesystem::path &path) {
         collider.surfaceId = surfaceId;
         collider.layer = layer;
         collider.mask = mask;
+        collider.massKg = massKg;
+        collider.linearDamping = linearDamping;
+        collider.angularDamping = angularDamping;
+        collider.enableGravity = gravity == 1;
         scene.nextId = id;
         const auto created =
             scene.create(name, transform, mesh == 1, tint, tiling, target, collider);

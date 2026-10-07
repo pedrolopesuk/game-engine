@@ -114,7 +114,19 @@ int main(int argc, char **argv) {
         physicsMaterial.surfaceId = 7;
         physicsMaterial.layer = 4;
         physicsMaterial.mask = 5;
+        physicsMaterial.massKg = 42.5f;
+        physicsMaterial.linearDamping = 1.5f;
+        physicsMaterial.angularDamping = .75f;
+        physicsMaterial.enableGravity = false;
         require(scene::validate(authored).empty(), "valid typed composition must validate");
+        {
+            auto badMass = authored;
+            std::get<scene::ColliderComponent>(badMass.components[1]).massKg = .001f;
+            auto badDamping = authored;
+            std::get<scene::ColliderComponent>(badDamping.components[1]).linearDamping = 11;
+            require(!scene::validate(badMass).empty() && !scene::validate(badDamping).empty(),
+                    "collider mass and damping outside supported ranges must not validate");
+        }
         const auto assetPath = fixture.path / "rifle.fpsobj";
         scene::saveGameObjectBlueprint(assetPath, authored);
 
@@ -128,7 +140,7 @@ int main(int argc, char **argv) {
                     std::string(weaponType->fields[2].enumValues[0].name) == "hitscan",
                 "weapon descriptors must expose field types, ranges, category and enum metadata");
         require(scene::propertyType("mesh")->fieldCount == 4 &&
-                    scene::propertyType("collider")->fieldCount == 9 &&
+                    scene::propertyType("collider")->fieldCount == 13 &&
                     scene::propertyType("animation")->fieldCount == 4 &&
                     scene::propertyType("audio-emitter")->fieldCount == 8 &&
                     scene::propertyType("script")->fieldCount == 1,
@@ -275,7 +287,9 @@ int main(int argc, char **argv) {
             std::get<scene::ColliderComponent>(legacyCollider.components.front());
         require(legacyMaterial.friction == .2f && legacyMaterial.restitution == 0 &&
                     legacyMaterial.surfaceId == 0 && legacyMaterial.layer == 1 &&
-                    legacyMaterial.mask == 0xffffffffu,
+                    legacyMaterial.mask == 0xffffffffu && legacyMaterial.massKg == 0 &&
+                    legacyMaterial.linearDamping == .05f && legacyMaterial.angularDamping == .05f &&
+                    legacyMaterial.enableGravity,
                 "legacy collider records must load with behavior-preserving physics defaults");
 
         scene::Scene instances;
@@ -307,7 +321,11 @@ int main(int argc, char **argv) {
                     resolvedOverride.entity.collider.restitution == .3f &&
                     resolvedOverride.entity.collider.surfaceId == 7 &&
                     resolvedOverride.entity.collider.layer == 4 &&
-                    resolvedOverride.entity.collider.mask == 5,
+                    resolvedOverride.entity.collider.mask == 5 &&
+                    resolvedOverride.entity.collider.massKg == 42.5f &&
+                    resolvedOverride.entity.collider.linearDamping == 1.5f &&
+                    resolvedOverride.entity.collider.angularDamping == .75f &&
+                    !resolvedOverride.entity.collider.enableGravity,
                 "runtime instance resolution must carry material and query-layer metadata");
 
         auto second = rifleBlueprint(70, 5);

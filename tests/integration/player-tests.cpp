@@ -535,6 +535,77 @@ int main(int argc, char **argv) {
                     "scene write-back must set the simulated world pose");
         }
         {
+            // ADR 0038 body physics: gravity factor, damping and explicit mass on Dynamic bodies.
+            const scene::Collider dynamicBox{scene::ColliderShape::Box,
+                                             scene::ColliderMotion::Dynamic, true, true, 0};
+            scene::Scene bodyScene;
+            const auto floating = bodyScene.create("floating", {{-20, 5, 0}, {1, 1, 1}}, false,
+                                                   {1, 1, 1, 1}, 1, 0, dynamicBox);
+            bodyScene.find(floating)->collider.enableGravity = false;
+            const auto freeFall = bodyScene.create("free-fall", {{-10, 50, 0}, {1, 1, 1}}, false,
+                                                   {1, 1, 1, 1}, 1, 0, dynamicBox);
+            bodyScene.find(freeFall)->collider.linearDamping = 0;
+            const auto damped = bodyScene.create("damped", {{0, 50, 0}, {1, 1, 1}}, false,
+                                                 {1, 1, 1, 1}, 1, 0, dynamicBox);
+            bodyScene.find(damped)->collider.linearDamping = 10;
+            const auto explicitMass = bodyScene.create("explicit", {{10, 5, 0}, {1, 1, 1}}, false,
+                                                       {1, 1, 1, 1}, 1, 0, dynamicBox);
+            bodyScene.find(explicitMass)->collider.massKg = 42;
+            const auto automatic = bodyScene.create("automatic", {{20, 5, 0}, {1, 2, 1}}, false,
+                                                    {1, 1, 1, 1}, 1, 0, dynamicBox);
+            const auto fixed = bodyScene.create(
+                "static", {{30, 5, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 0});
+            physics::World world(bodyScene.entities(), {{60, 0, 60}, 9.81f, 5});
+            const auto explicitReported = world.bodyMass(explicitMass);
+            const auto automaticReported = world.bodyMass(automatic);
+            const auto automaticExpected = physics::automaticBodyMass(*bodyScene.find(automatic));
+            require(explicitReported && std::abs(*explicitReported - 42) < .01f,
+                    "explicit mass override must be reported by bodyMass");
+            require(automaticReported && automaticExpected &&
+                        std::abs(*automaticReported - *automaticExpected) <
+                            *automaticExpected * .01f &&
+                        std::abs(*automaticExpected - 2000) < 1,
+                    "automatic mass must follow shape volume at 1000 kg/m^3");
+            require(!world.bodyMass(fixed) && !world.bodyMass(99999),
+                    "static or unknown bodies have no reported mass");
+            for (int tick = 0; tick < 60; ++tick)
+                world.step({}, false);
+            require(std::abs(world.bodyPosition(floating)->y - 5) < .001f,
+                    "a gravity-disabled dynamic body must stay at its height");
+            const float freeDrop = 50 - world.bodyPosition(freeFall)->y;
+            const float dampedDrop = 50 - world.bodyPosition(damped)->y;
+            require(freeDrop > 4 && dampedDrop < freeDrop * .5f,
+                    "high linear damping must fall clearly slower than zero damping");
+        }
+        {
+            // Overlapping light sphere and heavy box (no gravity, no damping) push apart; the
+            // heavy body must move much less than when the masses are swapped.
+            const auto boxDisplacement = [](float boxMass, float sphereMass) {
+                scene::Scene pushScene;
+                scene::Collider box{scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true,
+                                    true, 0};
+                box.massKg = boxMass;
+                box.enableGravity = false;
+                box.linearDamping = 0;
+                auto sphere = box;
+                sphere.shape = scene::ColliderShape::Sphere;
+                sphere.massKg = sphereMass;
+                const auto boxId =
+                    pushScene.create("box", {{0, 5, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0, box);
+                (void)pushScene.create("sphere", {{.7f, 5, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1,
+                                       0, sphere);
+                physics::World world(pushScene.entities(), {{60, 0, 60}, 9.81f, 5});
+                for (int tick = 0; tick < 30; ++tick)
+                    world.step({}, false);
+                return std::abs(world.bodyPosition(boxId)->x);
+            };
+            const float heavyBox = boxDisplacement(1000, 1);
+            const float lightBox = boxDisplacement(1, 1000);
+            require(lightBox > .05f && heavyBox < lightBox * .1f,
+                    "a heavy dynamic box must move much less than a light one when pushed");
+        }
+        {
             // Editor Play uses both loaded configs with scene-authored colliders.
             {
                 std::ofstream file(fixture.path / "player.cfg");

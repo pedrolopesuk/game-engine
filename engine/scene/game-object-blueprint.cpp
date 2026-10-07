@@ -239,6 +239,13 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         add("collider.restitution", "restitution must be finite and within 0..1");
                     if (value.layer == 0 || (value.layer & (value.layer - 1)) != 0)
                         add("collider.layer", "layer must contain exactly one nonzero bit");
+                    if (!std::isfinite(value.massKg) ||
+                        (value.massKg != 0 && (value.massKg < 0.01f || value.massKg > 100000)))
+                        add("collider.mass", "mass must be 0 (automatic) or within 0.01..100000");
+                    if (!std::isfinite(value.linearDamping) || value.linearDamping < 0 ||
+                        value.linearDamping > 10 || !std::isfinite(value.angularDamping) ||
+                        value.angularDamping < 0 || value.angularDamping > 10)
+                        add("collider.damping", "damping must be finite and within 0..10");
                 } else if constexpr (std::is_same_v<T, WeaponComponent>) {
                     ++weaponCount;
                     if (value.weaponId.empty() || value.weaponId.size() > 48 ||
@@ -564,6 +571,10 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.surfaceId = collider->surfaceId;
             resolvedEntity.collider.layer = collider->layer;
             resolvedEntity.collider.mask = collider->mask;
+            resolvedEntity.collider.massKg = collider->massKg;
+            resolvedEntity.collider.linearDamping = collider->linearDamping;
+            resolvedEntity.collider.angularDamping = collider->angularDamping;
+            resolvedEntity.collider.enableGravity = collider->enableGravity;
         }
     }
     return {std::move(resolvedEntity), std::move(composition)};

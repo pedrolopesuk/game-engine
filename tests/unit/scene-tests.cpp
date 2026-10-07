@@ -323,7 +323,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..8");
+                "unsupported version 99 for fps-scene; expected 1..9");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -415,7 +415,9 @@ int main() {
         const auto &migratedCollider = version7.find(9)->collider;
         require(migratedCollider.friction == .2f && migratedCollider.restitution == 0 &&
                     migratedCollider.surfaceId == 0 && migratedCollider.layer == 1 &&
-                    migratedCollider.mask == 0xffffffffu,
+                    migratedCollider.mask == 0xffffffffu && migratedCollider.massKg == 0 &&
+                    migratedCollider.linearDamping == .05f &&
+                    migratedCollider.angularDamping == .05f && migratedCollider.enableGravity,
                 "version-7 migration must supply default physics material and channels");
         auto physical = version7;
         auto &authoredCollider = physical.find(9)->collider;
@@ -441,6 +443,42 @@ int main() {
         rejects([&] { scene::Scene::load(file); }, "friction must be 0..4");
         write(v8Entity("collider 1 0 1 1 0 1 0 0 3 1"));
         rejects([&] { scene::Scene::load(file); }, "single channel bit");
+        // v9: body physics (mass override, damping, gravity) on scene colliders.
+        write(v8Entity("collider 1 2 1 1 0 0.5 0.25 2 1 7"));
+        const auto version8 = scene::Scene::load(file);
+        const auto &migrated8 = version8.find(9)->collider;
+        require(migrated8.friction == .5f && migrated8.mask == 7 && migrated8.massKg == 0 &&
+                    migrated8.linearDamping == .05f && migrated8.angularDamping == .05f &&
+                    migrated8.enableGravity,
+                "version-8 migration must keep material data and supply body physics defaults");
+        auto heavy = version8;
+        auto &heavyCollider = heavy.find(9)->collider;
+        heavyCollider.massKg = 250.5f;
+        heavyCollider.linearDamping = 3;
+        heavyCollider.angularDamping = 9.5f;
+        heavyCollider.enableGravity = false;
+        require(!heavy.sameContent(version8), "body physics edits must mark content changed");
+        heavy.save(file);
+        const auto reloadedHeavy = scene::Scene::load(file);
+        require(reloadedHeavy.sameContent(heavy) &&
+                    reloadedHeavy.find(9)->collider.massKg == 250.5f &&
+                    !reloadedHeavy.find(9)->collider.enableGravity,
+                "body physics must survive a version-9 save/load");
+        const auto v9Entity = [](const std::string &collider) {
+            return "fps-scene 9\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+                   "mesh 1 1 1 1 1 1 0\n" +
+                   collider +
+                   "\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                   "weapon-overrides 0\nend\n";
+        };
+        for (const auto *bad : {"collider 1 2 1 1 0 0.2 0 0 1 1 0.001 0.05 0.05 1",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 200000 0.05 0.05 1",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 11 0.05 1",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 -1 1",
+                                "collider 1 2 1 1 0 0.2 0 0 1 1 0 0.05 0.05 2"}) {
+            write(v9Entity(bad));
+            rejects([&] { scene::Scene::load(file); }, "mass must be 0 (automatic)");
+        }
         // World settings: post-process persists per scene; defaults are the identity.
         require(version7.world() == scene::WorldSettings{},
                 "scenes without a world record get identity post-process settings");

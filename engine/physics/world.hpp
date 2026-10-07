@@ -118,6 +118,8 @@ class World {
     // observable through this engine-owned value API for deterministic integration tests.
     bool createFixedJoint(std::uint64_t firstEntity, std::uint64_t secondEntity);
     std::optional<core::Vec3> bodyPosition(std::uint64_t entity) const;
+    // Effective mass (kg) of a Dynamic scene body; nullopt for static/kinematic or unknown ids.
+    std::optional<float> bodyMass(std::uint64_t entity) const;
     // Current poses of every dynamic/kinematic scene-built body, in scene entity order. Static
     // bodies are never reported, so callers can write the result back without moving them.
     std::vector<BodyTransform> dynamicBodyTransforms() const;
@@ -127,5 +129,9 @@ class World {
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
+
+// Mass Jolt computes for a Dynamic collider with automatic mass (massKg 0): shape volume from the
+// entity scale at the default 1000 kg/m^3 density. nullopt for shape None. Pure, no world needed.
+std::optional<float> automaticBodyMass(const scene::Entity &entity);
 
 } // namespace fps::physics

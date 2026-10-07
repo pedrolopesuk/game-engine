@@ -4,6 +4,7 @@
 #include "engine/core/log.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
+#include "engine/physics/world.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
@@ -456,7 +457,8 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
 // read-only inherited view: shape/motion, one "Collision Enabled" choice mapped onto the engine's
 // physics/query switches, object channel, "Responds To" channels and physics material.
 template <typename ColliderData>
-bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable) {
+bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable,
+                         std::optional<float> automaticMass = std::nullopt) {
     namespace ui = fps::editor::ui;
     bool changed = false;
     ImGui::BeginDisabled(!editable);
@@ -544,6 +546,46 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         changed = true;
     }
     ImGui::SetItemTooltip("Gameplay surface type (footsteps, impact effects).");
+
+    // ADR 0038: body physics only affects simulated (Dynamic) bodies.
+    if (collider.motion == fps::scene::ColliderMotion::Dynamic) {
+        ImGui::Dummy({0, 2});
+        ImGui::TextDisabled("Physics");
+        ui::propertyLabel("Mass (kg)", labelWidth);
+        bool overrideMass = collider.massKg > 0;
+        if (ImGui::Checkbox("Override##collision-mass-override", &overrideMass)) {
+            collider.massKg = overrideMass ? (automaticMass && *automaticMass >= .01f
+                                                  ? std::min(*automaticMass, 100000.f)
+                                                  : 1.f)
+                                           : 0.f;
+            changed = true;
+        }
+        ImGui::SetItemTooltip("Unchecked: mass is computed from the collider volume at "
+                              "1000 kg/m^3. Checked: use the explicit mass below.");
+        ImGui::SameLine();
+        if (overrideMass) {
+            ImGui::SetNextItemWidth(-1);
+            changed |=
+                ImGui::DragFloat("##collision-mass", &collider.massKg, .1f, .01f, 100000, "%.2f",
+                                 ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+            ImGui::SetItemTooltip("Explicit body mass in kilograms (0.01..100000).");
+        } else if (automaticMass) {
+            ImGui::TextDisabled("Auto (%.2f)", *automaticMass);
+        } else {
+            ImGui::TextDisabled("Auto");
+        }
+        ui::propertyLabel("Linear Damping", labelWidth);
+        changed |= ImGui::DragFloat("##collision-linear-damping", &collider.linearDamping, .01f, 0,
+                                    10, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Drag that slows linear motion (0..10). Engine default 0.05.");
+        ui::propertyLabel("Angular Damping", labelWidth);
+        changed |= ImGui::DragFloat("##collision-angular-damping", &collider.angularDamping, .01f,
+                                    0, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Drag that slows spinning (0..10). Engine default 0.05.");
+        ui::propertyLabel("Enable Gravity", labelWidth);
+        changed |= ImGui::Checkbox("##collision-gravity", &collider.enableGravity);
+        ImGui::SetItemTooltip("When off, the body ignores world gravity (floats until pushed).");
+    }
     ImGui::EndDisabled();
     return changed;
 }
@@ -4041,9 +4083,13 @@ int main() {
                                              inspectorFilter.PassFilter("Motion") ||
                                              inspectorFilter.PassFilter("Channel") ||
                                              inspectorFilter.PassFilter("Friction") ||
-                                             inspectorFilter.PassFilter("Material");
+                                             inspectorFilter.PassFilter("Material") ||
+                                             inspectorFilter.PassFilter("Mass") ||
+                                             inspectorFilter.PassFilter("Damping") ||
+                                             inspectorFilter.PassFilter("Gravity");
                     if (!entity->gameObject && showPhysics && ui::section("Collision")) {
-                        if (drawCollisionFields(entity->collider, labelWidth, true))
+                        if (drawCollisionFields(entity->collider, labelWidth, true,
+                                                fps::physics::automaticBodyMass(*entity)))
                             inspectorChanged = true;
                         ImGui::TextDisabled("%s", entity->collider.shape ==
                                                           fps::scene::ColliderShape::None

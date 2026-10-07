@@ -120,7 +120,12 @@ constexpr PropertyFieldDescriptor colliderFields[]{
     FIELD(ColliderComponent, surfaceId, "surface-id", Integer, "Physics Material", 0.0,
           4294967295.0),
     FIELD(ColliderComponent, layer, "layer", Integer, "Collision", 1.0, 2147483648.0),
-    FIELD(ColliderComponent, mask, "mask", Integer, "Collision", 0.0, 4294967295.0)};
+    FIELD(ColliderComponent, mask, "mask", Integer, "Collision", 0.0, 4294967295.0),
+    FIELD(ColliderComponent, massKg, "mass", Number, "Physics", 0.0, 100000.0),
+    FIELD(ColliderComponent, linearDamping, "linear-damping", Number, "Physics", 0.0, 10.0),
+    FIELD(ColliderComponent, angularDamping, "angular-damping", Number, "Physics", 0.0, 10.0),
+    FIELD(ColliderComponent, enableGravity, "gravity", Boolean, "Physics", std::nullopt,
+          std::nullopt)};
 constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, weaponId, "id", String, "Weapon", std::nullopt, std::nullopt),
     FIELD(WeaponComponent, displayName, "name", String, "Weapon", std::nullopt, std::nullopt),
