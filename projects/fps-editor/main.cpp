@@ -2,6 +2,7 @@
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
+#include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
@@ -1570,6 +1571,28 @@ int main() {
         windowConfig.vulkan = true;
         fps::platform::Window window(windowConfig);
         auto *native = fps::platform::detail::WindowAccess::sdlWindow(window);
+        // --- Input framework (Play mode controls) ---
+        fps::input::InputManager inputManager(&log);
+        auto assets = fps::platform::executableDirectory() / "assets";
+        auto editorActionsPath = assets / "input-actions.fpsinput";
+        std::vector<fps::input::ActionMapError> amapErrors;
+        if (std::filesystem::exists(editorActionsPath)) {
+            const auto actionMap = fps::input::loadActionMap(editorActionsPath, amapErrors);
+            inputManager.registerContext("gameplay", 100, actionMap);
+        }
+        for (const auto &err : amapErrors)
+            log.warning("subsystem=input event=action-map-error detail=" + err.message);
+        inputManager.pushContext("gameplay");
+        inputManager.pushEvent(fps::input::FocusEvent{window.input().focused()});
+        window.setInputEventSink(
+            [](void *ctx, const fps::input::InputEvent &e) {
+                static_cast<fps::input::InputManager *>(ctx)->pushEvent(e);
+            },
+            &inputManager);
+        const auto userSettingsPath = fps::platform::executableDirectory().parent_path() /
+                                      "user-settings" / "input-rebinding.fpsinput";
+        if (std::filesystem::exists(userSettingsPath))
+            inputManager.loadUserBindings(userSettingsPath);
         fps::editor::NativeMenu nativeMenu;
         if (!nativeMenu.attach(native, editorMenuColumns()))
             std::cout << "editor event=native-menu-unavailable\n" << std::flush;
@@ -1583,7 +1606,6 @@ int main() {
         auto scene = fps::scene::Scene::defaultArena();
         auto savedScene = scene;
         fps::scene::WeaponComponent weapon;
-        auto assets = fps::platform::executableDirectory() / "assets";
         fps::scene::Scene runtimeScene;
         struct AnimatedActor {
             std::uint64_t id = 0;
@@ -2082,6 +2104,7 @@ int main() {
             // `wantTextInput` was set from the previous frame's state, before NewFrame recomputes
             // it.
             window.beginFrame();
+            inputManager.beginFrame();
             float wheel = 0;
             while (const auto event = window.pollEvent()) {
                 if (event->type == fps::platform::WindowEventType::Quit) {
@@ -2471,7 +2494,8 @@ int main() {
                         candidateBot = std::make_unique<fps::gameplay::Bot>(
                             botEntities, *candidateNavigation, spawn, botConfig, botWeapon);
                     }
-                    const auto initialFrame = candidatePlayer->advance(window.input(), 0);
+                    const auto initialFrame =
+                        candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
                     animationSystem = std::move(candidateAnimations);
@@ -4520,10 +4544,11 @@ int main() {
                 // Always advance the running game so cadence/reload/auto-reload and pending press
                 // commands are consumed exactly once; movement intent only counts when the
                 // viewport owns input, but the weapon/combat tick must not be skipped.
+                const auto playInput = inputManager.buildInputState("gameplay");
                 fps::gameplay::PlayerFrame frame;
-                frame = player->advance(window.input(), deltaSeconds);
+                frame = player->advance(playInput, deltaSeconds);
                 if (bot) {
-                    if (window.input().action(fps::core::InputAction::Reset).pressed)
+                    if (playInput.action(fps::core::InputAction::Reset).pressed)
                         bot->reset();
                     const auto botFrame = bot->advance(static_cast<float>(deltaSeconds));
                     if (const auto *actor = runtimeScene.find(botEntityId)) {

@@ -1,9 +1,11 @@
 #pragma once
 
 #include "engine/core/input.hpp"
+#include "engine/input/input-events.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +73,15 @@ class Window {
     // State (InputState) remains engine-typed; this only exposes key transitions for UI plumbing.
     using KeySink = void (*)(void *context, std::uint32_t keycode, bool pressed);
     void setKeySink(KeySink sink, void *context);
+
+    // Optional sink that receives engine-owned input events (keyboard, mouse, gamepad, focus)
+    // for the data-driven input framework. Emits one event per SDL event processed, even
+    // for events the legacy InputState also consumes. Set to nullptr to disable.
+    using InputEventSink = void (*)(void *context, const input::InputEvent &event);
+    void setInputEventSink(InputEventSink sink, void *context);
+    // Convenience: set focus on an external consumer (e.g. InputManager) when the Window
+    // processes focus-gain/loss events.
+    void setFocusSink(void (*sink)(void *context, bool focused), void *context);
 
   private:
     friend struct detail::WindowAccess;

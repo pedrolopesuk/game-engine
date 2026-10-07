@@ -5,6 +5,7 @@
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
@@ -145,6 +146,101 @@ void runApplication(const ApplicationOptions &options) {
         const auto project =
             loadStarterProject(platform::executableDirectory() / "starter-project/starter.fpsproj");
         auto authoredScene = scene::Scene::load(project.scene);
+        // --- Input framework ---
+        input::InputManager inputManager(&log);
+        // Load the default data-driven action map.
+        auto actionsPath = project.assets / "input-actions.fpsinput";
+        std::vector<input::ActionMapError> amapErrors;
+        if (std::filesystem::exists(actionsPath)) {
+            const auto actionMap = input::loadActionMap(actionsPath, amapErrors);
+            inputManager.registerContext("gameplay", 100, actionMap);
+        } else {
+            log.warning("subsystem=input event=action-map-missing path=" + actionsPath.string());
+        }
+        for (const auto &err : amapErrors)
+            log.warning("subsystem=input event=action-map-error detail=" + err.message);
+        inputManager.pushContext("gameplay");
+        // Mirror initial window focus into the input manager.
+        inputManager.pushEvent(input::FocusEvent{window.input().focused()});
+        // Wire the Window's engine InputEvent sink to the manager.
+        window.setInputEventSink(
+            [](void *ctx, const input::InputEvent &e) {
+                static_cast<input::InputManager *>(ctx)->pushEvent(e);
+            },
+            &inputManager);
+        // Load user rebinding overrides from outside project assets.
+        const auto userSettingsPath = platform::executableDirectory().parent_path() /
+                                      "user-settings" / "input-rebinding.fpsinput";
+        if (std::filesystem::exists(userSettingsPath)) {
+            inputManager.loadUserBindings(userSettingsPath);
+            log.info("subsystem=input event=user-bindings-loaded path=" +
+                     userSettingsPath.string());
+        }
+        // Apply CLI --bind overrides (compared against defaults to detect changes).
+        const auto defaults = core::defaultInputBindings();
+        for (std::size_t i = 0; i < core::inputActionCount; ++i) {
+            if (options.bindings[i] == defaults[i])
+                continue;
+            const auto name = [&]() -> std::string {
+                switch (static_cast<core::InputAction>(i)) {
+                case core::InputAction::MoveForward:
+                    return "move-forward";
+                case core::InputAction::MoveBack:
+                    return "move-back";
+                case core::InputAction::MoveLeft:
+                    return "move-left";
+                case core::InputAction::MoveRight:
+                    return "move-right";
+                case core::InputAction::Jump:
+                    return "jump";
+                case core::InputAction::Sprint:
+                    return "sprint";
+                case core::InputAction::Fire:
+                    return "fire";
+                case core::InputAction::Reload:
+                    return "reload";
+                case core::InputAction::Reset:
+                    return "reset";
+                case core::InputAction::Pause:
+                    return "pause";
+                case core::InputAction::ReturnToMenu:
+                    return "return-to-menu";
+                default:
+                    return "";
+                }
+            }();
+            if (name.empty())
+                continue;
+            const int v = static_cast<int>(options.bindings[i]);
+            input::Binding binding;
+            // core::InputButton order: A..Z, Space, LeftShift, LeftControl, MouseLeft,
+            // MouseRight, MouseMiddle. Key codes are SDL scancodes; mouse codes SDL buttons.
+            if (v >= 0 && v <= 25) {
+                binding.target.kind = input::BindingTarget::Kind::KeyboardKey;
+                binding.target.keyCode = 4 + v;
+            } else if (v == 26) {
+                binding.target.kind = input::BindingTarget::Kind::KeyboardKey;
+                binding.target.keyCode = 44;
+            } else if (v == 27) {
+                binding.target.kind = input::BindingTarget::Kind::KeyboardKey;
+                binding.target.keyCode = 225;
+            } else if (v == 28) {
+                binding.target.kind = input::BindingTarget::Kind::KeyboardKey;
+                binding.target.keyCode = 224;
+            } else if (v == 29) {
+                binding.target.kind = input::BindingTarget::Kind::MouseButton;
+                binding.target.mouseButton = 1;
+            } else if (v == 30) {
+                binding.target.kind = input::BindingTarget::Kind::MouseButton;
+                binding.target.mouseButton = 3;
+            } else if (v == 31) {
+                binding.target.kind = input::BindingTarget::Kind::MouseButton;
+                binding.target.mouseButton = 2;
+            } else {
+                continue;
+            }
+            inputManager.rebind("gameplay", name, {binding});
+        }
         log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
                  " entities=" + std::to_string(authoredScene.entities().size()));
         fps::audio::AudioSystem audio(options.render);
@@ -292,6 +388,7 @@ void runApplication(const ApplicationOptions &options) {
                          std::to_string(frame.realSeconds));
             }
             window.beginFrame();
+            inputManager.beginFrame();
             while (const auto event = window.pollEvent()) {
                 switch (event->type) {
                 case platform::WindowEventType::Quit:
@@ -335,9 +432,10 @@ void runApplication(const ApplicationOptions &options) {
                     break;
                 }
             }
+            // Use the data-driven input manager for Play mode controls.
+            auto gameInput = inputManager.buildInputState("gameplay");
             if (renderer) {
-                const auto &input = window.input();
-                const auto &startAction = input.action(InputAction::Jump);
+                const auto &startAction = gameInput.action(InputAction::Jump);
                 if (!started && startAction.pressed) {
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
                                                                 starterWeapon);
@@ -374,7 +472,7 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=game event=started weapon=" + starterWeapon.weaponId);
                     gameTitle = "Playing " + starterWeapon.displayName +
                                 " | P: Pause | F: Restart | Q: Return";
-                } else if (started && input.action(InputAction::Pause).pressed) {
+                } else if (started && gameInput.action(InputAction::Pause).pressed) {
                     paused = !paused;
                     for (const auto &actor : animatedActors)
                         animationSystem.pause(actor.id, paused);
@@ -389,7 +487,7 @@ void runApplication(const ApplicationOptions &options) {
                     gameTitle = paused ? "Paused | P: Resume | F: Restart | Q: Return"
                                        : "Playing | P: Pause | F: Restart | Q: Return";
                 }
-                if (started && input.action(InputAction::ReturnToMenu).pressed) {
+                if (started && gameInput.action(InputAction::ReturnToMenu).pressed) {
                     audio.stopAll();
                     activeAudio.clear();
                     emitterPlayback.clear();
@@ -412,7 +510,7 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=game event=returned-to-start");
                 }
                 if (started && !paused && player) {
-                    playerFrame = player->advance(input, frame.clampedSeconds);
+                    playerFrame = player->advance(gameInput, frame.clampedSeconds);
                     camera = playerFrame.camera;
                     if (playerFrame.combat.shots > 0 && firingClip) {
                         for (int shot = 0; shot < playerFrame.combat.shots; ++shot) {
@@ -423,7 +521,7 @@ void runApplication(const ApplicationOptions &options) {
                     }
                 }
                 if (started && !paused && bot) {
-                    if (input.action(InputAction::Reset).pressed) {
+                    if (gameInput.action(InputAction::Reset).pressed) {
                         bot->reset();
                         for (auto &entity : runtimeEntities)
                             if (entity.id == botEntityId)
@@ -541,7 +639,7 @@ void runApplication(const ApplicationOptions &options) {
                       << (timing.statistics().averageSeconds > 0
                               ? 1 / timing.statistics().averageSeconds
                               : 0)
-                      << " | move=" << window.input().moveX() << ',' << window.input().moveY()
+                      << " | move=" << gameInput.moveX() << ',' << gameInput.moveY()
                       << " camera=" << camera.position.x << ',' << camera.position.z;
                 if (player)
                     title << " feet=" << playerFrame.state.feet.x << ',' << playerFrame.state.feet.y
@@ -549,6 +647,10 @@ void runApplication(const ApplicationOptions &options) {
                           << " grounded=" << playerFrame.state.grounded;
                 title << " capture=" << (window.mouseCaptured() ? "on" : "off");
                 window.setTitle(title.str());
+                // ADR 0033: periodic input debug dump, flattened to keep one record per line.
+                auto debugInput = inputManager.debugDump();
+                std::replace(debugInput.begin(), debugInput.end(), '\n', ' ');
+                log.info("subsystem=input event=debug-dump " + debugInput);
                 titleElapsed = 0;
             }
             const bool presented = running && renderer && renderer->render();
