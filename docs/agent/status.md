@@ -22,6 +22,35 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R5 issue #32 — Animation graph runtime (first vertical slice)
+
+ADR 0028 is **Proposed - needs human review**. `animation::AnimationGraph` supports clip, 1D blend,
+and joint-mask layered nodes; typed float/bool parameters; named states; conditional transitions and
+crossfade timing. `GraphPlayer` evaluates deterministic local-joint poses, emits clip-time notifies
+across loop boundaries, and returns root-translation deltas only when both runtime extraction and a
+clip node's extraction flag are enabled. `deformPose` feeds evaluated poses through the existing CPU
+skinning data path. Graph validation reports unknown clips/nodes/parameters, graph cycles, invalid
+blend points, masks, and transition values before evaluation.
+
+Standalone version-1 `.fpanim` text assets use the shared `migrateVersionedDocument` version
+negotiation; they resolve named clips against the supplied Mesh snapshot. Existing `.fps`, `.fpsobj`,
+`.fpsmesh`, `.fpsproj` and single-clip `AnimationComponent` behavior are unchanged. No dependency or
+license changes. `docs/architecture/animation.md` documents the runtime boundary.
+
+Focused `gameplay.animation` tests cover clip/pose interpolation, deterministic 1D blending, CPU pose
+deformation, state crossfade timing, opt-in root motion, loop-boundary notify delivery, asset
+round-trip, and invalid clip/cycle/parameter diagnostics. Debug `scripts\build.cmd windows-debug`
+and Release `scripts\build.cmd windows-release` passed with CTest **25/25** each. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed.
+
+Limits: this slice provides a runtime graph API and standalone parser, not ResourceManager graph
+identity/reload, Blueprint graph assignment/Inspector display, a graph editor, or a graph-driven
+starter character. Montages, curves, sync groups, Anim LOD, profiling, IK, retargeting, compression,
+and GPU skinning remain deferred. **Pending human verification:** review ADR 0028's `.fpanim` asset
+boundary, transition/notify ordering, local-pose and root-motion contracts; manually load a graph in a
+native animation consumer once Blueprint/ResourceManager assignment is added. No visual/GPU/manual
+GUI check was performed for this runtime-only slice.
+
 ## R7 issue #42 — Production physics layer (first vertical slice)
 
 ADR 0027 is **Proposed - needs human review**. `physics::World` now provides engine-owned raycast,

@@ -167,10 +167,11 @@ target_link_libraries(fps_game_objects PUBLIC fps_scene fps_resources)
 set_target_properties(fps_game_objects PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_game_objects)
 
-add_library(fps_animation STATIC engine/animation/animation-system.cpp)
+add_library(fps_animation STATIC engine/animation/animation-system.cpp
+    engine/animation/animation-graph.cpp)
 target_include_directories(fps_animation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_animation PUBLIC cxx_std_20)
-target_link_libraries(fps_animation PUBLIC fps_resources)
+target_link_libraries(fps_animation PUBLIC fps_resources fps_scene)
 set_target_properties(fps_animation PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_animation)
 
