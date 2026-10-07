@@ -5,6 +5,7 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "projects/fps-editor/project.hpp"
 
@@ -74,8 +75,8 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
-        require(authored.entities().size() == 14,
-                "starter scene must contain arena geometry, targets, banner and audio emitter");
+        require(authored.entities().size() == 15,
+                "starter scene must contain arena geometry, targets, banner, emitter and bot");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
@@ -86,6 +87,23 @@ int main(int argc, char **argv) {
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        const auto botInstance = std::find_if(
+            authored.entities().begin(), authored.entities().end(), [](const auto &entity) {
+                return entity.gameObject &&
+                       entity.gameObject->blueprintResource == "gameobjects/starter-bot.fpsobj";
+            });
+        require(botInstance != authored.entities().end(),
+                "starter arena must include the Blueprint-backed bot instance");
+        const auto botDefinition = scene::resolveGameObjectInstance(resources, *botInstance);
+        const auto botWeaponComponent =
+            std::find_if(botDefinition.composition.components.begin(),
+                         botDefinition.composition.components.end(), [](const auto &component) {
+                             return std::holds_alternative<scene::WeaponComponent>(component);
+                         });
+        require(botWeaponComponent != botDefinition.composition.components.end() &&
+                    std::get<scene::WeaponComponent>(*botWeaponComponent).weaponId ==
+                        "starter-bot-rifle",
+                "bot weapon must resolve from its data-driven Blueprint");
         const auto *signal = authored.find(14);
         require(signal && signal->gameObject,
                 "starter arena must author a stable-identity positional emitter");
@@ -270,7 +288,7 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 14,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 15,
                 "starter project scene must survive project-backed save/reload unchanged");
         const auto copiedSceneBytesBeforeNavigation = fileContents(copiedProject.sceneFile());
         resources::ResourceManager copiedResources(copiedProject.assetRoot());
@@ -294,15 +312,140 @@ int main(int argc, char **argv) {
                 "starter route must turn around the center cover instead of crossing it");
         require(fileContents(copiedProject.sceneFile()) == copiedSceneBytesBeforeNavigation,
                 "baking navigation must not modify the authored starter scene");
+
+        auto botEntities = entities;
+        const auto botSpawn = botInstance->transform.position;
+        const auto botId = botInstance->id;
+        std::erase_if(botEntities, [&](const auto &entity) { return entity.id == botId; });
+        const auto botSettings = gameplay::loadBotConfig(project.assetRoot() / "bot.cfg");
+        require(botSettings.reactionSeconds == .35f && botSettings.aimErrorDegrees == 3,
+                "bot reaction and aim tuning must load from project data");
+        gameplay::Bot starterBot(botEntities, starterNavigation, botSpawn, botSettings,
+                                 std::get<scene::WeaponComponent>(*botWeaponComponent));
+        gameplay::BotFrame botState;
+        for (int tick = 0; tick < 300; ++tick)
+            botState = starterBot.advance(1.f / 60.f);
+        require(botState.state != gameplay::BotState::Idle,
+                "bot must leave idle after acquiring a visible target");
+        require(std::abs(botState.position.x - botSpawn.x) > .05f ||
+                    std::abs(botState.position.z - botSpawn.z) > .05f,
+                "bot must move using the baked navigation path");
+        require(std::any_of(botState.targets.begin(), botState.targets.end(),
+                            [](const auto &target) { return target.health < target.maxHealth; }),
+                "bot must use Combat to damage a target after reaction delay");
+        starterBot.reset();
+        const auto resetBot = starterBot.advance(0);
+        require(resetBot.state == gameplay::BotState::Idle && resetBot.target == 0 &&
+                    resetBot.weapon.magazine ==
+                        std::get<scene::WeaponComponent>(*botWeaponComponent).magazine,
+                "bot reset must restore idle state, target health and weapon state");
+
+        auto occludedConfig = botSettings;
+        occludedConfig.reactionSeconds = 0;
+        occludedConfig.engageDistance = 20;
+        auto centerTargetOnly = botEntities;
+        std::erase_if(centerTargetOnly, [](const auto &entity) {
+            return entity.collider.target != 0 && entity.collider.target != 2;
+        });
+        auto centerTarget =
+            std::find_if(centerTargetOnly.begin(), centerTargetOnly.end(),
+                         [](const auto &entity) { return entity.collider.target == 2; });
+        centerTarget->transform.position.y = 2.3f;
+        gameplay::Bot occludedBot(centerTargetOnly, starterNavigation, {0, 0, -1}, occludedConfig,
+                                  std::get<scene::WeaponComponent>(*botWeaponComponent));
+        const auto occludedFrame = occludedBot.advance(1.f / 60.f);
+        require(occludedFrame.state == gameplay::BotState::Idle && occludedFrame.target == 0,
+                "bot must not acquire a target through center cover");
+
+        auto controlledConfig = botSettings;
+        controlledConfig.reactionSeconds = 1;
+        controlledConfig.engageDistance = 20;
+        controlledConfig.aimErrorDegrees = 0;
+        auto westTargetOnly = botEntities;
+        std::erase_if(westTargetOnly, [](const auto &entity) {
+            return entity.collider.target != 0 && entity.collider.target != 1;
+        });
+        gameplay::Bot delayedBot(westTargetOnly, starterNavigation, {-4, 0, -5}, controlledConfig,
+                                 std::get<scene::WeaponComponent>(*botWeaponComponent));
+        auto delayedFrame = delayedBot.advance(.25f);
+        delayedFrame = delayedBot.advance(.25f);
+        require(delayedFrame.target == 1 && delayedFrame.weapon.magazine == 12 &&
+                    delayedFrame.reactionRemaining > .4f &&
+                    delayedFrame.targets.front().health == 100,
+                "configured reaction time must delay the first shot");
+        for (int tick = 0; tick < 40; ++tick)
+            delayedFrame = delayedBot.advance(1.f / 60.f);
+        require(delayedFrame.targets.front().health < 100,
+                "a zero-error bot must hit the visible target after its reaction delay");
+
+        controlledConfig.reactionSeconds = 0;
+        controlledConfig.aimErrorDegrees = 45;
+        gameplay::Bot inaccurateBot(westTargetOnly, starterNavigation, {-4, 0, -5},
+                                    controlledConfig,
+                                    std::get<scene::WeaponComponent>(*botWeaponComponent));
+        gameplay::BotFrame inaccurateFrame;
+        for (int tick = 0; tick < 12; ++tick)
+            inaccurateFrame = inaccurateBot.advance(1.f / 60.f);
+        require(inaccurateFrame.targets.front().health == 100,
+                "configured large aim error must produce observable misses");
+
+        auto obstacleEntities = entities;
+        std::erase_if(obstacleEntities,
+                      [](const auto &entity) { return entity.collider.target != 0; });
+        auto elevatedTarget =
+            *std::find_if(entities.begin(), entities.end(),
+                          [](const auto &entity) { return entity.collider.target == 1; });
+        elevatedTarget.id = 100;
+        elevatedTarget.name = "Elevated Bot Test Target";
+        elevatedTarget.transform.position = {5, 4.5f, -4};
+        elevatedTarget.collider.target = 4;
+        elevatedTarget.target = 4;
+        obstacleEntities.push_back(elevatedTarget);
+        const auto obstacleNavData = navigation::NavigationSystem::bake(obstacleEntities);
+        navigation::NavigationSystem obstacleNavigation(obstacleNavData);
+        const auto obstacleRoute = obstacleNavigation.findPath({-5, 0, -4}, {5, 0, -4});
+        require(obstacleRoute && obstacleRoute.points.size() > 2,
+                "bot test fixture must have a navigable path around the cover obstacle");
+        auto obstacleConfig = controlledConfig;
+        obstacleConfig.reactionSeconds = 0;
+        obstacleConfig.aimErrorDegrees = 0;
+        obstacleConfig.engageDistance = 2;
+        gameplay::Bot obstacleBot(obstacleEntities, obstacleNavigation, {-5, 0, -4}, obstacleConfig,
+                                  std::get<scene::WeaponComponent>(*botWeaponComponent));
+        const auto obstacleMovement = obstacleBot.advance(2.f / 60.f);
+        require(obstacleMovement.target == 4 &&
+                    obstacleMovement.state == gameplay::BotState::Navigate,
+                "bot must perceive the visible target above the cover before navigating");
+        gameplay::BotFrame obstacleProgress = obstacleMovement;
+        for (int tick = 0; tick < 120; ++tick)
+            obstacleProgress = obstacleBot.advance(1.f / 60.f);
+        require(std::abs(obstacleProgress.position.x + 5) > .25f ||
+                    std::abs(obstacleProgress.position.z + 4) > .25f,
+                "bot must move along its route around the authored obstacle");
+
+        TemporaryRoot invalidBotConfig;
+        const auto badConfigPath = invalidBotConfig.path / "bot.cfg";
+        {
+            std::ofstream output(badConfigPath);
+            output << "version=1\nspeed=2\nperception-range=30\nreaction-seconds=-1\n"
+                      "aim-error-degrees=3\nengage-distance=7\n";
+        }
+        bool invalidBotRejected = false;
+        try {
+            (void)gameplay::loadBotConfig(badConfigPath);
+        } catch (const std::exception &) {
+            invalidBotRejected = true;
+        }
+        require(invalidBotRejected, "invalid bot configuration must fail with a diagnostic");
         require(offlineAudio.stop(emitterPlayback.handle) &&
                     offlineAudio.stop(firingPlayback.handle) &&
                     fileContents(project.sceneFile()) == authoredSceneBytes,
                 "runtime emitter/shot start-stop must leave the authored scene byte-for-byte "
                 "unchanged");
 
-        std::cout
-            << "Starter project/scene, Blueprint arena resolution, two Combat weapon variants, "
-               "navigation bake/query, movement, reload, fall-death/reset and save/reload passed\n";
+        std::cout << "Starter project/scene, Blueprint bot, navigation, perception, reaction, aim "
+                     "tuning, "
+                     "movement, combat and player loop passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

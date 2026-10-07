@@ -27,6 +27,7 @@ Priority: **P0** foundation/architectural blocker - **P1** required for producti
 | M4.4 Animation Foundation | COMPLETE | DONE as foundation: CPU skinning, one skin, one clip component. |
 | **M4.5 Audio Foundation** | COMPLETE | **ACCEPTED.** Physical-device listening passed 2026-10-06: rifle shot, positional loop/distance attenuation, pause/resume and stop. Commit `0c28b4d`. |
 | **M4.6 Navigation** | COMPLETE (foundation) | **ACCEPTED.** Recast/Detour bake, versioned nav resource, path query/follow, editor bake/stale workflow and editor/runtime visualization. Static box colliders/single tile only. |
+| **M4.7 Basic Bot Foundation** | IMPLEMENTED | One scene-backed bot consumes navigation, raycast LOS, reaction/aim tuning and Combat. Debug/Release integration pass; native visual check pending. |
 
 Repository facts that shape the plan: `engine/` has animation, audio, core, navigation, physics, platform, renderer, resources and scene; `gameplay/fps` = Player + Combat; `projects/fps-editor` is dominated by one ~4.3k-line `main.cpp`; `engine/renderer/renderer.cpp` is ~2.6k lines with no render graph; animation vertex updates wait for device idle. 20 CTest suites. Deps: spdlog, SDL3, Vulkan-Headers, Jolt, Dear ImGui, cgltf, stb, miniaudio, Recast and Detour. EnTT is *not* currently in use. No CI GitHub issues/milestones existed.
 
@@ -191,7 +192,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Unreal | Ours | Status | Current | Missing | Pri | Depends | Ph | Ed/RT/Plug |
 |---|---|---|---|---|---|---|---|---|
 | Navigation / Recast | Navigation | FOUNDATION ONLY (M4.6) | Recast bake from static box colliders, versioned `.fpsnav`, Detour query/follow, editor overlay | dynamic/streamed nav, non-box colliders, links, multi-agent | P0 | - | R1 | Y/Y/N |
-| AI Controller / simple bot | M4.7 bots | PLANNED | - | all | P1 | nav | R1 | Y/Y/N |
+| AI Controller / simple bot | M4.7 bots | FOUNDATION ONLY | gameplay::Bot; one configured bot, LOS, Detour movement and Combat; verification tracked in status.md | production AI framework, shared controller health, editor tuning UI | P1 | nav | R1 | Y/Y/N |
 | Perception / BT / Blackboard (+editors) | AI framework | MISSING | - | all | P2 | bots, graph editor | R13 | Y/Y/N |
 | State Tree / EQS / Smart Objects | - | MISSING | - | all | P2 | BT | R13 | Y/Y/N |
 | Mass Entity | Crowd framework | DEFERRED | - | - | P3 | nav | R13 | N/Y/N |
@@ -218,12 +219,12 @@ Spec M5 is preserved as issue `ai-dev-core` (agent tool interface, bounded conte
 
 ## 8. Highest-priority next work
 
-1. M4.7 Basic Bot Foundation, consuming the accepted M4.6 navigation path.
-2. M4.8 Packaged Sandbox (finish the remaining M4 exit criteria).
+1. M4.8 Packaged Sandbox (finish the remaining M4 exit criteria).
+2. Review M4.7 ADR 0017's bot-tuning ownership proposal during slice acceptance.
 3. Start **R2 P0 ADRs in parallel**: reflection, serialization/versioning, module/plugin boundary, editor architecture split. These are the biggest architectural risk if deferred, because each new component/editor increases migration cost.
 4. Render graph ADR (R4) - gates all rendering and thumbnails.
 
-M4.6 is accepted. M4.7 and M4.8 remain in R1 specification order. R2+ implementation must not begin until M4 exit unless the owner explicitly approves ADR-only work.
+M4.6 is accepted and M4.7 is implemented with Release/manual verification pending. M4.8 remains next in R1 specification order. R2+ implementation must not begin until M4 exit unless the owner explicitly approves ADR-only work.
 
 ## 9. Intentionally excluded or deferred
 

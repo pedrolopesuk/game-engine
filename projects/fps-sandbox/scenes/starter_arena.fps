@@ -139,3 +139,13 @@ texture ""
 gameobject "gameobjects/signal-emitter.fpsobj"
 weapon-overrides 0
 end
+entity 15 StarterBot
+transform -5 0 -1 0.7 1.6 0.7 0 0 0
+mesh 0 1 1 1 1 1 0
+collider 0 0 0 0 0
+parent 0
+asset ""
+texture ""
+gameobject "gameobjects/starter-bot.fpsobj"
+weapon-overrides 0
+end

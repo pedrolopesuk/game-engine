@@ -10,6 +10,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -141,6 +142,10 @@ void runApplication(const ApplicationOptions &options) {
                      : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);
         std::unique_ptr<renderer::Renderer> renderer;
         std::unique_ptr<navigation::NavigationSystem> navigationDebug;
+        std::unique_ptr<gameplay::Bot> bot;
+        std::uint64_t botEntityId = 0;
+        core::Vec3 botSpawn{};
+        gameplay::BotFrame botFrame;
         bool navigationOverlayReported = false;
         std::unique_ptr<gameplay::Player> player;
         std::vector<scene::Entity> runtimeEntities;
@@ -192,9 +197,16 @@ void runApplication(const ApplicationOptions &options) {
                              navResource.info.id.value);
                 }
             }
+            if (!navigationDebug) {
+                const auto baked = navigation::NavigationSystem::bake(runtimeEntities);
+                navigationDebug = std::make_unique<navigation::NavigationSystem>(baked);
+                log.info("subsystem=navigation event=runtime-baked-for-bot");
+            }
             for (const auto &entity : runtimeEntities) {
                 if (!entity.gameObject)
                     continue;
+                if (entity.gameObject->blueprintResource == "gameobjects/starter-bot.fpsobj")
+                    botEntityId = entity.id;
                 const auto composition =
                     scene::resolveGameObjectInstance(renderer->resourceManager(), entity);
                 const scene::MeshComponent *meshComponent = nullptr;
@@ -230,6 +242,12 @@ void runApplication(const ApplicationOptions &options) {
             }
             playerTuning = gameplay::loadPlayerConfig(project.assets);
             starterWeapon = scene::loadWeaponComponent(renderer->resourceManager(), options.weapon);
+            if (botEntityId == 0)
+                throw std::runtime_error("starter scene is missing its Starter Bot instance");
+            const auto botSpawnEntity =
+                std::find_if(runtimeEntities.begin(), runtimeEntities.end(),
+                             [&](const auto &entity) { return entity.id == botEntityId; });
+            botSpawn = botSpawnEntity->transform.position;
             const auto firing = renderer->resourceManager().loadAudio("audio/rifle-shot.wav");
             if (firing)
                 firingClip = firing.data;
@@ -314,6 +332,14 @@ void runApplication(const ApplicationOptions &options) {
                 if (!started && startAction.pressed) {
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
                                                                 starterWeapon);
+                    auto botWorld = runtimeEntities;
+                    std::erase_if(botWorld,
+                                  [&](const auto &item) { return item.id == botEntityId; });
+                    const auto botWeapon = scene::loadWeaponComponent(
+                        renderer->resourceManager(), "gameobjects/starter-bot.fpsobj");
+                    const auto botConfig = gameplay::loadBotConfig(project.assets / "bot.cfg");
+                    bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
+                                                          botConfig, botWeapon);
                     started = true;
                     for (const auto &actor : animatedActors)
                         animationSystem.play(actor.id, actor.resource, actor.settings);
@@ -359,6 +385,10 @@ void runApplication(const ApplicationOptions &options) {
                     activeAudio.clear();
                     emitterPlayback.clear();
                     player.reset();
+                    bot.reset();
+                    for (auto &entity : runtimeEntities)
+                        if (entity.id == botEntityId)
+                            entity.transform.position = botSpawn;
                     for (const auto &actor : animatedActors) {
                         animationSystem.remove(actor.id);
                         renderer->setAnimatedMesh(actor.id, actor.mesh, {});
@@ -382,6 +412,21 @@ void runApplication(const ApplicationOptions &options) {
                                 activeAudio.push_back(played.handle);
                         }
                     }
+                }
+                if (started && !paused && bot) {
+                    if (input.action(InputAction::Reset).pressed) {
+                        bot->reset();
+                        for (auto &entity : runtimeEntities)
+                            if (entity.id == botEntityId)
+                                entity.transform.position = botSpawn;
+                    }
+                    botFrame = bot->advance(static_cast<float>(frame.clampedSeconds));
+                    const auto actor =
+                        std::find_if(runtimeEntities.begin(), runtimeEntities.end(),
+                                     [&](const auto &item) { return item.id == botEntityId; });
+                    if (actor != runtimeEntities.end())
+                        actor->transform.position = botFrame.position;
+                    renderer->setScenario(runtimeEntities);
                 }
                 if (started && !paused && !animatedActors.empty()) {
                     animationSystem.advance(frame.clampedSeconds);
@@ -514,6 +559,7 @@ void runApplication(const ApplicationOptions &options) {
             player.reset();
             log.info("subsystem=physics event=shutdown");
         }
+        bot.reset();
     }
     log.info("subsystem=platform event=shutdown");
     log.info("subsystem=core event=shutdown");

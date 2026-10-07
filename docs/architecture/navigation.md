@@ -55,5 +55,6 @@ baking and rebuilding it remain explicit editor actions.
 
 One static, single-tile mesh and one baked agent configuration only. No automatic dynamic rebuild,
 non-box static collider rasterization, multiple agent radii/areas, off-mesh links, tile streaming,
-crowd avoidance, nav modifiers, world-partition support or AI bot is included. `fps_navigation` is the
-M4.7 bot consumer boundary, not a general AI framework.
+crowd avoidance, nav modifiers, world-partition support or general AI framework is included.
+`gameplay::Bot` consumes the path/query/follow API for M4.7; its behavior and physics policy stay
+outside `fps_navigation`. See `docs/architecture/bots.md`.

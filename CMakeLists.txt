@@ -179,8 +179,8 @@ target_link_libraries(fps_physics PUBLIC fps_core fps_scene PRIVATE Jolt)
 set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
-add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp)
-target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects)
+add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp)
+target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
@@ -287,7 +287,7 @@ if(BUILD_TESTING)
     set_tests_properties(integration.player PROPERTIES TIMEOUT 30)
     add_executable(fps_starter_project_tests tests/integration/starter-project-tests.cpp)
     target_link_libraries(fps_starter_project_tests PRIVATE fps_player fps_animation fps_audio
-        fps_navigation)
+        fps_navigation fps_game_objects)
     fps_target_warnings(fps_starter_project_tests)
     add_test(NAME integration.starter-project
         COMMAND fps_starter_project_tests "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox")

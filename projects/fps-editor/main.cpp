@@ -8,6 +8,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
@@ -1595,6 +1596,9 @@ int main() {
         bool playing = false;
         std::unique_ptr<fps::core::Camera> playCamera;
         std::unique_ptr<fps::gameplay::Player> player;
+        std::unique_ptr<fps::gameplay::Bot> bot;
+        std::unique_ptr<fps::navigation::NavigationSystem> runtimeNavigation;
+        std::uint64_t botEntityId = 0;
         std::array<std::array<float, 4>, 3> targetTints{};
         float hitMarker = 0;
         std::string status = "Ready";
@@ -2245,6 +2249,9 @@ int main() {
                 runtimeScene = fps::scene::Scene{};
                 playCamera.reset();
                 player.reset();
+                bot.reset();
+                runtimeNavigation.reset();
+                botEntityId = 0;
                 window.setMouseCaptured(false);
                 playing = false;
                 paused = false;
@@ -2389,12 +2396,16 @@ int main() {
                     std::vector<std::pair<std::uint64_t, fps::audio::PlaybackHandle>>
                         candidateEmitterPlayback;
                     std::vector<std::uint64_t> blueprintInstances;
+                    std::uint64_t candidateBotId = 0;
                     for (const auto &entity : candidateScene.entities())
                         if (entity.gameObject)
                             blueprintInstances.push_back(entity.id);
                     for (const auto entityId : blueprintInstances) {
                         const auto resolved = fps::scene::resolveGameObjectInstance(
                             renderer.resourceManager(), *candidateScene.find(entityId));
+                        if (resolved.composition.resource.value ==
+                            "gameobject://gameobjects/starter-bot.fpsobj")
+                            candidateBotId = entityId;
                         const fps::scene::MeshComponent *meshComponent = nullptr;
                         const fps::scene::AnimationComponent *animationComponent = nullptr;
                         const fps::scene::AudioEmitterComponent *audioEmitter = nullptr;
@@ -2442,6 +2453,23 @@ int main() {
                     }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon);
+                    std::unique_ptr<fps::gameplay::Bot> candidateBot;
+                    std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
+                    if (candidateBotId != 0) {
+                        const auto baked =
+                            fps::navigation::NavigationSystem::bake(candidateScene.worldEntities());
+                        candidateNavigation =
+                            std::make_unique<fps::navigation::NavigationSystem>(baked);
+                        auto botEntities = candidateScene.worldEntities();
+                        const auto spawn = candidateScene.worldTransform(candidateBotId).position;
+                        std::erase_if(botEntities,
+                                      [&](const auto &item) { return item.id == candidateBotId; });
+                        const auto botWeapon = fps::scene::loadWeaponComponent(
+                            renderer.resourceManager(), "gameobjects/starter-bot.fpsobj");
+                        const auto botConfig = fps::gameplay::loadBotConfig(assets / "bot.cfg");
+                        candidateBot = std::make_unique<fps::gameplay::Bot>(
+                            botEntities, *candidateNavigation, spawn, botConfig, botWeapon);
+                    }
                     const auto initialFrame = candidatePlayer->advance(window.input(), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
@@ -2451,6 +2479,9 @@ int main() {
                     for (const auto &started : candidateEmitterPlayback)
                         emitterPlayback.emplace(started.first, started.second);
                     player = std::move(candidatePlayer);
+                    bot = std::move(candidateBot);
+                    runtimeNavigation = std::move(candidateNavigation);
+                    botEntityId = candidateBotId;
                     playCamera = std::move(candidateCamera);
                     weapon = loadedWeapon;
                     hitMarker = 0;
@@ -2458,7 +2489,7 @@ int main() {
                     playing = true;
                     if (layoutSettings.bottomTab == 0)
                         layoutSettings.dockExpanded = false;
-                    status = "Playing with assets/player.cfg and assets/test-rifle.fpsobj";
+                    status = "Playing with Player and Starter Bot runtime";
                     log.info("subsystem=editor event=play-started speed=" +
                              std::to_string(tuning.speed) + " weapon=" + weapon.displayName +
                              " damage=" + std::to_string(weapon.damage) +
@@ -4447,6 +4478,19 @@ int main() {
                 // viewport owns input, but the weapon/combat tick must not be skipped.
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(window.input(), deltaSeconds);
+                if (bot) {
+                    if (window.input().action(fps::core::InputAction::Reset).pressed)
+                        bot->reset();
+                    const auto botFrame = bot->advance(static_cast<float>(deltaSeconds));
+                    if (const auto *actor = runtimeScene.find(botEntityId)) {
+                        auto transform = runtimeScene.worldTransform(botEntityId);
+                        transform.position = botFrame.position;
+                        runtimeScene.setWorldTransform(botEntityId, transform);
+                    }
+                    if (botFrame.combat.hits > 0)
+                        std::cout << "editor: bot hit target " << botFrame.target << '\n'
+                                  << std::flush;
+                }
                 if (frame.combat.shots > 0 && firingClip) {
                     for (int shot = 0; shot < frame.combat.shots; ++shot) {
                         const auto played =

@@ -1,11 +1,11 @@
 # Current implementation status
 
-## Roadmap status — 2026-10-06
+## Roadmap status — 2026-10-07
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.6 and M4-VS1 are complete.
-- **Next:** M4.7 Basic Bot Foundation, then M4.8 Packaged Sandbox, in specification order.
+- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.7 and M4-VS1 are implemented.
+- **Next:** M4.8 Packaged Sandbox, in specification order.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
@@ -38,9 +38,40 @@ scene byte preservation. Both editor and sandbox viewport captures were visually
 `python scripts/check-format.py` and `git diff --check` passed.
 
 Limits: one static tile, one fixed agent profile and static box colliders only. Dynamic nav, sphere/
-capsule nav obstacles, multiple agent sizes/areas, links, streaming, crowd avoidance and bots remain
-later work. Path following supplies desired waypoint advancement but does not replace the caller's
-Jolt collision/movement policy. Full M4 remains active until M4.7 and M4.8 are complete.
+capsule nav obstacles, multiple agent sizes/areas, links, streaming and crowd avoidance remain later
+work. M4.7 consumes this foundation through its own gameplay-layer Bot runtime. Path following supplies
+desired waypoint advancement but does not replace the caller's Jolt collision/movement policy. Full M4
+remains active until M4.8 is complete.
+
+## M4.7 Basic Bot Foundation — implemented; native visual verification pending
+
+`gameplay::Bot` consumes a scene snapshot, validated `BotConfig`, the bot Blueprint's existing
+`WeaponComponent`, and M4.6 `NavigationSystem`. Its fixed 60 Hz simulation uses explicit Idle,
+Navigate, Engage and Defeated states. Physics raycasts gate target acquisition and firing; when sight
+is lost, the bot only navigates toward the last position it actually saw. Reaction delay and
+deterministic angular aim error come from `assets/bot.cfg`; weapon cadence, ammunition, raycast damage,
+target health and death use the existing `Combat` path.
+
+The starter arena authors `StarterBot` as a Scene instance of `gameobjects/starter-bot.fpsobj` with
+its weapon configuration in that Blueprint. Sandbox and editor Play instantiate the same Bot runtime.
+Sandbox loads matching baked navigation or bakes a transient tile from the resolved scene; editor Play
+bakes the isolated runtime copy. Both update the visible runtime entity from the bot's physics pose.
+Design and ownership limits are in `docs/architecture/bots.md` and ADR 0017.
+
+Debug `scripts\\build.cmd windows-debug` and Release `scripts\\build.cmd windows-release` pass with
+CTest **18/18** in both configurations. `integration.starter-project`
+checks bot Blueprint resolution, route movement around center cover, blocked perception, configured
+reaction time, zero-vs-large aim error, Combat damage, and invalid bot configuration. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` pass. Native visual checks remain
+pending.
+
+Limits: one bot and static single-tile navigation. The bot targets authored damageable practice
+targets; its Combat health snapshot is separate from the player's Combat state. This is not a
+player-versus-bot mode and does not add shared health ownership, behavior trees, crowd avoidance, or
+human-like behavior. **Pending human verification:** launch the sandbox, press Space, observe the green
+Starter Bot move and fire at the arena targets; open the starter project in `fps_editor`, use Play,
+observe the runtime bot, then Stop and confirm the authored scene is unchanged. Visually inspect bot
+movement and target response in both applications.
 
 ## M4.5 Audio Foundation — accepted (6 October 2026)
 
@@ -73,9 +104,9 @@ distinct from the automated/offline tests above.
 ## M4-VS1 Starter FPS Vertical Slice — complete
 
 `projects/fps-sandbox/starter.fpsproj` is the canonical editable reference project. Its
-`scenes/starter_arena.fps` is a version-7 scene with 12 ordinary Scene entities; the floor, walls,
-cover and three targets are GameObjectInstances resolved through ResourceManager-backed `.fpsobj`
-Blueprints. CMake copies this source project beside the development executable as
+`scenes/starter_arena.fps` is a version-7 scene with 15 Scene entities; the floor, walls, cover,
+three targets, banner, signal and starter bot use ResourceManager-backed `.fpsobj` Blueprints.
+CMake copies this source project beside the development executable as
 `starter-project/` for local runtime launches; this remains the sandbox workflow, not M4.8 packaging.
 
 The sandbox loads the manifest's project-relative asset root and startup scene, resolves the same
@@ -526,8 +557,9 @@ and gameplay are unchanged. Details and intentional limits: `docs/agent/validati
   `validation-m2-signoff.md`.
 - **M3 — Editor + professional UI:** complete; see `validation-editor-m3.md` and
   `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation:** active. M4.1–M4.4 and M4-VS1 are complete; M4.5 Audio is
-  next. Implement the specified slices in order; do not substitute empty subsystem scaffolding.
+- **M4 — Content & Gameplay Foundation:** active. M4.1–M4.7 and M4-VS1 are implemented; M4.8
+  Packaged Sandbox is next. Implement the specified slices in order; do not substitute empty
+  subsystem scaffolding.
 - **M5 — AI-Native Development System:** after M4; not started. It operates on the engine primitives
   established by M4.
 - **M6 — Multiplayer Vertical Slice:** dedicated server, authoritative combat, replication,
