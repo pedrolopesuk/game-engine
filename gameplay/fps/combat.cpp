@@ -197,7 +197,7 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
             state.magazine -= 1;
             state.cooldownRemaining = config.fireInterval;
             ++events.shots;
-            const auto hit = world.raycast(origin, forward, config.range);
+            const auto hit = world.raycast(origin, forward, config.range, physics::QueryFilter{});
             if (!hit) {
                 continue;
             }

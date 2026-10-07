@@ -1,0 +1,10 @@
+fps-gameplay-tags 1
+# Canonical hierarchical project tags. Parent tags must be declared first.
+Gameplay
+Gameplay.Bot
+Gameplay.Bot.Starter
+Gameplay.Weapon
+Gameplay.Weapon.Rifle
+State
+State.Alive
+State.Defeated

@@ -4,11 +4,405 @@
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: ACTIVE.** M4.1–M4.8 and M4-VS1 are implemented;
-  M4.8 clean-machine and rendered-play verification remains pending.
-- **Next:** M4 exit review; M5 remains deferred until all M4 exit checks are accepted.
+- **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
+  M4.8 clean-machine and rendered-play verification remains pending for acceptance.
+- **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
+  slice. **Authorized current work:** R3 issue #18, Visual scripting runtime first vertical slice;
+  M5 remains deferred.
+- **R3 issue #18 — Visual scripting runtime (first vertical slice):** ADR 0030 is Proposed - needs
+  human review. The engine-only `fps_script` library loads version-1 `.fpsgraph` documents through the
+  shared versioned-document framework, validates node/link ids and pin types, lowers nodes to bounded
+  instructions, and interprets per-instance variables, events, native bindings, sequence/branch control,
+  logging, and explicit-time latent delay. The sandbox optionally loads the starter training-target
+  graph and dispatches its `OnHit` event; missing graph preserves existing hit handling. Focused tests
+  cover serialization, deterministic instances, variable updates, event/function bindings, delay,
+  branching/sequence ordering, compile diagnostics, instruction exhaustion and call-depth rejection.
+  Debug `scripts\\build.cmd windows-debug` and Release `scripts\\build.cmd windows-release` passed with
+  CTest **27/27** in each configuration. clang-format 20.1.8, `python scripts/check-format.py`, and
+  `git diff --check` passed. No dependency or license changes.
+
+  This is intentionally a coherent first runtime slice of the larger issue. The current starter consumer
+  is application-level and log-only; there is not yet a typed GameObject behavior component or editor
+  Play integration. Graph data-flow for typed pins/function arguments and comparison/arithmetic outputs,
+  broad event payload wiring, graph-authored callable functions/recursion, ResourceManager integration/hot reload, UI/debugger,
+  macros/interfaces/inheritance and C++ code generation remain deferred. No dependency or license
+  changes. **Pending human verification:** review ADR 0030's VM/budget, format and deferral decisions;
+  launch `build\\windows-debug\\fps_sandbox.exe`, press Space and fire at a target, confirm a
+  `subsystem=script event=log message=training-target-hit` line, then repeat Play/Stop in `fps_editor`
+  and confirm existing behavior is unaffected. No manual GUI or visual check was performed.
+- **R7 issue #42 — Production physics layer (first vertical slice):** implementation and focused
+  tests are recorded below; ADR 0027 is Proposed - needs human review. Character-mover replacement,
+  async physics, profiling, authored joints/editor viewer, ragdoll, destruction and vehicles remain
+  deferred. No native visual/manual physics viewer check was performed.
+- **R6 issue #38 — Audio mixer, streaming & compressed formats:** the mixer/attenuation first slice is
+  implemented below; ADR 0026 is Proposed - needs human review. Streaming/compressed formats remain
+  design-only and audible verification is pending.
+- **Roadmap issue #17 — Gameplay tags and data tables:** first vertical slice implemented below;
+  ADR 0025 is Proposed - needs human review. The typed BotTuning table is consumed by StarterBot;
+  native Content Drawer visual verification remains pending.
+- **R2 issue #11 — Production Content Browser (first vertical slice):** search/filtering, versioned
+  user collections/tags, transactional asset move/reference fix-up, registry reference display and
+  command-palette actions are implemented below; ADR 0029 is Proposed - needs human review. Native
+  GUI verification is pending. Renderer thumbnails/previews, bulk/folder operations, redirectors,
+  watching and drag/drop improvements remain deferred.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## R5 issue #32 — Animation graph runtime (first vertical slice)
+
+ADR 0028 is **Proposed - needs human review**. `animation::AnimationGraph` supports clip, 1D blend,
+and joint-mask layered nodes; typed float/bool parameters; named states; conditional transitions and
+crossfade timing. `GraphPlayer` evaluates deterministic local-joint poses, emits clip-time notifies
+across loop boundaries, and returns root-translation deltas only when both runtime extraction and a
+clip node's extraction flag are enabled. `deformPose` feeds evaluated poses through the existing CPU
+skinning data path. Graph validation reports unknown clips/nodes/parameters, graph cycles, invalid
+blend points, masks, and transition values before evaluation.
+
+Standalone version-1 `.fpanim` text assets use the shared `migrateVersionedDocument` version
+negotiation; they resolve named clips against the supplied Mesh snapshot. Existing `.fps`, `.fpsobj`,
+`.fpsmesh`, `.fpsproj` and single-clip `AnimationComponent` behavior are unchanged. No dependency or
+license changes. `docs/architecture/animation.md` documents the runtime boundary.
+
+Focused `gameplay.animation` tests cover clip/pose interpolation, deterministic 1D blending, CPU pose
+deformation, state crossfade timing, opt-in root motion, loop-boundary notify delivery, asset
+round-trip, and invalid clip/cycle/parameter diagnostics. Debug `scripts\build.cmd windows-debug`
+and Release `scripts\build.cmd windows-release` passed with CTest **25/25** each. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed.
+
+Limits: this slice provides a runtime graph API and standalone parser, not ResourceManager graph
+identity/reload, Blueprint graph assignment/Inspector display, a graph editor, or a graph-driven
+starter character. Montages, curves, sync groups, Anim LOD, profiling, IK, retargeting, compression,
+and GPU skinning remain deferred. **Pending human verification:** review ADR 0028's `.fpanim` asset
+boundary, transition/notify ordering, local-pose and root-motion contracts; manually load a graph in a
+native animation consumer once Blueprint/ResourceManager assignment is added. No visual/GPU/manual
+GUI check was performed for this runtime-only slice.
+
+## R7 issue #42 — Production physics layer (first vertical slice)
+
+ADR 0027 is **Proposed - needs human review**. `physics::World` now provides engine-owned raycast,
+sphere/capsule sweep and sphere overlap APIs with two-sided 32-bit layer/mask matching, query-enabled
+filtering and ignored scene entity ids. Results retain target/entity identity and report surface id,
+friction and restitution. Combat and Bot call the descriptor-based raycast with the compatibility
+defaults; the previous `World::raycast` overload remains available.
+
+`ColliderComponent` exposes reflected friction, restitution, surface id, single-bit layer and mask.
+The version-1 `.fpsobj` fields are appended, legacy collider records default to friction 0.2,
+restitution 0, surface 0, layer 1 and all-layer mask. Blueprint resolution carries those values to the
+runtime physics body; Jolt receives the material coefficients. `.fps`, `.fpsmesh`, and `.fpsproj`
+formats and dependency pins are unchanged. A runtime fixed-joint wrapper accepts stable entity ids;
+`bodyPosition` provides copied state for tests. `exportDebugDraw` returns collider descriptors plus
+box wire lines with no renderer dependency.
+
+Focused tests cover query geometry, masks/ignore ids, failure validation, material metadata and
+Blueprint reflection/round-trip/legacy loading, fixed-joint endpoint rejection and separation
+stability, and debug export. Existing player/Combat/Bot and starter-project coverage remains green.
+`docs/architecture/physics.md` documents units, axes, query semantics and boundaries.
+
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed with
+CTest **25/25** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` passed. No dependency or license changes.
+
+Limits: this is a runtime first slice, not the entire R7 issue. `CharacterVirtual` remains the player
+mover; no async stepping/profiling, authored joint serialization/editor controls, renderer/editor
+debug viewer, ragdoll, destruction or vehicles are included. **Pending human verification:** review
+ADR 0027's layer/mask match rule, appended `.fpsobj` compatibility and runtime-only joint/debug
+export decisions. No GUI, visual, GPU or audible physics check was performed.
+
+## R6 issue #38 — Audio mixer, streaming & compressed formats (first vertical slice)
+
+ADR 0026 is **Proposed - needs human review**. `AudioSystem` now mixes voices through built-in Master,
+SFX and Ambient buses with independently validated gain. SFX/Ambient feed Master; playback options
+select a route. At the 32-voice bound, a request steals the lowest-priority eligible Playing voice,
+breaking ties by oldest play sequence and slot; paused voices are protected, and requests below all
+active priorities fail with an actionable diagnostic. Handles remain generation-checked.
+
+The deterministic synchronous offline renderer writes interleaved stereo float at 48 kHz to caller
+storage, advances the active mixer cursors and clamps summed output to `[-1,1]`; it uses no device,
+file IO or logging. The device callback reuses the same bounded mix routine and preserves try-lock,
+silence-on-contention behavior. miniaudio types remain private. Blueprint emitters now store bus,
+priority and rolloff selection alongside the existing min/max distances. `InverseDistance` preserves
+the original default formula; `Linear` is selectable. Legacy version-1 `.fpsobj` emitter entries that
+omit the added trailing fields load with Ambient/InverseDistance/priority-0 defaults. No serialized
+format version, third-party dependency or license changed. The starter sandbox passes these values to
+the audio runtime.
+
+Focused `gameplay.audio` coverage checks headless bus gain/routing, deterministic offline output,
+stereo span validation, attenuation curves, out-of-range priority, low-priority rejection, lowest
+priority/oldest voice selection, paused voice protection, stale handles and clipping. `gameplay.game-objects`
+checks new component field round-trip/validation and loading of the old v1 emitter layout. Debug and
+Release `scripts\build.cmd windows-debug` / `scripts\build.cmd windows-release` passed with CTest
+**25/25** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py` and
+`git diff --check` pass. No audible device check was performed.
+
+Limits: fixed three-bus topology only; no arbitrary submix graph, DSP/effects, meters or audio editor.
+Streaming and compressed formats are architecture-only; codec selection, licensing, buffer ownership,
+seeking and decode failures need a later reviewed decision and implementation. Attenuation settings are
+typed Blueprint properties, not standalone ResourceManager assets. **Pending human verification:**
+review ADR 0026's bus topology, equal-priority stealing, Blueprint backward-compatibility and offline
+render contract; launch `build\windows-release\fps_sandbox.exe`, press Space, fire the rifle and listen
+for `rifle-shot.wav`, confirm the looping `signal-loop.wav` remains audible and changes with distance,
+then press P to pause/resume and Q to stop the loop/return. This verifies audible behavior only; there
+is no in-editor mixer control to audition per-bus gain changes yet.
+
+## Roadmap issue #17 — Gameplay tags and data tables (first vertical slice)
+
+ADR 0025 is **Proposed - needs human review**. `GameplayTagRegistry` loads version-1 project tag data
+with deterministic nonzero 64-bit FNV-1a IDs, explicit parent validation, collision/duplicate checks,
+and hierarchical matching. The starter project loads and validates its bot tag hierarchy at startup.
+The Content Drawer validates selected `.fptags` files and reports tag count.
+
+`ResourceKind::DataTable` adds stable `table://` identity, manager-backed load/reload/cache state and
+diagnostics for bounded, versioned `.fpstable` sources. The first closed typed schema is `BotTuning`;
+the starter `StarterBot` row supplies all existing `BotConfig` tuning values to the runtime Bot. The
+old `bot.cfg` reader remains available for compatibility, while the starter runtime no longer reads
+it. The Content Drawer displays table row values read-only. `.fps`, `.fpsobj`, `.fpsmesh`, and
+`.fpsproj` formats remain unchanged; no dependency or license changes.
+
+Focused `gameplay.tags-and-data-tables` coverage exercises deterministic IDs, parent matching,
+invalid-version/missing-parent non-replacement, manager identity/loading, typed BotConfig adaptation,
+unsupported versions/extensions, and duplicate row failures. `editor.assets` checks that the Content
+Drawer validates and shows the read-only typed table row and tag-registry summary. The starter-project
+integration now gets runtime bot tuning from the ResourceManager table. Debug and Release
+`scripts\build.cmd windows-debug` / `scripts\build.cmd windows-release` passed with CTest **25/25**
+in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` pass.
+
+Limits: tags are loaded as a startup registry rather than ResourceManager resources; there is no tag
+manager/editor authoring UI. Only BotTuning tables are typed; generic schema registration, table
+editing, data-asset inheritance, cooking and migrations are deferred. **Pending human verification:**
+open `projects/fps-sandbox` in `fps_editor`, select and Validate `assets/bot-tuning.fpstable`, confirm
+the StarterBot row/typed values display read-only, select and Validate `assets/gameplay-tags.fptags`,
+confirm the tag count, then Play and verify the StarterBot still moves/engages from the table-driven
+tuning. Review ADR 0025's stable hash/collision, explicit-parent, file-format and closed-schema choices.
+
+## R2 issue #11 — Production Content Browser (first vertical slice)
+
+ADR 0029 is **Proposed - needs human review**. The Content Drawer search matches asset filename,
+relative path, kind, current validation state and editor-owned tags; kind and validation state are
+selectable filters. Named collections and asset tags persist in version-1 `.fps-editor-content` at the
+project root, outside runtime assets. Unknown versions fail without replacing the current in-memory
+metadata. Collections can be created, assets added, and tags entered from Content Drawer Details.
+
+`AssetRegistry::renameMove` refuses path escape, extension changes and overwrite, scans authored
+`.fpsobj`, `.fps`, and `.fpstable` files for exact quoted project-asset paths, structurally validates
+staged edits, then moves the asset and replaces reference documents with rollback backups. The editor
+exposes the move from selected asset Details. "Show References" opens the selected asset's existing
+ResourceManager referencer details, and search/show-reference/rename-move are command-palette entries.
+No `.fps`, `.fpsobj`, `.fpsmesh`, `.fpstable`, or `.fpsproj` format changed; no dependency or renderer
+changes. The registry graph remains authoritative for represented resource dependencies; scene links
+are fixed up during rename but are not newly indexed as AssetRegistry graph nodes.
+
+Focused registry tests cover case-insensitive path/name/tag search, kind filtering, Blueprint/scene
+reference repair and reloading/resolution after a move, destination collision rollback, and existing
+validation behavior. Collection tests cover save/load, tag round-trip, future-version rejection and
+in-memory preservation. `scripts\build.cmd windows-debug` and
+`scripts\build.cmd windows-release` passed with CTest **26/26** in each configuration. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed. No renderer or dependency
+changes.
+
+Limits: reference rewriting supports exact quoted paths in the three ADR-listed formats; rename/move
+is one asset at a time. Collections currently support project-relative members and per-asset tags;
+tag editing is per selected asset. No GPU thumbnail changes were made. **Pending human verification:**
+open the starter project in `fps_editor`, search by name/path/kind/tag, exercise both filters, create and
+reopen a collection, tag and collect an asset, use Ctrl+Shift+P for Show References and Rename/Move,
+move a Blueprint referenced by a scene, Play/Stop and verify it still resolves, and confirm a failed
+destination leaves all files unchanged. Review ADR 0029's metadata and rollback guarantees. No native
+GUI check has been performed for this slice.
+
+## R2 issue #10 — Asset Registry (first vertical slice)
+
+ADR 0024 is **Proposed - needs human review**. `resources::AssetRegistry` scans supported image,
+mesh, game-object, audio and navigation files under an asset root and assigns existing ResourceManager
+stable IDs. It reports size/write-time metadata and exposes dependency/referencer queries from the
+manager's existing graph. A per-path refresh updates changed files and removes absent paths; a rename
+is intentionally remove-old/add-new, with no redirect persistence or on-disk format change.
+
+`fps_validate_assets <asset-root>` scans and loads each supported resource, validates GameObject
+references through the existing resolver, invokes a naming-rule hook, prints errors and exits nonzero
+when validation fails. `scripts\\validate-assets.cmd <asset-root>` runs the Release tool. The Content
+Drawer's selected-asset Details now shows both **Depends On** and **Referenced By** from the same
+ResourceManager graph. `resources.asset-registry` covers scan, graph queries, missing references,
+per-file refresh, rename identity and naming-hook failures.
+
+Limits: inventory is in-memory; only resource kinds currently recognized by ResourceManager are
+indexed; arbitrary scene/project/config references, persistent redirects, filesystem watching, tags,
+registry caching/cooked runtime form and bulk refactoring remain future work. Headless validation is a
+first-slice tool rather than a packaged runtime registry. **Pending human verification:** run
+`scripts\\validate-assets.cmd projects\\fps-sandbox\\assets` and confirm success; add a deliberately
+broken `.fpsobj` under a temporary project assets folder and confirm an `ERROR` line and exit code 1;
+open the starter project in `fps_editor`, validate a game-object asset with dependencies, and confirm
+both reference directions display in Content Drawer Details. Review ADR 0024's path-ID rename policy.
+
+Debug and Release builds + CTest passed **24/24** in both configurations. clang-format **20.1.8**,
+`python scripts/check-format.py`, and `git diff --check` pass. `scripts/validate-assets.cmd
+projects\\fps-sandbox\\assets` reports 13 supported assets and zero issues. Automated integration
+coverage confirms the deliberately broken fixture produces an error and nonzero validator exit.
+
+## R2 issue #9 — Editor architecture (first structural slice)
+
+ADR 0023 is **Proposed - needs human review**. The pinned Dear ImGui 1.91.9b release does not expose
+docking APIs, so the dependency remains pinned and the existing manual M3 workspace stays in use.
+Native menu construction and command metadata/search now live in `editor-menus.cpp` and
+`editor-commands.cpp`; Scene Outliner rendering moved to `scene-panel.cpp`. `AssetEditorHost` owns
+stable document-tab identity/selection, with the existing Scene and one open `.fpsobj` Blueprint
+presented as Inspector tabs. Existing typed documents still own serialization, dirty state, save
+prompts, and unified undo/redo. Ctrl+Shift+P opens a searchable palette whose command ids dispatch
+through the same existing menu-action switch. Focused `editor.architecture` checks search, shortcut
+metadata, duplicate-id rejection, two-document activation, close/fallback and unknown-id failures.
+
+The extraction is deliberately incremental, not the full issue: Inspector/property widgets, Blueprint
+document widgets, Content Drawer, viewport interactions, and Play lifecycle remain in `main.cpp`; the
+host currently permits only one open Blueprint asset; generic asset-editor implementations, docking,
+workspace layouts/settings and broader command callback/plugin APIs remain future issue #9 work. No
+`.fps`, `.fpsobj`, `.fpsmesh`, or `.fpsproj` format changed.
+
+Debug `scripts/build.cmd windows-debug` and Release `scripts/build.cmd windows-release` passed with
+CTest **22/22** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` passed. Native `editor-visual-test.ps1 -ExerciseLayout` and `-ExerciseAssetBrowser`
+passed in Debug; the 1024×741 layout capture was visually inspected. The native
+`-ExerciseBlueprintWorkflow` attempt did not pass: the workflow opened and saved its test Blueprint,
+but its fixed Inspector click left Damage at 30. The same failure is documented by the pre-existing
+issue #8 native workflow; this run does not establish whether the tab UI or the harness coordinates
+caused the missed edit. **Pending human verification:** click between Scene and Blueprint tabs, verify
+each dirty marker independently, use Ctrl+Shift+P to dispatch a menu action, and repeat the Blueprint
+damage edit/save/dirty close workflow interactively. Save/Discard/Cancel behavior also needs manual
+confirmation after switching tabs.
+
+## R2 issue #8 — Unified editor transactions (first vertical slice)
+
+ADR 0022 records the proposed editor-wide snapshot transaction model as **Proposed - needs human
+review**. Scene and open `.fpsobj` Blueprint changes now share one chronological undo/redo stack with
+a 128-entry bound. Existing transform, create/delete, rename, hierarchy, and Blueprint property/
+component edit commit points feed the shared history. Scoped transactions can group Scene and Blueprint
+changes atomically and restore captured values when abandoned. Opening/replacing a Scene or Blueprint
+clears history so snapshots cannot cross document identities.
+
+Dirty state still compares current values with the independent saved Scene/Blueprint baselines; undo to
+a saved value clears that document's dirty state, and saving leaves history intact. Existing
+Save/Discard/Cancel flows remain unchanged. `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` data formats
+are unchanged. `docs/architecture/editor-ui.md` describes the boundary and lifecycle.
+
+Debug `scripts/build.cmd windows-debug` and Release `scripts/build.cmd windows-release` passed with
+CTest **21/21** in each configuration. `editor.blueprints` covers cross-document ordering and dirty
+baseline restoration, grouped two-document undo/redo, abandoned-scope rollback, branch invalidation,
+128-entry bounds, and a deterministic 96-edit mixed-document fuzz-style undo/redo sequence. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed.
+
+Native `editor-visual-test.ps1 -ExerciseBlueprintWorkflow` was attempted in Debug but **did not pass**:
+the scripted Inspector interaction left weapon damage at 30 instead of changing it before Save. The
+app opened the Blueprint and logged a successful save; this failed interaction does not establish that
+the new undo stack caused the problem. **Pending human verification:** open the starter project in
+`fps_editor`; perform one Scene rename/transform, then a Blueprint property edit; press Ctrl+Z twice
+and Ctrl+Y twice to confirm chronological cross-document undo/redo; verify each dirty marker follows
+its independent save baseline, saving one document does not change the other, and dirty close/reopen
+still honors Save, Discard, and Cancel. Also repeat the Blueprint workflow with the GUI harness after
+its Inspector coordinate interaction is corrected.
+
+Limits: transactions are value snapshots for the current Scene and one open Blueprint, not reflected
+property deltas. History resets on document replacement, has no history panel, and does not cover
+multi-file persistence, collaboration, or other asset-document kinds. ADR 0022's snapshot/grouping
+policy and history bound need human review.
+
+## R2 issue #6 — Serialization, versioning & collaboration-safe formats (first vertical slice)
+
+ADR 0021 records the proposed source-text/cooked-payload policy, sequential in-memory migration
+contract, scene-local stable-ID guarantees, and deferral of per-entity files. The shared
+`engine/scene/versioned-document.*` pipeline is consumed by `.fps` and `.fpsobj`. All scene versions
+v1-v7 migrate to the strict current v7 parser; `.fpsobj` v1 uses shared version negotiation and
+retains its reflected serialization layout. Existing source files are not rewritten during load.
+
+Scene saves sort entities by stable ID, use classic-locale numbers and round-trip float precision,
+and retain fixed record order. IDs remain nonzero and unchanged across migration/save/load, are never
+reused in a Scene after deletion, and allocation continues above loaded IDs. Per-entity external
+files, cooked formats and framework adoption by `.fpsmesh`, `.fpsproj`, `.fpsnav` and other current
+formats remain out of scope.
+
+Tests cover successful migration from each legacy scene version, legacy defaults, invalid/future
+version diagnostics, malformed legacy data, stable IDs, deterministic scene order and existing
+`.fpsobj` byte compatibility. `scripts\build.cmd windows-debug` and
+`scripts\build.cmd windows-release` passed with CTest **21/21** in both configurations.
+clang-format **20.1.8**, `python scripts/check-format.py` and `git diff --check` passed. **Pending
+human verification:** review ADR 0021's format policy, migration contract, identity guarantees, and
+one-file-per-scene deferral; open/save the starter project in the native editor and confirm no
+authored scene or Blueprint changes unexpectedly.
+
+## R2 issue #7 — Module & plugin architecture (first vertical slice)
+
+ADR 0020 records a static-first module policy as **Proposed - needs human review**: C++ descriptors
+declare module domains, dependencies and asset/editor/runtime contributions; explicit registration
+reports duplicate and missing-dependency errors. Audio is the first real contributor (`audio/wav`,
+`audio.asset-inspector`, `audio.playback`); the sandbox validates the descriptors and gates its existing
+AudioSystem composition on the registered runtime feature. No serialized asset/project format or
+dependency changes.
+
+CMake marks editor-only targets and runs a transitive runtime-target boundary check at configure time;
+CTest checks the generated graph and verifies a negative runtime-to-editor link fixture. The descriptor
+catalogue does not yet manage module lifecycle or enable/disable, and contribution metadata does not
+replace the existing ResourceManager importer/editor UI implementations. Dynamic loading, manifest
+versioning, hot reload, external plugin ABI and marketplace remain out of scope. Native editor/audio
+workflow was not performed for this slice.
+
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed with
+CTest **21/21** in both configurations. Registration tests cover audio contributions, duplicate
+module/contribution errors and missing dependencies. `architecture.module-boundaries` checks the
+generated CMake graph and confirms its deliberately invalid transitive runtime-to-editor fixture is
+rejected; CMake also rejects a violation during configure. clang-format **20.1.8**,
+`python scripts/check-format.py` and `git diff --check` passed. **Pending human verification:** review
+ADR 0020's static-first decision, inspect CMake domain annotations and confirm the starter sandbox's
+audio continues to initialize/play through its existing native workflow.
+## Editor UI exposure pass (2026-10-07)
+
+Every runtime capability added overnight that has editable data now has editor UI:
+- Collision section (actors, Blueprint colliders, inherited view): Collision Enabled, object
+  channel, Responds To channels, physics material. Scene v8 persists these for plain actors
+  (ADR 0034, Proposed; v1-v7 migrate).
+- Audio emitter: mixer bus, attenuation curve, priority.
+- World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
+  saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.
+  HUD and editor UI now draw after post-processing.
+- Data Table and Gameplay Tags editors (Edit buttons / right-click on the asset) with validated,
+  atomic saves (`saveDataTable`, `GameplayTagRegistry::save`).
+- Editor Play now reads `bot-tuning.fpstable` like the sandbox (it previously read `bot.cfg`).
+Verification: Debug/Release builds, CTest incl. new scene-v8/world/writer/collision tests, strict
+GPU tests, format/diff. Pending human verification: native UI walkthrough. Not yet exposed: script
+graph and animation graph assignment (needs runtime wiring), joints (runtime only).
+
+## R4 issue #28 — HDR scene color and post-process first slice
+
+The scene renders to RGBA16F when supported (LDR swapchain-format fallback is logged). The
+composite pass applies validated `PostProcessSettings` (exposure, None/Reinhard/ACES-fitted
+tonemapping, contrast, saturation, vignette) via push constants; defaults are an exact identity.
+API: `Renderer::setPostProcess` / `postProcess`. ADR 0032 (Proposed). Verification: new
+`renderer.post-process` unit test; strict Debug/Release GPU tests render a graded frame
+validation-clean; the default visual capture is unchanged. Pending human verification: try graded
+settings visually; there is no editor UI for them yet. Remaining: bloom, AA, AO, SSR, LUTs, volumes.
+
+## R4 issue #24 — Frame-lifetime resource retirement (render graph groundwork)
+
+The renderer now tracks a submission index per frame slot and releases replaced GPU buffers only
+after every frame submitted before the release has completed (ADR 0031, Proposed). CPU-skinned
+overrides own one buffer per frame slot; `setAnimatedMesh` stages vertices and `render()` uploads
+into the current slot right after its fence wait. Per-frame animated updates, override
+replacement/removal, imported-mesh and imported-texture revision reloads and UI buffer growth no
+longer call
+`vkDeviceWaitIdle`. `RendererStats` gains `deviceIdleWaits` (remaining non-shutdown stalls) and
+`deferredReleases`.
+
+A graphics-API-free frame graph (`fps_frame_graph`) now orders the scene/HUD/editor-UI passes each
+frame, culls unused passes and derives state transitions; `renderer.frame-graph` unit tests cover
+ordering, culling, side effects, transitions, lifetimes and invalid graphs.
+
+Verification: strict Debug and Release `--gpu-tests` (validation + synchronization validation)
+assert zero device-idle waits across 24 animated update frames and across an in-flight override
+replacement, with no validation warnings or errors.
+
+The scene now renders offscreen and a composite pass copies it to the swapchain; the graph's
+scene-color transition is an explicit barrier (`graphBarriers`). Strict GPU tests stay validation-
+and sync-clean, and the renderer visual capture matched its reference colors.
+
+Limits: transient images are not yet allocated/aliased by the graph; the editor UI font texture upload
+still waits for the device; `renderer.cpp` is not split yet. Pending human verification:
+watch the animated banner in sandbox/editor Play for flicker or stale frames.
 
 ## R2 issue #5 — Property reflection first vertical slice
 

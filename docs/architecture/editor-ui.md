@@ -4,6 +4,24 @@
 
 The editor is a native Dear ImGui workspace rendered through the existing engine-owned UI draw path. It uses a manually composed dock layout rather than ImGui's docking branch, which is not part of the pinned dependency. The menu and action toolbar span the window. The work area is a narrow left tool rail, a dominant 3D viewport, and a right column split between Outliner and Inspector. A tabbed dock spans the window above a compact status bar.
 
+The shell is being split incrementally along real responsibilities. `main.cpp` remains the application
+composition/frame loop; `scene-panel.cpp` owns the recursive Outliner renderer; `editor-menus.cpp`
+owns native menu structure; and `editor-commands.cpp` owns stable command ids, labels, shortcuts and
+search. `AssetEditorHost` owns tab identity/selection only, while Scene and Blueprint objects retain
+their existing data, dirty baselines, save prompts and transaction semantics. Scene and the currently
+open `.fpsobj` Blueprint can be selected as Inspector tabs. The host supports multiple registered
+document entries, but the editor still opens one Blueprint at a time.
+
+The palette opens with **Ctrl+Shift+P** and searches the same stable command ids dispatched by the
+existing action switch. Current module extraction is intentionally incremental: Inspector editing,
+Blueprint property widgets, Content Drawer rendering, viewport interaction and Play lifecycle remain
+in `main.cpp` pending subsequent focused extractions. This is not yet a general asset-editor plugin
+API.
+
+ADR 0023 records the proposed module boundaries and toolkit decision. Pinned Dear ImGui 1.91.9b at
+`f5befd2d29e66809cd1110a152e375a7f1981f06` is the non-docking release; the docking API is absent, so
+this slice does not update the dependency or change the manually composed M3 workspace.
+
 ## Sizing and resizing
 
 `EditorLayout` derives rectangles from the current client size. The left rail and chrome rows stay compact; right-column width, Outliner height, and expanded bottom-dock height are preferred proportions clamped by viewport/panel minimums. Three draggable splitters adjust those dimensions. The dock can collapse to its tab strip, leaving the viewport dominant. Layout preferences are versioned and stored beside editor source-folder preferences; invalid or stale values fall back to defaults.
@@ -26,6 +44,17 @@ Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs wit
 
 - Viewport, Outliner, and Inspector share the existing stable entity id. Outliner filtering preserves matching ancestors; selecting a row changes viewport highlight and Inspector target.
 - Move/Rotate/Scale and Select mode share one active tool state; viewport gizmo edits and Inspector fields continue through the existing scene history and dirty-state transactions.
+- `EditorTransactions` owns one 128-entry snapshot timeline shared by the authored Scene and the open
+  `.fpsobj` Blueprint document. Scene structural/transform/hierarchy edits and Blueprint property or
+  component edits enter the same ordered stack; Undo/Redo always follows edit order, regardless of
+  which document is open or focused. A scoped transaction captures each touched document once and can
+  commit grouped changes across both, or restore them on cancellation. Selection and Play runtime state
+  are outside history. Opening/replacing a Scene or Blueprint clears history to prevent undo crossing
+  document identities.
+- Dirty markers remain comparisons against each document's saved baseline. Undoing back to the last
+  saved value clears that document's dirty marker; saving does not erase history. Existing
+  Save/Discard/Cancel document prompts are unchanged. Snapshot history is bounded and editor-only;
+  serialized `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` formats do not change.
 - Play (toolbar, Play menu or Alt+P) creates the runtime copy, including transient per-entity Blueprint
   animation playback; Pause gates simulation/input and freezes animation clocks without discarding the
   copy; Stop destroys it and restores the authored scene.

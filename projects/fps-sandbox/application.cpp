@@ -1,16 +1,20 @@
 #include "engine/core/application.hpp"
 #include "engine/animation/animation-system.hpp"
+#include "engine/audio/audio-module.hpp"
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/input/input-manager.hpp"
+#include "engine/modules/module-registry.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 
@@ -133,6 +137,14 @@ navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &
 } // namespace
 
 void runApplication(const ApplicationOptions &options) {
+    modules::ModuleRegistry moduleRegistry;
+    moduleRegistry.registerModule({.id = "resources", .domain = modules::ModuleDomain::Runtime});
+    moduleRegistry.registerModule(audio::moduleDescriptor());
+    moduleRegistry.validate();
+    if (!moduleRegistry.hasAssetType("audio/wav") ||
+        !moduleRegistry.hasRuntimeFeature("audio.playback"))
+        throw std::runtime_error("audio module registration is incomplete");
+
     Log log(options.logFile);
     log.info("subsystem=application event=startup milestone=M4-VS1-starter-fps");
     log.info("subsystem=core event=initialized");
@@ -145,6 +157,13 @@ void runApplication(const ApplicationOptions &options) {
         log.info("subsystem=platform event=window-created width=1280 height=720");
         const auto project =
             loadStarterProject(platform::executableDirectory() / "starter-project/starter.fpsproj");
+        gameplay::GameplayTagRegistry gameplayTags;
+        gameplayTags.load(project.assets / "gameplay-tags.fptags");
+        const auto starterBotTag = gameplayTags.find("Gameplay.Bot.Starter");
+        if (!starterBotTag ||
+            !gameplayTags.matches(starterBotTag, gameplayTags.find("Gameplay.Bot")))
+            throw std::runtime_error(
+                "starter project gameplay tag registry is missing its bot hierarchy");
         auto authoredScene = scene::Scene::load(project.scene);
         // --- Input framework ---
         input::InputManager inputManager(&log);
@@ -243,7 +262,8 @@ void runApplication(const ApplicationOptions &options) {
         }
         log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
                  " entities=" + std::to_string(authoredScene.entities().size()));
-        fps::audio::AudioSystem audio(options.render);
+        fps::audio::AudioSystem audio(options.render &&
+                                      moduleRegistry.hasRuntimeFeature("audio.playback"));
         log.info(audio.status().available
                      ? "subsystem=audio event=initialized backend=miniaudio"
                      : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);
@@ -274,6 +294,18 @@ void runApplication(const ApplicationOptions &options) {
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
         animation::AnimationSystem animationSystem;
+        std::unique_ptr<script::Instance> targetHitBehavior;
+        std::size_t targetHitLogCursor = 0;
+        const auto targetGraphPath = project.assets / "gameobjects/training-target-hit.fpsgraph";
+        if (std::filesystem::is_regular_file(targetGraphPath)) {
+            auto graph = script::load(targetGraphPath);
+            auto program = script::compile(graph);
+            if (!program.valid())
+                throw std::runtime_error("training target graph failed validation at node " +
+                                         std::to_string(program.diagnostics.front().nodeId) + ": " +
+                                         program.diagnostics.front().message);
+            targetHitBehavior = std::make_unique<script::Instance>(std::move(program));
+        }
         gameplay::PlayerConfig playerTuning;
         scene::WeaponComponent starterWeapon;
         float weaponReloadSeconds = 1;
@@ -363,6 +395,9 @@ void runApplication(const ApplicationOptions &options) {
                          firing.info.diagnostic.describe());
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
+            // The level's World Settings drive the final image exactly as in the editor.
+            renderer->setPostProcess(
+                renderer::postProcessFromWorld(authoredScene.world().postProcess));
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }
@@ -444,7 +479,16 @@ void runApplication(const ApplicationOptions &options) {
                                   [&](const auto &item) { return item.id == botEntityId; });
                     const auto botWeapon = scene::loadWeaponComponent(
                         renderer->resourceManager(), "gameobjects/starter-bot.fpsobj");
-                    const auto botConfig = gameplay::loadBotConfig(project.assets / "bot.cfg");
+                    const auto table =
+                        renderer->resourceManager().loadDataTable("bot-tuning.fpstable");
+                    if (!table)
+                        throw std::runtime_error("starter bot tuning table failed to load: " +
+                                                 table.info.diagnostic.describe());
+                    const auto *botRow = table.data->findBotTuning("StarterBot");
+                    if (!botRow)
+                        throw std::runtime_error(
+                            "starter bot tuning table is missing row StarterBot");
+                    const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
                     started = true;
@@ -452,12 +496,19 @@ void runApplication(const ApplicationOptions &options) {
                         animationSystem.play(actor.id, actor.resource, actor.settings);
                     for (const auto &emitter : audioEmitters) {
                         const auto emitterVoice = audio.play(
-                            emitter.clip, {.position = emitter.position,
-                                           .gain = emitter.settings.gain,
-                                           .minimumDistance = emitter.settings.minimumDistance,
-                                           .maximumDistance = emitter.settings.maximumDistance,
-                                           .spatial = true,
-                                           .loop = emitter.settings.loop});
+                            emitter.clip,
+                            {.position = emitter.position,
+                             .gain = emitter.settings.gain,
+                             .minimumDistance = emitter.settings.minimumDistance,
+                             .maximumDistance = emitter.settings.maximumDistance,
+                             .attenuationCurve = static_cast<audio::AttenuationCurve>(
+                                 emitter.settings.attenuationCurve),
+                             .bus = emitter.settings.bus == scene::AudioEmitterBus::Ambient
+                                        ? audio::AudioBus::Ambient
+                                        : audio::AudioBus::Sfx,
+                             .priority = emitter.settings.priority,
+                             .spatial = true,
+                             .loop = emitter.settings.loop});
                         if (emitterVoice) {
                             activeAudio.push_back(emitterVoice.handle);
                             emitterPlayback.emplace(emitter.id, emitterVoice.handle);
@@ -556,6 +607,16 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=combat event=hit hits=" +
                              std::to_string(playerFrame.combat.hits) +
                              " distance=" + std::to_string(playerFrame.combat.lastHitDistance));
+                    if (targetHitBehavior) {
+                        (void)targetHitBehavior->emit("OnHit");
+                        const auto &messages = targetHitBehavior->logs();
+                        for (; targetHitLogCursor < messages.size(); ++targetHitLogCursor)
+                            log.info("subsystem=script event=log message=" +
+                                     messages[targetHitLogCursor]);
+                        if (!targetHitBehavior->failure().empty())
+                            log.info("subsystem=script event=execution-failed detail=" +
+                                     targetHitBehavior->failure());
+                    }
                 }
                 if (started && player && playerFrame.combat.kills > 0) {
                     log.info("subsystem=combat event=target-down total-kills=" +

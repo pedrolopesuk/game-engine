@@ -1,4 +1,4 @@
-# Audio architecture (M4.5)
+# Audio architecture (M4.5 foundation + R6 mixer first slice)
 
 ## Boundaries and dependency
 
@@ -31,9 +31,18 @@ outside the project asset root fail with diagnostics. There are no compressed fo
 
 `AudioSystem` initializes once, then either owns a device or reports an unavailable/disabled status.
 It never retries automatically. It offers `play`, `playOneShot`, loop, stop, pause, resume, completion
-state, per-voice gain, master gain and `stopAll`. A 32-voice pool uses `(slot,generation)` handles so an
-old handle cannot command a recycled voice. Headless `update()` advances logical playback/completion
-for deterministic offline tests; it does not synthesize audible output.
+state, per-voice gain, bus gains and `stopAll`. The fixed routing topology has Master, SFX and Ambient
+buses: SFX/Ambient feed Master; Master gain applies to both routes. The legacy `setMasterGain` API is an
+alias for Master bus gain. The 32-voice pool uses `(slot,generation)` handles. At capacity, an incoming
+voice steals the lowest-priority eligible Playing voice with priority no greater than its own; ties
+resolve by oldest play sequence then slot. Paused voices are protected. If no eligible voice exists,
+playback is rejected with a diagnostic.
+
+`renderOffline(span<float>)` synchronously renders caller-owned interleaved stereo float frames at
+48 kHz and advances the same voice cursors. It has no device/file/logging dependency and rejects a span
+that does not contain whole stereo frames. `update()` continues to advance logical playback only while
+the device is unavailable. Both device and offline rendering use the same bounded mixer; summed output
+is clamped to `[-1,1]`.
 
 The miniaudio callback receives fixed-format stereo float output. It uses `try_lock`; lock contention
 produces silence for that buffer rather than blocking. It traverses at most 32 voices, reads immutable
@@ -48,18 +57,22 @@ audibility remains a separate manual validation.
 ## Spatial model
 
 The engine convention is right-handed, +Y up, -Z forward, meters. A listener supplies position,
-forward and up; point emitters supply position, linear gain, loop policy and minimum/maximum distances.
-Mono source attenuation is `minDistance / max(distance,minDistance)` and becomes zero at or beyond
-maximum distance. Stereo pan is the clamped source direction dot listener-right; equal-power gains
+forward and up; point emitters supply position, linear gain, loop policy, bus/priority and typed
+attenuation parameters (minimum/maximum distances and rolloff selection). `InverseDistance` remains the
+default and retains the prior `minDistance / max(distance,minDistance)` formula; `Linear` stays at unity
+through minimum distance and fades to zero at maximum distance. Stereo pan is the clamped source direction dot listener-right; equal-power gains
 are `sqrt((1-pan)/2)` and `sqrt((1+pan)/2)`. No HRTF, Doppler, cones, occlusion, obstruction, reverb or
 environmental propagation is implemented.
 
 ## Authored components and consumers
 
 `AudioEmitterComponent` is a closed typed GameObjectBlueprint component containing a project-relative
-WAV reference, gain, loop, minimum distance and maximum distance. Blueprint resolution loads the clip
-through ResourceManager and records the Blueprint-to-Audio dependency. Play creates runtime handles
-keyed by stable scene entity IDs; those handles/cursors are never written to `.fpsobj` or `.fps` files.
+WAV reference, gain, loop, distances, SFX/Ambient bus, priority and rolloff. Version-1 `.fpsobj`
+records written before the added fields still load: omitted bus/rolloff/priority receive the legacy
+behavior defaults (Ambient, InverseDistance, priority 0). New saves write all typed fields without
+changing the document version. Blueprint resolution loads the clip through ResourceManager and records
+the Blueprint-to-Audio dependency. Play creates runtime handles keyed by stable scene entity IDs; those
+handles/cursors are never written to `.fpsobj` or `.fps` files.
 
 The starter arena includes an original `signal-loop.wav` positional emitter at `(5,0,0)` with a 1–18 m
 attenuation range. The player fires `rifle-shot.wav` through an application-level mapping from
@@ -69,8 +82,8 @@ and ResourceManager failures; the Blueprint Inspector edits the typed emitter pr
 
 ## Deferred and known limits
 
-No streams, MP3/OGG/FLAC, voice priority, buses, routing, advanced mixer, DSP, HRTF, Doppler, occlusion,
-obstruction, reverb, cones, procedural sound, voice chat, network audio, animation audio events or
-waveform tools. This is a bounded foundation, not a production audio mixer. Native audible validation
-must separately confirm the starter firing sound, positional loop, stop control and observable
-distance falloff.
+No streams, MP3/OGG/FLAC, arbitrary submix graphs, DSP, HRTF, Doppler, occlusion, obstruction, reverb,
+cones, procedural sound, voice chat, network audio, animation audio events, meters or waveform tools.
+Codec/streaming selection and producer/consumer buffer policy are intentionally design-only in ADR
+0026. This is a bounded mixer slice, not full R6 completion. Native audible validation must separately
+confirm the starter firing sound, positional loop, bus level changes, stop control and distance falloff.

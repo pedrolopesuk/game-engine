@@ -406,6 +406,74 @@ int main(int argc, char **argv) {
                     "parented target must not leave a collider at its old local pose");
         }
         {
+            scene::Scene queryScene;
+            const auto box = queryScene.create(
+                "query-target", {{0, 0, 0}, {2, 2, 2}}, false, {1, 1, 1, 1}, 1, 9,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 9});
+            auto *authoredBox = queryScene.find(box);
+            authoredBox->collider.layer = 2;
+            authoredBox->collider.mask = 1;
+            authoredBox->collider.surfaceId = 11;
+            authoredBox->collider.friction = .7f;
+            authoredBox->collider.restitution = .25f;
+            const auto unqueryable = queryScene.create(
+                "not-queryable", {{5, 0, 0}, {2, 2, 2}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, false, 0});
+            physics::World world(queryScene.entities());
+            const physics::QueryFilter matches{1, 2, 0};
+            const auto ray = world.raycast({0, 0, 4}, {0, 0, -1}, 10, matches);
+            require(ray && ray->entity == box && ray->target == 9 && ray->surfaceId == 11 &&
+                        ray->friction == .7f && ray->restitution == .25f,
+                    "query raycast must return entity, target, surface and collider material");
+            require(!world.raycast({0, 0, 4}, {0, 0, -1}, 10, {1, 1, 0}) &&
+                        !world.raycast({0, 0, 4}, {0, 0, -1}, 10, {2, 2, 0}) &&
+                        !world.raycast({0, 0, 4}, {0, 0, -1}, 10, {1, 2, box}) &&
+                        !world.raycast({5, 0, 4}, {0, 0, -1}, 10),
+                    "query mask and ignored entity must exclude matching bodies");
+            const auto sphere = world.sweepSphere({0, 0, 4}, .25f, {0, 0, -1}, 10, matches);
+            const auto capsule = world.sweepCapsule({0, 0, 4}, .25f, 1.5f, {0, 0, -1}, 10, matches);
+            require(sphere && capsule && sphere->entity == box && capsule->entity == box &&
+                        sphere->distance < ray->distance && capsule->distance < ray->distance,
+                    "sphere and capsule shape casts must stop at the nearer expanded surface");
+            const auto overlaps = world.overlapSphere({0, 0, 0}, .25f, matches);
+            require(overlaps.size() == 1 && overlaps.front().entity == box &&
+                        overlaps.front().surfaceId == 11 && overlaps.front().friction == .7f,
+                    "sphere overlap must report matching bodies and material metadata");
+            const auto debug = world.exportDebugDraw();
+            require(debug.shapes.size() == 2 && debug.shapes.front().entity == box &&
+                        debug.shapes.back().entity == unqueryable && debug.lines.size() == 24,
+                    "debug export must include authored collider shapes and box wire lines");
+            rejects([&] { world.raycast({0, 0, 4}, {0, 0, -1}, 10, {3, 2, 0}); },
+                    "exactly one nonzero bit");
+            rejects([&] { world.sweepSphere({0, 0, 4}, 0, {0, 0, -1}, 10); }, "radius");
+            rejects([&] { world.sweepCapsule({0, 0, 4}, .5f, .5f, {0, 0, -1}, 10); }, "dimensions");
+            rejects([&] { world.overlapSphere({0, 0, 0}, -1); }, "center/radius");
+        }
+        {
+            scene::Scene jointScene;
+            const auto first = jointScene.create(
+                "joint-a", {{-1, 4, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true, true, 0});
+            const auto second = jointScene.create(
+                "joint-b", {{1, 4, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true, true, 0});
+            physics::World world(jointScene.entities());
+            require(!world.createFixedJoint(first, first) &&
+                        !world.createFixedJoint(first, 99999) &&
+                        world.createFixedJoint(first, second),
+                    "fixed joint creation must reject invalid endpoints and accept valid bodies");
+            for (int tick = 0; tick < 120; ++tick)
+                world.step({}, false);
+            const auto a = world.bodyPosition(first);
+            const auto b = world.bodyPosition(second);
+            require(a && b &&
+                        std::abs(std::sqrt((a->x - b->x) * (a->x - b->x) +
+                                           (a->y - b->y) * (a->y - b->y) +
+                                           (a->z - b->z) * (a->z - b->z)) -
+                                 2) < .08f,
+                    "fixed joint must keep dynamic bodies at a stable relative separation");
+        }
+        {
             // Editor Play uses both loaded configs with scene-authored colliders.
             {
                 std::ofstream file(fixture.path / "player.cfg");

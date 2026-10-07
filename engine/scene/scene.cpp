@@ -1,5 +1,6 @@
 #include "engine/scene/scene.hpp"
 #include "engine/scene/arena.hpp"
+#include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -8,8 +9,10 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -65,6 +68,72 @@ void validateGameObjectOverrides(const GameObjectOverrides &overrides) {
         !validNumber(weapon.reloadSeconds, std::numeric_limits<float>::min(), 60) ||
         !validNumber(weapon.range, std::numeric_limits<float>::min(), 1000))
         fail("weapon instance overrides are outside supported finite ranges");
+}
+
+std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
+    std::istringstream input{std::string(body)};
+    std::ostringstream output;
+    std::string line;
+    std::string meshLine;
+    while (std::getline(input, line)) {
+        if (fromVersion == 1 && line.rfind("transform ", 0) == 0)
+            line += " 0 0 0";
+        if (fromVersion == 7 && line.rfind("collider ", 0) == 0) {
+            // Default physics material and channels: world layer, responds to every channel.
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 0.2 0 0 1 4294967295";
+        }
+        if (line.rfind("mesh ", 0) == 0)
+            meshLine = line;
+        const auto recordEnd = line.find_last_not_of(" \t\r");
+        if (recordEnd != std::string::npos && line.substr(0, recordEnd + 1) == "end") {
+            if (fromVersion == 2) {
+                std::istringstream mesh(meshLine);
+                std::string keyword;
+                int visible = 0;
+                std::array<float, 4> tint{};
+                float tiling = 0;
+                std::uint32_t target = 0;
+                if (!(mesh >> keyword >> visible >> tint[0] >> tint[1] >> tint[2] >> tint[3] >>
+                      tiling >> target) ||
+                    keyword != "mesh")
+                    fail("cannot migrate version-2 collider target from malformed mesh line");
+                output << "collider " << static_cast<int>(ColliderShape::Box) << ' '
+                       << static_cast<int>(ColliderMotion::Static) << " 1 1 " << target << '\n';
+            }
+            if (fromVersion == 3)
+                output << "parent 0\n";
+            if (fromVersion == 4)
+                output << "asset \"\"\n";
+            if (fromVersion == 5)
+                output << "texture \"\"\n";
+            if (fromVersion == 6)
+                output << "gameobject \"\"\nweapon-overrides 0\n";
+            meshLine.clear();
+        }
+        output << line << '\n';
+    }
+    if (input.bad())
+        fail("scene migration could not read document body");
+    return output.str();
+}
+
+void requireWorldRange(float value, float minimum, float maximum, const char *field) {
+    if (!std::isfinite(value) || value < minimum || value > maximum)
+        fail(std::string("world post-process ") + field + " is outside " + std::to_string(minimum) +
+             ".." + std::to_string(maximum));
+}
+
+const std::vector<DocumentMigration> &sceneMigrations() {
+    static const std::vector<DocumentMigration> migrations = [] {
+        std::vector<DocumentMigration> steps;
+        for (std::uint32_t version = 1; version < Scene::formatVersion; ++version)
+            steps.push_back({version, [version](std::string_view body) {
+                                 return migrateSceneBody(body, version);
+                             }});
+        return steps;
+    }();
+    return migrations;
 }
 
 Transform decompose(const core::Mat4 &matrix) {
@@ -150,6 +219,8 @@ std::uint64_t Scene::create(std::string name, const Transform &transform, bool m
         static_cast<int>(collider.motion) > static_cast<int>(ColliderMotion::Dynamic)) {
         fail("entity collider has an unknown shape or motion");
     }
+    if (nextId == 0 || nextId == std::numeric_limits<std::uint64_t>::max())
+        fail("scene-local entity id space is exhausted");
     // The legacy `target` shortcut, when set, drives the collider so both agree.
     if (target != 0) {
         collider.target = target;
@@ -196,6 +267,8 @@ const std::vector<Entity> &Scene::entities() const {
 }
 
 bool Scene::sameContent(const Scene &other) const {
+    if (!(worldSettings == other.worldSettings))
+        return false;
     if (items.size() != other.items.size())
         return false;
     for (std::size_t i = 0; i < items.size(); ++i) {
@@ -207,7 +280,10 @@ bool Scene::sameContent(const Scene &other) const {
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
-            a.collider.target != b.collider.target)
+            a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
+            a.collider.restitution != b.collider.restitution ||
+            a.collider.surfaceId != b.collider.surfaceId || a.collider.layer != b.collider.layer ||
+            a.collider.mask != b.collider.mask)
             return false;
         if (a.transform.position.x != b.transform.position.x ||
             a.transform.position.y != b.transform.position.y ||
@@ -354,12 +430,34 @@ Scene Scene::defaultArena() {
     return scene;
 }
 
+void validateWorldSettings(const WorldSettings &settings) {
+    const auto &post = settings.postProcess;
+    requireWorldRange(post.exposure, 1.0f / 64.0f, 64.0f, "exposure");
+    if (post.tonemapper > 2)
+        fail("world post-process tonemapper must be 0 (none), 1 (Reinhard) or 2 (ACES)");
+    requireWorldRange(post.contrast, 0, 4, "contrast");
+    requireWorldRange(post.saturation, 0, 4, "saturation");
+    requireWorldRange(post.vignette, 0, 1, "vignette");
+}
+
 void Scene::save(const std::filesystem::path &path) const {
     (void)worldEntities(); // Validate hierarchy before writing or replacing any file.
     std::ostringstream text;
+    text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-scene " << formatVersion << '\n';
-    for (const auto &entity : items) {
+    validateWorldSettings(worldSettings);
+    const auto &post = worldSettings.postProcess;
+    text << "world-post " << post.exposure << ' ' << post.tonemapper << ' ' << post.contrast << ' '
+         << post.saturation << ' ' << post.vignette << '\n';
+    std::vector<const Entity *> orderedEntities;
+    orderedEntities.reserve(items.size());
+    for (const auto &entity : items)
+        orderedEntities.push_back(&entity);
+    std::sort(orderedEntities.begin(), orderedEntities.end(),
+              [](const Entity *left, const Entity *right) { return left->id < right->id; });
+    for (const auto *entityPointer : orderedEntities) {
+        const auto &entity = *entityPointer;
         validateAsset(entity.meshAsset, ".fpsmesh");
         validateTextureAsset(entity.textureAsset);
         validateAsset(entity.gameObject ? entity.gameObject->blueprintResource : "", ".fpsobj");
@@ -377,7 +475,10 @@ void Scene::save(const std::filesystem::path &path) const {
         text << "collider " << static_cast<int>(entity.collider.shape) << ' '
              << static_cast<int>(entity.collider.motion) << ' '
              << (entity.collider.collisionEnabled ? 1 : 0) << ' '
-             << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << '\n';
+             << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << ' '
+             << entity.collider.friction << ' ' << entity.collider.restitution << ' '
+             << entity.collider.surfaceId << ' ' << entity.collider.layer << ' '
+             << entity.collider.mask << '\n';
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
@@ -439,10 +540,16 @@ void Scene::save(const std::filesystem::path &path) const {
 }
 
 Scene Scene::load(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
+    std::ifstream source(path, std::ios::binary);
+    if (!source) {
         fail("scene file could not be opened");
     }
+    const std::string raw{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+    if (source.bad())
+        fail("scene file read failed");
+    const auto migrated =
+        migrateVersionedDocument(raw, "fps-scene", formatVersion, sceneMigrations());
+    std::istringstream file(migrated);
     std::string line;
     if (!std::getline(file, line)) {
         fail("scene file is empty");
@@ -453,16 +560,22 @@ Scene Scene::load(const std::filesystem::path &path) {
     if (!(header >> magic >> version) || magic != "fps-scene") {
         fail("expected an fps-scene header");
     }
-    if (version < 1 || version > formatVersion) {
-        fail("unsupported version " + std::to_string(version) + "; expected 1.." +
-             std::to_string(formatVersion));
-    }
+    if (version != formatVersion)
+        fail("version migration did not produce the current scene format");
     Scene scene;
     std::uint64_t lastId = 0;
     while (std::getline(file, line)) {
         std::istringstream entityLine(line);
         std::string keyword;
         if (!(entityLine >> keyword)) {
+            continue;
+        }
+        if (keyword == "world-post") {
+            auto &post = scene.worldSettings.postProcess;
+            if (!(entityLine >> post.exposure >> post.tonemapper >> post.contrast >>
+                  post.saturation >> post.vignette))
+                fail("malformed world-post line");
+            validateWorldSettings(scene.worldSettings);
             continue;
         }
         if (keyword != "entity") {
@@ -473,7 +586,7 @@ Scene Scene::load(const std::filesystem::path &path) {
         if (!(entityLine >> id >> name)) {
             fail("malformed entity header");
         }
-        if (id == 0 || id <= lastId) {
+        if (id == 0 || id == std::numeric_limits<std::uint64_t>::max() || id <= lastId) {
             fail("entity ids must be unique and increasing");
         }
         std::string transformLine;
@@ -488,20 +601,16 @@ Scene Scene::load(const std::filesystem::path &path) {
         if (!std::getline(file, transformLine) || !std::getline(file, meshLine)) {
             fail("entity block is truncated");
         }
-        if (version >= 3) {
-            if (!std::getline(file, colliderLine)) {
-                fail("entity collider block is truncated");
-            }
-        }
-        if (version >= 4 && !std::getline(file, parentLine)) {
+        if (!std::getline(file, colliderLine))
+            fail("entity collider block is truncated");
+        if (!std::getline(file, parentLine)) {
             fail("entity parent block is truncated");
         }
-        if (version >= 5 && !std::getline(file, assetLine))
+        if (!std::getline(file, assetLine))
             fail("entity asset block is truncated");
-        if (version >= 6 && !std::getline(file, textureLine))
+        if (!std::getline(file, textureLine))
             fail("entity texture block is truncated");
-        if (version >= 7 &&
-            (!std::getline(file, gameObjectLine) || !std::getline(file, overridesLine)))
+        if (!std::getline(file, gameObjectLine) || !std::getline(file, overridesLine))
             fail("entity game-object instance block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
@@ -511,9 +620,7 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string transformKeyword;
         transformStream >> transformKeyword >> transform.position.x >> transform.position.y >>
             transform.position.z >> transform.scale.x >> transform.scale.y >> transform.scale.z;
-        if (version >= 2) {
-            transformStream >> transform.rotation.x >> transform.rotation.y >> transform.rotation.z;
-        }
+        transformStream >> transform.rotation.x >> transform.rotation.y >> transform.rotation.z;
         if (transformKeyword != "transform" || !transformStream) {
             fail("malformed transform line");
         }
@@ -530,114 +637,116 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("malformed mesh line");
         }
         Collider collider;
-        if (version >= 3) {
-            int shape = 0;
-            int motion = 0;
-            int collisionEnabled = 0;
-            int queryEnabled = 0;
-            std::uint32_t colliderTarget = 0;
-            std::istringstream colliderStream(colliderLine);
-            std::string colliderKeyword;
-            colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >>
-                queryEnabled >> colliderTarget;
-            if (colliderKeyword != "collider" || !colliderStream ||
-                shape < static_cast<int>(ColliderShape::None) ||
-                shape > static_cast<int>(ColliderShape::Capsule) ||
-                motion < static_cast<int>(ColliderMotion::Static) ||
-                motion > static_cast<int>(ColliderMotion::Dynamic) ||
-                (collisionEnabled != 0 && collisionEnabled != 1) ||
-                (queryEnabled != 0 && queryEnabled != 1)) {
-                fail("malformed collider line");
-            }
-            collider.shape = static_cast<ColliderShape>(shape);
-            collider.motion = static_cast<ColliderMotion>(motion);
-            collider.collisionEnabled = collisionEnabled == 1;
-            collider.queryEnabled = queryEnabled == 1;
-            collider.target = colliderTarget;
-        } else {
-            // Version 1/2 stored only a damageable-target id; migrate to a static box collider.
-            collider = {ColliderShape::Box, ColliderMotion::Static, true, true, target};
+        int shape = 0;
+        int motion = 0;
+        int collisionEnabled = 0;
+        int queryEnabled = 0;
+        std::uint32_t colliderTarget = 0;
+        float friction = 0;
+        float restitution = 0;
+        std::uint32_t surfaceId = 0;
+        std::uint32_t layer = 0;
+        std::uint32_t mask = 0;
+        std::istringstream colliderStream(colliderLine);
+        std::string colliderKeyword;
+        colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >> queryEnabled >>
+            colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask;
+        if (!colliderStream || !std::isfinite(friction) || friction < 0 || friction > 4 ||
+            !std::isfinite(restitution) || restitution < 0 || restitution > 1 || layer == 0 ||
+            (layer & (layer - 1)) != 0)
+            fail("malformed collider line: friction must be 0..4, restitution 0..1 and the "
+                 "collision layer a single channel bit");
+        if (colliderKeyword != "collider" || !colliderStream ||
+            shape < static_cast<int>(ColliderShape::None) ||
+            shape > static_cast<int>(ColliderShape::Capsule) ||
+            motion < static_cast<int>(ColliderMotion::Static) ||
+            motion > static_cast<int>(ColliderMotion::Dynamic) ||
+            (collisionEnabled != 0 && collisionEnabled != 1) ||
+            (queryEnabled != 0 && queryEnabled != 1)) {
+            fail("malformed collider line");
         }
+        collider.shape = static_cast<ColliderShape>(shape);
+        collider.motion = static_cast<ColliderMotion>(motion);
+        collider.collisionEnabled = collisionEnabled == 1;
+        collider.queryEnabled = queryEnabled == 1;
+        collider.target = colliderTarget;
+        collider.friction = friction;
+        collider.restitution = restitution;
+        collider.surfaceId = surfaceId;
+        collider.layer = layer;
+        collider.mask = mask;
         scene.nextId = id;
         const auto created =
             scene.create(name, transform, mesh == 1, tint, tiling, target, collider);
         if (created != id) {
             fail("internal id mismatch");
         }
-        if (version >= 4) {
-            std::istringstream parentStream(parentLine);
-            std::string parentKeyword;
-            std::uint64_t parent = 0;
-            if (!(parentStream >> parentKeyword >> parent) || parentKeyword != "parent" ||
-                !(parentStream >> std::ws).eof()) {
-                fail("malformed parent line");
-            }
-            scene.find(created)->parent = parent;
+        std::istringstream parentStream(parentLine);
+        std::string parentKeyword;
+        std::uint64_t parent = 0;
+        if (!(parentStream >> parentKeyword >> parent) || parentKeyword != "parent" ||
+            !(parentStream >> std::ws).eof()) {
+            fail("malformed parent line");
         }
-        if (version >= 5) {
-            std::istringstream assetStream(assetLine);
-            std::string assetKeyword, asset;
-            if (!(assetStream >> assetKeyword >> std::quoted(asset)) || assetKeyword != "asset" ||
-                !(assetStream >> std::ws).eof())
-                fail("malformed asset line");
-            validateAsset(asset, ".fpsmesh");
-            scene.find(created)->meshAsset = asset;
+        scene.find(created)->parent = parent;
+        std::istringstream assetStream(assetLine);
+        std::string assetKeyword, asset;
+        if (!(assetStream >> assetKeyword >> std::quoted(asset)) || assetKeyword != "asset" ||
+            !(assetStream >> std::ws).eof())
+            fail("malformed asset line");
+        validateAsset(asset, ".fpsmesh");
+        scene.find(created)->meshAsset = asset;
+        std::istringstream textureStream(textureLine);
+        std::string textureKeyword, texture;
+        if (!(textureStream >> textureKeyword >> std::quoted(texture)) ||
+            textureKeyword != "texture" || !(textureStream >> std::ws).eof())
+            fail("malformed texture line");
+        validateTextureAsset(texture);
+        scene.find(created)->textureAsset = texture;
+        std::istringstream gameObjectStream(gameObjectLine);
+        std::string gameObjectKeyword, gameObject;
+        if (!(gameObjectStream >> gameObjectKeyword >> std::quoted(gameObject)) ||
+            gameObjectKeyword != "gameobject" || !(gameObjectStream >> std::ws).eof())
+            fail("malformed game-object reference line");
+        validateAsset(gameObject, ".fpsobj");
+        auto *instance = scene.find(created);
+        if (!gameObject.empty())
+            instance->gameObject = GameObjectInstance{std::move(gameObject), {}};
+        std::istringstream overrideStream(overridesLine);
+        std::string overrideKeyword;
+        int hasWeapon = 0;
+        if (!(overrideStream >> overrideKeyword >> hasWeapon) ||
+            overrideKeyword != "weapon-overrides" || (hasWeapon != 0 && hasWeapon != 1))
+            fail("malformed weapon override header");
+        if (hasWeapon) {
+            WeaponComponentOverrides values;
+            const auto readOptional = [&](auto &field) {
+                int present = 0;
+                typename std::decay_t<decltype(field)>::value_type value{};
+                if (!(overrideStream >> present >> value) || (present != 0 && present != 1))
+                    fail("malformed typed weapon override");
+                if (present)
+                    field = value;
+            };
+            readOptional(values.damage);
+            readOptional(values.fireInterval);
+            readOptional(values.magazine);
+            readOptional(values.reserve);
+            readOptional(values.reloadSeconds);
+            readOptional(values.range);
+            if (!instance->gameObject)
+                instance->gameObject = GameObjectInstance{};
+            instance->gameObject->overrides.weapon = std::move(values);
         }
-        if (version >= 6) {
-            std::istringstream textureStream(textureLine);
-            std::string textureKeyword, texture;
-            if (!(textureStream >> textureKeyword >> std::quoted(texture)) ||
-                textureKeyword != "texture" || !(textureStream >> std::ws).eof())
-                fail("malformed texture line");
-            validateTextureAsset(texture);
-            scene.find(created)->textureAsset = texture;
+        if (!(overrideStream >> std::ws).eof())
+            fail("unexpected trailing data in weapon overrides");
+        if (instance->gameObject && instance->gameObject->blueprintResource.empty()) {
+            if (instance->gameObject->overrides.weapon)
+                fail("weapon overrides require a game-object resource");
+            instance->gameObject.reset();
         }
-        if (version >= 7) {
-            std::istringstream gameObjectStream(gameObjectLine);
-            std::string gameObjectKeyword, gameObject;
-            if (!(gameObjectStream >> gameObjectKeyword >> std::quoted(gameObject)) ||
-                gameObjectKeyword != "gameobject" || !(gameObjectStream >> std::ws).eof())
-                fail("malformed game-object reference line");
-            validateAsset(gameObject, ".fpsobj");
-            auto *instance = scene.find(created);
-            if (!gameObject.empty())
-                instance->gameObject = GameObjectInstance{std::move(gameObject), {}};
-            std::istringstream overrideStream(overridesLine);
-            std::string overrideKeyword;
-            int hasWeapon = 0;
-            if (!(overrideStream >> overrideKeyword >> hasWeapon) ||
-                overrideKeyword != "weapon-overrides" || (hasWeapon != 0 && hasWeapon != 1))
-                fail("malformed weapon override header");
-            if (hasWeapon) {
-                WeaponComponentOverrides values;
-                const auto readOptional = [&](auto &field) {
-                    int present = 0;
-                    typename std::decay_t<decltype(field)>::value_type value{};
-                    if (!(overrideStream >> present >> value) || (present != 0 && present != 1))
-                        fail("malformed typed weapon override");
-                    if (present)
-                        field = value;
-                };
-                readOptional(values.damage);
-                readOptional(values.fireInterval);
-                readOptional(values.magazine);
-                readOptional(values.reserve);
-                readOptional(values.reloadSeconds);
-                readOptional(values.range);
-                if (!instance->gameObject)
-                    instance->gameObject = GameObjectInstance{};
-                instance->gameObject->overrides.weapon = std::move(values);
-            }
-            if (!(overrideStream >> std::ws).eof())
-                fail("unexpected trailing data in weapon overrides");
-            if (instance->gameObject && instance->gameObject->blueprintResource.empty()) {
-                if (instance->gameObject->overrides.weapon)
-                    fail("weapon overrides require a game-object resource");
-                instance->gameObject.reset();
-            }
-            if (instance->gameObject)
-                validateGameObjectOverrides(instance->gameObject->overrides);
-        }
+        if (instance->gameObject)
+            validateGameObjectOverrides(instance->gameObject->overrides);
         lastId = id;
         scene.nextId = id + 1;
     }

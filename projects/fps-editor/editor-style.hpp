@@ -232,6 +232,10 @@ enum class Icon {
     Image,
     Scene,
     Check,
+    // Vector-only icons (no icon-font glyph): drawn by detail::drawVectorIcon.
+    NavMesh,
+    NavBake,
+    NavRoute,
 };
 
 namespace detail {
@@ -342,6 +346,30 @@ inline void drawVectorIcon(ImDrawList *draw, Icon icon, ImVec2 c, ImU32 col) {
         detail::arrowHead(draw, at(4, 5), {1, 0}, 3, col);
         draw->AddRectFilled(at(-1, -1), at(3, 3), col);
         break;
+    case Icon::NavMesh: {
+        // Walkable triangle mesh.
+        const ImVec2 outer[]{at(-7, 5), at(-1, -6), at(7, 5)};
+        draw->AddPolyline(outer, 3, col, ImDrawFlags_Closed, 1.3f);
+        draw->AddLine(at(-4, -0.5f), at(3, -0.5f), col, 1.1f);
+        draw->AddLine(at(-4, -0.5f), at(0, 5), col, 1.1f);
+        draw->AddLine(at(3, -0.5f), at(0, 5), col, 1.1f);
+        break;
+    }
+    case Icon::NavBake: {
+        // Mesh triangle with a refresh arc: rebuild navigation.
+        const ImVec2 tri[]{at(-4, 3.5f), at(0, -3), at(4, 3.5f)};
+        draw->AddPolyline(tri, 3, col, ImDrawFlags_Closed, 1.2f);
+        detail::arcArrow(draw, c, 7, -pi * .2f, pi * 1.2f, col);
+        break;
+    }
+    case Icon::NavRoute: {
+        // Path with start and end markers.
+        const ImVec2 path[]{at(-6, 5), at(-2, -1), at(2, 3), at(6, -5)};
+        draw->AddPolyline(path, 4, col, 0, 1.4f);
+        draw->AddCircleFilled(at(-6, 5), 2.2f, col);
+        draw->AddCircle(at(6, -5), 2.4f, col, 0, 1.3f);
+        break;
+    }
     case Icon::Collision:
         draw->AddRect(at(-6.5f, -3), at(3, 6.5f), col, 0, 0, 1.2f);
         draw->AddRect(at(-3, -6.5f), at(6.5f, 3), col, 0, 0, 1.2f);
@@ -453,6 +481,10 @@ inline unsigned int iconGlyph(Icon icon) {
         return 0xE909;
     case Icon::Check:
         return 0xE73E;
+    case Icon::NavMesh:
+    case Icon::NavBake:
+    case Icon::NavRoute:
+        return 0;
     }
     return 0;
 }
@@ -461,11 +493,11 @@ inline unsigned int iconGlyph(Icon icon) {
 inline void drawIcon(ImDrawList *draw, Icon icon, ImVec2 c, ImU32 col,
                      float size = metric::iconSize) {
     ImFont *font = fonts().icons;
-    if (!font) {
+    const unsigned int glyph = iconGlyph(icon); // private-use BMP code point: 3 UTF-8 bytes
+    if (!font || glyph == 0) {
         detail::drawVectorIcon(draw, icon, c, col);
         return;
     }
-    const unsigned int glyph = iconGlyph(icon); // private-use BMP code point: 3 UTF-8 bytes
     const char text[4]{static_cast<char>(0xE0 | (glyph >> 12)),
                        static_cast<char>(0x80 | ((glyph >> 6) & 0x3F)),
                        static_cast<char>(0x80 | (glyph & 0x3F)), 0};

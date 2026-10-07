@@ -109,6 +109,13 @@ BotConfig loadBotConfig(const std::filesystem::path &path) {
     return config;
 }
 
+BotConfig botConfigFromTableRow(const resources::BotTuningRow &row) {
+    BotConfig config{row.speed, row.perceptionRange, row.reactionSeconds, row.aimErrorDegrees,
+                     row.engageDistance};
+    validate(config);
+    return config;
+}
+
 struct Bot::Impl {
     struct Candidate {
         std::uint32_t id;
@@ -154,7 +161,7 @@ struct Bot::Impl {
         if (range > config.perceptionRange || range <= .001f)
             return false;
         const core::Vec3 direction{offset.x / range, offset.y / range, offset.z / range};
-        const auto hit = world.raycast(eye, direction, range + .05f);
+        const auto hit = world.raycast(eye, direction, range + .05f, physics::QueryFilter{});
         return hit && hit->target == candidate.id;
     }
 

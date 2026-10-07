@@ -1,5 +1,9 @@
 # Resource and asset lifecycle (M4.1)
 
+Data tables are also project resources: `ResourceKind::DataTable` uses `table://` IDs and the same
+ResourceManager lifecycle. The first closed typed schema, `.fpstable` `BotTuning`, is described in
+`gameplay-data.md` and ADR 0025.
+
 ## Scope and ownership
 
 `engine/resources/ResourceManager` is the project-scoped engine CPU resource cache used by the

@@ -1,0 +1,73 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fps::editor {
+
+struct NativeMenuColumn;
+
+enum MenuCommand : int {
+    MenuNewProject = 100,
+    MenuOpenProject,
+    MenuOpenScene,
+    MenuSaveScene,
+    MenuSaveSceneAs,
+    MenuReloadScene,
+    MenuExit,
+    MenuUndo,
+    MenuRedo,
+    MenuAddActor,
+    MenuDeleteSelected,
+    MenuContentDrawer,
+    MenuBottomDock,
+    MenuCollision,
+    MenuLocalSpace,
+    MenuFrameSelected,
+    MenuPlay,
+    MenuPause,
+    MenuStop,
+    MenuValidateAssets,
+    MenuShortcuts,
+    MenuAbout,
+    MenuNewBlueprint,
+    MenuSaveBlueprint,
+    MenuCloseBlueprint,
+    MenuAssetSearch,
+    MenuAssetShowReferences,
+    MenuAssetRenameMove,
+    MenuBuildNavigation,
+    MenuNavigationOverlay,
+    MenuPreviewRoute,
+};
+
+struct EditorCommand {
+    int id = 0;
+    std::string label;
+    std::string shortcut;
+    // Palette group; empty commands are listed under "General".
+    std::string category;
+};
+
+// Display order of command palette groups.
+inline constexpr const char *editorCommandCategories[]{"File",   "Edit",  "View", "Build",  "Play",
+                                                       "Assets", "Tools", "Help", "General"};
+
+class EditorCommandRegistry {
+  public:
+    void add(EditorCommand command);
+    const EditorCommand *find(int id) const;
+    std::vector<const EditorCommand *> search(std::string_view query) const;
+    const std::vector<EditorCommand> &commands() const {
+        return commands_;
+    }
+
+  private:
+    std::vector<EditorCommand> commands_;
+};
+
+EditorCommandRegistry makeEditorCommandRegistry();
+std::vector<NativeMenuColumn> editorMenuColumns();
+
+} // namespace fps::editor

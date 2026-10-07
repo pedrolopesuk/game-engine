@@ -78,6 +78,8 @@ bool setMember(GameObjectComponent &component, const PropertyValue &input) {
 constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
 constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
 constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+constexpr EnumValueDescriptor audioBusValues[]{{"sfx", 0}, {"ambient", 1}};
+constexpr EnumValueDescriptor attenuationCurveValues[]{{"inverse-distance", 0}, {"linear", 1}};
 
 #define FIELD(T, member, serialized, kind, cat, min, max)                                          \
     {serialized,                                                                                   \
@@ -112,7 +114,13 @@ constexpr PropertyFieldDescriptor colliderFields[]{
     FIELD(ColliderComponent, collisionEnabled, "collision", Boolean, "Collision", std::nullopt,
           std::nullopt),
     FIELD(ColliderComponent, queryEnabled, "query", Boolean, "Collision", std::nullopt,
-          std::nullopt)};
+          std::nullopt),
+    FIELD(ColliderComponent, friction, "friction", Number, "Physics Material", 0.0, 4.0),
+    FIELD(ColliderComponent, restitution, "restitution", Number, "Physics Material", 0.0, 1.0),
+    FIELD(ColliderComponent, surfaceId, "surface-id", Integer, "Physics Material", 0.0,
+          4294967295.0),
+    FIELD(ColliderComponent, layer, "layer", Integer, "Collision", 1.0, 2147483648.0),
+    FIELD(ColliderComponent, mask, "mask", Integer, "Collision", 0.0, 4294967295.0)};
 constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, weaponId, "id", String, "Weapon", std::nullopt, std::nullopt),
     FIELD(WeaponComponent, displayName, "name", String, "Weapon", std::nullopt, std::nullopt),
@@ -135,7 +143,10 @@ constexpr PropertyFieldDescriptor audioFields[]{
     FIELD(AudioEmitterComponent, minimumDistance, "minimum-distance", Number, "Audio", 0.01,
           10000.0),
     FIELD(AudioEmitterComponent, maximumDistance, "maximum-distance", Number, "Audio", 0.01,
-          10000.0)};
+          10000.0),
+    ENUM_FIELD(AudioEmitterComponent, bus, "bus", "Audio", audioBusValues),
+    ENUM_FIELD(AudioEmitterComponent, attenuationCurve, "rolloff", "Audio", attenuationCurveValues),
+    FIELD(AudioEmitterComponent, priority, "priority", Integer, "Audio", -100.0, 100.0)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -192,6 +203,10 @@ bool validatePropertyRange(const PropertyFieldDescriptor &field, const PropertyV
             if (field.enumValues[index].value == *number)
                 return true;
         return false;
+    }
+    if (std::string_view(field.name) == "layer") {
+        const auto *integer = std::get_if<std::int64_t>(&value);
+        return integer && *integer > 0 && (*integer & (*integer - 1)) == 0;
     }
     double number = 0;
     if (const auto *floating = std::get_if<double>(&value))

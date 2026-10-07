@@ -1,0 +1,8 @@
+fps-game-object 1
+name "Broken Fixture"
+component mesh
+mesh "missing.fpsmesh"
+texture ""
+tint 1 1 1 1
+tiling 1
+endcomponent

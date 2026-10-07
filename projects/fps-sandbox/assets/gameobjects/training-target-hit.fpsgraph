@@ -1,0 +1,4 @@
+fps-graph 1
+node 1 event "OnHit" bool "false" 1 "then" exec 1 0
+node 2 log "training-target-hit" bool "false" 1 "in" exec 0 0
+link 1 "then" 2 "in"

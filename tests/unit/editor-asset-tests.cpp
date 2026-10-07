@@ -486,6 +486,12 @@ int main(int argc, char **argv) {
         std::filesystem::copy_file(source / "checker.bmp", fixture.path / "nested" / "image.BMP");
         writeTestWave(fixture.path / "tone.wav");
         writeTestWave(fixture.path / "bad.wav", false);
+        write(fixture.path / "bot-tuning.fpstable",
+              "fps-data-table 1\nschema=BotTuning\n"
+              "name\tspeed\tperception-range\treaction-seconds\t"
+              "aim-error-degrees\tengage-distance\nStarterBot\t2.5\t30\t0.35\t3\t7\n");
+        write(fixture.path / "gameplay-tags.fptags",
+              "fps-gameplay-tags 1\nGameplay\nGameplay.Bot\nGameplay.Bot.Starter\n");
         scene::Scene::defaultArena().save(fixture.path / "arena.fps");
         const auto navScene = scene::Scene::defaultArena();
         const auto navEntities = navScene.worldEntities();
@@ -530,6 +536,20 @@ int main(int argc, char **argv) {
                 browser.entries()[tone].resourceId == "audio://tone.wav" &&
                 browser.entries()[tone].detail.find("8000 Hz") != std::string::npos,
             "Content Drawer audio validation must expose stable identity and useful WAV metadata");
+        const auto tuningTable = indexOf(browser, "bot-tuning.fpstable");
+        browser.validate(tuningTable);
+        require(browser.entries()[tuningTable].status == editor::AssetStatus::Ready &&
+                    browser.entries()[tuningTable].resourceId == "table://bot-tuning.fpstable" &&
+                    browser.entries()[tuningTable].detail.find("StarterBot | speed") !=
+                        std::string::npos,
+                "Content Drawer must display validated typed table rows read-only");
+        const auto tagRegistry = indexOf(browser, "gameplay-tags.fptags");
+        browser.validate(tagRegistry);
+        require(browser.entries()[tagRegistry].type == "Gameplay Tags" &&
+                    browser.entries()[tagRegistry].status == editor::AssetStatus::Ready &&
+                    browser.entries()[tagRegistry].detail.find("3 canonical gameplay tags") !=
+                        std::string::npos,
+                "Content Drawer must validate and summarize the hierarchical tag registry");
         const auto badTone = indexOf(browser, "bad.wav");
         browser.validate(badTone);
         require(browser.entries()[badTone].status == editor::AssetStatus::Failed &&

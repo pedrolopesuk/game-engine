@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -30,6 +31,7 @@ struct AudioSystem::Impl {
         PlaybackOptions options;
         double cursor = 0;
         std::uint64_t generation = 0;
+        std::uint64_t playSequence = 0;
         PlaybackState state = PlaybackState::Stopped;
     };
 
@@ -37,7 +39,8 @@ struct AudioSystem::Impl {
     std::array<Voice, AudioSystem::maximumVoices> voices;
     std::unique_ptr<detail::AudioBackend> backend;
     Listener listener;
-    float master = 1;
+    std::array<float, 3> busGains{1, 1, 1};
+    std::uint64_t nextPlaySequence = 0;
     bool isInitialized = false;
     bool deviceActive = false;
     AudioStatus currentStatus;
@@ -53,6 +56,10 @@ struct AudioSystem::Impl {
         std::unique_lock lock(mutex, std::try_to_lock);
         if (!lock.owns_lock())
             return;
+        mixLocked(output, frames);
+    }
+
+    void mixLocked(float *output, std::uint32_t frames) noexcept {
         constexpr double outputRate = 48000;
         for (auto &voice : voices) {
             if (voice.state != PlaybackState::Playing || !voice.clip)
@@ -63,9 +70,12 @@ struct AudioSystem::Impl {
                 voice.options.spatial
                     ? spatialAttenuation(listener.position, listener.forward, listener.up,
                                          voice.options.position, voice.options.minimumDistance,
-                                         voice.options.maximumDistance)
+                                         voice.options.maximumDistance,
+                                         voice.options.attenuationCurve)
                     : SpatialAttenuation{};
-            const auto gains = stereoGains(voice.options.gain, master, spatial);
+            const auto bus = static_cast<std::size_t>(voice.options.bus);
+            const float routeGain = bus == 0 ? busGains[0] : busGains[0] * busGains[bus];
+            const auto gains = stereoGains(voice.options.gain, routeGain, spatial);
             for (std::uint32_t frame = 0; frame < frames; ++frame) {
                 if (voice.cursor >= static_cast<double>(clip.frameCount)) {
                     if (voice.options.loop)
@@ -150,10 +160,17 @@ PlayResult AudioSystem::play(std::shared_ptr<const resources::AudioClip> clip,
         clip->durationSeconds > resources::AudioClip::maximumDurationSeconds)
         return {{}, "audio playback requires a valid, loaded AudioClip snapshot"};
     if (!validGain(options.gain) || !finite(options.position) ||
+        options.priority < minimumPriority || options.priority > maximumPriority ||
+        (options.bus != AudioBus::Master && options.bus != AudioBus::Sfx &&
+         options.bus != AudioBus::Ambient) ||
+        (options.attenuationCurve != AttenuationCurve::InverseDistance &&
+         options.attenuationCurve != AttenuationCurve::Linear) ||
         (options.spatial &&
          (!std::isfinite(options.minimumDistance) || !std::isfinite(options.maximumDistance) ||
           options.minimumDistance <= 0 || options.maximumDistance <= options.minimumDistance)))
-        return {{}, "playback gain, position or spatial distance range is invalid"};
+        return {{},
+                "playback gain, position, priority, bus, attenuation curve or spatial distance "
+                "range is invalid"};
     std::lock_guard lock(impl->mutex);
     for (std::size_t index = 0; index < impl->voices.size(); ++index) {
         auto &voice = impl->voices[index];
@@ -164,9 +181,28 @@ PlayResult AudioSystem::play(std::shared_ptr<const resources::AudioClip> clip,
         voice.cursor = 0;
         voice.generation = voice.generation == UINT64_MAX ? 1 : voice.generation + 1;
         voice.state = PlaybackState::Playing;
+        voice.playSequence = ++impl->nextPlaySequence;
         return {{static_cast<std::uint32_t>(index), voice.generation}, {}};
     }
-    return {{}, "audio voice pool is full (32 active voices); stop a voice and retry"};
+    auto victim = impl->voices.end();
+    for (auto it = impl->voices.begin(); it != impl->voices.end(); ++it) {
+        if (it->state != PlaybackState::Playing || it->options.priority > options.priority)
+            continue;
+        if (victim == impl->voices.end() || it->options.priority < victim->options.priority ||
+            (it->options.priority == victim->options.priority &&
+             it->playSequence < victim->playSequence))
+            victim = it;
+    }
+    if (victim == impl->voices.end())
+        return {{}, "audio voice pool is full; no playing voice has an eligible priority"};
+    const auto index = static_cast<std::size_t>(victim - impl->voices.begin());
+    victim->clip = std::move(clip);
+    victim->options = options;
+    victim->cursor = 0;
+    victim->generation = victim->generation == UINT64_MAX ? 1 : victim->generation + 1;
+    victim->state = PlaybackState::Playing;
+    victim->playSequence = ++impl->nextPlaySequence;
+    return {{static_cast<std::uint32_t>(index), victim->generation}, {}};
 }
 
 PlayResult AudioSystem::play(const resources::ResourceSnapshot<resources::AudioClip> &clip,
@@ -243,12 +279,40 @@ void AudioSystem::setMasterGain(float gain) {
     if (!validGain(gain))
         throw std::invalid_argument("audio master gain must be finite and within [0, 4]");
     std::lock_guard lock(impl->mutex);
-    impl->master = gain;
+    impl->busGains[0] = gain;
 }
 
 float AudioSystem::masterGain() const noexcept {
     std::lock_guard lock(impl->mutex);
-    return impl->master;
+    return impl->busGains[0];
+}
+
+void AudioSystem::setBusGain(AudioBus bus, float gain) {
+    if (!validGain(gain))
+        throw std::invalid_argument("audio bus gain must be finite and within [0, 4]");
+    if (bus != AudioBus::Master && bus != AudioBus::Sfx && bus != AudioBus::Ambient)
+        throw std::invalid_argument("audio bus is unsupported");
+    std::lock_guard lock(impl->mutex);
+    impl->busGains[static_cast<std::size_t>(bus)] = gain;
+}
+
+float AudioSystem::busGain(AudioBus bus) const noexcept {
+    std::lock_guard lock(impl->mutex);
+    const auto index = static_cast<std::size_t>(bus);
+    return index < impl->busGains.size() ? impl->busGains[index] : 0;
+}
+
+void AudioSystem::renderOffline(std::span<float> stereoOutput) {
+    if (stereoOutput.size() % 2 != 0)
+        throw std::invalid_argument("offline audio output must contain complete stereo frames");
+    if (stereoOutput.size() / 2 > std::numeric_limits<std::uint32_t>::max())
+        throw std::invalid_argument("offline audio render exceeds the supported frame count");
+    std::lock_guard lock(impl->mutex);
+    if (impl->deviceActive)
+        throw std::logic_error(
+            "offline rendering requires an unavailable or disabled audio device");
+    std::fill(stereoOutput.begin(), stereoOutput.end(), 0.f);
+    impl->mixLocked(stereoOutput.data(), static_cast<std::uint32_t>(stereoOutput.size() / 2));
 }
 
 void AudioSystem::update(float elapsedSeconds) {

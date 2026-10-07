@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace fps::resources {
@@ -24,6 +25,8 @@ struct PlaybackHandle {
 };
 
 enum class PlaybackState : std::uint8_t { Invalid, Playing, Paused, Completed, Stopped };
+enum class AudioBus : std::uint8_t { Master, Sfx, Ambient };
+enum class AttenuationCurve : std::uint8_t { InverseDistance, Linear };
 
 struct AudioStatus {
     bool available = false;
@@ -41,6 +44,9 @@ struct PlaybackOptions {
     float gain = 1;
     float minimumDistance = 1;
     float maximumDistance = 50;
+    AttenuationCurve attenuationCurve = AttenuationCurve::InverseDistance;
+    AudioBus bus = AudioBus::Sfx;
+    int priority = 0;
     bool spatial = false;
     bool loop = false;
 };
@@ -58,6 +64,8 @@ struct PlayResult {
 class AudioSystem {
   public:
     static constexpr std::size_t maximumVoices = 32;
+    static constexpr int minimumPriority = -100;
+    static constexpr int maximumPriority = 100;
 
     explicit AudioSystem(bool requestDevice = true);
     ~AudioSystem();
@@ -83,6 +91,13 @@ class AudioSystem {
     void setListener(const Listener &listener);
     void setMasterGain(float gain);
     float masterGain() const noexcept;
+    void setBusGain(AudioBus bus, float gain);
+    float busGain(AudioBus bus) const noexcept;
+
+    // Mixes interleaved stereo float frames at 48 kHz into caller-owned storage and advances
+    // voices. This is synchronous and device-independent; the output span must contain whole stereo
+    // frames.
+    void renderOffline(std::span<float> stereoOutput);
 
     // Advances logical completion only when the device is unavailable; never retries device init.
     void update(float elapsedSeconds);

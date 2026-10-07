@@ -107,9 +107,9 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Asset serialization/versioning/OFPA | Versioned formats | PARTIAL | `.fps` v1-7, `.fpsobj` v1, `.fpsmesh` v2 | migration framework, per-entity files | P0 | reflection | R2 | N/Y/N |
 | Modules/Plugins | Module+plugin system | MISSING | static CMake libs | load phases, manifests, enable/disable | P0 | reflection | R2 | Y/Y/Y |
 | Transactions/Undo | Unified transactions | PARTIAL | per-document snapshot undo | cross-asset, scene+asset | P0 | reflection | R2 | Y/N/N |
-| Editor shell/docking/workspaces | Editor platform | FOUNDATION ONLY | one ImGui window, ~4.3k-line main.cpp | docking, tabs, layouts, command palette, settings | P0 | plugins, transactions | R2 | Y/N/N |
-| Asset Registry/Reference Viewer/Validation | Asset Registry | MISSING | ResourceManager for loaded assets only | registry, referencers, validators, redirectors | P0 | serialization | R2 | Y/Y/N |
-| Content Browser | Content Browser | FOUNDATION ONLY | Content Drawer + diagnostics | search, collections, thumbs, rename/migrate | P1 | registry, shell | R2 | Y/N/N |
+| Editor shell/docking/workspaces | Editor platform | FOUNDATION ONLY | ImGui window; incremental menu/Outliner modules, Scene+Blueprint tabs, command palette | docking, full module extraction, multi-asset editors, workspace settings | P0 | plugins, transactions | R2 | Y/N/N |
+| Asset Registry/Reference Viewer/Validation | Asset Registry | FOUNDATION ONLY | Issue #10 first slice: in-memory scan, ResourceManager graph queries, explicit path refresh, headless validation | registry persistence, scene/project references, tags, redirectors, file watcher | P0 | serialization | R2 | Y/Y/N |
+| Content Browser | Content Browser | PARTIAL | Issue #11 first slice: search/kind/validation filters, versioned collections/tags, transactional rename/reference fix-up, registry reference action | GPU thumbnails/previews, bulk/folder ops, redirectors, watching, drag/drop and broad migration | P1 | registry, shell | R2 | Y/N/N |
 | Import/Interchange/DDC/Factories | Import pipeline | PARTIAL | glTF, WAV, bitmaps; hash-keyed reload | factories, reimport, DDC, FBX decision | P1 | plugins, registry | R2 | Y/Y/N |
 | Level Editor tools | Scene tools | PARTIAL | transform gizmo, basic ops | snapping, grid, copy/paste, multi-edit | P1 | transactions | R2 | Y/N/N |
 | Python/Commandlets/Editor Utility | Editor automation | MISSING | scripts/ + tests | command API, headless runner | P2 | plugins, registry | R2 | Y/N/N |
@@ -123,7 +123,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Actor/Component model | Scene entities + typed components | PARTIAL | closed set (Mesh/Collider/Weapon/Animation/Audio) | open registration, lifecycle, tick | P0 | reflection | R3 | Y/Y/N |
 | GameMode/State/Controller/Pawn/Character | Gameplay framework | MISSING | `Player`, `Combat` classes | all framework, possession, spawning, timers | P0 | reflection | R3 | Y/Y/N |
 | Enhanced Input | Input framework | FOUNDATION ONLY | SDL3 raw input, fixed timing | contexts, rebind, gamepad, hotplug | P1 | - | R3 | Y/Y/N |
-| Gameplay Tags / Data Assets / Tables | Tags & data | MISSING | `.fpsobj` weapon data only | tags, tables, editors | P1 | reflection, registry | R3 | Y/Y/N |
+| Gameplay Tags / Data Assets / Tables | Tags & data | FOUNDATION ONLY | Issue #17 first slice: deterministic hierarchical tag registry, ResourceManager-backed typed BotTuning table, StarterBot consumer, read-only Content Drawer | tag manager/editor, table editing, generic schemas/data assets, migrations | P1 | reflection, registry | R3 | Y/Y/N |
 | **Blueprint** | **GameObjectBlueprint -> Visual scripting** | **FOUNDATION ONLY** | typed composition + Inspector | VM, variables, events, functions, macros, interfaces, inheritance, graph editor, debugger, diff | P1 | reflection, framework | R3 | Y/Y/N |
 | Blueprint Editor / Debugger | Blueprint graph editor | MISSING | Inspector | graph, nodes, search, breakpoints, watches | P1 | BP runtime, shell | R3 | Y/N/N |
 | GAS | Ability system | MISSING | - | attributes/effects/abilities | P2 | tags, BP | R3 | Y/Y/N |
@@ -174,7 +174,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Audio editors | Audio editor | MISSING | emitter Inspector | waveform, attenuation, meters | P1 | mixer | R6 | Y/N/N |
 | Spatialization / occlusion / reverb | Spatial audio | MISSING | equal-power pan | HRTF, occlusion, reverb | P2 | mixer | R6 | Y/Y/N |
 | MetaSounds | Audio graph | MISSING | - | all | P3 | audio editor | R6 | Y/Y/N |
-| Chaos basics | Jolt wrapper | PARTIAL | Jolt world, colliders | queries API, constraints, materials, debug | P1 | - | R7 | Y/Y/N |
+| Chaos basics | Jolt wrapper | FOUNDATION ONLY | Jolt world; issue #42 first slice adds filtered ray/sphere/capsule queries, reflected materials, fixed joint and debug-data export | character mover, async stepping, profiling, authored joints/editor viewer | P1 | - | R7 | Y/Y/N |
 | Physics Asset / ragdoll | Ragdoll | MISSING | - | all | P2 | anim | R7 | Y/Y/N |
 | Destruction / Vehicles / Cloth | - | MISSING | - | all | P3 | physics | R7 | Y/Y/N |
 

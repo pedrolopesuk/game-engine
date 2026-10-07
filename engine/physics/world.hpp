@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace fps::physics {
 
@@ -28,6 +29,52 @@ struct RayHit {
     std::uint32_t target = 0;
     // Stable scene entity id that produced the hit, when the world was built from a scene.
     std::uint64_t entity = 0;
+    std::uint32_t surfaceId = 0;
+    float friction = .2f;
+    float restitution = 0;
+};
+
+struct QueryFilter {
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
+    std::uint64_t ignoreEntity = 0;
+};
+
+struct SweepHit {
+    core::Vec3 point;
+    float distance = 0;
+    std::uint32_t target = 0;
+    std::uint64_t entity = 0;
+    std::uint32_t surfaceId = 0;
+    float friction = .2f;
+    float restitution = 0;
+};
+
+struct OverlapHit {
+    std::uint32_t target = 0;
+    std::uint64_t entity = 0;
+    std::uint32_t surfaceId = 0;
+    float friction = .2f;
+    float restitution = 0;
+};
+
+struct DebugShape {
+    scene::ColliderShape shape = scene::ColliderShape::None;
+    core::Vec3 position;
+    core::Vec3 scale{1, 1, 1};
+    core::Vec3 rotation;
+    std::uint32_t layer = 1;
+    std::uint64_t entity = 0;
+};
+
+struct DebugLine {
+    core::Vec3 from;
+    core::Vec3 to;
+};
+
+struct DebugDrawData {
+    std::vector<DebugShape> shapes;
+    std::vector<DebugLine> lines;
 };
 
 // Main-thread world with a 1.8 m tall/0.3 m radius standing capsule. Bodies come either from the
@@ -50,6 +97,20 @@ class World {
     CharacterState state() const;
     // Nearest hit along normalized direction up to maxDistance; world targets report their id.
     std::optional<RayHit> raycast(core::Vec3 origin, core::Vec3 direction, float maxDistance) const;
+    std::optional<RayHit> raycast(core::Vec3 origin, core::Vec3 direction, float maxDistance,
+                                  const QueryFilter &filter) const;
+    std::optional<SweepHit> sweepSphere(core::Vec3 origin, float radius, core::Vec3 direction,
+                                        float maxDistance, const QueryFilter &filter = {}) const;
+    std::optional<SweepHit> sweepCapsule(core::Vec3 origin, float radius, float height,
+                                         core::Vec3 direction, float maxDistance,
+                                         const QueryFilter &filter = {}) const;
+    std::vector<OverlapHit> overlapSphere(core::Vec3 center, float radius,
+                                          const QueryFilter &filter = {}) const;
+    // Creates a runtime fixed joint between two scene-built bodies. Body positions remain
+    // observable through this engine-owned value API for deterministic integration tests.
+    bool createFixedJoint(std::uint64_t firstEntity, std::uint64_t secondEntity);
+    std::optional<core::Vec3> bodyPosition(std::uint64_t entity) const;
+    DebugDrawData exportDebugDraw() const;
 
   private:
     struct Impl;

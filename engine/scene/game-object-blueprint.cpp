@@ -1,5 +1,6 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
+#include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -112,9 +114,15 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
 GameObjectComponent readReflectedComponent(std::istringstream &source, std::string_view name) {
     auto component = makeReflectedComponent(name);
     const auto *type = propertyType(component);
+    bool consumedTerminator = false;
     for (std::size_t index = 0; index < type->fieldCount; ++index) {
         const auto &field = type->fields[index];
-        const auto content = line(source, field.name);
+        auto content = line(source, field.name);
+        if (((name == "audio-emitter" && index >= 5) || (name == "collider" && index >= 4)) &&
+            content == "endcomponent") {
+            consumedTerminator = true;
+            break;
+        }
         std::istringstream input(content);
         std::string keyword;
         if (!(input >> keyword))
@@ -156,7 +164,7 @@ GameObjectComponent readReflectedComponent(std::istringstream &source, std::stri
         if (!field.set(component, value))
             fail(std::string("invalid ") + field.name + " field");
     }
-    if (line(source, "component terminator") != "endcomponent")
+    if (!consumedTerminator && line(source, "component terminator") != "endcomponent")
         fail("missing component terminator");
     return component;
 }
@@ -221,6 +229,13 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         static_cast<unsigned>(value.motion) >
                             static_cast<unsigned>(ColliderMotion::Dynamic))
                         add("collider.enum", "collider shape or motion is unsupported");
+                    if (!std::isfinite(value.friction) || value.friction < 0 || value.friction > 4)
+                        add("collider.friction", "friction must be finite and within 0..4");
+                    if (!std::isfinite(value.restitution) || value.restitution < 0 ||
+                        value.restitution > 1)
+                        add("collider.restitution", "restitution must be finite and within 0..1");
+                    if (value.layer == 0 || (value.layer & (value.layer - 1)) != 0)
+                        add("collider.layer", "layer must contain exactly one nonzero bit");
                 } else if constexpr (std::is_same_v<T, WeaponComponent>) {
                     ++weaponCount;
                     if (value.weaponId.empty() || value.weaponId.size() > 48 ||
@@ -327,6 +342,7 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
         throw std::invalid_argument("cannot save game object: " + errors.front().code + ": " +
                                     errors.front().message);
     std::ostringstream text;
+    text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-game-object 1\nname " << std::quoted(blueprint.displayName) << '\n';
     for (const auto &component : blueprint.components)
@@ -376,14 +392,16 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
         throw std::runtime_error("game-object resource '" + source.info.id.value +
                                  "': " + source.info.diagnostic.describe());
     try {
-        std::istringstream input(source.data->contents);
+        const auto migrated =
+            migrateVersionedDocument(source.data->contents, "fps-game-object", 1, {});
+        std::istringstream input(migrated);
         const auto header = line(input, "header");
         std::istringstream headerInput(header);
         std::string signature;
         unsigned version = 0;
         if (!(headerInput >> signature >> version) || signature != "fps-game-object" ||
             version != 1)
-            fail("unsupported or malformed header; expected fps-game-object version 1");
+            fail("version migration did not produce fps-game-object version 1");
         expectEnd(headerInput, "header");
         GameObjectBlueprint result;
         result.displayName = readQuotedLine(input, "name");
@@ -511,6 +529,11 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.motion = collider->motion;
             resolvedEntity.collider.collisionEnabled = collider->collisionEnabled;
             resolvedEntity.collider.queryEnabled = collider->queryEnabled;
+            resolvedEntity.collider.friction = collider->friction;
+            resolvedEntity.collider.restitution = collider->restitution;
+            resolvedEntity.collider.surfaceId = collider->surfaceId;
+            resolvedEntity.collider.layer = collider->layer;
+            resolvedEntity.collider.mask = collider->mask;
         }
     }
     return {std::move(resolvedEntity), std::move(composition)};

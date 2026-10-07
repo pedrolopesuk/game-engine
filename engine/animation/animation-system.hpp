@@ -3,13 +3,137 @@
 #include "engine/resources/mesh.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace fps::animation {
+
+struct JointPose {
+    core::Vec3 translation{};
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    core::Vec3 scale{1, 1, 1};
+};
+using Pose = std::vector<JointPose>;
+
+enum class GraphNodeKind : std::uint8_t { Clip, Blend1D, Layer };
+enum class LayerMode : std::uint8_t { Masked, Additive };
+struct BlendPoint {
+    float value = 0;
+    std::string node;
+};
+struct GraphNode {
+    std::string name;
+    GraphNodeKind kind = GraphNodeKind::Clip;
+    std::string clip;
+    bool extractRootMotion = false;
+    std::string parameter;
+    std::vector<BlendPoint> points;
+    std::string base;
+    std::string overlay;
+    LayerMode layerMode = LayerMode::Masked;
+    float layerWeight = 1;
+    std::vector<std::uint16_t> jointMask;
+};
+enum class ParameterKind : std::uint8_t { Float, Boolean };
+struct GraphParameter {
+    std::string name;
+    ParameterKind kind = ParameterKind::Float;
+    float floatDefault = 0;
+    bool boolDefault = false;
+};
+enum class ConditionOperator : std::uint8_t {
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+    Equal,
+    NotEqual
+};
+struct TransitionCondition {
+    std::string parameter;
+    ConditionOperator operation = ConditionOperator::Greater;
+    float value = 0;
+    bool boolValue = false;
+};
+struct GraphEvent {
+    std::string clip;
+    std::string name;
+    float clipTime = 0;
+};
+struct GraphState {
+    std::string name;
+    std::string node;
+};
+struct GraphTransition {
+    std::string from;
+    std::string to;
+    float crossfadeSeconds = 0;
+    TransitionCondition condition;
+};
+struct AnimationGraph {
+    std::string entryState;
+    std::vector<GraphNode> nodes;
+    std::vector<GraphParameter> parameters;
+    std::vector<GraphState> states;
+    std::vector<GraphTransition> transitions;
+    std::vector<GraphEvent> notifies;
+};
+struct GraphDiagnostic {
+    std::string code;
+    std::string message;
+};
+struct RootMotionSettings {
+    bool enabled = false;
+    std::uint16_t joint = 0;
+};
+struct EvaluationResult {
+    Pose pose;
+    core::Vec3 rootMotion{};
+    std::vector<std::string> notifies;
+};
+
+std::vector<GraphDiagnostic> validateGraph(const AnimationGraph &graph, const resources::Mesh &mesh,
+                                           const std::vector<GraphEvent> &notifies = {},
+                                           RootMotionSettings rootMotion = {});
+void saveGraph(const std::filesystem::path &path, const AnimationGraph &graph);
+AnimationGraph loadGraph(const std::filesystem::path &path);
+Pose samplePose(const resources::Mesh &mesh, const resources::AnimationClip &clip, float time);
+Pose blendPoses(const Pose &a, const Pose &b, float weight);
+std::vector<core::Mat4> poseSkinMatrices(const resources::Mesh &mesh, const Pose &pose);
+std::vector<resources::MeshVertex> deformPose(const resources::Mesh &mesh, const Pose &pose);
+
+// Deterministic graph player. Parameters are typed and validated against graph declarations.
+class GraphPlayer {
+  public:
+    GraphPlayer(std::shared_ptr<const resources::Mesh> mesh, AnimationGraph graph,
+                std::vector<GraphEvent> notifies = {}, RootMotionSettings rootMotion = {});
+    void setFloat(std::string_view name, float value);
+    void setBool(std::string_view name, bool value);
+    EvaluationResult advance(float deltaSeconds);
+    std::string_view state() const {
+        return currentState;
+    }
+
+  private:
+    std::shared_ptr<const resources::Mesh> mesh;
+    AnimationGraph graph;
+    std::vector<GraphEvent> events;
+    RootMotionSettings rootMotion;
+    std::unordered_map<std::string, float> floats;
+    std::unordered_map<std::string, bool> bools;
+    std::unordered_map<std::string, float> nodeTimes;
+    std::string currentState;
+    std::string fadingFrom;
+    float fadeElapsed = 0;
+    float fadeDuration = 0;
+    float graphTime = 0;
+    EvaluationResult lastResult;
+};
 
 struct PlaybackSettings {
     std::string clip;

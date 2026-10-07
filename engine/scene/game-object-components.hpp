@@ -20,6 +20,11 @@ struct Collider {
     bool collisionEnabled = true;
     bool queryEnabled = true;
     std::uint32_t target = 0;
+    float friction = 0.2f;
+    float restitution = 0;
+    std::uint32_t surfaceId = 0;
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
 };
 
 inline Collider disabledCollider() {
@@ -43,6 +48,9 @@ struct AnimationComponent {
     bool operator==(const AnimationComponent &) const = default;
 };
 
+enum class AudioEmitterBus : std::uint8_t { Sfx = 0, Ambient = 1 };
+enum class AudioAttenuationCurve : std::uint8_t { InverseDistance = 0, Linear = 1 };
+
 // Authored emitter configuration only. AudioSystem owns playback handles and cursor state.
 struct AudioEmitterComponent {
     std::string audioResource;
@@ -50,6 +58,9 @@ struct AudioEmitterComponent {
     bool loop = false;
     float minimumDistance = 1;
     float maximumDistance = 50;
+    AudioEmitterBus bus = AudioEmitterBus::Ambient;
+    AudioAttenuationCurve attenuationCurve = AudioAttenuationCurve::InverseDistance;
+    int priority = 0;
     bool operator==(const AudioEmitterComponent &) const = default;
 };
 
@@ -58,6 +69,11 @@ struct ColliderComponent {
     ColliderMotion motion = ColliderMotion::Static;
     bool collisionEnabled = true;
     bool queryEnabled = true;
+    float friction = 0.2f;
+    float restitution = 0;
+    std::uint32_t surfaceId = 0;
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
     bool operator==(const ColliderComponent &) const = default;
 };
 

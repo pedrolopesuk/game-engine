@@ -6,6 +6,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -278,7 +279,16 @@ int main() {
         scene.find(modelId)->textureAsset = "imports/texture-0123456789abcdef.bmp";
         scene.find(scene.entities()[1].id)->transform.rotation = {.1f, .2f, .3f};
         scene.save(file);
+        std::ifstream firstSaveInput(file, std::ios::binary);
+        const std::string firstSave{std::istreambuf_iterator<char>(firstSaveInput),
+                                    std::istreambuf_iterator<char>()};
+        firstSaveInput.close();
         scene.save(file);
+        std::ifstream secondSaveInput(file, std::ios::binary);
+        const std::string secondSave{std::istreambuf_iterator<char>(secondSaveInput),
+                                     std::istreambuf_iterator<char>()};
+        secondSaveInput.close();
+        require(firstSave == secondSave, "repeated scene saves must be byte deterministic");
         require(!std::filesystem::exists(root.path / "arena.fps.tmp"),
                 "save must not leave a temp file");
         const auto loaded = scene::Scene::load(file);
@@ -312,7 +322,8 @@ int main() {
             out << text;
         };
         write("fps-scene 99\n");
-        rejects([&] { scene::Scene::load(file); }, "unsupported version");
+        rejects([&] { scene::Scene::load(file); },
+                "unsupported version 99 for fps-scene; expected 1..8");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -320,7 +331,21 @@ int main() {
         require(legacy.entities().front().collider.shape == scene::ColliderShape::Box &&
                     legacy.entities().front().collider.target == 7,
                 "version-1/2 target must migrate to a matching static box collider");
-        write("fps-scene 2\nentity 1 bad\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n");
+        write("fps-scene 1\r\nentity 2 crlf\r\ntransform 0 0 0 1 1 1\r\n"
+              "mesh 1 1 1 1 1 1 0\r\nend\r\n");
+        require(scene::Scene::load(file).find(2)->collider.collisionEnabled,
+                "legacy CRLF scene records must migrate like LF records");
+        write("fps-scene 2\nentity 4 v2\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\nend\n");
+        auto version2 = scene::Scene::load(file);
+        require(version2.entities().front().id == 4 &&
+                    version2.entities().front().transform.rotation.x == 0 &&
+                    version2.entities().front().collider.shape == scene::ColliderShape::Box &&
+                    version2.entities().front().collider.collisionEnabled,
+                "version-2 migration must preserve IDs and supply rotation/collider defaults");
+        require(version2.create("next", {}, true, {1, 1, 1, 1}, 1, 0) == 5,
+                "entities created after migration must continue above the highest loaded ID");
+        write("fps-scene 2\nentity 1 bad\ntransform 0 0 0 1 1 1 0 0\nmesh 1 1 1 1 1 1 0\nend\n");
         rejects([&] { scene::Scene::load(file); }, "malformed transform");
         write("fps-scene 3\nentity 1 bad\ntransform 0 0 0 1 1 1 0 0 0\nmesh 1 1 1 1 1 1 0\n"
               "collider 9 0 1 1 0\nend\n");
@@ -332,6 +357,10 @@ int main() {
                     authored.entities().front().collider.motion == scene::ColliderMotion::Dynamic &&
                     !authored.entities().front().collider.collisionEnabled,
                 "version-3 collider settings must round-trip exactly");
+        write("fps-scene 3\nentity 5 v3\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 0 0 0 0 0\nend\n");
+        require(scene::Scene::load(file).find(5)->parent == 0,
+                "version-3 migration must supply a root parent");
         require(authored.entities().front().parent == 0 && legacy.entities().front().parent == 0,
                 "version-1/2/3 scenes must migrate to root entities");
         const std::string v4Entity = "entity 1 child\ntransform 0 0 0 1 1 1 0 0 0\n"
@@ -348,6 +377,10 @@ int main() {
               "collider 1 0 1 1 0\nparent 0\nend\n");
         require(scene::Scene::load(file).worldTransform(1).position.x == 3,
                 "forward parent references must resolve after load");
+        write("fps-scene 4\nentity 6 v4\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 0 0 0 0 0\nparent 0\nend\n");
+        require(scene::Scene::load(file).find(6)->meshAsset.empty(),
+                "version-4 migration must supply the empty mesh reference");
         write("fps-scene 5\nentity 1 model\ntransform 0 0 0 1 1 1 0 0 0\n"
               "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
               "asset \"../outside.fpsmesh\"\nend\n");
@@ -357,10 +390,74 @@ int main() {
               "asset \"imports/model.fpsmesh\"\nend\n");
         require(scene::Scene::load(file).find(1)->meshAsset == "imports/model.fpsmesh",
                 "scene v5 mesh paths must validate and load");
+        write("fps-scene 5\nentity 7 v5\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 0 0 0 0 0\nparent 0\n"
+              "asset \"\"\nend\n");
+        require(scene::Scene::load(file).find(7)->textureAsset.empty(),
+                "version-5 migration must supply the empty texture reference");
         write("fps-scene 6\nentity 1 model\ntransform 0 0 0 1 1 1 0 0 0\n"
               "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
               "asset \"imports/model.fpsmesh\"\ntexture \"../outside.bmp\"\nend\n");
         rejects([&] { scene::Scene::load(file); }, "outside project root");
+        write("fps-scene 6\nentity 8 v6\ntransform 0 0 0 1 1 1 0 0 0\n"
+              "mesh 1 1 1 1 1 1 0\ncollider 0 0 0 0 0\nparent 0\n"
+              "asset \"\"\ntexture \"\"\nend\n");
+        const auto version6 = scene::Scene::load(file);
+        require(version6.find(8)->gameObject == std::nullopt,
+                "version-6 migration must supply empty Game Object data");
+        // v8: physics material and collision channels on scene colliders.
+        const std::string v7Entity = "fps-scene 7\nentity 9 v7\ntransform 0 0 0 1 1 1 0 0 0\n"
+                                     "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0\nparent 0\n"
+                                     "asset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                                     "weapon-overrides 0\nend\n";
+        write(v7Entity);
+        const auto version7 = scene::Scene::load(file);
+        const auto &migratedCollider = version7.find(9)->collider;
+        require(migratedCollider.friction == .2f && migratedCollider.restitution == 0 &&
+                    migratedCollider.surfaceId == 0 && migratedCollider.layer == 1 &&
+                    migratedCollider.mask == 0xffffffffu,
+                "version-7 migration must supply default physics material and channels");
+        auto physical = version7;
+        auto &authoredCollider = physical.find(9)->collider;
+        authoredCollider.friction = 1.25f;
+        authoredCollider.restitution = .5f;
+        authoredCollider.surfaceId = 3;
+        authoredCollider.layer = 1u << 4;
+        authoredCollider.mask = 0x0000000bu;
+        require(!physical.sameContent(version7),
+                "physics material edits must mark content changed");
+        physical.save(file);
+        const auto reloadedPhysical = scene::Scene::load(file);
+        require(reloadedPhysical.sameContent(physical),
+                "physics material and channels must survive a version-8 save/load");
+        const auto v8Entity = [](const std::string &collider) {
+            return "fps-scene 8\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+                   "mesh 1 1 1 1 1 1 0\n" +
+                   collider +
+                   "\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
+                   "weapon-overrides 0\nend\n";
+        };
+        write(v8Entity("collider 1 0 1 1 0 9 0 0 1 1"));
+        rejects([&] { scene::Scene::load(file); }, "friction must be 0..4");
+        write(v8Entity("collider 1 0 1 1 0 1 0 0 3 1"));
+        rejects([&] { scene::Scene::load(file); }, "single channel bit");
+        // World settings: post-process persists per scene; defaults are the identity.
+        require(version7.world() == scene::WorldSettings{},
+                "scenes without a world record get identity post-process settings");
+        auto graded = version7;
+        graded.world().postProcess = {1.5f, 2, 1.1f, .8f, .35f};
+        require(!graded.sameContent(version7),
+                "world post-process edits must mark content changed");
+        graded.save(file);
+        const auto reloadedGraded = scene::Scene::load(file);
+        require(reloadedGraded.world() == graded.world(),
+                "world post-process settings must survive save/load");
+        graded.world().postProcess.exposure = 0;
+        rejects([&] { graded.save(file); }, "exposure is outside");
+        write("fps-scene 8\nworld-post 1 7 1 1 0\n");
+        rejects([&] { scene::Scene::load(file); }, "tonemapper must be 0");
+        write("fps-scene 8\nworld-post 1 0 1 1\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed world-post line");
         write("not-a-scene 1\n");
         rejects([&] { scene::Scene::load(file); }, "fps-scene header");
         write("fps-scene 1\nentity 1 a\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n"
@@ -369,6 +466,20 @@ int main() {
         write("fps-scene 1\nentity 1 a\ntransform 0 0 0 0 1 1\nmesh 1 1 1 1 1 1 0\nend\n");
         rejects([&] { scene::Scene::load(file); }, "positive scale");
         rejects([&] { scene::Scene::load(root.path / "missing.fps"); }, "could not be opened");
+
+        scene::Scene ids;
+        const auto firstId = ids.create("first", {}, true, {1, 1, 1, 1}, 1, 0);
+        const auto secondId = ids.create("second", {}, true, {1, 1, 1, 1}, 1, 0);
+        require(ids.destroy(firstId), "stable-ID fixture must delete its first entity");
+        const auto thirdId = ids.create("third", {}, true, {1, 1, 1, 1}, 1, 0);
+        require(firstId == 1 && secondId == 2 && thirdId == 3,
+                "scene-local entity IDs must be monotonic and never reused after deletion");
+        ids.save(file);
+        std::ifstream orderedInput(file, std::ios::binary);
+        const std::string orderedText{std::istreambuf_iterator<char>(orderedInput),
+                                      std::istreambuf_iterator<char>()};
+        require(orderedText.find("entity 2 second") < orderedText.find("entity 3 third"),
+                "scene output must be ordered by stable entity ID");
 
         std::cout << "Scene create/destroy/find, versioned atomic save/load, corruption rejection "
                      "and independence checks passed\n";

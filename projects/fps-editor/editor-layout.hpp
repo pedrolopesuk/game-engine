@@ -25,7 +25,8 @@ struct EditorLayout {
     static constexpr float toolbarHeight = 40;
     static constexpr float viewportToolbarHeight = 34;
     static constexpr float toolRailWidth = 44;
-    static constexpr float statusHeight = 26;
+    // Matches the viewport toolbar so the footer can host the 28 px snap controls.
+    static constexpr float statusHeight = 34;
     static constexpr float collapsedDockHeight = 32;
     static constexpr float splitterSize = 5;
 

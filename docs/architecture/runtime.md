@@ -12,6 +12,8 @@ target. The sandbox composition also links `fps_renderer` and `fps_player`; core
 depend on gameplay or physics. The renderer public API contains engine types only. Native
 SDL access is confined to the internal `window-native.hpp` bridge and renderer/platform/tests.
 `fps_resources` also uses SDL privately for image IO/decoding, without accessing native windows.
+The executable composition layer explicitly registers static module descriptors before startup; see
+`docs/architecture/modules.md` for contribution and runtime/editor link boundaries.
 `Log` owns a
 non-registered synchronous spdlog logger. It always logs to stdout and optionally appends to
 a file. No global logger initialization/reset is required. Sink errors propagate; startup
