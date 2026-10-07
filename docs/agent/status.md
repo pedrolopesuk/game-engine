@@ -10,6 +10,31 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R2 issue #7 — Module & plugin architecture (first vertical slice)
+
+ADR 0020 records a static-first module policy as **Proposed - needs human review**: C++ descriptors
+declare module domains, dependencies and asset/editor/runtime contributions; explicit registration
+reports duplicate and missing-dependency errors. Audio is the first real contributor (`audio/wav`,
+`audio.asset-inspector`, `audio.playback`); the sandbox validates the descriptors and gates its existing
+AudioSystem composition on the registered runtime feature. No serialized asset/project format or
+dependency changes.
+
+CMake marks editor-only targets and runs a transitive runtime-target boundary check at configure time;
+CTest checks the generated graph and verifies a negative runtime-to-editor link fixture. The descriptor
+catalogue does not yet manage module lifecycle or enable/disable, and contribution metadata does not
+replace the existing ResourceManager importer/editor UI implementations. Dynamic loading, manifest
+versioning, hot reload, external plugin ABI and marketplace remain out of scope. Native editor/audio
+workflow was not performed for this slice.
+
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed with
+CTest **21/21** in both configurations. Registration tests cover audio contributions, duplicate
+module/contribution errors and missing dependencies. `architecture.module-boundaries` checks the
+generated CMake graph and confirms its deliberately invalid transitive runtime-to-editor fixture is
+rejected; CMake also rejects a violation during configure. clang-format **20.1.8**,
+`python scripts/check-format.py` and `git diff --check` passed. **Pending human verification:** review
+ADR 0020's static-first decision, inspect CMake domain annotations and confirm the starter sandbox's
+audio continues to initialize/play through its existing native workflow.
+
 ## R2 issue #5 — Property reflection first vertical slice
 
 `engine/scene/property-reflection.hpp/.cpp` adds engine-owned C++20 type/field descriptors with typed

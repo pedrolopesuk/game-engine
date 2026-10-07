@@ -1,10 +1,12 @@
 #include "engine/core/application.hpp"
 #include "engine/animation/animation-system.hpp"
+#include "engine/audio/audio-module.hpp"
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/modules/module-registry.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
@@ -132,6 +134,14 @@ navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &
 } // namespace
 
 void runApplication(const ApplicationOptions &options) {
+    modules::ModuleRegistry moduleRegistry;
+    moduleRegistry.registerModule({.id = "resources", .domain = modules::ModuleDomain::Runtime});
+    moduleRegistry.registerModule(audio::moduleDescriptor());
+    moduleRegistry.validate();
+    if (!moduleRegistry.hasAssetType("audio/wav") ||
+        !moduleRegistry.hasRuntimeFeature("audio.playback"))
+        throw std::runtime_error("audio module registration is incomplete");
+
     Log log(options.logFile);
     log.info("subsystem=application event=startup milestone=M4-VS1-starter-fps");
     log.info("subsystem=core event=initialized");
@@ -147,7 +157,8 @@ void runApplication(const ApplicationOptions &options) {
         auto authoredScene = scene::Scene::load(project.scene);
         log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
                  " entities=" + std::to_string(authoredScene.entities().size()));
-        fps::audio::AudioSystem audio(options.render);
+        fps::audio::AudioSystem audio(options.render &&
+                                      moduleRegistry.hasRuntimeFeature("audio.playback"));
         log.info(audio.status().available
                      ? "subsystem=audio event=initialized backend=miniaudio"
                      : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);

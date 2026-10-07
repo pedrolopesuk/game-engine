@@ -52,6 +52,7 @@ add_library(fps_core STATIC
     engine/core/input.cpp
     engine/core/log.cpp
     engine/core/timing.cpp
+    engine/modules/module-registry.cpp
 )
 target_include_directories(fps_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_core PUBLIC cxx_std_20)
@@ -166,7 +167,7 @@ set_target_properties(fps_animation PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_animation)
 
 add_library(fps_audio STATIC engine/audio/audio-system.cpp engine/audio/miniaudio-backend.cpp
-    engine/audio/spatial-audio.cpp)
+    engine/audio/spatial-audio.cpp engine/audio/audio-module.cpp)
 target_include_directories(fps_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_audio PUBLIC cxx_std_20)
 target_link_libraries(fps_audio PUBLIC fps_resources PRIVATE miniaudio)
@@ -211,7 +212,48 @@ target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSIO
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_editor)
 
+# Target domains are also written to a small graph consumed by the build-graph checker. All
+# libraries are runtime-capable by default; editor toolkit and the editor executable are explicit.
+get_property(FPS_DIRECTORY_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+set_property(TARGET fps_imgui PROPERTY FPS_MODULE_DOMAIN Editor)
+set_property(TARGET fps_editor PROPERTY FPS_MODULE_DOMAIN Editor)
+set_property(TARGET fps_sandbox PROPERTY FPS_MODULE_DOMAIN Runtime)
+set(FPS_MODULE_GRAPH "${CMAKE_BINARY_DIR}/fps-module-graph.txt")
+file(WRITE "${FPS_MODULE_GRAPH}" "")
+foreach(target IN LISTS FPS_DIRECTORY_TARGETS)
+    get_target_property(domain ${target} FPS_MODULE_DOMAIN)
+    if(NOT domain)
+        get_target_property(type ${target} TYPE)
+        if(type STREQUAL "STATIC_LIBRARY")
+            set(domain Runtime)
+        else()
+            set(domain Test)
+        endif()
+    endif()
+    get_target_property(links ${target} LINK_LIBRARIES)
+    get_target_property(interfaceLinks ${target} INTERFACE_LINK_LIBRARIES)
+    if(NOT links)
+        set(links "")
+    endif()
+    if(NOT interfaceLinks)
+        set(interfaceLinks "")
+    endif()
+    file(APPEND "${FPS_MODULE_GRAPH}" "${target}|${domain}|${links};${interfaceLinks}\n")
+endforeach()
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-module-boundaries.py"
+            --graph "${FPS_MODULE_GRAPH}" --check-only
+    RESULT_VARIABLE FPS_MODULE_CHECK_RESULT
+    OUTPUT_VARIABLE FPS_MODULE_CHECK_OUTPUT
+    ERROR_VARIABLE FPS_MODULE_CHECK_ERROR)
+if(NOT FPS_MODULE_CHECK_RESULT EQUAL 0)
+    message(FATAL_ERROR "Runtime/editor target boundary violation:\n${FPS_MODULE_CHECK_OUTPUT}${FPS_MODULE_CHECK_ERROR}")
+endif()
+
 if(BUILD_TESTING)
+    add_test(NAME architecture.module-boundaries
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-module-boundaries.py
+                --graph "${FPS_MODULE_GRAPH}" --self-test)
     add_executable(fps_editor_layout_tests tests/unit/editor-layout-tests.cpp)
     target_include_directories(fps_editor_layout_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_features(fps_editor_layout_tests PRIVATE cxx_std_20)
@@ -252,6 +294,11 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_scene_tests)
     add_test(NAME core.scene COMMAND fps_scene_tests)
     set_tests_properties(core.scene PROPERTIES TIMEOUT 30)
+    add_executable(fps_module_registry_tests tests/unit/module-registry-tests.cpp)
+    target_link_libraries(fps_module_registry_tests PRIVATE fps_audio)
+    fps_target_warnings(fps_module_registry_tests)
+    add_test(NAME architecture.module-registration COMMAND fps_module_registry_tests)
+    set_tests_properties(architecture.module-registration PROPERTIES TIMEOUT 30)
     add_executable(fps_game_object_tests tests/unit/game-object-tests.cpp)
     target_link_libraries(fps_game_object_tests PRIVATE fps_game_objects)
     add_dependencies(fps_game_object_tests fps_assets)
