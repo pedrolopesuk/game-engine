@@ -9,7 +9,8 @@ namespace fps::editor {
 
 // What Create > Shape spawns for each built-in shape (ADR 0040): a static actor whose collider
 // matches the rendered mesh. Cylinder uses a Box collider (the scene collider set has no
-// cylinder; a box keeps the flat ends standable). Plane is a 10 x 10 m quad with a thin Box.
+// cylinder; a box keeps the flat ends standable). Plane is a 10 x 10 m slab whose mesh is the unit
+// box, so Scale Y is its visible thickness and the Box collider matches it exactly.
 struct ShapeActor {
     std::string name;
     scene::Transform transform;

@@ -367,7 +367,10 @@ Every runtime capability added overnight that has editable data now has editor U
   Edit > "Drop to Surface"; footer "Surface Snap" toggle (persisted in the editor layout prefs)
   adds a Move-gizmo centre handle that rests the selection on the surface under the cursor.
   Pure helpers in `projects/fps-editor/placement.hpp`, test `editor.placement` (ADR 0041,
-  Proposed). Native check pending.
+  Proposed). Native check pending. Fix: thin objects overlapping Solid actors (plane through
+  table legs) can move out; 0.1 mm contact slop lets flush objects slide. Plane mesh is now a
+  closed unit-box slab (Scale Y = thickness) for a clean selection outline (ADR 0040/0041
+  amendments).
 - Audio emitter: mixer bus, attenuation curve, priority.
 - World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
   saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.

@@ -62,6 +62,18 @@ inline Aabb placementBounds(const scene::Entity &entity) {
     return {subtract(t.position, e), add(t.position, e)};
 }
 
+// Contact tolerance (0.1 mm): faces this close count as touching, never as penetrating, so an
+// object stopped flush against a Solid one (with float error either way) can still slide along it
+// or move away.
+inline constexpr float contactSlop = 1e-4f;
+
+// Overlap deeper than the contact slop on every axis.
+inline bool penetrating(const Aabb &a, const Aabb &b) {
+    return a.min.x < b.max.x - contactSlop && a.max.x > b.min.x + contactSlop &&
+           a.min.y < b.max.y - contactSlop && a.max.y > b.min.y + contactSlop &&
+           a.min.z < b.max.z - contactSlop && a.max.z > b.min.z + contactSlop;
+}
+
 struct SweepHit {
     float time = 1;    // Fraction of the move delta at first contact (0..1).
     core::Vec3 normal; // Obstacle face normal, pointing toward the moving box.
@@ -72,7 +84,7 @@ struct SweepHit {
 // into them and nothing when sliding along them.
 inline std::optional<SweepHit> sweepAabb(const Aabb &moving, core::Vec3 delta,
                                          const Aabb &obstacle) {
-    if (overlaps(moving, obstacle))
+    if (penetrating(moving, obstacle))
         return std::nullopt;
     const float movingMin[]{moving.min.x, moving.min.y, moving.min.z};
     const float movingMax[]{moving.max.x, moving.max.y, moving.max.z};
@@ -84,49 +96,59 @@ inline std::optional<SweepHit> sweepAabb(const Aabb &moving, core::Vec3 delta,
     int entryAxis = -1;
     for (int axis = 0; axis < 3; ++axis) {
         if (std::abs(d[axis]) < 1e-9f) {
-            if (!(movingMin[axis] < obstacleMax[axis] && movingMax[axis] > obstacleMin[axis]))
+            // Not moving on this axis: only a real (beyond-slop) overlap can block. Faces that
+            // merely touch, like a plane resting on a leg top, let the box slide.
+            if (!(movingMin[axis] < obstacleMax[axis] - contactSlop &&
+                  movingMax[axis] > obstacleMin[axis] + contactSlop))
                 return std::nullopt;
             continue;
         }
-        const float enter = d[axis] > 0 ? (obstacleMin[axis] - movingMax[axis]) / d[axis]
-                                        : (obstacleMax[axis] - movingMin[axis]) / d[axis];
+        // Gaps within the slop (touching, or float error after a previous stop) count as zero.
+        const float gap =
+            d[axis] > 0 ? obstacleMin[axis] - movingMax[axis] : movingMin[axis] - obstacleMax[axis];
+        const float axisEntry =
+            (gap >= -contactSlop ? std::max(gap, 0.f) : gap) / std::abs(d[axis]);
         const float leave = d[axis] > 0 ? (obstacleMax[axis] - movingMin[axis]) / d[axis]
                                         : (obstacleMin[axis] - movingMax[axis]) / d[axis];
-        if (enter > entry) {
-            entry = enter;
+        if (axisEntry > entry) {
+            entry = axisEntry;
             entryAxis = axis;
         }
         exit = std::min(exit, leave);
     }
-    constexpr float tolerance = 1e-5f;
-    if (entryAxis < 0 || entry >= exit || entry < -tolerance || entry > 1)
+    if (entryAxis < 0 || entry >= exit || entry < 0 || entry > 1)
         return std::nullopt;
-    SweepHit hit{std::max(0.f, entry), {}};
+    SweepHit hit{entry, {}};
     (&hit.normal.x)[entryAxis] = d[entryAxis] > 0 ? -1.f : 1.f;
     return hit;
 }
 
-// For an obstacle the moving box already penetrates, removes the delta component that would push
-// it deeper along the axis of least penetration (the natural way out). Other components remain, so
-// the box can still slide or back out; it is never pushed out.
+// Overlap depth: the least per-axis overlap, i.e. the distance needed to separate (0 when apart).
+inline float penetrationDepth(const Aabb &a, const Aabb &b) {
+    const float depth = std::min({std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x),
+                                  std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y),
+                                  std::min(a.max.z, b.max.z) - std::max(a.min.z, b.min.z)});
+    return std::max(depth, 0.f);
+}
+
+// For an obstacle the moving box already penetrates: the box is never pushed out, and any delta
+// component that would make the overlap deeper is removed. Components that keep or reduce the
+// depth stay, so the box can always back out, slide, or (for a thin box such as a plane inside a
+// leg) travel along its thin axis until it is clear. Only the end point is checked.
 inline core::Vec3 constrainOverlapping(const Aabb &moving, core::Vec3 delta, const Aabb &obstacle) {
-    if (!overlaps(moving, obstacle))
+    if (!penetrating(moving, obstacle))
         return delta;
-    const auto a = center(moving);
-    const auto b = center(obstacle);
-    const float penetration[]{
-        std::min(moving.max.x, obstacle.max.x) - std::max(moving.min.x, obstacle.min.x),
-        std::min(moving.max.y, obstacle.max.y) - std::max(moving.min.y, obstacle.min.y),
-        std::min(moving.max.z, obstacle.max.z) - std::max(moving.min.z, obstacle.min.z)};
-    int axis = 0;
-    for (int i = 1; i < 3; ++i)
-        if (penetration[i] < penetration[axis])
-            axis = i;
-    const float toward = (&b.x)[axis] - (&a.x)[axis];
-    float &component = (&delta.x)[axis];
-    if (component * toward > 0)
-        component = 0;
-    return delta;
+    const float depth = penetrationDepth(moving, obstacle);
+    const auto deeper = [&](core::Vec3 move) {
+        return penetrationDepth(translated(moving, move), obstacle) > depth + contactSlop;
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        core::Vec3 single{};
+        (&single.x)[axis] = (&delta.x)[axis];
+        if (deeper(single))
+            (&delta.x)[axis] = 0;
+    }
+    return deeper(delta) ? core::Vec3{} : delta;
 }
 
 // Clamps a translation so `moving` stops at the first Solid obstacle and slides along it with the

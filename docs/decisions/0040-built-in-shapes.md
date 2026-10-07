@@ -37,3 +37,18 @@ Blocking out levels needs spheres, cylinders, capsules and floors.
 - Blueprint mesh components still accept only `.fpsmesh` resources (built-in ids are scene-only).
 - Picking is bounds-based: clicking a sphere's empty corner still selects it.
 - Non-uniform scale stretches sphere/capsule caps (scale-only renderer transform).
+
+## Amendment (2026-10-07): Plane is a closed slab
+
+- `builtin:plane` now generates the same closed unit box as the cube instead of a single-sided
+  XZ quad. Create > Shape > Plane still spawns scale (10, 0.02, 10) with a static Box collider, so
+  the visible thickness is Scale Y and mesh, collider, placement bounds (ADR 0041) and picking
+  are the same box. Set Scale Y to give the plane any thickness.
+- Reason: the selection outline is an inverted hull (reversed winding, front-face culled, 4 px
+  screen-space expansion). A single quad's hull is coplanar with the quad, so it z-fought from
+  above and filled the whole plane from below. A closed box has real back faces; thin scaled
+  cubes outline cleanly from above, below and at grazing angles (the 2 cm default leaves ample
+  depth separation; only near-zero scales could still z-fight).
+- The quad also rendered at local y = 0 while its collider spanned +/- half Scale Y, so it looked
+  1 cm lower than where it collided. Existing scenes keep the `builtin:plane` id and now render
+  as a thin slab of their saved Scale Y.

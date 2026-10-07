@@ -45,7 +45,8 @@ int main() {
             {scene::BuiltinShape::Sphere, 17 * 33, (16 * 32 * 2 - 2 * 32) * 3, {1, 1, 1}},
             {scene::BuiltinShape::Cylinder, 2 * 33 + 2 * 34, (32 * 2 + 2 * 32) * 3, {1, 1, 1}},
             {scene::BuiltinShape::Capsule, 18 * 33, (17 * 32 * 2 - 2 * 32) * 3, {1, 1, 1}},
-            {scene::BuiltinShape::Plane, 4, 6, {1, 0, 1}},
+            // Plane is a closed unit box; its thickness is the actor's Scale Y.
+            {scene::BuiltinShape::Plane, 24, 36, {1, 1, 1}},
         };
         for (const auto &want : expected) {
             const auto name = std::string(scene::builtinShapeName(want.shape));

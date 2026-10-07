@@ -153,12 +153,10 @@ Mesh generateBuiltinMesh(scene::BuiltinShape shape) {
         break;
     }
     case scene::BuiltinShape::Plane:
-        mesh.vertices = {{{-.5f, 0, -.5f}, {0, 1, 0}, {0, 0}},
-                         {{.5f, 0, -.5f}, {0, 1, 0}, {1, 0}},
-                         {{.5f, 0, .5f}, {0, 1, 0}, {1, 1}},
-                         {{-.5f, 0, .5f}, {0, 1, 0}, {0, 1}}};
-        mesh.indices = {0, 2, 1, 0, 3, 2};
-        break;
+        // A closed unit box (ADR 0040 amendment): Scale Y is the visible thickness, matching the
+        // thin Box collider, placement bounds and picking, and giving the inverted-hull selection
+        // outline real back faces (a single quad z-fought with its own reversed hull).
+        return cube();
     }
     return mesh;
 }

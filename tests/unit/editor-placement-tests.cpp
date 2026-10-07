@@ -1,4 +1,5 @@
 #include "projects/fps-editor/placement.hpp"
+#include "projects/fps-editor/shape-actors.hpp"
 
 #include <cmath>
 #include <exception>
@@ -84,6 +85,81 @@ int main() {
         // No obstacles: free.
         allowed = editor::clampMove(mover, {5, 6, 7}, {});
         require(near(allowed, {5, 6, 7}), "unobstructed moves must be unchanged");
+
+        // Table repro (user report): four Solid legs, a 10 x 10 thin plane laid on their tops.
+        {
+            constexpr float mm = 1e-3f;
+            std::vector<Aabb> legs;
+            for (const float x : {-1.8f, 1.8f})
+                for (const float z : {-.8f, .8f})
+                    legs.push_back(box({x, .5f, z}, {.1f, .5f, .1f})); // tops at y = 1
+            const auto plane = [](float y, float x = 0) {
+                return box({x, y, 0}, {5, .01f, 5}); // Create > Shape > Plane bounds
+            };
+            // Straight down: stops flush on the tops.
+            auto moved = editor::clampMove(plane(3), {0, -5, 0}, legs);
+            require(near(editor::translated(plane(3), moved).min.y, 1, mm),
+                    "plane dragged down must stop flush on the leg tops");
+            // Diagonal: stops on the tops and keeps sliding sideways.
+            moved = editor::clampMove(plane(3), {2, -5, 1}, legs);
+            require(near(moved, {2, -1.99f, 1}, mm), "diagonal drag must land and slide");
+            // Resting exactly, slightly above, and slightly inside (float error) a leg top.
+            for (const float bottom : {1.f, 1.00005f, .99995f}) {
+                const auto resting = plane(bottom + .01f);
+                require(near(editor::clampMove(resting, {3, 0, -2}, legs), {3, 0, -2}, mm),
+                        "a plane resting on the legs must slide freely sideways");
+                require(near(editor::clampMove(resting, {0, 2, 0}, legs), {0, 2, 0}, mm),
+                        "a resting plane must always be able to lift away");
+                require(
+                    near(editor::translated(resting, editor::clampMove(resting, {0, -1, 0}, legs))
+                             .min.y,
+                         bottom, mm),
+                    "a resting plane must not sink into the legs");
+                require(near(editor::clampMove(resting, {4, -3, 0}, legs), {4, 0, 0}, mm),
+                        "pushing down while sliding must keep the plane on top");
+            }
+            // Spawned through the legs (the reported failure): it can rise onto the tops.
+            // Its least-penetration axis is its thin Y axis, so the old "don't go deeper along
+            // the least-penetration axis" rule froze it vertically toward the leg centres.
+            for (const float y : {.02f, .2f, .5f, .8f}) {
+                const auto through = plane(y);
+                require(near(editor::clampMove(through, {0, 3, 0}, legs), {0, 3, 0}, mm),
+                        "a plane spawned inside the legs must be able to move up and out");
+                require(near(editor::clampMove(through, {0, -2, 0}, legs), {0, -2, 0}, mm),
+                        "a plane inside the legs must be able to move down and out");
+                require(near(editor::clampMove(through, {6, 0, 0}, legs), {6, 0, 0}, mm),
+                        "a plane inside the legs must be able to slide out sideways");
+            }
+            // A small plane between the legs passes down untouched; a narrow one over a leg stops.
+            const auto narrow = box({0, 3, 0}, {.5f, .01f, .5f});
+            require(near(editor::clampMove(narrow, {0, -3, 0}, legs), {0, -3, 0}, mm),
+                    "a plane narrower than the leg spacing falls between the legs");
+            const auto overLeg = box({1.8f, 3, .8f}, {.3f, .01f, .3f});
+            require(near(editor::clampMove(overLeg, {0, -3, 0}, legs), {0, -1.99f, 0}, mm),
+                    "a narrow plane over one leg stops on that leg");
+            // Approaching a leg side from inside the table footprint: flush stop, no gap.
+            const auto side = box({0, .5f, .8f}, {.2f, .2f, .2f});
+            moved = editor::clampMove(side, {5, 0, 0}, legs);
+            require(near(editor::translated(side, moved).max.x, 1.7f, mm),
+                    "side contact must be flush");
+            require(near(editor::clampMove(editor::translated(side, moved), {-1, 0, 0}, legs),
+                         {-1, 0, 0}, mm),
+                    "a box stopped against a leg side can move away");
+        }
+
+        // Create > Shape > Plane: placement bounds, collider and the unit-box mesh agree; Scale Y
+        // is the thickness.
+        {
+            const auto slab = editor::shapeActor(scene::BuiltinShape::Plane, {0, 1, 0});
+            scene::Entity entity;
+            entity.transform = slab.transform;
+            entity.collider = slab.collider;
+            const auto slabBounds = editor::placementBounds(entity);
+            require(slab.collider.shape == scene::ColliderShape::Box &&
+                        near(slabBounds.max.y - slabBounds.min.y, slab.transform.scale.y) &&
+                        near(slabBounds.max.x - slabBounds.min.x, 10),
+                    "plane bounds must equal its box collider (Scale Y = thickness)");
+        }
 
         // Alt bypass and rotation/scale are never clamped.
         using editor::TransformTool;

@@ -58,3 +58,17 @@ physics in the editor.
 - Clamping is AABB-based: rotated Solid actors block a slightly larger region than their mesh.
 - Alt+LMB still orbits when pressed before the drag starts; press Alt after grabbing the handle.
 - Surface Snap does not apply Solid clamping or grid snap while placing.
+
+## Amendment (2026-10-07): contact slop and overlap rule
+
+- Bug: a plane created through four Solid table legs could not be moved up onto their tops. For
+  an overlapping box the old rule blocked motion toward the obstacle centre along the axis of
+  least penetration; for a thin plane that axis is always its thickness (Y), so the plane was
+  frozen vertically toward the legs' centres.
+- Fix: an already-overlapping box may make any move that does not increase its overlap depth
+  (least per-axis overlap), checked per axis and for the whole delta at the end point. It is
+  still never pushed out and never driven deeper, and can always back out.
+- A 0.1 mm contact slop (`contactSlop`): faces within it count as touching, not penetrating, so
+  an object stopped flush (float error either way) slides along the surface and moves away, and
+  touching side faces of neighbouring Solid actors never block sliding. Stops remain flush
+  (zero gap).
