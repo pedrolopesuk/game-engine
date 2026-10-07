@@ -245,6 +245,9 @@ struct Player::Impl {
                     combatEvents.lastHitDistance = events.lastHitDistance;
                 }
                 combatEvents.startedReload = combatEvents.startedReload || events.startedReload;
+                combatEvents.damageEvents.insert(combatEvents.damageEvents.end(),
+                                                 events.damageEvents.begin(),
+                                                 events.damageEvents.end());
                 jump = false; // airborne attempts are consumed too; held Space cannot auto-jump.
                 reload = false;
             }

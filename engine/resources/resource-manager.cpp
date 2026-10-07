@@ -93,6 +93,22 @@ GameObjectSource loadGameObjectSource(const std::filesystem::path &root,
     return result;
 }
 
+GraphSource loadGraphSource(const std::filesystem::path &root, const std::string &relative) {
+    const auto path = root / relative;
+    const auto size = std::filesystem::file_size(path);
+    if (size > 4 * 1024 * 1024)
+        throw std::runtime_error("graph document exceeds the 4 MiB limit");
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error("graph document could not be read");
+    GraphSource result;
+    result.contents.resize(static_cast<std::size_t>(size));
+    input.read(result.contents.data(), static_cast<std::streamsize>(result.contents.size()));
+    if (!input || input.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("graph document read was incomplete or changed size");
+    return result;
+}
+
 std::size_t resourceBytes(const Image &image) {
     return imageBytes(image);
 }
@@ -102,6 +118,9 @@ std::size_t resourceBytes(const Mesh &mesh) {
 }
 
 std::size_t resourceBytes(const GameObjectSource &source) {
+    return source.contents.size();
+}
+std::size_t resourceBytes(const GraphSource &source) {
     return source.contents.size();
 }
 
@@ -136,6 +155,10 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Navigation Mesh";
     case ResourceKind::DataTable:
         return "Data Table";
+    case ResourceKind::VisualScript:
+        return "Visual Script Graph";
+    case ResourceKind::AnimationGraph:
+        return "Animation Graph";
     }
     return "Unknown";
 }
@@ -192,6 +215,7 @@ struct ResourceManager::Impl {
         std::shared_ptr<const AudioClip> audio;
         std::shared_ptr<const NavigationData> navigation;
         std::shared_ptr<const DataTable> dataTable;
+        std::shared_ptr<const GraphSource> graph;
     };
 
     struct ResolvedPath {
@@ -264,12 +288,14 @@ struct ResourceManager::Impl {
         ResourceId id;
         id.kind = kind;
         id.relativePath = normalize(relative);
-        const auto prefix = kind == ResourceKind::Image        ? "image://"
-                            : kind == ResourceKind::Mesh       ? "mesh://"
-                            : kind == ResourceKind::Audio      ? "audio://"
-                            : kind == ResourceKind::Navigation ? "nav://"
-                            : kind == ResourceKind::DataTable  ? "table://"
-                                                               : "gameobject://";
+        const auto prefix = kind == ResourceKind::Image            ? "image://"
+                            : kind == ResourceKind::Mesh           ? "mesh://"
+                            : kind == ResourceKind::Audio          ? "audio://"
+                            : kind == ResourceKind::Navigation     ? "nav://"
+                            : kind == ResourceKind::DataTable      ? "table://"
+                            : kind == ResourceKind::VisualScript   ? "script://"
+                            : kind == ResourceKind::AnimationGraph ? "animgraph://"
+                                                                   : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
     }
@@ -281,6 +307,8 @@ struct ResourceManager::Impl {
         constexpr std::string_view audioPrefix = "audio://";
         constexpr std::string_view navigationPrefix = "nav://";
         constexpr std::string_view tablePrefix = "table://";
+        constexpr std::string_view scriptPrefix = "script://";
+        constexpr std::string_view animationGraphPrefix = "animgraph://";
         if (value.starts_with(imagePrefix)) {
             const auto id = identify(ResourceKind::Image, value.substr(imagePrefix.size()));
             if (id.value == value)
@@ -305,6 +333,15 @@ struct ResourceManager::Impl {
                 return id;
         } else if (value.starts_with(tablePrefix)) {
             const auto id = identify(ResourceKind::DataTable, value.substr(tablePrefix.size()));
+            if (id.value == value)
+                return id;
+        } else if (value.starts_with(scriptPrefix)) {
+            const auto id = identify(ResourceKind::VisualScript, value.substr(scriptPrefix.size()));
+            if (id.value == value)
+                return id;
+        } else if (value.starts_with(animationGraphPrefix)) {
+            const auto id =
+                identify(ResourceKind::AnimationGraph, value.substr(animationGraphPrefix.size()));
             if (id.value == value)
                 return id;
         }
@@ -497,10 +534,12 @@ struct ResourceManager::Impl {
                                            extension == ".jpg" || extension == ".jpeg")
             : kind == ResourceKind::Mesh
                 ? (extension == ".fpsmesh" || extension == ".gltf" || extension == ".glb")
-            : kind == ResourceKind::GameObject ? extension == ".fpsobj"
-            : kind == ResourceKind::Audio      ? extension == ".wav"
-            : kind == ResourceKind::Navigation ? extension == ".fpsnav"
-                                               : extension == ".fpstable";
+            : kind == ResourceKind::GameObject   ? extension == ".fpsobj"
+            : kind == ResourceKind::Audio        ? extension == ".wav"
+            : kind == ResourceKind::Navigation   ? extension == ".fpsnav"
+            : kind == ResourceKind::DataTable    ? extension == ".fpstable"
+            : kind == ResourceKind::VisualScript ? extension == ".fpsgraph"
+                                                 : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,
                                   std::string("unsupported ") + resourceKindName(kind) +
@@ -597,6 +636,7 @@ struct ResourceManager::Impl {
         record.audio.reset();
         record.navigation.reset();
         record.dataTable.reset();
+        record.graph.reset();
         record.info.diagnostic = {error, operation, message, action};
     }
 
@@ -715,6 +755,7 @@ struct ResourceManager::Impl {
             record.audio.reset();
             record.navigation.reset();
             record.dataTable.reset();
+            record.graph.reset();
             if constexpr (std::is_same_v<T, Image>)
                 record.image = loaded;
             else if constexpr (std::is_same_v<T, Mesh>)
@@ -725,8 +766,10 @@ struct ResourceManager::Impl {
                 record.audio = loaded;
             else if constexpr (std::is_same_v<T, NavigationData>)
                 record.navigation = loaded;
-            else
+            else if constexpr (std::is_same_v<T, DataTable>)
                 record.dataTable = loaded;
+            else
+                record.graph = loaded;
             record.info.sourceDependencies = std::move(sourceDependencies);
             record.dependencyStamps = std::move(sourceDependencyStamps);
             record.stamp = currentStamp;
@@ -798,8 +841,10 @@ struct ResourceManager::Impl {
             result.data = record.audio;
         else if constexpr (std::is_same_v<T, NavigationData>)
             result.data = record.navigation;
-        else
+        else if constexpr (std::is_same_v<T, DataTable>)
             result.data = record.dataTable;
+        else
+            result.data = record.graph;
         return result;
     }
 
@@ -816,13 +861,15 @@ struct ResourceManager::Impl {
             (void)load<AudioClip>(id, true, fps::resources::loadAudioClip, propagate);
         else if (id.kind == ResourceKind::Navigation)
             (void)load<NavigationData>(id, true, fps::resources::loadNavigationData, propagate);
-        else
+        else if (id.kind == ResourceKind::DataTable)
             (void)load<DataTable>(
                 id, true,
                 [](const auto &root, const auto &relative) {
                     return fps::resources::loadDataTable(root / relative);
                 },
                 propagate);
+        else
+            (void)load<GraphSource>(id, true, loadGraphSource, propagate);
         return infoFor(id);
     }
 
@@ -855,13 +902,15 @@ struct ResourceManager::Impl {
             (void)load<AudioClip>(id, true, fps::resources::loadAudioClip, false);
         else if (id.kind == ResourceKind::Navigation)
             (void)load<NavigationData>(id, true, fps::resources::loadNavigationData, false);
-        else
+        else if (id.kind == ResourceKind::DataTable)
             (void)load<DataTable>(
                 id, true,
                 [](const auto &root, const auto &relative) {
                     return fps::resources::loadDataTable(root / relative);
                 },
                 false);
+        else
+            (void)load<GraphSource>(id, true, loadGraphSource, false);
         const auto dependencies = dependencyMap.find(id.value);
         if (dependencies != dependencyMap.end()) {
             for (const auto &dependency : dependencies->second) {
@@ -1007,6 +1056,25 @@ ResourceManager::loadDataTable(const std::filesystem::path &relativePath) {
     }
 }
 
+ResourceSnapshot<GraphSource>
+ResourceManager::loadGraph(ResourceKind kind, const std::filesystem::path &relativePath) {
+    if (kind != ResourceKind::VisualScript && kind != ResourceKind::AnimationGraph)
+        throw std::invalid_argument("graph resource kind must be VisualScript or AnimationGraph");
+    try {
+        return impl->load<GraphSource>(identify(kind, relativePath), false, loadGraphSource);
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<GraphSource> result;
+        result.info.state = error.code == ResourceError::MissingFile ? ResourceState::Missing
+                                                                     : ResourceState::Failed;
+        result.info.diagnostic = {
+            error.code, "load graph", error.what(),
+            "Use a project-relative .fpsgraph or .fpanim under the asset root."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   result.info.state};
+        return result;
+    }
+}
+
 ResourceSnapshot<Image> ResourceManager::reloadImage(const std::filesystem::path &relativePath) {
     try {
         return impl->load<Image>(identify(ResourceKind::Image, relativePath), true,
@@ -1103,6 +1171,23 @@ ResourceManager::reloadDataTable(const std::filesystem::path &relativePath) {
     }
 }
 
+ResourceSnapshot<GraphSource>
+ResourceManager::reloadGraph(ResourceKind kind, const std::filesystem::path &relativePath) {
+    if (kind != ResourceKind::VisualScript && kind != ResourceKind::AnimationGraph)
+        throw std::invalid_argument("graph resource kind must be VisualScript or AnimationGraph");
+    try {
+        return impl->load<GraphSource>(identify(kind, relativePath), true, loadGraphSource);
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<GraphSource> result;
+        result.info.state = ResourceState::Failed;
+        result.info.diagnostic = {error.code, "reload graph", error.what(),
+                                  "Repair the graph path under the project asset root."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   ResourceState::Failed};
+        return result;
+    }
+}
+
 ResourceInfo ResourceManager::reload(const ResourceId &id) {
     if (id.value.empty())
         throw std::invalid_argument("resource id is empty");
@@ -1173,10 +1258,12 @@ std::vector<ResourceInfo> ResourceManager::refresh() {
             (void)impl->load<AudioClip>(id, false, fps::resources::loadAudioClip);
         else if (id.kind == ResourceKind::Navigation)
             (void)impl->load<NavigationData>(id, false, fps::resources::loadNavigationData);
-        else
+        else if (id.kind == ResourceKind::DataTable)
             (void)impl->load<DataTable>(id, false, [](const auto &root, const auto &relative) {
                 return fps::resources::loadDataTable(root / relative);
             });
+        else
+            (void)impl->load<GraphSource>(id, false, loadGraphSource);
     }
     return resources();
 }

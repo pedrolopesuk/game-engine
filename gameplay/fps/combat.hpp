@@ -35,6 +35,11 @@ struct CombatEvents {
     int kills = 0;
     float lastHitDistance = 0;
     bool startedReload = false;
+    struct Hit {
+        std::uint32_t target = 0;
+        float damage = 0;
+    };
+    std::vector<Hit> damageEvents;
 };
 
 // Deterministic hitscan combat advanced one fixed tick at a time. Fire cadence, ammo and

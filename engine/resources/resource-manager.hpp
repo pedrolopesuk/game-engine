@@ -16,7 +16,16 @@
 
 namespace fps::resources {
 
-enum class ResourceKind : std::uint8_t { Image, Mesh, GameObject, Audio, Navigation, DataTable };
+enum class ResourceKind : std::uint8_t {
+    Image,
+    Mesh,
+    GameObject,
+    Audio,
+    Navigation,
+    DataTable,
+    VisualScript,
+    AnimationGraph
+};
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
 enum class ResourceError : std::uint8_t {
@@ -58,6 +67,9 @@ struct ResourceDiagnostic {
 // Source bytes for a typed game-object document. Parsing and component validation stay above
 // ResourceManager; this cache owns its stable identity, lifecycle, reload and diagnostics.
 struct GameObjectSource {
+    std::string contents;
+};
+struct GraphSource {
     std::string contents;
 };
 
@@ -113,12 +125,16 @@ class ResourceManager {
     ResourceSnapshot<AudioClip> loadAudio(const std::filesystem::path &relativePath);
     ResourceSnapshot<NavigationData> loadNavigation(const std::filesystem::path &relativePath);
     ResourceSnapshot<DataTable> loadDataTable(const std::filesystem::path &relativePath);
+    ResourceSnapshot<GraphSource> loadGraph(ResourceKind kind,
+                                            const std::filesystem::path &relativePath);
     ResourceSnapshot<Image> reloadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> reloadMesh(const std::filesystem::path &relativePath);
     ResourceSnapshot<GameObjectSource> reloadGameObject(const std::filesystem::path &relativePath);
     ResourceSnapshot<AudioClip> reloadAudio(const std::filesystem::path &relativePath);
     ResourceSnapshot<NavigationData> reloadNavigation(const std::filesystem::path &relativePath);
     ResourceSnapshot<DataTable> reloadDataTable(const std::filesystem::path &relativePath);
+    ResourceSnapshot<GraphSource> reloadGraph(ResourceKind kind,
+                                              const std::filesystem::path &relativePath);
     ResourceInfo reload(const ResourceId &id);
     ResourceInfo reportFailure(const ResourceId &id, std::string operation, std::string message,
                                std::string nextAction,

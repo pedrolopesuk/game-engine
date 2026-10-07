@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/animation/animation-system.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/resources/asset-registry.hpp"
@@ -8,6 +9,7 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/script/script.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -99,7 +101,8 @@ class AssetBrowser {
         const auto &entry = items.at(index);
         if (!resourceManager || entry.source != 0 ||
             (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object" &&
-             entry.type != "Audio" && entry.type != "Navigation" && entry.type != "Data Table"))
+             entry.type != "Audio" && entry.type != "Navigation" && entry.type != "Data Table" &&
+             entry.type != "Visual Script Graph" && entry.type != "Animation Graph"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -250,7 +253,9 @@ class AssetBrowser {
                         if (source == 0 && resourceManager &&
                             (asset.type == "Image" || asset.type == "3D Model" ||
                              asset.type == "Game Object" || asset.type == "Audio" ||
-                             asset.type == "Navigation" || asset.type == "Data Table")) {
+                             asset.type == "Navigation" || asset.type == "Data Table" ||
+                             asset.type == "Visual Script Graph" ||
+                             asset.type == "Animation Graph")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -329,7 +334,8 @@ class AssetBrowser {
             const auto name = lower(entry.relativePath.filename().string());
             if (entry.source == 0 && resourceManager &&
                 (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio" ||
-                 entry.type == "Navigation" || entry.type == "Data Table")) {
+                 entry.type == "Navigation" || entry.type == "Data Table" ||
+                 entry.type == "Visual Script Graph" || entry.type == "Animation Graph")) {
                 if (entry.type == "Image") {
                     const auto resource = resourceManager->loadImage(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
@@ -384,6 +390,40 @@ class AssetBrowser {
                                             std::to_string(row.reactionSeconds) + " | aim error " +
                                             std::to_string(row.aimErrorDegrees) + " | engage " +
                                             std::to_string(row.engageDistance);
+                    } else {
+                        entry.detail = resource.info.diagnostic.describe();
+                    }
+                } else if (entry.type == "Visual Script Graph" || entry.type == "Animation Graph") {
+                    const auto kind = entry.type == "Visual Script Graph"
+                                          ? resources::ResourceKind::VisualScript
+                                          : resources::ResourceKind::AnimationGraph;
+                    const auto resource = resourceManager->loadGraph(kind, entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource) {
+                        try {
+                            if (kind == resources::ResourceKind::VisualScript) {
+                                const auto graph = script::deserialize(resource.data->contents);
+                                const auto program = script::compile(graph);
+                                if (!program.valid())
+                                    throw std::runtime_error(program.diagnostics.front().message);
+                                entry.detail = "Resource " + entry.resourceId + ": compiled " +
+                                               std::to_string(program.instructions.size()) +
+                                               " bounded instructions; Ready.";
+                            } else {
+                                (void)animation::loadGraph(roots[0].path / entry.relativePath);
+                                entry.detail = "Resource " + entry.resourceId +
+                                               ": versioned animation graph parsed; mesh-specific "
+                                               "validation occurs on Blueprint assignment.";
+                            }
+                        } catch (const std::exception &error) {
+                            const auto id = resourceManager->identify(kind, entry.relativePath);
+                            const auto info = resourceManager->reportFailure(
+                                id, "validate graph", error.what(),
+                                "Fix the graph document, then Validate again.");
+                            entry.status = statusFor(info.state);
+                            entry.detail = info.diagnostic.describe();
+                        }
                     } else {
                         entry.detail = resource.info.diagnostic.describe();
                     }
@@ -491,7 +531,8 @@ class AssetBrowser {
         auto &entry = items.at(index);
         if (resourceManager && entry.source == 0 &&
             (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object" ||
-             entry.type == "Audio" || entry.type == "Navigation" || entry.type == "Data Table")) {
+             entry.type == "Audio" || entry.type == "Navigation" || entry.type == "Data Table" ||
+             entry.type == "Visual Script Graph" || entry.type == "Animation Graph")) {
             const auto id = resourceIdFor(entry);
             const auto info = resourceManager->reload(id);
             entry.resourceId = info.id.value;
@@ -547,6 +588,12 @@ class AssetBrowser {
         if (entry.type == "Data Table")
             return resourceManager->identify(resources::ResourceKind::DataTable,
                                              entry.relativePath);
+        if (entry.type == "Visual Script Graph")
+            return resourceManager->identify(resources::ResourceKind::VisualScript,
+                                             entry.relativePath);
+        if (entry.type == "Animation Graph")
+            return resourceManager->identify(resources::ResourceKind::AnimationGraph,
+                                             entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -573,6 +620,14 @@ class AssetBrowser {
                 .value;
         if (resourceManager && entry.type == "Data Table")
             return resourceManager->identify(resources::ResourceKind::DataTable, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Visual Script Graph")
+            return resourceManager
+                ->identify(resources::ResourceKind::VisualScript, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Animation Graph")
+            return resourceManager
+                ->identify(resources::ResourceKind::AnimationGraph, entry.relativePath)
                 .value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
@@ -751,6 +806,10 @@ class AssetBrowser {
             return "Navigation";
         if (extension == ".fpstable")
             return "Data Table";
+        if (extension == ".fpsgraph")
+            return "Visual Script Graph";
+        if (extension == ".fpanim")
+            return "Animation Graph";
         if (extension == ".fptags")
             return "Gameplay Tags";
         if (name == "player.cfg")

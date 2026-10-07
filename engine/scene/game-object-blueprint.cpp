@@ -108,6 +108,8 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return AnimationComponent{};
     if (name == "audio-emitter")
         return AudioEmitterComponent{};
+    if (name == "script")
+        return ScriptComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -118,7 +120,8 @@ GameObjectComponent readReflectedComponent(std::istringstream &source, std::stri
     for (std::size_t index = 0; index < type->fieldCount; ++index) {
         const auto &field = type->fields[index];
         auto content = line(source, field.name);
-        if (((name == "audio-emitter" && index >= 5) || (name == "collider" && index >= 4)) &&
+        if (((name == "audio-emitter" && index >= 5) || (name == "collider" && index >= 4) ||
+             (name == "animation" && index >= 3)) &&
             content == "endcomponent") {
             consumedTerminator = true;
             break;
@@ -198,7 +201,7 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
-             audioEmitterCount = 0;
+             audioEmitterCount = 0, scriptCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -265,10 +268,14 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         add("weapon.range", "range must be finite and within (0, 1000]");
                 } else if constexpr (std::is_same_v<T, AnimationComponent>) {
                     ++animationCount;
-                    if (value.clip.empty() || value.clip.size() > 128 ||
-                        value.clip.find_first_of("\r\n") != std::string::npos)
+                    if (value.graphResource.empty() &&
+                        (value.clip.empty() || value.clip.size() > 128 ||
+                         value.clip.find_first_of("\r\n") != std::string::npos))
                         add("animation.clip",
                             "clip name must contain 1..128 single-line characters");
+                    if (!validResourcePath(value.graphResource, ".fpanim"))
+                        add("animation.graph",
+                            "graph reference must be a project-relative .fpanim");
                     if (!std::isfinite(value.playbackSpeed) || value.playbackSpeed < 0 ||
                         value.playbackSpeed > 16)
                         add("animation.speed", "playback speed must be finite and within [0, 16]");
@@ -286,6 +293,11 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         value.maximumDistance > 10000)
                         add("audio.distance",
                             "spatial distances must satisfy 0.01 <= min < max <= 10000 meters");
+                } else if constexpr (std::is_same_v<T, ScriptComponent>) {
+                    ++scriptCount;
+                    if (!validResourcePath(value.graphResource, ".fpsgraph") ||
+                        value.graphResource.empty())
+                        add("script.graph", "script graph must be a project-relative .fpsgraph");
                 }
             },
             component);
@@ -324,6 +336,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.animation", "only one animation component is currently supported");
     if (audioEmitterCount > 1)
         add("component.audio-emitter", "only one AudioEmitterComponent is currently supported");
+    if (scriptCount > 1)
+        add("component.script", "only one ScriptComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -477,6 +491,14 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
                                              audio.info.diagnostic.describe());
                 dependencies.push_back(audio.info.id);
             }
+            if (const auto *script = std::get_if<ScriptComponent>(&component)) {
+                const auto graph = resources.loadGraph(resources::ResourceKind::VisualScript,
+                                                       script->graphResource);
+                if (!graph)
+                    throw std::runtime_error("script graph dependency unavailable: " +
+                                             graph.info.diagnostic.describe());
+                dependencies.push_back(graph.info.id);
+            }
         }
         const auto animation = std::find_if(
             resolved.components.begin(), resolved.components.end(), [](const auto &component) {
@@ -486,8 +508,16 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
             if (!animationMesh || animationMesh->skeleton.empty())
                 throw std::runtime_error("AnimationComponent requires a skeletal MeshComponent");
             const auto &settings = std::get<AnimationComponent>(*animation);
-            if (std::none_of(animationMesh->animations.begin(), animationMesh->animations.end(),
-                             [&](const auto &clip) { return clip.name == settings.clip; }))
+            if (!settings.graphResource.empty()) {
+                const auto graph = resources.loadGraph(resources::ResourceKind::AnimationGraph,
+                                                       settings.graphResource);
+                if (!graph)
+                    throw std::runtime_error("animation graph dependency unavailable: " +
+                                             graph.info.diagnostic.describe());
+                dependencies.push_back(graph.info.id);
+            } else if (std::none_of(animationMesh->animations.begin(),
+                                    animationMesh->animations.end(),
+                                    [&](const auto &clip) { return clip.name == settings.clip; }))
                 throw std::runtime_error("AnimationComponent clip '" + settings.clip +
                                          "' is not present in its mesh resource");
         }

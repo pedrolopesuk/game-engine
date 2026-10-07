@@ -211,6 +211,40 @@ void AnimationSystem::play(std::uint64_t entity, std::shared_ptr<const resources
     active[entity] = {std::move(mesh), index, {0, settings.speed, settings.loop, false, false}};
 }
 
+void AnimationSystem::playGraph(std::uint64_t entity, std::shared_ptr<const resources::Mesh> mesh,
+                                AnimationGraph graph) {
+    if (!entity || !mesh)
+        throw std::invalid_argument("animation graph playback needs an entity and mesh");
+    auto player = std::make_unique<GraphPlayer>(mesh, std::move(graph));
+    ActivePlayback playback;
+    playback.mesh = std::move(mesh);
+    playback.graph = std::move(player);
+    active[entity] = std::move(playback);
+}
+
+bool AnimationSystem::setGraphFloat(std::uint64_t entity, std::string_view name, float value) {
+    const auto found = active.find(entity);
+    if (found == active.end() || !found->second.graph)
+        return false;
+    found->second.graph->setFloat(name, value);
+    return true;
+}
+
+bool AnimationSystem::setGraphBool(std::uint64_t entity, std::string_view name, bool value) {
+    const auto found = active.find(entity);
+    if (found == active.end() || !found->second.graph)
+        return false;
+    found->second.graph->setBool(name, value);
+    return true;
+}
+
+std::optional<std::string> AnimationSystem::graphState(std::uint64_t entity) const {
+    const auto found = active.find(entity);
+    if (found == active.end() || !found->second.graph)
+        return std::nullopt;
+    return std::string(found->second.graph->state());
+}
+
 bool AnimationSystem::pause(std::uint64_t entity, bool paused) {
     const auto found = active.find(entity);
     if (found == active.end() || found->second.state.stopped)
@@ -241,6 +275,11 @@ void AnimationSystem::advance(double deltaSeconds) {
         auto &state = playback.state;
         if (state.paused || state.stopped)
             continue;
+        if (playback.graph) {
+            playback.graphResult = playback.graph->advance(static_cast<float>(deltaSeconds));
+            state.time += static_cast<float>(deltaSeconds);
+            continue;
+        }
         const auto duration = playback.mesh->animations[playback.clip].duration;
         const auto next = state.time + static_cast<float>(deltaSeconds) * state.speed;
         state.time = state.loop ? std::fmod(next, duration) : std::min(next, duration);
@@ -257,6 +296,8 @@ std::vector<resources::MeshVertex> AnimationSystem::deform(std::uint64_t entity)
     if (found == active.end())
         return {};
     const auto &playback = found->second;
+    if (playback.graph)
+        return deformPose(*playback.mesh, playback.graphResult.pose);
     return deformMesh(*playback.mesh, playback.mesh->animations[playback.clip],
                       playback.state.time);
 }

@@ -9,27 +9,26 @@
 - **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
   slice. **Authorized current work:** R3 issue #18, Visual scripting runtime first vertical slice;
   M5 remains deferred.
-- **R3 issue #18 — Visual scripting runtime (first vertical slice):** ADR 0030 is Proposed - needs
-  human review. The engine-only `fps_script` library loads version-1 `.fpsgraph` documents through the
-  shared versioned-document framework, validates node/link ids and pin types, lowers nodes to bounded
-  instructions, and interprets per-instance variables, events, native bindings, sequence/branch control,
-  logging, and explicit-time latent delay. The sandbox optionally loads the starter training-target
-  graph and dispatches its `OnHit` event; missing graph preserves existing hit handling. Focused tests
-  cover serialization, deterministic instances, variable updates, event/function bindings, delay,
-  branching/sequence ordering, compile diagnostics, instruction exhaustion and call-depth rejection.
-  Debug `scripts\\build.cmd windows-debug` and Release `scripts\\build.cmd windows-release` passed with
-  CTest **27/27** in each configuration. clang-format 20.1.8, `python scripts/check-format.py`, and
-  `git diff --check` passed. No dependency or license changes.
+- **R3 issue #18 — Visual scripting runtime integration:** ADR 0030 and ADR 0035 are Proposed - needs
+  human review. `ScriptComponent { graphResource }` is reflected and serialized as an additive v1
+  `.fpsobj` record; old records still load. ResourceManager assigns `.fpsgraph` stable identity,
+  caches snapshots, reports load failures and Blueprint graph dependencies. Shared
+  `GameplayGraphRuntime` is used by sandbox and editor Play, with transient per-entity VM instances,
+  `OnBegin`, fixed 60 Hz `OnTick(delta)`, and Combat-targeted `OnHit(damage)`. Graph diagnostics and logs
+  reach engine logs/editor status. The training target Blueprint now assigns the former log graph.
+  Blueprint Inspector adds/removes ScriptComponent and provides a project graph picker with compile
+  errors inline; Content Drawer recognizes graph types and validates compilation. Focused tests cover
+  component round-trip, legacy load, invalid/missing graph diagnostics, lifecycle dispatch, entity hit
+  routing and starter target behavior. Debug `scripts\build.cmd windows-debug` and Release
+  `scripts\build.cmd windows-release` passed with CTest **31/31** each. clang-format **20.1.8**,
+  `python scripts/check-format.py`, and `git diff --check` passed. No dependency or license changes.
 
-  This is intentionally a coherent first runtime slice of the larger issue. The current starter consumer
-  is application-level and log-only; there is not yet a typed GameObject behavior component or editor
-  Play integration. Graph data-flow for typed pins/function arguments and comparison/arithmetic outputs,
-  broad event payload wiring, graph-authored callable functions/recursion, ResourceManager integration/hot reload, UI/debugger,
-  macros/interfaces/inheritance and C++ code generation remain deferred. No dependency or license
-  changes. **Pending human verification:** review ADR 0030's VM/budget, format and deferral decisions;
-  launch `build\\windows-debug\\fps_sandbox.exe`, press Space and fire at a target, confirm a
-  `subsystem=script event=log message=training-target-hit` line, then repeat Play/Stop in `fps_editor`
-  and confirm existing behavior is unaffected. No manual GUI or visual check was performed.
+  Remaining issue #18 work includes graph editor/debugger, broader data-flow and payload support,
+  graph-authored functions/macros/interfaces/inheritance, active hot reload and native code generation.
+  **Pending human verification:** open the starter project in `fps_editor`, inspect the Training Target
+  Blueprint's Script component and graph compile state; Play, fire at a target, confirm the script log;
+  Stop and confirm authored scene state is unchanged. Also launch the sandbox, press Space, hit a target,
+  and confirm the same log. No manual GUI/visual check was performed.
 - **R7 issue #42 — Production physics layer (first vertical slice):** implementation and focused
   tests are recorded below; ADR 0027 is Proposed - needs human review. Character-mover replacement,
   async physics, profiling, authored joints/editor viewer, ragdoll, destruction and vehicles remain
@@ -48,34 +47,31 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
-## R5 issue #32 — Animation graph runtime (first vertical slice)
+## R5 issue #32 — Animation graph runtime integration
 
-ADR 0028 is **Proposed - needs human review**. `animation::AnimationGraph` supports clip, 1D blend,
-and joint-mask layered nodes; typed float/bool parameters; named states; conditional transitions and
-crossfade timing. `GraphPlayer` evaluates deterministic local-joint poses, emits clip-time notifies
-across loop boundaries, and returns root-translation deltas only when both runtime extraction and a
-clip node's extraction flag are enabled. `deformPose` feeds evaluated poses through the existing CPU
-skinning data path. Graph validation reports unknown clips/nodes/parameters, graph cycles, invalid
-blend points, masks, and transition values before evaluation.
+ADR 0028 and ADR 0035 are **Proposed - needs human review**. The existing graph API now attaches through
+optional `AnimationComponent.graphResource`; the existing clip/speed/loop path remains selected when
+the graph path is empty. ResourceManager provides `.fpanim` identity/source snapshots and Blueprint
+dependency tracking. Graph assignment is resolved against the same skeletal Mesh, then `AnimationSystem`
+owns GraphPlayer or clip playback and feeds graph poses into CPU deformation. Editor Play and sandbox
+both select that runtime path. Blueprint Inspector lists available `.fpanim` files and reports
+mesh-specific validation inline; inherited instance view is read-only. Content Drawer recognizes and
+validates graph resources. Existing `.fps`, `.fpsobj`, `.fpsmesh`, `.fpsproj` and clip-only assets remain
+compatible. No dependency or license changes.
 
-Standalone version-1 `.fpanim` text assets use the shared `migrateVersionedDocument` version
-negotiation; they resolve named clips against the supplied Mesh snapshot. Existing `.fps`, `.fpsobj`,
-`.fpsmesh`, `.fpsproj` and single-clip `AnimationComponent` behavior are unchanged. No dependency or
-license changes. `docs/architecture/animation.md` documents the runtime boundary.
+Focused tests cover a ResourceManager-resolved `AnimationComponent` `.fpanim` assignment, typed
+parameter-driven state change and deformed output, alongside existing graph pose/state/notify/root-motion
+checks. The integration suite also exercises the project-backed ScriptComponent target behavior. Debug and Release builds +
+CTest **31/31** passed in each configuration. clang-format **20.1.8**,
+`python scripts/check-format.py`, and `git diff --check` passed. No dependency or license changes.
 
-Focused `gameplay.animation` tests cover clip/pose interpolation, deterministic 1D blending, CPU pose
-deformation, state crossfade timing, opt-in root motion, loop-boundary notify delivery, asset
-round-trip, and invalid clip/cycle/parameter diagnostics. Debug `scripts\build.cmd windows-debug`
-and Release `scripts\build.cmd windows-release` passed with CTest **25/25** each. clang-format
-20.1.8, `python scripts/check-format.py`, and `git diff --check` passed.
-
-Limits: this slice provides a runtime graph API and standalone parser, not ResourceManager graph
-identity/reload, Blueprint graph assignment/Inspector display, a graph editor, or a graph-driven
-starter character. Montages, curves, sync groups, Anim LOD, profiling, IK, retargeting, compression,
-and GPU skinning remain deferred. **Pending human verification:** review ADR 0028's `.fpanim` asset
-boundary, transition/notify ordering, local-pose and root-motion contracts; manually load a graph in a
-native animation consumer once Blueprint/ResourceManager assignment is added. No visual/GPU/manual
-GUI check was performed for this runtime-only slice.
+Limits: parameters start at authored defaults; no editor parameter panel, gameplay-to-animation
+parameter binding, montage/curve/sync-group/Anim LOD/profiling, graph authoring UI, IK, retargeting,
+compression or GPU skinning. **Pending human verification:** open the starter project in `fps_editor`,
+assign a valid `.fpanim` to a skeletal Blueprint and Play; verify state/pose change and Stop preserves
+authored data. Repeat in the sandbox. The starter project currently has no authored `.fpanim` consumer,
+so a small test graph asset must be created or copied into project assets for this manual check. No
+visual/GPU/manual GUI check was performed.
 
 ## R7 issue #42 — Production physics layer (first vertical slice)
 

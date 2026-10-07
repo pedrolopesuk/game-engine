@@ -59,6 +59,10 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Navigation;
     if (extension == ".fpstable")
         return ResourceKind::DataTable;
+    if (extension == ".fpsgraph")
+        return ResourceKind::VisualScript;
+    if (extension == ".fpanim")
+        return ResourceKind::AnimationGraph;
     return std::nullopt;
 }
 
@@ -189,6 +193,10 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
             break;
         case ResourceKind::DataTable:
             info = resources.loadDataTable(asset.path).info;
+            break;
+        case ResourceKind::VisualScript:
+        case ResourceKind::AnimationGraph:
+            info = resources.loadGraph(asset.kind, asset.path).info;
             break;
         }
         if (info.state != ResourceState::Ready) {

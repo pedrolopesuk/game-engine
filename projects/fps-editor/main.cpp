@@ -9,8 +9,10 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
@@ -819,7 +821,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                                  (kindFilter == 3 && entry.type == "Game Object") ||
                                  (kindFilter == 4 && entry.type == "Audio") ||
                                  (kindFilter == 5 && entry.type == "Scene") ||
-                                 (kindFilter == 6 && entry.type == "Data Table");
+                                 (kindFilter == 6 && entry.type == "Data Table") ||
+                                 (kindFilter == 7 && entry.type == "Visual Script Graph") ||
+                                 (kindFilter == 8 && entry.type == "Animation Graph");
         const bool stateMatches =
             validationFilter == 0 ||
             (validationFilter == 1 && entry.status == fps::editor::AssetStatus::Ready) ||
@@ -1023,8 +1027,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                                      IM_ARRAYSIZE(filter.InputBuf)))
             filter.Build();
         ImGui::SameLine();
-        constexpr const char *kindNames[]{"All kinds", "Images", "Meshes", "Blueprints",
-                                          "Audio",     "Scenes", "Tables"};
+        constexpr const char *kindNames[]{"All kinds",  "Images",        "Meshes",
+                                          "Blueprints", "Audio",         "Scenes",
+                                          "Tables",     "Script Graphs", "Animation Graphs"};
         ImGui::SetNextItemWidth(104);
         ImGui::Combo("##asset-kind", &kindFilter, kindNames, IM_ARRAYSIZE(kindNames));
         ImGui::SameLine();
@@ -1352,9 +1357,10 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                 }
             }
         }
-        if (found->source == 0 && (found->type == "Image" || found->type == "3D Model" ||
-                                   found->type == "Game Object" || found->type == "Audio" ||
-                                   found->type == "Navigation" || found->type == "Data Table")) {
+        if (found->source == 0 &&
+            (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
+             found->type == "Audio" || found->type == "Navigation" || found->type == "Data Table" ||
+             found->type == "Visual Script Graph" || found->type == "Animation Graph")) {
             const auto info =
                 browser.resourceInfo(static_cast<std::size_t>(found - browser.entries().begin()));
             if (!info.sourceReferences.empty()) {
@@ -1406,8 +1412,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
             (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
-             found->type == "Audio" || found->type == "Navigation" ||
-             found->type == "Data Table") &&
+             found->type == "Audio" || found->type == "Navigation" || found->type == "Data Table" ||
+             found->type == "Visual Script Graph" || found->type == "Animation Graph") &&
             ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
@@ -1719,6 +1725,9 @@ int main() {
             std::string mesh;
         };
         fps::animation::AnimationSystem animationSystem;
+        fps::gameplay::GameplayGraphRuntime graphRuntime;
+        std::size_t graphLogCursor = 0;
+        std::size_t graphDiagnosticCursor = 0;
         std::vector<AnimatedActor> animatedActors;
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::vector<fps::audio::PlaybackHandle> oneShotPlayback;
@@ -2406,6 +2415,7 @@ int main() {
                 playCamera.reset();
                 player.reset();
                 bot.reset();
+                graphRuntime.stop();
                 runtimeNavigation.reset();
                 botEntityId = 0;
                 window.setMouseCaptured(false);
@@ -2534,6 +2544,7 @@ int main() {
                         renderer.resourceManager(), "test-rifle.fpsobj");
                     auto candidateScene = scene;
                     fps::animation::AnimationSystem candidateAnimations;
+                    fps::gameplay::GameplayGraphRuntime candidateGraphRuntime;
                     std::vector<AnimatedActor> candidateAnimatedActors;
                     std::vector<std::pair<std::uint64_t, fps::audio::PlaybackHandle>>
                         candidateEmitterPlayback;
@@ -2565,10 +2576,24 @@ int main() {
                         if (animationComponent) {
                             const auto mesh =
                                 renderer.resourceManager().loadMesh(meshComponent->meshResource);
-                            candidateAnimations.play(entityId, mesh.data,
-                                                     {animationComponent->clip,
-                                                      animationComponent->playbackSpeed,
-                                                      animationComponent->loop});
+                            if (!animationComponent->graphResource.empty()) {
+                                const auto graphSource = renderer.resourceManager().loadGraph(
+                                    fps::resources::ResourceKind::AnimationGraph,
+                                    animationComponent->graphResource);
+                                if (!graphSource)
+                                    throw std::runtime_error(
+                                        "Animation graph failed to load: " +
+                                        graphSource.info.diagnostic.describe());
+                                candidateAnimations.playGraph(
+                                    entityId, mesh.data,
+                                    fps::animation::loadGraph(assets /
+                                                              animationComponent->graphResource));
+                            } else {
+                                candidateAnimations.play(entityId, mesh.data,
+                                                         {animationComponent->clip,
+                                                          animationComponent->playbackSpeed,
+                                                          animationComponent->loop});
+                            }
                             candidateAnimatedActors.push_back(
                                 {entityId, meshComponent->meshResource});
                         }
@@ -2595,6 +2620,10 @@ int main() {
                     }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon);
+                    candidateGraphRuntime.start(renderer.resourceManager(),
+                                                candidateScene.worldEntities());
+                    if (!candidateGraphRuntime.diagnostics().empty())
+                        status = "Script graph: " + candidateGraphRuntime.diagnostics().front();
                     std::unique_ptr<fps::gameplay::Bot> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
                     if (candidateBotId != 0) {
@@ -2627,6 +2656,9 @@ int main() {
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
                     animationSystem = std::move(candidateAnimations);
+                    graphRuntime = std::move(candidateGraphRuntime);
+                    graphLogCursor = 0;
+                    graphDiagnosticCursor = 0;
                     animatedActors = std::move(candidateAnimatedActors);
                     emitterPlayback.clear();
                     for (const auto &started : candidateEmitterPlayback)
@@ -3760,6 +3792,8 @@ int main() {
                                 return "Weapon";
                             else if constexpr (std::is_same_v<T, fps::scene::AnimationComponent>)
                                 return "Animation";
+                            else if constexpr (std::is_same_v<T, fps::scene::ScriptComponent>)
+                                return "Script";
                             else
                                 return "Audio Emitter";
                         },
@@ -3903,8 +3937,49 @@ int main() {
                                 ImGui::TextDisabled("Skeleton: %zu joints  |  Clips: %zu",
                                                     meshResource->data->skeleton.size(),
                                                     meshResource->data->animations.size());
-                                if (ImGui::BeginCombo("##animation-clip",
-                                                      animation->clip.c_str())) {
+                                if (ImGui::BeginCombo("##animation-graph",
+                                                      animation->graphResource.empty()
+                                                          ? "Single Clip"
+                                                          : animation->graphResource.c_str())) {
+                                    if (ImGui::Selectable("Single Clip",
+                                                          animation->graphResource.empty())) {
+                                        animation->graphResource.clear();
+                                        blueprintChanged = true;
+                                    }
+                                    for (std::filesystem::recursive_directory_iterator it(assets),
+                                         end;
+                                         it != end; ++it) {
+                                        if (!it->is_regular_file() ||
+                                            it->path().extension() != ".fpanim")
+                                            continue;
+                                        const auto relative =
+                                            it->path().lexically_relative(assets).generic_string();
+                                        if (ImGui::Selectable(relative.c_str(),
+                                                              animation->graphResource ==
+                                                                  relative)) {
+                                            animation->graphResource = relative;
+                                            blueprintChanged = true;
+                                        }
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                if (!animation->graphResource.empty()) {
+                                    try {
+                                        const auto graph = fps::animation::loadGraph(
+                                            assets / animation->graphResource);
+                                        const auto errors = fps::animation::validateGraph(
+                                            graph, *meshResource->data);
+                                        if (errors.empty())
+                                            ImGui::TextDisabled(
+                                                "Graph validated against this mesh.");
+                                        else
+                                            ImGui::TextWrapped("Graph error: %s",
+                                                               errors.front().message.c_str());
+                                    } catch (const std::exception &error) {
+                                        ImGui::TextWrapped("Graph error: %s", error.what());
+                                    }
+                                } else if (ImGui::BeginCombo("##animation-clip",
+                                                             animation->clip.c_str())) {
                                     for (const auto &clip : meshResource->data->animations) {
                                         const bool selectedClip = animation->clip == clip.name;
                                         if (ImGui::Selectable(clip.name.c_str(), selectedClip)) {
@@ -3986,6 +4061,53 @@ int main() {
                                                  100, "%d", ImGuiSliderFlags_AlwaysClamp);
                             ImGui::SetItemTooltip("When all voices are busy, lower-priority "
                                                   "sounds are stolen first.");
+                        } else if (auto *script =
+                                       std::get_if<fps::scene::ScriptComponent>(&component)) {
+                            if (ImGui::BeginCombo("##script-graph",
+                                                  script->graphResource.empty()
+                                                      ? "Select .fpsgraph"
+                                                      : script->graphResource.c_str())) {
+                                for (std::filesystem::recursive_directory_iterator it(assets), end;
+                                     it != end; ++it) {
+                                    if (!it->is_regular_file() ||
+                                        it->path().extension() != ".fpsgraph")
+                                        continue;
+                                    const auto relative =
+                                        it->path().lexically_relative(assets).generic_string();
+                                    if (ImGui::Selectable(relative.c_str(),
+                                                          script->graphResource == relative)) {
+                                        script->graphResource = relative;
+                                        blueprintChanged = true;
+                                    }
+                                }
+                                ImGui::EndCombo();
+                            }
+                            if (!script->graphResource.empty()) {
+                                const auto source = renderer.resourceManager().loadGraph(
+                                    fps::resources::ResourceKind::VisualScript,
+                                    script->graphResource);
+                                if (!source) {
+                                    ImGui::TextWrapped("Graph error: %s",
+                                                       source.info.diagnostic.describe().c_str());
+                                } else {
+                                    try {
+                                        const auto graph =
+                                            fps::script::deserialize(source.data->contents);
+                                        const auto program = fps::script::compile(graph);
+                                        if (program.valid())
+                                            ImGui::TextDisabled("Graph compiled: %zu instructions.",
+                                                                program.instructions.size());
+                                        else
+                                            ImGui::TextWrapped(
+                                                "Compile error at node %llu: %s",
+                                                static_cast<unsigned long long>(
+                                                    program.diagnostics.front().nodeId),
+                                                program.diagnostics.front().message.c_str());
+                                    } catch (const std::exception &error) {
+                                        ImGui::TextWrapped("Graph error: %s", error.what());
+                                    }
+                                }
+                            }
                         }
                         if (ImGui::Button("Remove Component"))
                             removeComponent = index;
@@ -4041,6 +4163,12 @@ int main() {
                                                               50});
                         blueprintChanged = true;
                     }
+                }
+                if (!hasComponent(fps::scene::ScriptComponent{}) &&
+                    ImGui::Button("Add Script Component")) {
+                    blueprintDocument.blueprint.components.emplace_back(
+                        fps::scene::ScriptComponent{});
+                    blueprintChanged = true;
                 }
                 const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
                 if (!blueprintErrors.empty()) {
@@ -4298,6 +4426,11 @@ int main() {
                                                std::get_if<fps::scene::AnimationComponent>(
                                                    &component)) {
                                     ui::section("Animation  /  inherited");
+                                    if (!animation->graphResource.empty()) {
+                                        fieldLabel("Animation Graph");
+                                        ImGui::TextWrapped("%s  /  inherited",
+                                                           animation->graphResource.c_str());
+                                    }
                                     fieldLabel("Clip");
                                     ImGui::TextWrapped("%s", animation->clip.c_str());
                                     fieldLabel("Playback Speed");
@@ -4346,6 +4479,13 @@ int main() {
                                         ImGui::TextDisabled("%.2f seconds",
                                                             resource.data->durationSeconds);
                                     }
+                                } else if (const auto *script =
+                                               std::get_if<fps::scene::ScriptComponent>(
+                                                   &component)) {
+                                    ui::section("Script  /  inherited");
+                                    fieldLabel("Graph Resource");
+                                    ImGui::TextWrapped("%s  /  inherited",
+                                                       script->graphResource.c_str());
                                 }
                             }
                             const auto weaponIt = std::find_if(
@@ -5136,10 +5276,24 @@ int main() {
                 // viewport owns input, but the weapon/combat tick must not be skipped.
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(window.input(), deltaSeconds);
+                graphRuntime.advance(deltaSeconds);
+                for (const auto &hit : frame.combat.damageEvents)
+                    graphRuntime.hit(hit.target, hit.damage);
+                const auto &scriptLogs = graphRuntime.logs();
+                for (; graphLogCursor < scriptLogs.size(); ++graphLogCursor)
+                    log.info("subsystem=script event=log " + scriptLogs[graphLogCursor]);
+                const auto &scriptDiagnostics = graphRuntime.diagnostics();
+                for (; graphDiagnosticCursor < scriptDiagnostics.size(); ++graphDiagnosticCursor)
+                    log.info("subsystem=script event=diagnostic " +
+                             scriptDiagnostics[graphDiagnosticCursor]);
+                if (!scriptDiagnostics.empty())
+                    status = "Script: " + scriptDiagnostics.back();
                 if (bot) {
                     if (window.input().action(fps::core::InputAction::Reset).pressed)
                         bot->reset();
                     const auto botFrame = bot->advance(static_cast<float>(deltaSeconds));
+                    for (const auto &hit : botFrame.combat.damageEvents)
+                        graphRuntime.hit(hit.target, hit.damage);
                     if (const auto *actor = runtimeScene.find(botEntityId)) {
                         auto transform = runtimeScene.worldTransform(botEntityId);
                         transform.position = botFrame.position;

@@ -6,6 +6,9 @@ texture ""
 tint 0.85 0.20 0.20 1
 tiling 1
 endcomponent
+component script
+graph "gameobjects/training-target-hit.fpsgraph"
+endcomponent
 component collider
 shape 1
 motion 0

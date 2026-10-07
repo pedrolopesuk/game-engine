@@ -129,8 +129,9 @@ int main(int argc, char **argv) {
                 "weapon descriptors must expose field types, ranges, category and enum metadata");
         require(scene::propertyType("mesh")->fieldCount == 4 &&
                     scene::propertyType("collider")->fieldCount == 9 &&
-                    scene::propertyType("animation")->fieldCount == 3 &&
-                    scene::propertyType("audio-emitter")->fieldCount == 8,
+                    scene::propertyType("animation")->fieldCount == 4 &&
+                    scene::propertyType("audio-emitter")->fieldCount == 8 &&
+                    scene::propertyType("script")->fieldCount == 1,
                 "all supported GameObject component fields must be registered");
         const auto *colliderType = scene::propertyType("collider");
         require(colliderType->fields[4].minimum == 0.0 && colliderType->fields[4].maximum == 4.0 &&
@@ -171,6 +172,30 @@ int main(int argc, char **argv) {
         require(reloadedAnimation == animatedBlueprint &&
                     scene::propertyType("animation") != nullptr,
                 "AnimationComponent schema and values must survive Blueprint serialization");
+        scene::GameObjectBlueprint graphAnimation{
+            "Graph Flag",
+            {scene::MeshComponent{"imports/flag.fpsmesh"},
+             scene::AnimationComponent{"", 1, true, "graphs/flag.fpanim"}}};
+        require(scene::validate(graphAnimation).empty(),
+                "AnimationComponent must accept a valid project-relative graph assignment");
+        const auto scriptGraphPath = fixture.path / "graphs/target.fpsgraph";
+        std::filesystem::create_directories(scriptGraphPath.parent_path());
+        {
+            std::ofstream graph(scriptGraphPath);
+            graph << "fps-graph 1\nnode 1 event \"OnHit\" bool \"false\" 1 \"then\" exec 1 0\n";
+        }
+        scene::GameObjectBlueprint scriptedBlueprint{
+            "Scripted Target", {scene::ScriptComponent{"graphs/target.fpsgraph"}}};
+        require(scene::validate(scriptedBlueprint).empty(),
+                "ScriptComponent must accept a project-relative .fpsgraph assignment");
+        scene::saveGameObjectBlueprint(fixture.path / "scripted.fpsobj", scriptedBlueprint);
+        require(scene::loadGameObjectBlueprint(manager, "scripted.fpsobj") == scriptedBlueprint,
+                "ScriptComponent must survive reflected Blueprint round-trip");
+        auto invalidScript = scriptedBlueprint;
+        std::get<scene::ScriptComponent>(invalidScript.components.front()).graphResource =
+            "../outside.fpsgraph";
+        require(!scene::validate(invalidScript).empty(),
+                "ScriptComponent must reject graph paths escaping the project");
         auto invalidAnimation = animatedBlueprint;
         std::get<scene::AnimationComponent>(invalidAnimation.components[1]).playbackSpeed = 20;
         require(!scene::validate(invalidAnimation).empty(),

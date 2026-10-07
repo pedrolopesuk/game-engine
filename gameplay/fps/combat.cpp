@@ -213,6 +213,7 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
             }
             ++events.hits;
             found->health -= config.damage;
+            events.damageEvents.push_back({found->id, config.damage});
             if (found->health <= 0) {
                 found->health = 0;
                 found->alive = false;

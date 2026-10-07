@@ -45,7 +45,14 @@ struct AnimationComponent {
     std::string clip;
     float playbackSpeed = 1;
     bool loop = true;
+    std::string graphResource;
     bool operator==(const AnimationComponent &) const = default;
+};
+
+// Graph selection is authored; execution state belongs to the runtime graph instance.
+struct ScriptComponent {
+    std::string graphResource;
+    bool operator==(const ScriptComponent &) const = default;
 };
 
 enum class AudioEmitterBus : std::uint8_t { Sfx = 0, Ambient = 1 };
@@ -115,8 +122,9 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
-using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent,
-                                         AnimationComponent, AudioEmitterComponent>;
+using GameObjectComponent =
+    std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
+                 AudioEmitterComponent, ScriptComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

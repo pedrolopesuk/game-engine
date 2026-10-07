@@ -492,6 +492,16 @@ int main(int argc, char **argv) {
               "aim-error-degrees\tengage-distance\nStarterBot\t2.5\t30\t0.35\t3\t7\n");
         write(fixture.path / "gameplay-tags.fptags",
               "fps-gameplay-tags 1\nGameplay\nGameplay.Bot\nGameplay.Bot.Starter\n");
+        std::filesystem::create_directory(fixture.path / "graphs");
+        write(fixture.path / "graphs/valid.fpsgraph",
+              "fps-graph 1\nnode 1 event \"OnBegin\" bool \"false\" 1 \"then\" exec 0 0\n");
+        write(fixture.path / "graphs/invalid.fpsgraph",
+              "fps-graph 1\nnode 9 call \"missing-native\" bool \"false\" 0\n");
+        animation::AnimationGraph browserGraph;
+        browserGraph.entryState = "idle";
+        browserGraph.nodes = {{"idle-clip", animation::GraphNodeKind::Clip, "wave"}};
+        browserGraph.states = {{"idle", "idle-clip"}};
+        animation::saveGraph(fixture.path / "graphs/valid.fpanim", browserGraph);
         scene::Scene::defaultArena().save(fixture.path / "arena.fps");
         const auto navScene = scene::Scene::defaultArena();
         const auto navEntities = navScene.worldEntities();
@@ -521,6 +531,25 @@ int main(int argc, char **argv) {
         browser.updateNavigationStaleness(navData.sourceSignature);
         require(browser.entries()[navigationIndex].status == editor::AssetStatus::Ready,
                 "Content Drawer must clear stale status when the active source matches");
+        const auto graphIndex = indexOf(browser, "graphs/valid.fpsgraph");
+        browser.validate(graphIndex);
+        require(browser.entries()[graphIndex].type == "Visual Script Graph" &&
+                    browser.entries()[graphIndex].status == editor::AssetStatus::Ready &&
+                    browser.entries()[graphIndex].resourceId == "script://graphs/valid.fpsgraph",
+                "Content Drawer must discover, identify and compile visual script graph assets");
+        const auto invalidGraph = indexOf(browser, "graphs/invalid.fpsgraph");
+        browser.validate(invalidGraph);
+        require(browser.entries()[invalidGraph].status == editor::AssetStatus::Failed &&
+                    browser.entries()[invalidGraph].detail.find("missing-native") !=
+                        std::string::npos,
+                "Content Drawer must surface graph compilation failures inline");
+        const auto animationGraph = indexOf(browser, "graphs/valid.fpanim");
+        browser.validate(animationGraph);
+        require(browser.entries()[animationGraph].type == "Animation Graph" &&
+                    browser.entries()[animationGraph].status == editor::AssetStatus::Ready &&
+                    browser.entries()[animationGraph].resourceId ==
+                        "animgraph://graphs/valid.fpanim",
+                "Content Drawer must discover and parse animation graph resources");
         for (const auto *path : {"broken.bmp", "broken.fps"}) {
             const auto index = indexOf(browser, path);
             browser.validate(index);

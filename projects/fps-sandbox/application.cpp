@@ -16,6 +16,7 @@
 #include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -185,6 +186,7 @@ void runApplication(const ApplicationOptions &options) {
             std::string mesh;
             animation::PlaybackSettings settings;
             std::shared_ptr<const resources::Mesh> resource;
+            std::optional<animation::AnimationGraph> graph;
         };
         std::vector<AnimatedActor> animatedActors;
         struct AudioEmitter {
@@ -198,18 +200,9 @@ void runApplication(const ApplicationOptions &options) {
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
         animation::AnimationSystem animationSystem;
-        std::unique_ptr<script::Instance> targetHitBehavior;
-        std::size_t targetHitLogCursor = 0;
-        const auto targetGraphPath = project.assets / "gameobjects/training-target-hit.fpsgraph";
-        if (std::filesystem::is_regular_file(targetGraphPath)) {
-            auto graph = script::load(targetGraphPath);
-            auto program = script::compile(graph);
-            if (!program.valid())
-                throw std::runtime_error("training target graph failed validation at node " +
-                                         std::to_string(program.diagnostics.front().nodeId) + ": " +
-                                         program.diagnostics.front().message);
-            targetHitBehavior = std::make_unique<script::Instance>(std::move(program));
-        }
+        gameplay::GameplayGraphRuntime graphRuntime;
+        std::size_t scriptLogCursor = 0;
+        std::size_t scriptDiagnosticCursor = 0;
         gameplay::PlayerConfig playerTuning;
         scene::WeaponComponent starterWeapon;
         float weaponReloadSeconds = 1;
@@ -266,12 +259,24 @@ void runApplication(const ApplicationOptions &options) {
                 if (animationComponent && meshComponent) {
                     const auto mesh =
                         renderer->resourceManager().loadMesh(meshComponent->meshResource);
+                    std::optional<animation::AnimationGraph> graph;
+                    if (!animationComponent->graphResource.empty()) {
+                        const auto graphSource = renderer->resourceManager().loadGraph(
+                            resources::ResourceKind::AnimationGraph,
+                            animationComponent->graphResource);
+                        if (!graphSource)
+                            throw std::runtime_error("Animation graph failed to load: " +
+                                                     graphSource.info.diagnostic.describe());
+                        graph = animation::loadGraph(project.assets /
+                                                     animationComponent->graphResource);
+                    }
                     animatedActors.push_back(
                         {entity.id,
                          meshComponent->meshResource,
                          {animationComponent->clip, animationComponent->playbackSpeed,
                           animationComponent->loop},
-                         mesh.data});
+                         mesh.data,
+                         std::move(graph)});
                 }
                 if (audioEmitter) {
                     const auto clip =
@@ -393,9 +398,15 @@ void runApplication(const ApplicationOptions &options) {
                     const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
+                    graphRuntime.start(renderer->resourceManager(), runtimeEntities);
+                    scriptLogCursor = 0;
+                    scriptDiagnosticCursor = 0;
                     started = true;
                     for (const auto &actor : animatedActors)
-                        animationSystem.play(actor.id, actor.resource, actor.settings);
+                        if (actor.graph)
+                            animationSystem.playGraph(actor.id, actor.resource, *actor.graph);
+                        else
+                            animationSystem.play(actor.id, actor.resource, actor.settings);
                     for (const auto &emitter : audioEmitters) {
                         const auto emitterVoice = audio.play(
                             emitter.clip,
@@ -441,6 +452,7 @@ void runApplication(const ApplicationOptions &options) {
                                        : "Playing | P: Pause | F: Restart | Q: Return";
                 }
                 if (started && input.action(InputAction::ReturnToMenu).pressed) {
+                    graphRuntime.stop();
                     audio.stopAll();
                     activeAudio.clear();
                     emitterPlayback.clear();
@@ -465,6 +477,17 @@ void runApplication(const ApplicationOptions &options) {
                 if (started && !paused && player) {
                     playerFrame = player->advance(input, frame.clampedSeconds);
                     camera = playerFrame.camera;
+                    graphRuntime.advance(frame.clampedSeconds);
+                    for (const auto &hit : playerFrame.combat.damageEvents)
+                        graphRuntime.hit(hit.target, hit.damage);
+                    const auto &scriptLogs = graphRuntime.logs();
+                    for (; scriptLogCursor < scriptLogs.size(); ++scriptLogCursor)
+                        log.info("subsystem=script event=log " + scriptLogs[scriptLogCursor]);
+                    const auto &scriptDiagnostics = graphRuntime.diagnostics();
+                    for (; scriptDiagnosticCursor < scriptDiagnostics.size();
+                         ++scriptDiagnosticCursor)
+                        log.info("subsystem=script event=diagnostic " +
+                                 scriptDiagnostics[scriptDiagnosticCursor]);
                     if (playerFrame.combat.shots > 0 && firingClip) {
                         for (int shot = 0; shot < playerFrame.combat.shots; ++shot) {
                             const auto played = audio.playOneShot(firingClip, camera.position, .9f);
@@ -481,6 +504,8 @@ void runApplication(const ApplicationOptions &options) {
                                 entity.transform.position = botSpawn;
                     }
                     botFrame = bot->advance(static_cast<float>(frame.clampedSeconds));
+                    for (const auto &hit : botFrame.combat.damageEvents)
+                        graphRuntime.hit(hit.target, hit.damage);
                     const auto actor =
                         std::find_if(runtimeEntities.begin(), runtimeEntities.end(),
                                      [&](const auto &item) { return item.id == botEntityId; });
@@ -509,16 +534,6 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=combat event=hit hits=" +
                              std::to_string(playerFrame.combat.hits) +
                              " distance=" + std::to_string(playerFrame.combat.lastHitDistance));
-                    if (targetHitBehavior) {
-                        (void)targetHitBehavior->emit("OnHit");
-                        const auto &messages = targetHitBehavior->logs();
-                        for (; targetHitLogCursor < messages.size(); ++targetHitLogCursor)
-                            log.info("subsystem=script event=log message=" +
-                                     messages[targetHitLogCursor]);
-                        if (!targetHitBehavior->failure().empty())
-                            log.info("subsystem=script event=execution-failed detail=" +
-                                     targetHitBehavior->failure());
-                    }
                 }
                 if (started && player && playerFrame.combat.kills > 0) {
                     log.info("subsystem=combat event=target-down total-kills=" +

@@ -4,7 +4,8 @@
 
 - `GameObjectBlueprint` is reusable authored defaults stored as a project resource.
 - A component is one explicit, strongly typed capability/data record. The closed set currently
-  includes `MeshComponent`, `ColliderComponent`, `WeaponComponent` and M4.4's `AnimationComponent`.
+  includes `MeshComponent`, `ColliderComponent`, `WeaponComponent`, `AnimationComponent`,
+  `AudioEmitterComponent`, and `ScriptComponent`.
 - `Entity` remains a scene-local identity. A Blueprint-backed entity stores its resource path and
   sparse typed overrides; its hierarchy and `Transform` remain instance state, not Blueprint data.
 - `Scene` owns entities and serializes their Blueprint references/overrides.
@@ -12,7 +13,7 @@
   layer does not execute firing, damage, movement or interaction.
 
 The engine retains a closed C++ variant and typed component structs. `engine/scene/property-reflection`
-registers the five supported component types with typed member accessors and descriptors for serialized
+registers the six supported component types with typed member accessors and descriptors for serialized
 name, value kind, category, numeric range and enum values. It is an engine-owned reflection layer over
 the declared fields, not an arbitrary property bag or replacement ECS. The runtime descriptors and
 codecs contain no editor toolkit types; editor controls can add presentation metadata separately.
@@ -22,8 +23,8 @@ The version-1 `.fpsobj` reader/writer enumerates descriptors for field parsing, 
 validation and serialization. It preserves the header, field order, names, quoting and shortest
 round-trip float spelling so checked-in version-1 assets remain byte-identical after load/save. Unknown
 component names and unknown property names fail with actionable diagnostics. Game-object component
-Inspector controls enumerate Weapon fields from the same descriptors; mesh, collider, animation and
-audio-specific UI remains customized while their existing workflows continue to work. Bot settings
+Inspector controls enumerate Weapon fields from the same descriptors; mesh, collider, animation,
+audio and script-specific UI remains customized while their existing workflows continue to work. Bot settings
 remain in `bot.cfg` and are not a GameObject component in this slice.
 
 ## Resource identity and resolution
@@ -33,7 +34,8 @@ the project-scoped `gameobject://<normalized-relative-path>` ID and owns bounded
 revision, lifecycle and diagnostics alongside image/mesh resources. Parsing and component validation
 stay in `engine/scene`; malformed documents and unavailable component resources are reported against
 the same ResourceManager ID as Failed. Stable ResourceIds and the existing dependency index record
-Blueprint-to-mesh/image edges. Component resource paths remain relative to the project asset root.
+Blueprint-to-mesh/image/audio and graph-resource edges. Component resource paths remain relative to the
+project asset root. `.fpsgraph` and `.fpanim` use ResourceManager graph source snapshots and stable IDs.
 
 Runtime resolution reads the typed component list, validates it, validates referenced resources,
 registers dependencies, then overlays instance overrides. The `Entity` identity, parent and
@@ -53,6 +55,9 @@ component source, while the entity retains its scene identity and placement.
 - `ColliderComponent`: supported shape, motion, collision and query flags.
 - `WeaponComponent`: stable weapon ID, display name, hitscan mode, damage, fire interval, magazine,
   reserve, reload duration and range.
+- `AnimationComponent`: existing clip playback fields plus optional project-relative `.fpanim`; graph
+  playback supersedes the clip when assigned.
+- `ScriptComponent`: required project-relative `.fpsgraph`; execution state remains runtime-only.
 
 The version-1 `weapon.cfg` reader remains only as migration compatibility and returns the same typed
 `WeaponComponent`. The sandbox and editor Play path load `test-rifle.fpsobj` through ResourceManager.
@@ -97,8 +102,17 @@ named clip on the same Blueprint's skeletal `MeshComponent`; ResourceManager res
 mesh is skeletal and the clip exists. The component stores no current time or playback state. Scene
 instances continue to serialize the Blueprint reference only. `AnimationSystem` owns runtime time by
 stable Scene entity ID, and editor/sandbox Play/Pause/Stop controls its transient state. Blueprint
-Inspector lists the mesh's joint/clip metadata and offers clip selection; the instance Inspector shows
-the inherited selected clip. This does not introduce a generic property system or animation graph.
+Inspector lists the mesh's joint/clip metadata and offers clip or graph selection; the instance Inspector
+shows inherited settings read-only. Graph playback validates against the mesh and drives existing CPU
+deformation. Clip-only assets remain unchanged.
+
+## Graph behavior lifecycle (ADR 0035)
+
+`GameplayGraphRuntime` is the engine-owned owner shared by editor Play and sandbox. It creates transient
+per-entity VM instances from resolved ScriptComponents, fires `OnBegin`, fixed-step `OnTick`, and
+Combat-targeted `OnHit(damage)`, and surfaces compile/execution diagnostics. Active instances retain
+their compiled snapshot until Stop; graph edits are observed on the next Play. No VM state is serialized
+in `.fps` or `.fpsobj`.
 
 ## M4.5 AudioEmitterComponent
 

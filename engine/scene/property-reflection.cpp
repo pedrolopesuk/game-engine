@@ -134,7 +134,9 @@ constexpr PropertyFieldDescriptor weaponFields[]{
 constexpr PropertyFieldDescriptor animationFields[]{
     FIELD(AnimationComponent, clip, "clip", String, "Animation", std::nullopt, std::nullopt),
     FIELD(AnimationComponent, playbackSpeed, "playback-speed", Number, "Animation", 0.0, 16.0),
-    FIELD(AnimationComponent, loop, "loop", Boolean, "Animation", std::nullopt, std::nullopt)};
+    FIELD(AnimationComponent, loop, "loop", Boolean, "Animation", std::nullopt, std::nullopt),
+    FIELD(AnimationComponent, graphResource, "graph", Resource, "Animation", std::nullopt,
+          std::nullopt)};
 constexpr PropertyFieldDescriptor audioFields[]{
     FIELD(AudioEmitterComponent, audioResource, "audio", Resource, "Audio", std::nullopt,
           std::nullopt),
@@ -147,13 +149,16 @@ constexpr PropertyFieldDescriptor audioFields[]{
     ENUM_FIELD(AudioEmitterComponent, bus, "bus", "Audio", audioBusValues),
     ENUM_FIELD(AudioEmitterComponent, attenuationCurve, "rolloff", "Audio", attenuationCurveValues),
     FIELD(AudioEmitterComponent, priority, "priority", Integer, "Audio", -100.0, 100.0)};
+constexpr PropertyFieldDescriptor scriptFields[]{FIELD(
+    ScriptComponent, graphResource, "graph", Resource, "Scripting", std::nullopt, std::nullopt)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
     {"collider", "Collision", colliderFields, std::size(colliderFields)},
     {"weapon", "Weapon", weaponFields, std::size(weaponFields)},
     {"animation", "Animation", animationFields, std::size(animationFields)},
-    {"audio-emitter", "Audio", audioFields, std::size(audioFields)}};
+    {"audio-emitter", "Audio", audioFields, std::size(audioFields)},
+    {"script", "Scripting", scriptFields, std::size(scriptFields)}};
 
 } // namespace
 
@@ -170,8 +175,10 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "weapon";
             else if constexpr (std::is_same_v<T, AnimationComponent>)
                 name = "animation";
-            else
+            else if constexpr (std::is_same_v<T, AudioEmitterComponent>)
                 name = "audio-emitter";
+            else
+                name = "script";
             return propertyType(name);
         },
         component);

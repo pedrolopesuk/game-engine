@@ -141,6 +141,10 @@ struct PlaybackSettings {
     bool loop = true;
 };
 
+struct GraphPlaybackSettings {
+    AnimationGraph graph;
+};
+
 struct PlaybackState {
     float time = 0;
     float speed = 1;
@@ -155,6 +159,11 @@ class AnimationSystem {
   public:
     void play(std::uint64_t entity, std::shared_ptr<const resources::Mesh> mesh,
               const PlaybackSettings &settings);
+    void playGraph(std::uint64_t entity, std::shared_ptr<const resources::Mesh> mesh,
+                   AnimationGraph graph);
+    bool setGraphFloat(std::uint64_t entity, std::string_view name, float value);
+    bool setGraphBool(std::uint64_t entity, std::string_view name, bool value);
+    std::optional<std::string> graphState(std::uint64_t entity) const;
     bool pause(std::uint64_t entity, bool paused);
     bool stop(std::uint64_t entity);
     void remove(std::uint64_t entity);
@@ -167,6 +176,8 @@ class AnimationSystem {
         std::shared_ptr<const resources::Mesh> mesh;
         std::size_t clip = 0;
         PlaybackState state;
+        std::unique_ptr<GraphPlayer> graph;
+        EvaluationResult graphResult;
     };
     std::unordered_map<std::uint64_t, ActivePlayback> active;
 };

@@ -108,6 +108,15 @@ int main() {
                 "1D blend must deterministically mix sampled local joint poses");
         require(animation::deformPose(*mesh, blended.pose).size() == mesh->vertices.size(),
                 "graph poses must feed the existing CPU deformation path");
+        animation::AnimationSystem graphSystem;
+        graphSystem.playGraph(99, mesh, graph);
+        require(graphSystem.graphState(99) == std::optional<std::string>("idle") &&
+                    graphSystem.setGraphBool(99, "moving", true),
+                "AnimationSystem must own graph state and accept typed parameter updates");
+        graphSystem.advance(.5);
+        require(graphSystem.graphState(99) == std::optional<std::string>("moving") &&
+                    graphSystem.deform(99).size() == mesh->vertices.size(),
+                "graph-driven AnimationSystem playback must transition and deform its entity");
         auto maskedGraph = graph;
         maskedGraph.nodes.push_back({"masked",
                                      animation::GraphNodeKind::Layer,

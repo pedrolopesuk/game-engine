@@ -124,7 +124,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | GameMode/State/Controller/Pawn/Character | Gameplay framework | MISSING | `Player`, `Combat` classes | all framework, possession, spawning, timers | P0 | reflection | R3 | Y/Y/N |
 | Enhanced Input | Input framework | FOUNDATION ONLY | SDL3 raw input, fixed timing | contexts, rebind, gamepad, hotplug | P1 | - | R3 | Y/Y/N |
 | Gameplay Tags / Data Assets / Tables | Tags & data | FOUNDATION ONLY | Issue #17 first slice: deterministic hierarchical tag registry, ResourceManager-backed typed BotTuning table, StarterBot consumer, read-only Content Drawer | tag manager/editor, table editing, generic schemas/data assets, migrations | P1 | reflection, registry | R3 | Y/Y/N |
-| **Blueprint** | **GameObjectBlueprint -> Visual scripting** | **FOUNDATION ONLY** | typed composition + Inspector | VM, variables, events, functions, macros, interfaces, inheritance, graph editor, debugger, diff | P1 | reflection, framework | R3 | Y/Y/N |
+| **Blueprint** | **GameObjectBlueprint -> Visual scripting** | **FOUNDATION ONLY** | typed composition + Inspector; bounded VM with ResourceManager-backed `.fpsgraph` ScriptComponent and shared editor Play/sandbox lifecycle + hit events | graph authoring/debugger, broader node language, macros, interfaces, inheritance, active hot reload | P1 | reflection, framework | R3 | Y/Y/N |
 | Blueprint Editor / Debugger | Blueprint graph editor | MISSING | Inspector | graph, nodes, search, breakpoints, watches | P1 | BP runtime, shell | R3 | Y/N/N |
 | GAS | Ability system | MISSING | - | attributes/effects/abilities | P2 | tags, BP | R3 | Y/Y/N |
 | SaveGame/checkpoints | Save system | MISSING | scene file only | runtime state | P2 | serialization | R3 | Y/Y/N |
@@ -166,7 +166,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Unreal | Ours | Status | Current | Missing | Pri | Depends | Ph | Ed/RT/Plug |
 |---|---|---|---|---|---|---|---|---|
 | Skeletal anim playback | `AnimationSystem` | FOUNDATION ONLY | CPU skinning, 1 skin, LINEAR/STEP clips | scale, GPU skinning | - | - | done/R4 | - |
-| Anim BP / state machine / blend space / montage / notify | Anim graph runtime | MISSING | - | all | P1 | mesh pipeline | R5 | Y/Y/N |
+| Anim BP / state machine / blend space / montage / notify | Anim graph runtime | FOUNDATION ONLY | `.fpanim` state/blend runtime assigned through AnimationComponent and consumed by editor Play/sandbox | montages/curves/sync groups/Anim LOD, graph editor, graph-driven locomotion acceptance character | P1 | mesh pipeline | R5 | Y/Y/N |
 | Persona (sequence/skeleton editors) | Anim editors | MISSING | clip Inspector | timeline, curves, notifies, preview | P1 | runtime, shell | R5 | Y/N/N |
 | Control Rig / IK Rig / Retargeter | IK & retargeting | MISSING | - | all | P2 | anim graph editor | R5 | Y/Y/N |
 | Motion Matching / Pose Search | MM | MISSING | - | all | P3 | anim pipeline | R5 | Y/Y/N |

@@ -8,6 +8,7 @@
 #include "engine/script/script.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/project.hpp"
 
 #include <algorithm>
@@ -88,14 +89,18 @@ int main(int argc, char **argv) {
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
-        auto targetGraph =
-            script::load(project.assetRoot() / "gameobjects/training-target-hit.fpsgraph");
-        auto targetProgram = script::compile(targetGraph);
-        require(targetProgram.valid(), "starter target behavior graph must compile");
-        script::Instance targetBehavior(std::move(targetProgram));
-        require(targetBehavior.emit("OnHit") && targetBehavior.logs().size() == 1 &&
-                    targetBehavior.logs().front() == "training-target-hit",
-                "starter training-target graph must execute its hit behavior");
+        gameplay::GameplayGraphRuntime graphRuntime;
+        graphRuntime.start(resources, authored.worldEntities());
+        const auto scriptedTarget =
+            std::find_if(entities.begin(), entities.end(),
+                         [](const auto &entity) { return entity.collider.target != 0; });
+        require(scriptedTarget != entities.end(), "starter script target must resolve");
+        graphRuntime.hit(scriptedTarget->id, 25);
+        require(std::any_of(graphRuntime.logs().begin(), graphRuntime.logs().end(),
+                            [](const auto &message) {
+                                return message.find("training-target-hit") != std::string::npos;
+                            }),
+                "starter target ScriptComponent must dispatch its OnHit graph behavior");
         const auto botInstance = std::find_if(
             authored.entities().begin(), authored.entities().end(), [](const auto &entity) {
                 return entity.gameObject &&
@@ -184,6 +189,42 @@ int main(int argc, char **argv) {
                                        std::abs(vertex.position.y - original.position.y) > .001f;
                             }),
             "starter banner playback must produce visible CPU-skinned geometry");
+
+        TemporaryRoot graphFixture;
+        std::filesystem::copy_file(project.assetRoot() / "gameobjects/animated-flag.fpsmesh",
+                                   graphFixture.path / "banner.fpsmesh");
+        animation::AnimationGraph assignedGraph;
+        assignedGraph.entryState = "idle";
+        assignedGraph.parameters.push_back({"moving", animation::ParameterKind::Boolean, 0, false});
+        assignedGraph.nodes = {{"idle-clip", animation::GraphNodeKind::Clip, "wave"},
+                               {"moving-clip", animation::GraphNodeKind::Clip, "wave"}};
+        assignedGraph.states = {{"idle", "idle-clip"}, {"moving", "moving-clip"}};
+        assignedGraph.transitions = {
+            {"idle", "moving", 0, {"moving", animation::ConditionOperator::Equal, 0, true}}};
+        animation::saveGraph(graphFixture.path / "move.fpanim", assignedGraph);
+        resources::ResourceManager graphResources(graphFixture.path);
+        const scene::GameObjectBlueprint graphDrivenBlueprint{
+            "Graph Driven Flag",
+            {scene::MeshComponent{"banner.fpsmesh"},
+             scene::AnimationComponent{"", 1, true, "move.fpanim"}}};
+        scene::saveGameObjectBlueprint(graphFixture.path / "flag.fpsobj", graphDrivenBlueprint);
+        const auto graphDriven = scene::resolveGameObjectInstance(graphResources, "flag.fpsobj");
+        const auto graphMesh = graphResources.loadMesh("banner.fpsmesh");
+        const auto graphSource =
+            graphResources.loadGraph(resources::ResourceKind::AnimationGraph, "move.fpanim");
+        require(graphDriven.components.size() == 2 && graphMesh && graphSource,
+                "AnimationComponent graph assignment must resolve through ResourceManager");
+        animation::AnimationSystem graphPlayback;
+        graphPlayback.playGraph(99, graphMesh.data,
+                                animation::loadGraph(graphFixture.path / "move.fpanim"));
+        require(graphPlayback.graphState(99) == std::optional<std::string>("idle") &&
+                    graphPlayback.setGraphBool(99, "moving", true),
+                "assigned graph instance must begin at its state and accept typed parameters");
+        graphPlayback.advance(.5);
+        require(
+            graphPlayback.graphState(99) == std::optional<std::string>("moving") &&
+                graphPlayback.deform(99).size() == graphMesh.data->vertices.size(),
+            ".fpanim-driven entity must transition from a parameter and produce a deformed pose");
 
         const auto rifleA = scene::loadWeaponComponent(resources, "gameobjects/rifle-a.fpsobj");
         const auto rifleB = scene::loadWeaponComponent(resources, "gameobjects/rifle-b.fpsobj");
