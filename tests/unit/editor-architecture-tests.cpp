@@ -8,7 +8,7 @@ int main() {
     auto commands = fps::editor::makeEditorCommandRegistry();
     assert(commands.find(fps::editor::MenuSaveScene));
     assert(commands.find(fps::editor::MenuSaveScene)->shortcut == "Ctrl+S");
-    assert(commands.search("blueprint").size() == 3);
+    assert(commands.search("blueprint").size() == 4);
     assert(commands.search("NOT A COMMAND").empty());
     assert(commands.find(fps::editor::MenuAssetSearch));
     assert(commands.find(fps::editor::MenuAssetShowReferences));

@@ -17,6 +17,7 @@
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/blueprint-host.hpp"
 #include "projects/fps-editor/collision-settings.hpp"
 #include "projects/fps-editor/content-browser.hpp"
 #include "projects/fps-editor/context-actions.hpp"
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +45,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -662,6 +665,41 @@ std::filesystem::path editorLayoutFile() {
     auto path = editorPreferencesFile();
     path.replace_filename("editor-layout.cfg");
     return path;
+}
+
+std::filesystem::path blueprintHostFile() {
+    auto path = editorPreferencesFile();
+    path.replace_filename("blueprint-host.cfg");
+    return path;
+}
+
+fps::editor::BlueprintHostSettings loadBlueprintHost(const std::filesystem::path &path) {
+    std::ifstream file(path);
+    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    return fps::editor::parseBlueprintHost(text);
+}
+
+void saveBlueprintHost(const std::filesystem::path &path,
+                       const fps::editor::BlueprintHostSettings &settings) {
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+        return;
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream file(temporary, std::ios::trunc);
+        if (!file)
+            return;
+        file << fps::editor::serializeBlueprintHost(settings);
+        if (!file)
+            return;
+    }
+    std::filesystem::remove(path, error);
+    error.clear();
+    std::filesystem::rename(temporary, path, error);
+    if (error)
+        std::filesystem::remove(temporary, error);
 }
 
 void loadEditorLayout(const std::filesystem::path &path,
@@ -1845,6 +1883,21 @@ int main() {
         fps::editor::EditorLayoutSettings layoutSettings;
         const auto layoutPath = editorLayoutFile();
         loadEditorLayout(layoutPath, layoutSettings);
+        const auto blueprintHostPath = blueprintHostFile();
+        auto blueprintHost = loadBlueprintHost(blueprintHostPath);
+        // Screen rectangle the Blueprint editor occupied last frame (floating window or pane);
+        // pointer routing uses it before this frame's windows exist.
+        fps::editor::EditorRect blueprintHostRect;
+        bool blueprintHostFocused = false;
+        bool blueprintHostFocusRequested = false;
+        auto savedBlueprintHost = blueprintHost;
+        std::string blueprintPreviewMeshPath;
+        std::vector<std::pair<fps::core::Vec3, fps::core::Vec3>> blueprintPreviewEdges;
+        std::string blueprintPreviewError;
+        bool blueprintWindowPlaced = false;
+        float blueprintPreviewYaw = .7f;
+        float blueprintPreviewPitch = -.45f;
+        float blueprintPreviewDistance = 3.2f;
         // A drawer restored open must show its assets without a tab click first.
         if (layoutSettings.dockExpanded && layoutSettings.bottomTab == 0)
             assetBrowser.refresh();
@@ -2178,6 +2231,19 @@ int main() {
                 }
             }
         };
+        // Window <-> Split. The choice becomes the default for the next Blueprint opened.
+        const auto setBlueprintHostMode = [&](fps::editor::BlueprintHostMode mode) {
+            blueprintHost.mode = mode;
+            blueprintWindowPlaced = false;
+            blueprintHostFocusRequested = blueprintDocument.open;
+            saveBlueprintHost(blueprintHostPath, blueprintHost);
+            savedBlueprintHost = blueprintHost;
+            const bool split = mode == fps::editor::BlueprintHostMode::Split;
+            status = split ? "Blueprint editor docked beside the viewport"
+                           : "Blueprint editor opens in its own window";
+            log.info(std::string("subsystem=editor event=blueprint-host mode=") +
+                     (split ? "split" : "window"));
+        };
         const auto closeBlueprint = [&] {
             if (!blueprintDocument.open)
                 return;
@@ -2415,16 +2481,34 @@ int main() {
                 drawerKeys[SDL_SCANCODE_SPACE] && !previousKeys[SDL_SCANCODE_SPACE]) {
                 toggleAssetBrowser();
             }
-            const auto layout = fps::editor::EditorLayout::calculate(
-                io.DisplaySize.x, io.DisplaySize.y, layoutSettings);
+            auto layout = fps::editor::EditorLayout::calculate(io.DisplaySize.x, io.DisplaySize.y,
+                                                               layoutSettings);
+            // Split mode docks the Blueprint editor beside the level viewport: the level viewport
+            // and its toolbar shrink, so rendering, picking and gizmos follow automatically.
+            const auto centralViewport = layout.viewport;
+            const auto blueprintSplitLayout =
+                blueprintDocument.open &&
+                        blueprintHost.mode == fps::editor::BlueprintHostMode::Split
+                    ? fps::editor::splitBlueprintCentral(layout.viewportToolbar, layout.viewport,
+                                                         blueprintHost.splitRatio)
+                    : fps::editor::BlueprintSplitLayout{};
+            if (blueprintSplitLayout.active) {
+                layout.viewportToolbar = blueprintSplitLayout.levelToolbar;
+                layout.viewport = blueprintSplitLayout.levelViewport;
+            }
             const float viewportLeft = layout.viewport.x;
             const float viewportTop = layout.viewport.y;
             const float viewportWidth = layout.viewport.width;
             const float viewportHeight = layout.viewport.height;
             const bool mouseCaptured = window.mouseCaptured();
-            const bool pointerOverViewport =
-                io.MousePos.x > viewportLeft && io.MousePos.x < viewportLeft + viewportWidth &&
-                io.MousePos.y > viewportTop && io.MousePos.y < viewportTop + viewportHeight;
+            // Pointer input goes to the hovered pane only; the floating Blueprint window sits
+            // above the level viewport and takes the pointer while hovered.
+            const auto pointerPane =
+                fps::editor::routeEditorPointer(blueprintDocument.open, layout.viewport,
+                                                blueprintHostRect, io.MousePos.x, io.MousePos.y);
+            const bool pointerOverViewport = pointerPane == fps::editor::EditorPointerPane::Level;
+            const bool pointerOverBlueprint =
+                pointerPane == fps::editor::EditorPointerPane::Blueprint;
             const bool gameHasInput = playing && !paused && (mouseCaptured || pointerOverViewport);
             const auto stopPlaying = [&] {
                 audio.stopAll();
@@ -2900,6 +2984,9 @@ int main() {
                 case MenuCloseBlueprint:
                     if (editable)
                         closeBlueprint();
+                    break;
+                case MenuToggleBlueprintHost:
+                    setBlueprintHostMode(fps::editor::otherBlueprintHostMode(blueprintHost.mode));
                     break;
                 case MenuNewBlueprint:
                     if (editable)
@@ -3473,6 +3560,14 @@ int main() {
                         ImGui::Separator();
                         if (ImGui::MenuItem("Open Blueprint"))
                             openBlueprintAt(blueprint);
+                        if (ImGui::MenuItem(blueprintHost.mode ==
+                                                    fps::editor::BlueprintHostMode::Window
+                                                ? "Open Blueprint Beside Viewport"
+                                                : "Open Blueprint in Window")) {
+                            setBlueprintHostMode(
+                                fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                            requestOpenBlueprint(blueprint);
+                        }
                         if (ImGui::MenuItem("Show Blueprint in Content Drawer")) {
                             selectedAsset = "0:" + blueprint;
                             layoutSettings.bottomTab = 0;
@@ -3632,13 +3727,17 @@ int main() {
                 !io.WantTextInput) {
                 const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
                 const bool shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
-                if (ctrl && !shift && pressed(SDL_SCANCODE_D) && selected != 0)
+                // Actor shortcuts stay with the level while the Blueprint editor is focused or
+                // hovered, so Delete/F2/Ctrl+D never edit the scene from the Blueprint pane.
+                const bool levelKeys =
+                    !(blueprintDocument.open && (blueprintHostFocused || pointerOverBlueprint));
+                if (levelKeys && ctrl && !shift && pressed(SDL_SCANCODE_D) && selected != 0)
                     duplicateRequested = true;
-                if (ctrl && !shift && pressed(SDL_SCANCODE_C) && selected != 0)
+                if (levelKeys && ctrl && !shift && pressed(SDL_SCANCODE_C) && selected != 0)
                     copyRequested = true;
-                if (ctrl && !shift && pressed(SDL_SCANCODE_V))
+                if (levelKeys && ctrl && !shift && pressed(SDL_SCANCODE_V))
                     pasteRequested = true;
-                if (!ctrl && pressed(SDL_SCANCODE_F2) && selected != 0)
+                if (levelKeys && !ctrl && pressed(SDL_SCANCODE_F2) && selected != 0)
                     renameRequested = true;
                 if (ctrl && shift && pressed(SDL_SCANCODE_P)) {
                     commandPaletteFilter.fill('\0');
@@ -3670,7 +3769,7 @@ int main() {
                 if (ctrl && pressed(SDL_SCANCODE_S) && !keys[SDL_SCANCODE_LSHIFT] &&
                     !keys[SDL_SCANCODE_RSHIFT])
                     saveScene();
-                if (pressed(SDL_SCANCODE_DELETE) && selected != 0) {
+                if (levelKeys && pressed(SDL_SCANCODE_DELETE) && selected != 0) {
                     finishInspectorTransaction();
                     history.recordScene(scene);
                     scene.destroy(selected);
@@ -3721,12 +3820,7 @@ int main() {
             ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
                                      ImGuiCond_Always);
             ImGui::Begin("Inspector", nullptr, fixedPanel);
-            const std::string detailContext =
-                blueprintDocument.open && documentHost.active() &&
-                        documentHost.active()->kind == fps::editor::AssetEditorKind::Blueprint
-                    ? std::string("Blueprint") + (blueprintDocument.dirty() ? "  *" : "")
-                : selected ? "Actor"
-                           : "No selection";
+            const std::string detailContext = selected ? "Actor" : "No selection";
             ui::panelHeader("Details", detailContext.c_str());
             const ImVec2 inspectorPosition = ImGui::GetWindowPos();
             ImGui::SetCursorScreenPos({inspectorPosition.x + 100, inspectorPosition.y + 1});
@@ -3736,8 +3830,12 @@ int main() {
                 const std::string tabLabel = kindLabel + std::string(document.dirty ? " *" : "");
                 const auto *active = documentHost.active();
                 const bool current = active && active->id == document.id;
-                if (ui::dockTab(tabLabel.c_str(), current, current))
+                if (ui::dockTab(tabLabel.c_str(), current, current)) {
                     documentHost.activate(document.id);
+                    // The Blueprint document lives in its own host; its tab brings it forward.
+                    if (document.kind == fps::editor::AssetEditorKind::Blueprint)
+                        blueprintHostFocusRequested = true;
+                }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", document.label.c_str());
                 ImGui::SameLine();
@@ -3760,454 +3858,7 @@ int main() {
             const auto inspectorFrameBlueprint = blueprintDocument.blueprint;
             bool inspectorChanged = false;
             bool blueprintChanged = false;
-            const auto *activeDocument = documentHost.active();
-            const bool blueprintTabActive =
-                activeDocument && activeDocument->kind == fps::editor::AssetEditorKind::Blueprint;
-            if (blueprintDocument.open && blueprintTabActive) {
-                ImGui::PushID("blueprint-document");
-                const float labelWidth = ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
-                const auto fieldLabel = [&](const char *label) {
-                    ui::propertyLabel(label, labelWidth);
-                };
-                const auto textField = [&](const char *label, std::string &value,
-                                           std::size_t capacity = 260) {
-                    fieldLabel(label);
-                    std::vector<char> text(capacity, '\0');
-                    std::snprintf(text.data(), text.size(), "%s", value.c_str());
-                    if (ImGui::InputText("##value", text.data(), text.size(),
-                                         ImGuiInputTextFlags_EnterReturnsTrue)) {
-                        value = text.data();
-                        blueprintChanged = true;
-                    }
-                };
-                ui::section("Game Object", true);
-                fieldLabel("Name");
-                char displayName[65]{};
-                std::snprintf(displayName, sizeof(displayName), "%s",
-                              blueprintDocument.blueprint.displayName.c_str());
-                if (ImGui::InputText("##blueprint-name", displayName, sizeof(displayName),
-                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
-                    blueprintDocument.blueprint.displayName = displayName;
-                    blueprintChanged = true;
-                }
-                fieldLabel("Resource");
-                ImGui::TextWrapped("%s  [%s]",
-                                   blueprintDocument.relativePath.generic_string().c_str(),
-                                   renderer.resourceManager()
-                                       .identify(fps::resources::ResourceKind::GameObject,
-                                                 blueprintDocument.relativePath)
-                                       .value.c_str());
-                fieldLabel("Components");
-                ImGui::TextDisabled("%zu typed components",
-                                    blueprintDocument.blueprint.components.size());
-                std::optional<std::size_t> removeComponent;
-                for (std::size_t index = 0; index < blueprintDocument.blueprint.components.size();
-                     ++index) {
-                    ImGui::PushID(static_cast<int>(index));
-                    auto &component = blueprintDocument.blueprint.components[index];
-                    const char *componentName = std::visit(
-                        [](const auto &value) -> const char * {
-                            using T = std::decay_t<decltype(value)>;
-                            if constexpr (std::is_same_v<T, fps::scene::MeshComponent>)
-                                return "Mesh";
-                            else if constexpr (std::is_same_v<T, fps::scene::ColliderComponent>)
-                                return "Collider";
-                            else if constexpr (std::is_same_v<T, fps::scene::WeaponComponent>)
-                                return "Weapon";
-                            else if constexpr (std::is_same_v<T, fps::scene::AnimationComponent>)
-                                return "Animation";
-                            else if constexpr (std::is_same_v<T, fps::scene::ScriptComponent>)
-                                return "Script";
-                            else
-                                return "Audio Emitter";
-                        },
-                        component);
-                    const bool componentOpen = ui::section(componentName);
-                    if (ImGui::BeginPopupContextItem("component-context")) {
-                        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
-                            ImGui::CloseCurrentPopup();
-                        ImGui::TextDisabled("%s component", componentName);
-                        ImGui::Separator();
-                        if (ImGui::MenuItem("Reset to Defaults")) {
-                            component = std::visit(
-                                [](const auto &value) -> fps::scene::GameObjectComponent {
-                                    using T = std::decay_t<decltype(value)>;
-                                    if constexpr (std::is_same_v<T,
-                                                                 fps::scene::AudioEmitterComponent>)
-                                        return fps::scene::AudioEmitterComponent{
-                                            "audio/signal-loop.wav", 1, false, 1, 50};
-                                    else
-                                        return T{};
-                                },
-                                component);
-                            blueprintChanged = true;
-                        }
-                        if (ImGui::MenuItem("Copy Values"))
-                            componentClipboard = component;
-                        const bool compatible =
-                            componentClipboard && componentClipboard->index() == component.index();
-                        if (ImGui::MenuItem("Paste Values", nullptr, false, compatible)) {
-                            component = *componentClipboard;
-                            blueprintChanged = true;
-                        }
-                        ImGui::Separator();
-                        if (ImGui::MenuItem("Remove Component"))
-                            removeComponent = index;
-                        ImGui::EndPopup();
-                    }
-                    if (componentOpen) {
-                        if (const auto *mesh = std::get_if<fps::scene::MeshComponent>(&component)) {
-                            auto value = *mesh;
-                            textField("Mesh Resource", value.meshResource);
-                            textField("Texture Resource", value.textureResource);
-                            fieldLabel("Tint");
-                            blueprintChanged |=
-                                ImGui::ColorEdit4("##blueprint-tint", value.tint.data(),
-                                                  ImGuiColorEditFlags_NoInputs);
-                            fieldLabel("Tiling");
-                            blueprintChanged |= ImGui::DragFloat(
-                                "##blueprint-tiling", &value.tiling, .05f, .01f, 64, "%.2f");
-                            component = std::move(value);
-                        } else if (auto *collider =
-                                       std::get_if<fps::scene::ColliderComponent>(&component)) {
-                            blueprintChanged |= drawCollisionFields(*collider, labelWidth, true);
-                        } else if (auto *weaponComponent =
-                                       std::get_if<fps::scene::WeaponComponent>(&component)) {
-                            auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
-                            const auto *type = fps::scene::propertyType(reflected);
-                            ImGui::TextDisabled("%s properties", type->category);
-                            for (std::size_t propertyIndex = 0; propertyIndex < type->fieldCount;
-                                 ++propertyIndex) {
-                                const auto &field = type->fields[propertyIndex];
-                                std::string label(field.name);
-                                std::replace(label.begin(), label.end(), '-', ' ');
-                                std::transform(label.begin(), label.end(), label.begin(),
-                                               [](char c) {
-                                                   return static_cast<char>(
-                                                       std::toupper(static_cast<unsigned char>(c)));
-                                               });
-                                const std::string id = "##reflected-" + std::string(field.name);
-                                auto value = field.get(reflected);
-                                bool changed = false;
-                                if (field.type == fps::scene::ComponentPropertyType::String) {
-                                    auto text = std::get<std::string>(value);
-                                    const auto capacity =
-                                        std::string_view(field.name) == "id" ? 49U : 65U;
-                                    textField(label.c_str(), text, capacity);
-                                    changed = text != std::get<std::string>(field.get(reflected));
-                                    value = std::move(text);
-                                } else if (field.type ==
-                                           fps::scene::ComponentPropertyType::Number) {
-                                    float number = static_cast<float>(std::get<double>(value));
-                                    fieldLabel(label.c_str());
-                                    changed = ImGui::DragFloat(
-                                        id.c_str(), &number, .05f,
-                                        static_cast<float>(field.minimum.value_or(-100000)),
-                                        static_cast<float>(field.maximum.value_or(100000)), "%.3f");
-                                    value = static_cast<double>(number);
-                                } else if (field.type ==
-                                           fps::scene::ComponentPropertyType::Integer) {
-                                    int number = static_cast<int>(std::get<std::int64_t>(value));
-                                    fieldLabel(label.c_str());
-                                    changed = ImGui::DragInt(
-                                        id.c_str(), &number, 1,
-                                        static_cast<int>(field.minimum.value_or(-100000)),
-                                        static_cast<int>(field.maximum.value_or(100000)));
-                                    value = static_cast<std::int64_t>(number);
-                                } else if (field.type == fps::scene::ComponentPropertyType::Enum) {
-                                    int enumSelection =
-                                        static_cast<int>(std::get<std::int64_t>(value));
-                                    fieldLabel(label.c_str());
-                                    if (ui::beginCombo(id.c_str(),
-                                                       field.enumValues[enumSelection].name)) {
-                                        for (std::size_t option = 0; option < field.enumValueCount;
-                                             ++option) {
-                                            const bool isSelected =
-                                                field.enumValues[option].value == enumSelection;
-                                            if (ImGui::Selectable(field.enumValues[option].name,
-                                                                  isSelected)) {
-                                                enumSelection = static_cast<int>(
-                                                    field.enumValues[option].value);
-                                                changed = true;
-                                            }
-                                        }
-                                        ImGui::EndCombo();
-                                    }
-                                    value = static_cast<std::int64_t>(enumSelection);
-                                }
-                                if (changed) {
-                                    (void)fps::scene::setProperty(reflected, field.name, value);
-                                    blueprintChanged = true;
-                                }
-                            }
-                            *weaponComponent = std::get<fps::scene::WeaponComponent>(reflected);
-                        } else if (auto *animation =
-                                       std::get_if<fps::scene::AnimationComponent>(&component)) {
-                            std::string meshPath;
-                            for (const auto &item : blueprintDocument.blueprint.components)
-                                if (const auto *candidateMesh =
-                                        std::get_if<fps::scene::MeshComponent>(&item))
-                                    meshPath = candidateMesh->meshResource;
-                            std::optional<fps::resources::ResourceSnapshot<fps::resources::Mesh>>
-                                meshResource;
-                            if (!meshPath.empty()) {
-                                meshResource = renderer.resourceManager().loadMesh(meshPath);
-                                if (!*meshResource)
-                                    ImGui::TextDisabled(
-                                        "Mesh unavailable: %s",
-                                        meshResource->info.diagnostic.message.c_str());
-                            }
-                            if (meshResource && *meshResource) {
-                                ImGui::TextDisabled("Skeleton: %zu joints  |  Clips: %zu",
-                                                    meshResource->data->skeleton.size(),
-                                                    meshResource->data->animations.size());
-                                if (ImGui::BeginCombo("##animation-graph",
-                                                      animation->graphResource.empty()
-                                                          ? "Single Clip"
-                                                          : animation->graphResource.c_str())) {
-                                    if (ImGui::Selectable("Single Clip",
-                                                          animation->graphResource.empty())) {
-                                        animation->graphResource.clear();
-                                        blueprintChanged = true;
-                                    }
-                                    for (std::filesystem::recursive_directory_iterator it(assets),
-                                         end;
-                                         it != end; ++it) {
-                                        if (!it->is_regular_file() ||
-                                            it->path().extension() != ".fpanim")
-                                            continue;
-                                        const auto relative =
-                                            it->path().lexically_relative(assets).generic_string();
-                                        if (ImGui::Selectable(relative.c_str(),
-                                                              animation->graphResource ==
-                                                                  relative)) {
-                                            animation->graphResource = relative;
-                                            blueprintChanged = true;
-                                        }
-                                    }
-                                    ImGui::EndCombo();
-                                }
-                                if (!animation->graphResource.empty()) {
-                                    try {
-                                        const auto graph = fps::animation::loadGraph(
-                                            assets / animation->graphResource);
-                                        const auto errors = fps::animation::validateGraph(
-                                            graph, *meshResource->data);
-                                        if (errors.empty())
-                                            ImGui::TextDisabled(
-                                                "Graph validated against this mesh.");
-                                        else
-                                            ImGui::TextWrapped("Graph error: %s",
-                                                               errors.front().message.c_str());
-                                    } catch (const std::exception &error) {
-                                        ImGui::TextWrapped("Graph error: %s", error.what());
-                                    }
-                                } else if (ImGui::BeginCombo("##animation-clip",
-                                                             animation->clip.c_str())) {
-                                    for (const auto &clip : meshResource->data->animations) {
-                                        const bool selectedClip = animation->clip == clip.name;
-                                        if (ImGui::Selectable(clip.name.c_str(), selectedClip)) {
-                                            animation->clip = clip.name;
-                                            blueprintChanged = true;
-                                        }
-                                        if (selectedClip)
-                                            ImGui::SetItemDefaultFocus();
-                                    }
-                                    ImGui::EndCombo();
-                                }
-                                fieldLabel("Duration");
-                                const auto clip = std::find_if(
-                                    meshResource->data->animations.begin(),
-                                    meshResource->data->animations.end(), [&](const auto &value) {
-                                        return value.name == animation->clip;
-                                    });
-                                ImGui::TextDisabled(
-                                    clip == meshResource->data->animations.end() ? "Select a clip"
-                                                                                 : "%.2f seconds",
-                                    clip == meshResource->data->animations.end() ? 0.f
-                                                                                 : clip->duration);
-                            }
-                            fieldLabel("Playback Speed");
-                            blueprintChanged |=
-                                ImGui::DragFloat("##animation-speed", &animation->playbackSpeed,
-                                                 .05f, 0, 16, "%.2f");
-                            fieldLabel("Loop");
-                            blueprintChanged |=
-                                ImGui::Checkbox("##animation-loop", &animation->loop);
-                        } else if (auto *emitter =
-                                       std::get_if<fps::scene::AudioEmitterComponent>(&component)) {
-                            textField("Audio Resource", emitter->audioResource);
-                            const auto clip =
-                                renderer.resourceManager().loadAudio(emitter->audioResource);
-                            if (clip) {
-                                ImGui::TextDisabled("PCM16 mono  |  %u Hz  |  %.2f seconds",
-                                                    clip.data->sampleRate,
-                                                    clip.data->durationSeconds);
-                            } else if (!emitter->audioResource.empty()) {
-                                ImGui::TextWrapped("Audio unavailable: %s",
-                                                   clip.info.diagnostic.describe().c_str());
-                            }
-                            fieldLabel("Gain");
-                            blueprintChanged |= ImGui::DragFloat("##emitter-gain", &emitter->gain,
-                                                                 .02f, 0, 4, "%.2f");
-                            fieldLabel("Loop");
-                            blueprintChanged |= ImGui::Checkbox("##emitter-loop", &emitter->loop);
-                            fieldLabel("Min Distance (m)");
-                            blueprintChanged |= ImGui::DragFloat("##emitter-min-distance",
-                                                                 &emitter->minimumDistance, .05f,
-                                                                 .01f, 10000, "%.2f");
-                            fieldLabel("Max Distance (m)");
-                            blueprintChanged |= ImGui::DragFloat(
-                                "##emitter-max-distance", &emitter->maximumDistance, .1f,
-                                emitter->minimumDistance + .01f, 10000, "%.2f");
-                            static constexpr const char *buses[]{"SFX", "Ambient"};
-                            static constexpr const char *curves[]{"Inverse Distance (natural)",
-                                                                  "Linear"};
-                            int bus = static_cast<int>(emitter->bus);
-                            fieldLabel("Mixer Bus");
-                            if (ui::combo("##emitter-bus", &bus, buses, IM_ARRAYSIZE(buses))) {
-                                emitter->bus = static_cast<fps::scene::AudioEmitterBus>(bus);
-                                blueprintChanged = true;
-                            }
-                            ImGui::SetItemTooltip("Routes this emitter through the SFX or Ambient "
-                                                  "bus before the Master output.");
-                            int curve = static_cast<int>(emitter->attenuationCurve);
-                            fieldLabel("Attenuation");
-                            if (ui::combo("##emitter-curve", &curve, curves,
-                                          IM_ARRAYSIZE(curves))) {
-                                emitter->attenuationCurve =
-                                    static_cast<fps::scene::AudioAttenuationCurve>(curve);
-                                blueprintChanged = true;
-                            }
-                            fieldLabel("Priority");
-                            blueprintChanged |=
-                                ImGui::SliderInt("##emitter-priority", &emitter->priority, -100,
-                                                 100, "%d", ImGuiSliderFlags_AlwaysClamp);
-                            ImGui::SetItemTooltip("When all voices are busy, lower-priority "
-                                                  "sounds are stolen first.");
-                        } else if (auto *script =
-                                       std::get_if<fps::scene::ScriptComponent>(&component)) {
-                            if (ImGui::BeginCombo("##script-graph",
-                                                  script->graphResource.empty()
-                                                      ? "Select .fpsgraph"
-                                                      : script->graphResource.c_str())) {
-                                for (std::filesystem::recursive_directory_iterator it(assets), end;
-                                     it != end; ++it) {
-                                    if (!it->is_regular_file() ||
-                                        it->path().extension() != ".fpsgraph")
-                                        continue;
-                                    const auto relative =
-                                        it->path().lexically_relative(assets).generic_string();
-                                    if (ImGui::Selectable(relative.c_str(),
-                                                          script->graphResource == relative)) {
-                                        script->graphResource = relative;
-                                        blueprintChanged = true;
-                                    }
-                                }
-                                ImGui::EndCombo();
-                            }
-                            if (!script->graphResource.empty()) {
-                                const auto source = renderer.resourceManager().loadGraph(
-                                    fps::resources::ResourceKind::VisualScript,
-                                    script->graphResource);
-                                if (!source) {
-                                    ImGui::TextWrapped("Graph error: %s",
-                                                       source.info.diagnostic.describe().c_str());
-                                } else {
-                                    try {
-                                        const auto graph =
-                                            fps::script::deserialize(source.data->contents);
-                                        const auto program = fps::script::compile(graph);
-                                        if (program.valid())
-                                            ImGui::TextDisabled("Graph compiled: %zu instructions.",
-                                                                program.instructions.size());
-                                        else
-                                            ImGui::TextWrapped(
-                                                "Compile error at node %llu: %s",
-                                                static_cast<unsigned long long>(
-                                                    program.diagnostics.front().nodeId),
-                                                program.diagnostics.front().message.c_str());
-                                    } catch (const std::exception &error) {
-                                        ImGui::TextWrapped("Graph error: %s", error.what());
-                                    }
-                                }
-                            }
-                        }
-                        if (ImGui::Button("Remove Component"))
-                            removeComponent = index;
-                    }
-                    ImGui::PopID();
-                }
-                if (removeComponent) {
-                    blueprintDocument.blueprint.components.erase(
-                        blueprintDocument.blueprint.components.begin() +
-                        static_cast<std::ptrdiff_t>(*removeComponent));
-                    blueprintChanged = true;
-                }
-                ImGui::Separator();
-                const auto hasComponent = [&](auto type) {
-                    return std::any_of(blueprintDocument.blueprint.components.begin(),
-                                       blueprintDocument.blueprint.components.end(),
-                                       [&](const auto &item) {
-                                           return std::holds_alternative<decltype(type)>(item);
-                                       });
-                };
-                if (!hasComponent(fps::scene::MeshComponent{})) {
-                    if (ImGui::Button("Add Mesh")) {
-                        blueprintDocument.blueprint.components.emplace_back(
-                            fps::scene::MeshComponent{});
-                        blueprintChanged = true;
-                    }
-                    ImGui::SameLine();
-                }
-                if (!hasComponent(fps::scene::ColliderComponent{})) {
-                    if (ImGui::Button("Add Collider")) {
-                        blueprintDocument.blueprint.components.emplace_back(
-                            fps::scene::ColliderComponent{});
-                        blueprintChanged = true;
-                    }
-                    ImGui::SameLine();
-                }
-                if (!hasComponent(fps::scene::WeaponComponent{}) && ImGui::Button("Add Weapon")) {
-                    blueprintDocument.blueprint.components.emplace_back(
-                        fps::scene::WeaponComponent{});
-                    blueprintChanged = true;
-                }
-                if (!hasComponent(fps::scene::AnimationComponent{})) {
-                    if (ImGui::Button("Add Animation")) {
-                        blueprintDocument.blueprint.components.emplace_back(
-                            fps::scene::AnimationComponent{});
-                        blueprintChanged = true;
-                    }
-                }
-                if (!hasComponent(fps::scene::AudioEmitterComponent{})) {
-                    if (ImGui::Button("Add Audio Emitter")) {
-                        blueprintDocument.blueprint.components.emplace_back(
-                            fps::scene::AudioEmitterComponent{"audio/signal-loop.wav", 1, false, 1,
-                                                              50});
-                        blueprintChanged = true;
-                    }
-                }
-                if (!hasComponent(fps::scene::ScriptComponent{}) &&
-                    ImGui::Button("Add Script Component")) {
-                    blueprintDocument.blueprint.components.emplace_back(
-                        fps::scene::ScriptComponent{});
-                    blueprintChanged = true;
-                }
-                const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
-                if (!blueprintErrors.empty()) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
-                    ImGui::TextWrapped("%s: %s", blueprintErrors.front().code.c_str(),
-                                       blueprintErrors.front().message.c_str());
-                    ImGui::PopStyleColor();
-                }
-                if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
-                    saveBlueprint();
-                if (ImGui::Button("Close Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
-                    closeBlueprint();
-                ImGui::PopID();
-            }
-            if (!blueprintDocument.open || !blueprintTabActive) {
+            {
                 // Nothing selected: the Inspector edits the level's World Settings.
                 if (!scene.find(selected)) {
                     const float worldLabelWidth =
@@ -4632,6 +4283,738 @@ int main() {
             ImGui::EndChild();
             ui::panelEdges(true, false, false, true);
             ImGui::End();
+            // Blueprint editor host (ADR 0037): a floating in-app window above the main layout,
+            // or a pane docked beside the level viewport. One host is reused for every Blueprint.
+            blueprintHostFocused = false;
+            if (!blueprintDocument.open) {
+                blueprintHostRect = {};
+                blueprintWindowPlaced = false;
+                blueprintHostFocusRequested = false;
+            } else {
+                const bool docked = blueprintSplitLayout.active;
+                ImGuiWindowFlags hostFlags =
+                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+                    ImGuiWindowFlags_NoScrollWithMouse;
+                if (docked) {
+                    const auto &pane = blueprintSplitLayout.pane;
+                    ImGui::SetNextWindowPos({pane.x, pane.y}, ImGuiCond_Always);
+                    ImGui::SetNextWindowSize({pane.width, pane.height}, ImGuiCond_Always);
+                    hostFlags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+                    blueprintWindowPlaced = false;
+                } else {
+                    if (!blueprintWindowPlaced) {
+                        const auto placed = fps::editor::placeBlueprintWindow(
+                            blueprintHost.window, io.DisplaySize.x, io.DisplaySize.y);
+                        ImGui::SetNextWindowPos({placed.x, placed.y}, ImGuiCond_Always);
+                        ImGui::SetNextWindowSize({placed.width, placed.height}, ImGuiCond_Always);
+                        blueprintWindowPlaced = true;
+                        blueprintHostFocusRequested = true;
+                    }
+                    ImGui::SetNextWindowSizeConstraints({360, 240}, {FLT_MAX, FLT_MAX});
+                }
+                if (blueprintHostFocusRequested) {
+                    ImGui::SetNextWindowFocus();
+                    blueprintHostFocusRequested = false;
+                }
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, docked ? 0.f : 1.f);
+                ImGui::Begin("Blueprint Editor###blueprint-host", nullptr, hostFlags);
+                ImGui::PopStyleVar();
+                const ImVec2 hostPosition = ImGui::GetWindowPos();
+                const ImVec2 hostSize = ImGui::GetWindowSize();
+                const std::string hostMeta = blueprintDocument.relativePath.filename().string() +
+                                             (blueprintDocument.dirty() ? "  *" : "");
+                ui::panelHeader("Blueprint", hostMeta.c_str());
+                // Header controls, right-aligned: mode toggle, then Close (X).
+                constexpr float headerButton = 26;
+                const float headerButtonY =
+                    hostPosition.y + (ui::metric::panelHeader - headerButton) * .5f;
+                const char *toggleLabel = fps::editor::blueprintHostToggleLabel(blueprintHost.mode);
+                const float toggleWidth = ImGui::CalcTextSize(toggleLabel).x + 16;
+                const float closeX = hostPosition.x + hostSize.x - headerButton - 6;
+                const float toggleX = closeX - 6 - toggleWidth;
+                // Floating window: the header (left of the buttons) drags the window.
+                if (!docked) {
+                    ImGui::SetCursorScreenPos(hostPosition);
+                    ImGui::InvisibleButton(
+                        "##blueprint-host-drag",
+                        {std::max(1.f, toggleX - hostPosition.x - 4), ui::metric::panelHeader});
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0))
+                        ImGui::SetWindowPos({ImGui::GetWindowPos().x + io.MouseDelta.x,
+                                             ImGui::GetWindowPos().y + io.MouseDelta.y});
+                    if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+                        ImGui::SetTooltip("Drag to move. Right-click for Blueprint options.");
+                } else {
+                    ImGui::SetCursorScreenPos(hostPosition);
+                    ImGui::InvisibleButton(
+                        "##blueprint-host-header",
+                        {std::max(1.f, toggleX - hostPosition.x - 4), ui::metric::panelHeader});
+                }
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+                    ImGui::OpenPopup("Blueprint Host Menu");
+                ImGui::SetCursorScreenPos({toggleX, headerButtonY});
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                    {8, (headerButton - ImGui::GetFontSize()) * .5f});
+                if (ImGui::Button(toggleLabel, {toggleWidth, headerButton}))
+                    setBlueprintHostMode(fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                ImGui::SetItemTooltip("%s",
+                                      fps::editor::blueprintHostToggleTooltip(blueprintHost.mode));
+                ImGui::SetCursorScreenPos({closeX, headerButtonY});
+                if (ImGui::Button("##blueprint-host-close", {headerButton, headerButton}))
+                    closeBlueprint();
+                {
+                    const ImVec2 minimum = ImGui::GetItemRectMin();
+                    const ImVec2 maximum = ImGui::GetItemRectMax();
+                    const ImVec2 center{(minimum.x + maximum.x) * .5f,
+                                        (minimum.y + maximum.y) * .5f};
+                    const ImU32 cross =
+                        ImGui::IsItemHovered() ? ui::color::textPrimary : ui::color::icon;
+                    auto *draw = ImGui::GetWindowDrawList();
+                    draw->AddLine({center.x - 5, center.y - 5}, {center.x + 5, center.y + 5}, cross,
+                                  1.5f);
+                    draw->AddLine({center.x - 5, center.y + 5}, {center.x + 5, center.y - 5}, cross,
+                                  1.5f);
+                }
+                ImGui::SetItemTooltip(blueprintDocument.dirty()
+                                          ? "Close Blueprint (asks to save changes)  Ctrl+Shift+W"
+                                          : "Close Blueprint  Ctrl+Shift+W");
+                ImGui::PopStyleVar();
+                if (ImGui::BeginPopup("Blueprint Host Menu")) {
+                    if (ImGui::MenuItem(blueprintHost.mode == fps::editor::BlueprintHostMode::Window
+                                            ? "Dock Beside Viewport"
+                                            : "Open in Window"))
+                        setBlueprintHostMode(
+                            fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                    if (ImGui::MenuItem("Save Blueprint", "Ctrl+Shift+B", false, !playing))
+                        saveBlueprint();
+                    if (ImGui::MenuItem("Close Blueprint", "Ctrl+Shift+W"))
+                        closeBlueprint();
+                    ImGui::EndPopup();
+                }
+                ImGui::SetCursorScreenPos({hostPosition.x + ImGui::GetStyle().WindowPadding.x,
+                                           hostPosition.y + ui::metric::panelHeader + 6});
+
+                // Wireframe preview: mesh edges, collider volume and a ground grid drawn as an
+                // overlay with an orbit camera. Lit rendering stays with the level viewport.
+                {
+                    const float previewWidth = std::max(1.f, ImGui::GetContentRegionAvail().x);
+                    const float previewHeight =
+                        std::clamp(ImGui::GetContentRegionAvail().y * .4f, 140.f, 320.f);
+                    const ImVec2 previewMin = ImGui::GetCursorScreenPos();
+                    ImGui::InvisibleButton("##blueprint-preview", {previewWidth, previewHeight});
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0)) {
+                        blueprintPreviewYaw -= io.MouseDelta.x * .01f;
+                        blueprintPreviewPitch =
+                            std::clamp(blueprintPreviewPitch - io.MouseDelta.y * .01f, -1.4f, 1.4f);
+                    }
+                    if (ImGui::IsItemHovered() && io.MouseWheel != 0)
+                        blueprintPreviewDistance = std::clamp(
+                            blueprintPreviewDistance * std::pow(.88f, io.MouseWheel), 1.2f, 12.f);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Drag to orbit, wheel to zoom");
+                    const fps::editor::Viewport previewViewport{previewMin.x, previewMin.y,
+                                                                previewWidth, previewHeight};
+                    fps::core::Camera previewCamera;
+                    previewCamera.yaw = blueprintPreviewYaw;
+                    previewCamera.pitch = blueprintPreviewPitch;
+                    const auto look = fps::editor::forward(previewCamera);
+                    previewCamera.position = fps::editor::scale(look, -blueprintPreviewDistance);
+                    auto *draw = ImGui::GetWindowDrawList();
+                    draw->PushClipRect(previewMin,
+                                       {previewMin.x + previewWidth, previewMin.y + previewHeight},
+                                       true);
+                    draw->AddRectFilled(previewMin,
+                                        {previewMin.x + previewWidth, previewMin.y + previewHeight},
+                                        ui::color::field);
+                    const auto line = [&](fps::core::Vec3 a, fps::core::Vec3 b, ImU32 color,
+                                          float thickness) {
+                        const auto start = fps::editor::project(previewCamera, previewViewport, a);
+                        const auto end = fps::editor::project(previewCamera, previewViewport, b);
+                        if (start && end)
+                            draw->AddLine({start->x, start->y}, {end->x, end->y}, color, thickness);
+                    };
+                    for (int step = -4; step <= 4; ++step) {
+                        const float offset = static_cast<float>(step) * .5f;
+                        const ImU32 gridColor =
+                            step == 0 ? IM_COL32(90, 90, 90, 255) : IM_COL32(52, 52, 52, 255);
+                        line({offset, -.5f, -2}, {offset, -.5f, 2}, gridColor, 1);
+                        line({-2, -.5f, offset}, {2, -.5f, offset}, gridColor, 1);
+                    }
+                    const fps::scene::MeshComponent *previewMesh = nullptr;
+                    const fps::scene::ColliderComponent *previewCollider = nullptr;
+                    for (const auto &component : blueprintDocument.blueprint.components) {
+                        if (const auto *mesh = std::get_if<fps::scene::MeshComponent>(&component))
+                            previewMesh = mesh;
+                        if (const auto *collider =
+                                std::get_if<fps::scene::ColliderComponent>(&component))
+                            previewCollider = collider;
+                    }
+                    if (previewMesh) {
+                        if (previewMesh->meshResource != blueprintPreviewMeshPath) {
+                            blueprintPreviewMeshPath = previewMesh->meshResource;
+                            blueprintPreviewEdges.clear();
+                            blueprintPreviewError.clear();
+                            if (!blueprintPreviewMeshPath.empty()) {
+                                const auto mesh =
+                                    renderer.resourceManager().loadMesh(blueprintPreviewMeshPath);
+                                if (!mesh) {
+                                    blueprintPreviewError = mesh.info.diagnostic.describe();
+                                } else {
+                                    // Every triangle edge, thinned evenly past ~12k triangles
+                                    // so huge meshes stay interactive.
+                                    const auto &vertices = mesh.data->vertices;
+                                    const auto &indices = mesh.data->indices;
+                                    const std::size_t triangles = indices.size() / 3;
+                                    const std::size_t stride =
+                                        std::max<std::size_t>(1, triangles / 12000);
+                                    for (std::size_t t = 0; t < triangles; t += stride)
+                                        for (int corner = 0; corner < 3; ++corner) {
+                                            const auto a = indices[t * 3 + corner];
+                                            const auto b = indices[t * 3 + (corner + 1) % 3];
+                                            if (a < vertices.size() && b < vertices.size())
+                                                blueprintPreviewEdges.emplace_back(
+                                                    vertices[a].position, vertices[b].position);
+                                        }
+                                }
+                            }
+                        }
+                        const auto &tint = previewMesh->tint;
+                        const ImU32 meshColor = IM_COL32(
+                            static_cast<int>(std::clamp(tint[0], 0.f, 1.f) * 200 + 40),
+                            static_cast<int>(std::clamp(tint[1], 0.f, 1.f) * 200 + 40),
+                            static_cast<int>(std::clamp(tint[2], 0.f, 1.f) * 200 + 40), 220);
+                        if (previewMesh->meshResource.empty()) {
+                            fps::scene::Entity cube;
+                            cube.collider.shape = fps::scene::ColliderShape::Box;
+                            for (const auto &[a, b] : fps::editor::colliderWireframe(cube))
+                                line(a, b, meshColor, 1.2f);
+                        } else {
+                            for (const auto &[a, b] : blueprintPreviewEdges)
+                                line(a, b, meshColor, 1);
+                        }
+                    }
+                    if (previewCollider &&
+                        previewCollider->shape != fps::scene::ColliderShape::None) {
+                        fps::scene::Entity volume;
+                        volume.collider.shape = previewCollider->shape;
+                        for (const auto &[a, b] : fps::editor::colliderWireframe(volume))
+                            line(a, b, IM_COL32(90, 220, 255, 200), 1.4f);
+                    }
+                    const char *previewNote = !blueprintPreviewError.empty() && previewMesh &&
+                                                      !previewMesh->meshResource.empty()
+                                                  ? blueprintPreviewError.c_str()
+                                              : previewMesh || previewCollider
+                                                  ? "Wireframe preview"
+                                                  : "No Mesh or Collider component to "
+                                                    "preview";
+                    draw->AddText({previewMin.x + 8, previewMin.y + 6}, ui::color::textTertiary,
+                                  previewNote);
+                    draw->PopClipRect();
+                }
+                ImGui::Dummy({0, 4});
+
+                ImGui::SetCursorPosX(1);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 0});
+                ImGui::BeginChild("Blueprint Properties", {ImGui::GetWindowWidth() - 2, 0},
+                                  ImGuiChildFlags_AlwaysUseWindowPadding);
+                ImGui::PopStyleVar();
+                ImGui::BeginDisabled(playing);
+                {
+                    ImGui::PushID("blueprint-document");
+                    const float labelWidth =
+                        ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
+                    const auto fieldLabel = [&](const char *label) {
+                        ui::propertyLabel(label, labelWidth);
+                    };
+                    const auto textField = [&](const char *label, std::string &value,
+                                               std::size_t capacity = 260) {
+                        fieldLabel(label);
+                        std::vector<char> text(capacity, '\0');
+                        std::snprintf(text.data(), text.size(), "%s", value.c_str());
+                        if (ImGui::InputText("##value", text.data(), text.size(),
+                                             ImGuiInputTextFlags_EnterReturnsTrue)) {
+                            value = text.data();
+                            blueprintChanged = true;
+                        }
+                    };
+                    ui::section("Game Object", true);
+                    fieldLabel("Name");
+                    char displayName[65]{};
+                    std::snprintf(displayName, sizeof(displayName), "%s",
+                                  blueprintDocument.blueprint.displayName.c_str());
+                    if (ImGui::InputText("##blueprint-name", displayName, sizeof(displayName),
+                                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+                        blueprintDocument.blueprint.displayName = displayName;
+                        blueprintChanged = true;
+                    }
+                    fieldLabel("Resource");
+                    ImGui::TextWrapped("%s  [%s]",
+                                       blueprintDocument.relativePath.generic_string().c_str(),
+                                       renderer.resourceManager()
+                                           .identify(fps::resources::ResourceKind::GameObject,
+                                                     blueprintDocument.relativePath)
+                                           .value.c_str());
+                    fieldLabel("Components");
+                    ImGui::TextDisabled("%zu typed components",
+                                        blueprintDocument.blueprint.components.size());
+                    std::optional<std::size_t> removeComponent;
+                    for (std::size_t index = 0;
+                         index < blueprintDocument.blueprint.components.size(); ++index) {
+                        ImGui::PushID(static_cast<int>(index));
+                        auto &component = blueprintDocument.blueprint.components[index];
+                        const char *componentName = std::visit(
+                            [](const auto &value) -> const char * {
+                                using T = std::decay_t<decltype(value)>;
+                                if constexpr (std::is_same_v<T, fps::scene::MeshComponent>)
+                                    return "Mesh";
+                                else if constexpr (std::is_same_v<T, fps::scene::ColliderComponent>)
+                                    return "Collider";
+                                else if constexpr (std::is_same_v<T, fps::scene::WeaponComponent>)
+                                    return "Weapon";
+                                else if constexpr (std::is_same_v<T,
+                                                                  fps::scene::AnimationComponent>)
+                                    return "Animation";
+                                else if constexpr (std::is_same_v<T, fps::scene::ScriptComponent>)
+                                    return "Script";
+                                else
+                                    return "Audio Emitter";
+                            },
+                            component);
+                        const bool componentOpen = ui::section(componentName);
+                        if (ImGui::BeginPopupContextItem("component-context")) {
+                            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                                ImGui::CloseCurrentPopup();
+                            ImGui::TextDisabled("%s component", componentName);
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Reset to Defaults")) {
+                                component = std::visit(
+                                    [](const auto &value) -> fps::scene::GameObjectComponent {
+                                        using T = std::decay_t<decltype(value)>;
+                                        if constexpr (std::is_same_v<
+                                                          T, fps::scene::AudioEmitterComponent>)
+                                            return fps::scene::AudioEmitterComponent{
+                                                "audio/signal-loop.wav", 1, false, 1, 50};
+                                        else
+                                            return T{};
+                                    },
+                                    component);
+                                blueprintChanged = true;
+                            }
+                            if (ImGui::MenuItem("Copy Values"))
+                                componentClipboard = component;
+                            const bool compatible =
+                                componentClipboard &&
+                                componentClipboard->index() == component.index();
+                            if (ImGui::MenuItem("Paste Values", nullptr, false, compatible)) {
+                                component = *componentClipboard;
+                                blueprintChanged = true;
+                            }
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Remove Component"))
+                                removeComponent = index;
+                            ImGui::EndPopup();
+                        }
+                        if (componentOpen) {
+                            if (const auto *mesh =
+                                    std::get_if<fps::scene::MeshComponent>(&component)) {
+                                auto value = *mesh;
+                                textField("Mesh Resource", value.meshResource);
+                                textField("Texture Resource", value.textureResource);
+                                fieldLabel("Tint");
+                                blueprintChanged |=
+                                    ImGui::ColorEdit4("##blueprint-tint", value.tint.data(),
+                                                      ImGuiColorEditFlags_NoInputs);
+                                fieldLabel("Tiling");
+                                blueprintChanged |= ImGui::DragFloat(
+                                    "##blueprint-tiling", &value.tiling, .05f, .01f, 64, "%.2f");
+                                component = std::move(value);
+                            } else if (auto *collider =
+                                           std::get_if<fps::scene::ColliderComponent>(&component)) {
+                                blueprintChanged |=
+                                    drawCollisionFields(*collider, labelWidth, true);
+                            } else if (auto *weaponComponent =
+                                           std::get_if<fps::scene::WeaponComponent>(&component)) {
+                                auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
+                                const auto *type = fps::scene::propertyType(reflected);
+                                ImGui::TextDisabled("%s properties", type->category);
+                                for (std::size_t propertyIndex = 0;
+                                     propertyIndex < type->fieldCount; ++propertyIndex) {
+                                    const auto &field = type->fields[propertyIndex];
+                                    std::string label(field.name);
+                                    std::replace(label.begin(), label.end(), '-', ' ');
+                                    std::transform(
+                                        label.begin(), label.end(), label.begin(), [](char c) {
+                                            return static_cast<char>(
+                                                std::toupper(static_cast<unsigned char>(c)));
+                                        });
+                                    const std::string id = "##reflected-" + std::string(field.name);
+                                    auto value = field.get(reflected);
+                                    bool changed = false;
+                                    if (field.type == fps::scene::ComponentPropertyType::String) {
+                                        auto text = std::get<std::string>(value);
+                                        const auto capacity =
+                                            std::string_view(field.name) == "id" ? 49U : 65U;
+                                        textField(label.c_str(), text, capacity);
+                                        changed =
+                                            text != std::get<std::string>(field.get(reflected));
+                                        value = std::move(text);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Number) {
+                                        float number = static_cast<float>(std::get<double>(value));
+                                        fieldLabel(label.c_str());
+                                        changed = ImGui::DragFloat(
+                                            id.c_str(), &number, .05f,
+                                            static_cast<float>(field.minimum.value_or(-100000)),
+                                            static_cast<float>(field.maximum.value_or(100000)),
+                                            "%.3f");
+                                        value = static_cast<double>(number);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Integer) {
+                                        int number =
+                                            static_cast<int>(std::get<std::int64_t>(value));
+                                        fieldLabel(label.c_str());
+                                        changed = ImGui::DragInt(
+                                            id.c_str(), &number, 1,
+                                            static_cast<int>(field.minimum.value_or(-100000)),
+                                            static_cast<int>(field.maximum.value_or(100000)));
+                                        value = static_cast<std::int64_t>(number);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Enum) {
+                                        int enumSelection =
+                                            static_cast<int>(std::get<std::int64_t>(value));
+                                        fieldLabel(label.c_str());
+                                        if (ui::beginCombo(id.c_str(),
+                                                           field.enumValues[enumSelection].name)) {
+                                            for (std::size_t option = 0;
+                                                 option < field.enumValueCount; ++option) {
+                                                const bool isSelected =
+                                                    field.enumValues[option].value == enumSelection;
+                                                if (ImGui::Selectable(field.enumValues[option].name,
+                                                                      isSelected)) {
+                                                    enumSelection = static_cast<int>(
+                                                        field.enumValues[option].value);
+                                                    changed = true;
+                                                }
+                                            }
+                                            ImGui::EndCombo();
+                                        }
+                                        value = static_cast<std::int64_t>(enumSelection);
+                                    }
+                                    if (changed) {
+                                        (void)fps::scene::setProperty(reflected, field.name, value);
+                                        blueprintChanged = true;
+                                    }
+                                }
+                                *weaponComponent = std::get<fps::scene::WeaponComponent>(reflected);
+                            } else if (auto *animation =
+                                           std::get_if<fps::scene::AnimationComponent>(
+                                               &component)) {
+                                std::string meshPath;
+                                for (const auto &item : blueprintDocument.blueprint.components)
+                                    if (const auto *candidateMesh =
+                                            std::get_if<fps::scene::MeshComponent>(&item))
+                                        meshPath = candidateMesh->meshResource;
+                                std::optional<
+                                    fps::resources::ResourceSnapshot<fps::resources::Mesh>>
+                                    meshResource;
+                                if (!meshPath.empty()) {
+                                    meshResource = renderer.resourceManager().loadMesh(meshPath);
+                                    if (!*meshResource)
+                                        ImGui::TextDisabled(
+                                            "Mesh unavailable: %s",
+                                            meshResource->info.diagnostic.message.c_str());
+                                }
+                                if (meshResource && *meshResource) {
+                                    ImGui::TextDisabled("Skeleton: %zu joints  |  Clips: %zu",
+                                                        meshResource->data->skeleton.size(),
+                                                        meshResource->data->animations.size());
+                                    if (ImGui::BeginCombo("##animation-graph",
+                                                          animation->graphResource.empty()
+                                                              ? "Single Clip"
+                                                              : animation->graphResource.c_str())) {
+                                        if (ImGui::Selectable("Single Clip",
+                                                              animation->graphResource.empty())) {
+                                            animation->graphResource.clear();
+                                            blueprintChanged = true;
+                                        }
+                                        for (std::filesystem::recursive_directory_iterator
+                                                 it(assets),
+                                             end;
+                                             it != end; ++it) {
+                                            if (!it->is_regular_file() ||
+                                                it->path().extension() != ".fpanim")
+                                                continue;
+                                            const auto relative = it->path()
+                                                                      .lexically_relative(assets)
+                                                                      .generic_string();
+                                            if (ImGui::Selectable(relative.c_str(),
+                                                                  animation->graphResource ==
+                                                                      relative)) {
+                                                animation->graphResource = relative;
+                                                blueprintChanged = true;
+                                            }
+                                        }
+                                        ImGui::EndCombo();
+                                    }
+                                    if (!animation->graphResource.empty()) {
+                                        try {
+                                            const auto graph = fps::animation::loadGraph(
+                                                assets / animation->graphResource);
+                                            const auto errors = fps::animation::validateGraph(
+                                                graph, *meshResource->data);
+                                            if (errors.empty())
+                                                ImGui::TextDisabled(
+                                                    "Graph validated against this mesh.");
+                                            else
+                                                ImGui::TextWrapped("Graph error: %s",
+                                                                   errors.front().message.c_str());
+                                        } catch (const std::exception &error) {
+                                            ImGui::TextWrapped("Graph error: %s", error.what());
+                                        }
+                                    } else if (ImGui::BeginCombo("##animation-clip",
+                                                                 animation->clip.c_str())) {
+                                        for (const auto &clip : meshResource->data->animations) {
+                                            const bool selectedClip = animation->clip == clip.name;
+                                            if (ImGui::Selectable(clip.name.c_str(),
+                                                                  selectedClip)) {
+                                                animation->clip = clip.name;
+                                                blueprintChanged = true;
+                                            }
+                                            if (selectedClip)
+                                                ImGui::SetItemDefaultFocus();
+                                        }
+                                        ImGui::EndCombo();
+                                    }
+                                    fieldLabel("Duration");
+                                    const auto clip =
+                                        std::find_if(meshResource->data->animations.begin(),
+                                                     meshResource->data->animations.end(),
+                                                     [&](const auto &value) {
+                                                         return value.name == animation->clip;
+                                                     });
+                                    ImGui::TextDisabled(clip == meshResource->data->animations.end()
+                                                            ? "Select a clip"
+                                                            : "%.2f seconds",
+                                                        clip == meshResource->data->animations.end()
+                                                            ? 0.f
+                                                            : clip->duration);
+                                }
+                                fieldLabel("Playback Speed");
+                                blueprintChanged |=
+                                    ImGui::DragFloat("##animation-speed", &animation->playbackSpeed,
+                                                     .05f, 0, 16, "%.2f");
+                                fieldLabel("Loop");
+                                blueprintChanged |=
+                                    ImGui::Checkbox("##animation-loop", &animation->loop);
+                            } else if (auto *emitter =
+                                           std::get_if<fps::scene::AudioEmitterComponent>(
+                                               &component)) {
+                                textField("Audio Resource", emitter->audioResource);
+                                const auto clip =
+                                    renderer.resourceManager().loadAudio(emitter->audioResource);
+                                if (clip) {
+                                    ImGui::TextDisabled("PCM16 mono  |  %u Hz  |  %.2f seconds",
+                                                        clip.data->sampleRate,
+                                                        clip.data->durationSeconds);
+                                } else if (!emitter->audioResource.empty()) {
+                                    ImGui::TextWrapped("Audio unavailable: %s",
+                                                       clip.info.diagnostic.describe().c_str());
+                                }
+                                fieldLabel("Gain");
+                                blueprintChanged |= ImGui::DragFloat(
+                                    "##emitter-gain", &emitter->gain, .02f, 0, 4, "%.2f");
+                                fieldLabel("Loop");
+                                blueprintChanged |=
+                                    ImGui::Checkbox("##emitter-loop", &emitter->loop);
+                                fieldLabel("Min Distance (m)");
+                                blueprintChanged |= ImGui::DragFloat("##emitter-min-distance",
+                                                                     &emitter->minimumDistance,
+                                                                     .05f, .01f, 10000, "%.2f");
+                                fieldLabel("Max Distance (m)");
+                                blueprintChanged |= ImGui::DragFloat(
+                                    "##emitter-max-distance", &emitter->maximumDistance, .1f,
+                                    emitter->minimumDistance + .01f, 10000, "%.2f");
+                                static constexpr const char *buses[]{"SFX", "Ambient"};
+                                static constexpr const char *curves[]{"Inverse Distance (natural)",
+                                                                      "Linear"};
+                                int bus = static_cast<int>(emitter->bus);
+                                fieldLabel("Mixer Bus");
+                                if (ui::combo("##emitter-bus", &bus, buses, IM_ARRAYSIZE(buses))) {
+                                    emitter->bus = static_cast<fps::scene::AudioEmitterBus>(bus);
+                                    blueprintChanged = true;
+                                }
+                                ImGui::SetItemTooltip(
+                                    "Routes this emitter through the SFX or Ambient "
+                                    "bus before the Master output.");
+                                int curve = static_cast<int>(emitter->attenuationCurve);
+                                fieldLabel("Attenuation");
+                                if (ui::combo("##emitter-curve", &curve, curves,
+                                              IM_ARRAYSIZE(curves))) {
+                                    emitter->attenuationCurve =
+                                        static_cast<fps::scene::AudioAttenuationCurve>(curve);
+                                    blueprintChanged = true;
+                                }
+                                fieldLabel("Priority");
+                                blueprintChanged |=
+                                    ImGui::SliderInt("##emitter-priority", &emitter->priority, -100,
+                                                     100, "%d", ImGuiSliderFlags_AlwaysClamp);
+                                ImGui::SetItemTooltip("When all voices are busy, lower-priority "
+                                                      "sounds are stolen first.");
+                            } else if (auto *script =
+                                           std::get_if<fps::scene::ScriptComponent>(&component)) {
+                                if (ImGui::BeginCombo("##script-graph",
+                                                      script->graphResource.empty()
+                                                          ? "Select .fpsgraph"
+                                                          : script->graphResource.c_str())) {
+                                    for (std::filesystem::recursive_directory_iterator it(assets),
+                                         end;
+                                         it != end; ++it) {
+                                        if (!it->is_regular_file() ||
+                                            it->path().extension() != ".fpsgraph")
+                                            continue;
+                                        const auto relative =
+                                            it->path().lexically_relative(assets).generic_string();
+                                        if (ImGui::Selectable(relative.c_str(),
+                                                              script->graphResource == relative)) {
+                                            script->graphResource = relative;
+                                            blueprintChanged = true;
+                                        }
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                if (!script->graphResource.empty()) {
+                                    const auto source = renderer.resourceManager().loadGraph(
+                                        fps::resources::ResourceKind::VisualScript,
+                                        script->graphResource);
+                                    if (!source) {
+                                        ImGui::TextWrapped(
+                                            "Graph error: %s",
+                                            source.info.diagnostic.describe().c_str());
+                                    } else {
+                                        try {
+                                            const auto graph =
+                                                fps::script::deserialize(source.data->contents);
+                                            const auto program = fps::script::compile(graph);
+                                            if (program.valid())
+                                                ImGui::TextDisabled(
+                                                    "Graph compiled: %zu instructions.",
+                                                    program.instructions.size());
+                                            else
+                                                ImGui::TextWrapped(
+                                                    "Compile error at node %llu: %s",
+                                                    static_cast<unsigned long long>(
+                                                        program.diagnostics.front().nodeId),
+                                                    program.diagnostics.front().message.c_str());
+                                        } catch (const std::exception &error) {
+                                            ImGui::TextWrapped("Graph error: %s", error.what());
+                                        }
+                                    }
+                                }
+                            }
+                            if (ImGui::Button("Remove Component"))
+                                removeComponent = index;
+                        }
+                        ImGui::PopID();
+                    }
+                    if (removeComponent) {
+                        blueprintDocument.blueprint.components.erase(
+                            blueprintDocument.blueprint.components.begin() +
+                            static_cast<std::ptrdiff_t>(*removeComponent));
+                        blueprintChanged = true;
+                    }
+                    ImGui::Separator();
+                    const auto hasComponent = [&](auto type) {
+                        return std::any_of(blueprintDocument.blueprint.components.begin(),
+                                           blueprintDocument.blueprint.components.end(),
+                                           [&](const auto &item) {
+                                               return std::holds_alternative<decltype(type)>(item);
+                                           });
+                    };
+                    if (!hasComponent(fps::scene::MeshComponent{})) {
+                        if (ImGui::Button("Add Mesh")) {
+                            blueprintDocument.blueprint.components.emplace_back(
+                                fps::scene::MeshComponent{});
+                            blueprintChanged = true;
+                        }
+                        ImGui::SameLine();
+                    }
+                    if (!hasComponent(fps::scene::ColliderComponent{})) {
+                        if (ImGui::Button("Add Collider")) {
+                            blueprintDocument.blueprint.components.emplace_back(
+                                fps::scene::ColliderComponent{});
+                            blueprintChanged = true;
+                        }
+                        ImGui::SameLine();
+                    }
+                    if (!hasComponent(fps::scene::WeaponComponent{}) &&
+                        ImGui::Button("Add Weapon")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::WeaponComponent{});
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::AnimationComponent{})) {
+                        if (ImGui::Button("Add Animation")) {
+                            blueprintDocument.blueprint.components.emplace_back(
+                                fps::scene::AnimationComponent{});
+                            blueprintChanged = true;
+                        }
+                    }
+                    if (!hasComponent(fps::scene::AudioEmitterComponent{})) {
+                        if (ImGui::Button("Add Audio Emitter")) {
+                            blueprintDocument.blueprint.components.emplace_back(
+                                fps::scene::AudioEmitterComponent{"audio/signal-loop.wav", 1, false,
+                                                                  1, 50});
+                            blueprintChanged = true;
+                        }
+                    }
+                    if (!hasComponent(fps::scene::ScriptComponent{}) &&
+                        ImGui::Button("Add Script Component")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::ScriptComponent{});
+                        blueprintChanged = true;
+                    }
+                    const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
+                    if (!blueprintErrors.empty()) {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
+                        ImGui::TextWrapped("%s: %s", blueprintErrors.front().code.c_str(),
+                                           blueprintErrors.front().message.c_str());
+                        ImGui::PopStyleColor();
+                    }
+                    if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
+                        saveBlueprint();
+                    ImGui::PopID();
+                }
+                ImGui::EndDisabled();
+                ImGui::EndChild();
+                if (docked)
+                    ui::panelEdges(false, false, false, true);
+                blueprintHostFocused =
+                    ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+                blueprintHostRect = {hostPosition.x, hostPosition.y, hostSize.x, hostSize.y};
+                if (!docked)
+                    blueprintHost.window = blueprintHostRect;
+                ImGui::End();
+                if (docked) {
+                    (void)drawSplitter("##blueprint-splitter", blueprintSplitLayout.splitter,
+                                       ImGuiMouseCursor_ResizeEW, [&](ImVec2 mouse) {
+                                           blueprintHost.splitRatio =
+                                               fps::editor::blueprintSplitRatioFromDrag(
+                                                   centralViewport, mouse.x);
+                                       });
+                }
+                // Esc closes only the focused Blueprint editor, never an open popup's owner.
+                if (fps::editor::blueprintEscapeCloses(
+                        blueprintDocument.open, blueprintHostFocused,
+                        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
+                        io.WantTextInput) &&
+                    ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                    closeBlueprint();
+            }
+            // Persist the host preference once a drag/resize settles.
+            if (blueprintHost != savedBlueprintHost && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                saveBlueprintHost(blueprintHostPath, blueprintHost);
+                savedBlueprintHost = blueprintHost;
+            }
             if (inspectorChanged) {
                 if (!inspectorTransactionBefore)
                     inspectorTransactionBefore = inspectorFrameScene;

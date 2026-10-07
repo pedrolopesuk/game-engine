@@ -40,6 +40,7 @@ enum MenuCommand : int {
     MenuBuildNavigation,
     MenuNavigationOverlay,
     MenuPreviewRoute,
+    MenuToggleBlueprintHost,
 };
 
 struct EditorCommand {
