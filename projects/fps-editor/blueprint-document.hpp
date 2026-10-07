@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace fps::editor {
 
@@ -17,8 +16,6 @@ class BlueprintDocument {
     std::filesystem::path relativePath;
     scene::GameObjectBlueprint blueprint;
     scene::GameObjectBlueprint savedBlueprint;
-    std::vector<scene::GameObjectBlueprint> undo;
-    std::vector<scene::GameObjectBlueprint> redo;
 
     bool dirty() const {
         return open && blueprint != savedBlueprint;
@@ -29,8 +26,6 @@ class BlueprintDocument {
         relativePath = std::move(path);
         blueprint = {std::move(name), {}};
         savedBlueprint = {};
-        undo.clear();
-        redo.clear();
         open = true;
     }
 
@@ -39,34 +34,7 @@ class BlueprintDocument {
         relativePath = std::move(path);
         blueprint = std::move(value);
         savedBlueprint = blueprint;
-        undo.clear();
-        redo.clear();
         open = true;
-    }
-
-    void commit(const scene::GameObjectBlueprint &before) {
-        undo.push_back(before);
-        redo.clear();
-        if (undo.size() > 128)
-            undo.erase(undo.begin());
-    }
-
-    bool undoEdit() {
-        if (undo.empty())
-            return false;
-        redo.push_back(blueprint);
-        blueprint = std::move(undo.back());
-        undo.pop_back();
-        return true;
-    }
-
-    bool redoEdit() {
-        if (redo.empty())
-            return false;
-        undo.push_back(blueprint);
-        blueprint = std::move(redo.back());
-        redo.pop_back();
-        return true;
     }
 
     void save(resources::ResourceManager &manager) {

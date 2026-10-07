@@ -10,6 +10,41 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R2 issue #8 — Unified editor transactions (first vertical slice)
+
+ADR 0022 records the proposed editor-wide snapshot transaction model as **Proposed - needs human
+review**. Scene and open `.fpsobj` Blueprint changes now share one chronological undo/redo stack with
+a 128-entry bound. Existing transform, create/delete, rename, hierarchy, and Blueprint property/
+component edit commit points feed the shared history. Scoped transactions can group Scene and Blueprint
+changes atomically and restore captured values when abandoned. Opening/replacing a Scene or Blueprint
+clears history so snapshots cannot cross document identities.
+
+Dirty state still compares current values with the independent saved Scene/Blueprint baselines; undo to
+a saved value clears that document's dirty state, and saving leaves history intact. Existing
+Save/Discard/Cancel flows remain unchanged. `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` data formats
+are unchanged. `docs/architecture/editor-ui.md` describes the boundary and lifecycle.
+
+Debug `scripts/build.cmd windows-debug` and Release `scripts/build.cmd windows-release` passed with
+CTest **21/21** in each configuration. `editor.blueprints` covers cross-document ordering and dirty
+baseline restoration, grouped two-document undo/redo, abandoned-scope rollback, branch invalidation,
+128-entry bounds, and a deterministic 96-edit mixed-document fuzz-style undo/redo sequence. clang-format
+20.1.8, `python scripts/check-format.py`, and `git diff --check` passed.
+
+Native `editor-visual-test.ps1 -ExerciseBlueprintWorkflow` was attempted in Debug but **did not pass**:
+the scripted Inspector interaction left weapon damage at 30 instead of changing it before Save. The
+app opened the Blueprint and logged a successful save; this failed interaction does not establish that
+the new undo stack caused the problem. **Pending human verification:** open the starter project in
+`fps_editor`; perform one Scene rename/transform, then a Blueprint property edit; press Ctrl+Z twice
+and Ctrl+Y twice to confirm chronological cross-document undo/redo; verify each dirty marker follows
+its independent save baseline, saving one document does not change the other, and dirty close/reopen
+still honors Save, Discard, and Cancel. Also repeat the Blueprint workflow with the GUI harness after
+its Inspector coordinate interaction is corrected.
+
+Limits: transactions are value snapshots for the current Scene and one open Blueprint, not reflected
+property deltas. History resets on document replacement, has no history panel, and does not cover
+multi-file persistence, collaboration, or other asset-document kinds. ADR 0022's snapshot/grouping
+policy and history bound need human review.
+
 ## R2 issue #6 — Serialization, versioning & collaboration-safe formats (first vertical slice)
 
 ADR 0021 records the proposed source-text/cooked-payload policy, sequential in-memory migration

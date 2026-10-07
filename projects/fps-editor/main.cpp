@@ -15,6 +15,7 @@
 #include "projects/fps-editor/blueprint-document.hpp"
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
+#include "projects/fps-editor/editor-transactions.hpp"
 #include "projects/fps-editor/project.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
@@ -128,26 +129,7 @@ struct ViewportDrag {
 
 enum class PendingDocumentAction { None, Load, OpenScene, OpenProject, CreateProject, Exit };
 
-// Snapshot-of-the-whole-scene undo stack. Scenes are small value documents, so a full snapshot per
-// committed edit is simple and correct (selection is intentionally not part of history).
-struct EditHistory {
-    std::vector<fps::scene::Scene> undo;
-    std::vector<fps::scene::Scene> redo;
-
-    void commit(const fps::scene::Scene &before) {
-        undo.push_back(before);
-        redo.clear();
-        if (undo.size() > 128) {
-            undo.erase(undo.begin());
-        }
-    }
-    bool canUndo() const {
-        return !undo.empty();
-    }
-    bool canRedo() const {
-        return !redo.empty();
-    }
-};
+using EditHistory = fps::editor::EditorTransactions;
 
 struct MoveHandle {
     ImVec2 start;
@@ -269,7 +251,7 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
         if (!entity || entity->id != selected || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (entity && entity->id == selected) {
                 // Record the pre-drag scene so one Ctrl+Z restores the whole move/rotate/scale.
-                history.commit(drag.sceneBefore);
+                history.recordScene(drag.sceneBefore);
                 dirty = true;
                 std::cout << "editor event=transform-committed tool=" << static_cast<int>(drag.tool)
                           << " rotation=" << entity->transform.rotation.x << ','
@@ -1718,7 +1700,7 @@ int main() {
             scenePath = std::filesystem::absolute(path).lexically_normal();
             savedScene = scene;
             selected = 0;
-            history = {};
+            history.clear();
             inspectorTransactionBefore.reset();
             sceneDirty = false;
             status = "Loaded " + scenePath.filename().string();
@@ -1740,7 +1722,7 @@ int main() {
             projectSession = std::move(candidate);
             blueprintDocument.open = false;
             selected = 0;
-            history = {};
+            history.clear();
             inspectorTransactionBefore.reset();
             sceneDirty = false;
             selectedAssetSource = 0;
@@ -1942,6 +1924,7 @@ int main() {
             auto value =
                 fps::scene::loadGameObjectBlueprint(renderer.resourceManager(), relativePath);
             blueprintDocument.load(std::move(value), relativePath);
+            history.clear();
             status = "Opened Blueprint " + relativePath.generic_string();
             log.info("subsystem=editor event=blueprint-opened path=" +
                      relativePath.generic_string());
@@ -1975,6 +1958,7 @@ int main() {
             if (name.empty())
                 name = "Game Object";
             blueprintDocument.create(relative, std::move(name));
+            history.clear();
             saveBlueprint();
             if (blueprintDocument.dirty())
                 throw std::runtime_error(status);
@@ -2003,6 +1987,7 @@ int main() {
                 openBlueprintPrompt = true;
             } else {
                 blueprintDocument.open = false;
+                history.clear();
             }
         };
         if (const char *blueprintOverride = SDL_getenv("FPS_ENGINE_TEST_BLUEPRINT"))
@@ -2260,7 +2245,7 @@ int main() {
             };
             const auto finishInspectorTransaction = [&] {
                 if (inspectorTransactionBefore) {
-                    history.commit(*inspectorTransactionBefore);
+                    history.recordScene(*inspectorTransactionBefore);
                     inspectorTransactionBefore.reset();
                     sceneDirty = !scene.sameContent(savedScene);
                     log.info("subsystem=editor event=inspector-edit-committed entity=" +
@@ -2271,23 +2256,13 @@ int main() {
             };
             const auto finishBlueprintTransaction = [&] {
                 if (blueprintTransactionBefore) {
-                    blueprintDocument.commit(*blueprintTransactionBefore);
+                    history.recordBlueprint(*blueprintTransactionBefore);
                     blueprintTransactionBefore.reset();
                     log.info("subsystem=editor event=blueprint-edit-committed path=" +
                              blueprintDocument.relativePath.generic_string() +
                              " dirty=" + std::string(blueprintDocument.dirty() ? "true" : "false"));
                     log.flush();
                 }
-            };
-            const auto undoBlueprint = [&] {
-                finishBlueprintTransaction();
-                if (blueprintDocument.undoEdit())
-                    status = "Undo Blueprint edit";
-            };
-            const auto redoBlueprint = [&] {
-                finishBlueprintTransaction();
-                if (blueprintDocument.redoEdit())
-                    status = "Redo Blueprint edit";
             };
             const auto saveScene = [&] {
                 try {
@@ -2318,7 +2293,7 @@ int main() {
             };
             const auto addActor = [&] {
                 finishInspectorTransaction();
-                history.commit(scene);
+                history.recordScene(scene);
                 selected =
                     scene.create("box", {{0, 1, 0}, {1, 1, 1}}, true, {.8f, .8f, .8f, 1}, 1, 0);
                 sceneDirty = true;
@@ -2345,7 +2320,7 @@ int main() {
                     candidate.setGameObjectInstance(id, path.generic_string());
                     (void)fps::scene::resolveGameObjectInstance(renderer.resourceManager(),
                                                                 *candidate.find(id));
-                    history.commit(scene);
+                    history.recordScene(scene);
                     scene = std::move(candidate);
                     selected = id;
                     sceneDirty = !scene.sameContent(savedScene);
@@ -2360,22 +2335,18 @@ int main() {
             };
             const auto undoScene = [&] {
                 finishInspectorTransaction();
-                if (history.canUndo()) {
-                    history.redo.push_back(scene);
-                    scene = history.undo.back();
-                    history.undo.pop_back();
+                finishBlueprintTransaction();
+                if (history.undo(scene, blueprintDocument)) {
                     sceneDirty = !scene.sameContent(savedScene);
+                    status = "Undo";
                     if (!scene.find(selected))
                         selected = 0;
-                    status = "Undo";
                 }
             };
             const auto redoScene = [&] {
                 finishInspectorTransaction();
-                if (history.canRedo()) {
-                    history.undo.push_back(scene);
-                    scene = history.redo.back();
-                    history.redo.pop_back();
+                finishBlueprintTransaction();
+                if (history.redo(scene, blueprintDocument)) {
                     sceneDirty = !scene.sameContent(savedScene);
                     status = "Redo";
                 }
@@ -2552,7 +2523,7 @@ int main() {
                     consoleLines.push_back(status);
                 } else if (command == "delete" && !playing && selected != 0) {
                     finishInspectorTransaction();
-                    history.commit(scene);
+                    history.recordScene(scene);
                     scene.destroy(selected);
                     selected = 0;
                     sceneDirty = true;
@@ -2633,12 +2604,8 @@ int main() {
             nativeMenu.setEnabled(MenuNewBlueprint, !playing);
             nativeMenu.setEnabled(MenuSaveSceneAs, !playing);
             nativeMenu.setEnabled(MenuReloadScene, !playing);
-            nativeMenu.setEnabled(MenuUndo, !playing && (blueprintDocument.open
-                                                             ? !blueprintDocument.undo.empty()
-                                                             : history.canUndo()));
-            nativeMenu.setEnabled(MenuRedo, !playing && (blueprintDocument.open
-                                                             ? !blueprintDocument.redo.empty()
-                                                             : history.canRedo()));
+            nativeMenu.setEnabled(MenuUndo, !playing && history.canUndo());
+            nativeMenu.setEnabled(MenuRedo, !playing && history.canRedo());
             nativeMenu.setEnabled(MenuAddActor, !playing);
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
@@ -2696,18 +2663,12 @@ int main() {
                 }
                 case MenuUndo:
                     if (editable) {
-                        if (blueprintDocument.open)
-                            undoBlueprint();
-                        else if (history.canUndo())
-                            undoScene();
+                        undoScene();
                     }
                     break;
                 case MenuRedo:
                     if (editable) {
-                        if (blueprintDocument.open)
-                            redoBlueprint();
-                        else if (history.canRedo())
-                            redoScene();
+                        redoScene();
                     }
                     break;
                 case MenuAddActor:
@@ -2717,7 +2678,7 @@ int main() {
                 case MenuDeleteSelected:
                     if (editable && selected != 0) {
                         finishInspectorTransaction();
-                        history.commit(scene);
+                        history.recordScene(scene);
                         scene.destroy(selected);
                         selected = 0;
                         sceneDirty = true;
@@ -2814,18 +2775,14 @@ int main() {
                                 .tooltip = "Reload Scene from disk"}))
                 reloadScene();
             ui::toolbarSeparator(ui::metric::toolButton);
-            ImGui::BeginDisabled(
-                viewportDrag.axis >= 0 ||
-                (blueprintDocument.open ? blueprintDocument.undo.empty() : !history.canUndo()));
+            ImGui::BeginDisabled(viewportDrag.axis >= 0 || !history.canUndo());
             if (ui::toolButton({.id = "undo", .icon = ui::Icon::Undo, .tooltip = "Undo (Ctrl+Z)"}))
-                blueprintDocument.open ? undoBlueprint() : undoScene();
+                undoScene();
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::BeginDisabled(
-                viewportDrag.axis >= 0 ||
-                (blueprintDocument.open ? blueprintDocument.redo.empty() : !history.canRedo()));
+            ImGui::BeginDisabled(viewportDrag.axis >= 0 || !history.canRedo());
             if (ui::toolButton({.id = "redo", .icon = ui::Icon::Redo, .tooltip = "Redo (Ctrl+Y)"}))
-                blueprintDocument.open ? redoBlueprint() : redoScene();
+                redoScene();
             ImGui::EndDisabled();
             ui::toolbarSeparator(ui::metric::toolButton);
             if (ui::toolButton({.id = "add-actor",
@@ -3143,19 +3100,14 @@ int main() {
                     saveScene();
                 if (pressed(SDL_SCANCODE_DELETE) && selected != 0) {
                     finishInspectorTransaction();
-                    history.commit(scene);
+                    history.recordScene(scene);
                     scene.destroy(selected);
                     selected = 0;
                     sceneDirty = true;
                 }
                 if (ctrl && (pressed(SDL_SCANCODE_Z) || pressed(SDL_SCANCODE_Y))) {
                     const bool redo = pressed(SDL_SCANCODE_Y) || keys[SDL_SCANCODE_LSHIFT];
-                    if (blueprintDocument.open) {
-                        if (redo)
-                            redoBlueprint();
-                        else
-                            undoBlueprint();
-                    } else if (redo) {
+                    if (redo) {
                         redoScene();
                     } else {
                         undoScene();
@@ -3557,7 +3509,7 @@ int main() {
                                 const auto before = scene;
                                 try {
                                     scene.setParent(entity->id, parentId);
-                                    history.commit(before);
+                                    history.recordScene(before);
                                     sceneDirty = true;
                                     status = "Parent changed; world pose preserved";
                                     std::cout << "editor event=parent-changed entity=" << entity->id
@@ -3888,7 +3840,7 @@ int main() {
                     ImGui::Dummy({0, 4});
                     if (ImGui::Button("Delete Actor", {ImGui::GetContentRegionAvail().x, 0})) {
                         finishInspectorTransaction();
-                        history.commit(scene);
+                        history.recordScene(scene);
                         scene.destroy(entity->id);
                         selected = 0;
                         sceneDirty = true;
@@ -3925,7 +3877,7 @@ int main() {
                     blueprintTransactionBefore = inspectorFrameBlueprint;
             }
             if (blueprintTransactionBefore && !ImGui::IsAnyItemActive()) {
-                blueprintDocument.commit(*blueprintTransactionBefore);
+                history.recordBlueprint(*blueprintTransactionBefore);
                 blueprintTransactionBefore.reset();
             }
 
@@ -4193,7 +4145,7 @@ int main() {
                                 assetBrowser.importTexture(entryIndex, assets);
                             actor->textureAsset = projectTexture;
                             selected = actorId;
-                            history.commit(sceneBeforeDrop);
+                            history.recordScene(sceneBeforeDrop);
                             sceneDirty = true;
                             status = "Assigned texture " + relative + " to actor #" +
                                      std::to_string(actorId);
@@ -4258,7 +4210,7 @@ int main() {
                                  true, true, 0});
                             scene.find(selected)->meshAsset = projectMesh;
                             scene.find(selected)->textureAsset = imported.baseColorTexture;
-                            history.commit(sceneBeforeDrop);
+                            history.recordScene(sceneBeforeDrop);
                             sceneDirty = true;
                             status = "Imported " + relative + " into assets/" + projectMesh;
                             std::cout << "editor event=model-dropped source=" << relative
@@ -4446,6 +4398,7 @@ int main() {
                             }
                             if (pendingBlueprintClose) {
                                 blueprintDocument.open = false;
+                                history.clear();
                             } else if (pendingBlueprintCreate) {
                                 createBlueprintAt(pendingBlueprintPath);
                             } else if (!pendingBlueprintPath.empty()) {

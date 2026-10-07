@@ -26,6 +26,17 @@ Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs wit
 
 - Viewport, Outliner, and Inspector share the existing stable entity id. Outliner filtering preserves matching ancestors; selecting a row changes viewport highlight and Inspector target.
 - Move/Rotate/Scale and Select mode share one active tool state; viewport gizmo edits and Inspector fields continue through the existing scene history and dirty-state transactions.
+- `EditorTransactions` owns one 128-entry snapshot timeline shared by the authored Scene and the open
+  `.fpsobj` Blueprint document. Scene structural/transform/hierarchy edits and Blueprint property or
+  component edits enter the same ordered stack; Undo/Redo always follows edit order, regardless of
+  which document is open or focused. A scoped transaction captures each touched document once and can
+  commit grouped changes across both, or restore them on cancellation. Selection and Play runtime state
+  are outside history. Opening/replacing a Scene or Blueprint clears history to prevent undo crossing
+  document identities.
+- Dirty markers remain comparisons against each document's saved baseline. Undoing back to the last
+  saved value clears that document's dirty marker; saving does not erase history. Existing
+  Save/Discard/Cancel document prompts are unchanged. Snapshot history is bounded and editor-only;
+  serialized `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` formats do not change.
 - Play (toolbar, Play menu or Alt+P) creates the runtime copy, including transient per-entity Blueprint
   animation playback; Pause gates simulation/input and freezes animation clocks without discarding the
   copy; Stop destroys it and restores the authored scene.

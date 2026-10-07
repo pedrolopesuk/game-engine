@@ -1,4 +1,5 @@
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/editor-transactions.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -36,21 +37,132 @@ int main() {
         document.create("weapons/rifle.fpsobj", "Rifle");
         require(document.dirty(), "new Blueprint document must start dirty");
 
+        // A deterministic mixed-document sequence exercises the global ordering and saved
+        // baselines, rather than two independent per-document stacks.
+        scene::Scene editedScene;
+        const auto actor = editedScene.create("Before", {}, false, {1, 1, 1, 1}, 1, 0);
+        const auto savedScene = editedScene;
+        const auto savedBlueprint = document.blueprint;
+        document.savedBlueprint = document.blueprint;
+        editor::EditorTransactions transactions;
+        transactions.recordScene(editedScene);
+        editedScene.find(actor)->name = "After";
+        transactions.recordBlueprint(document.blueprint);
+        document.blueprint.displayName = "Changed";
+        require(!editedScene.sameContent(savedScene) && document.dirty(),
+                "scene and Blueprint edits must independently become dirty");
+        require(transactions.undo(editedScene, document) && !document.dirty() &&
+                    editedScene.find(actor)->name == "After",
+                "shared undo must first restore the latest Blueprint to its saved baseline");
+        require(transactions.undo(editedScene, document) && editedScene.sameContent(savedScene),
+                "shared undo must then restore the earlier scene transaction");
+        require(transactions.redo(editedScene, document) && !editedScene.sameContent(savedScene) &&
+                    !document.dirty(),
+                "shared redo must replay scene edits in chronological order");
+        require(transactions.redo(editedScene, document) && document.dirty(),
+                "shared redo must replay Blueprint edits after scene edits");
+
+        // One explicit scope groups changes across both documents into one atomic history step.
+        const auto beforeGroupedScene = editedScene;
+        const auto beforeGroupedBlueprint = document.blueprint;
+        {
+            auto transaction = transactions.begin();
+            transaction.capture(editedScene);
+            transaction.capture(document);
+            editedScene.find(actor)->transform.position.x = 4;
+            document.blueprint.displayName = "Grouped";
+            transaction.commit();
+        }
+        require(transactions.undo(editedScene, document) &&
+                    editedScene.sameContent(beforeGroupedScene) &&
+                    document.blueprint == beforeGroupedBlueprint,
+                "one scoped transaction must undo grouped scene and Blueprint changes atomically");
+        require(transactions.redo(editedScene, document) &&
+                    editedScene.find(actor)->transform.position.x == 4 &&
+                    document.blueprint.displayName == "Grouped",
+                "one scoped transaction must redo grouped scene and Blueprint changes atomically");
+        require(transactions.undo(editedScene, document),
+                "grouped edit must undo before branching");
+        transactions.recordScene(editedScene);
+        editedScene.find(actor)->name = "New branch";
+        require(!transactions.canRedo(), "a new edit after undo must discard the redo branch");
+        {
+            auto cancelled = transactions.begin();
+            cancelled.capture(editedScene);
+            editedScene.find(actor)->name = "Cancelled";
+        }
+        require(editedScene.find(actor)->name == "New branch",
+                "an abandoned transaction scope must roll back its captured scene");
+
+        // Fuzz-style deterministic interleaving: every edit is undoable/redoable across both types.
+        scene::Scene fuzzScene;
+        const auto fuzzActor = fuzzScene.create("seed", {}, false, {1, 1, 1, 1}, 1, 0);
+        const auto initialFuzzScene = fuzzScene;
+        editor::BlueprintDocument fuzzBlueprint;
+        fuzzBlueprint.load({"seed", {}}, "fuzz.fpsobj");
+        const auto initialFuzzBlueprint = fuzzBlueprint.blueprint;
+        auto fuzzHistory = editor::EditorTransactions{};
+        std::uint32_t random = 0xC001D00Du;
+        constexpr int edits = 96;
+        auto expectedSceneName = std::string{"seed"};
+        auto expectedBlueprintName = std::string{"seed"};
+        for (int index = 0; index < edits; ++index) {
+            random = random * 1664525u + 1013904223u;
+            if (((random >> 16) & 1u) == 0) {
+                fuzzHistory.recordScene(fuzzScene);
+                expectedSceneName = "actor-" + std::to_string(index);
+                fuzzScene.find(fuzzActor)->name = expectedSceneName;
+            } else {
+                fuzzHistory.recordBlueprint(fuzzBlueprint.blueprint);
+                expectedBlueprintName = "blueprint-" + std::to_string(index);
+                fuzzBlueprint.blueprint.displayName = expectedBlueprintName;
+            }
+        }
+        for (int index = edits - 1; index >= 0; --index)
+            require(fuzzHistory.undo(fuzzScene, fuzzBlueprint),
+                    "mixed deterministic edit sequence must fully undo");
+        require(fuzzScene.sameContent(initialFuzzScene) &&
+                    fuzzBlueprint.blueprint == initialFuzzBlueprint && !fuzzBlueprint.dirty(),
+                "fully undoing mixed edits must restore both original values and saved baseline");
+        for (int index = 0; index < edits; ++index)
+            require(fuzzHistory.redo(fuzzScene, fuzzBlueprint),
+                    "mixed deterministic edit sequence must fully redo");
+        require(fuzzScene.find(fuzzActor)->name == expectedSceneName &&
+                    fuzzBlueprint.blueprint.displayName == expectedBlueprintName,
+                "full mixed redo must reproduce the last edit to each document");
+
+        editor::EditorTransactions bounded(3);
+        scene::Scene boundedScene;
+        const auto boundedActor = boundedScene.create("0", {}, false, {1, 1, 1, 1}, 1, 0);
+        for (int index = 1; index <= 5; ++index) {
+            bounded.recordScene(boundedScene);
+            boundedScene.find(boundedActor)->name = std::to_string(index);
+        }
+        require(bounded.undo(boundedScene, fuzzBlueprint) &&
+                    boundedScene.find(boundedActor)->name == "4" &&
+                    bounded.undo(boundedScene, fuzzBlueprint) &&
+                    boundedScene.find(boundedActor)->name == "3" &&
+                    bounded.undo(boundedScene, fuzzBlueprint) &&
+                    boundedScene.find(boundedActor)->name == "2" && !bounded.canUndo(),
+                "bounded history must retain only the three newest transactions");
+
         scene::WeaponComponent defaults;
         defaults.weaponId = "rifle";
         defaults.displayName = "Rifle";
         defaults.damage = 30;
         defaults.magazine = 24;
+        editor::EditorTransactions blueprintHistory;
+        scene::Scene unusedScene;
         document.blueprint.components.emplace_back(defaults);
-        document.commit(scene::GameObjectBlueprint{"Rifle", {}});
+        blueprintHistory.recordBlueprint(scene::GameObjectBlueprint{"Rifle", {}});
         auto beforeEdit = document.blueprint;
         std::get<scene::WeaponComponent>(document.blueprint.components.front()).damage = 31;
         require(scene::validate(document.blueprint).empty(), "typed Blueprint edit must validate");
-        document.commit(beforeEdit);
-        require(document.undoEdit() && document.blueprint == beforeEdit,
+        blueprintHistory.recordBlueprint(beforeEdit);
+        require(blueprintHistory.undo(unusedScene, document) && document.blueprint == beforeEdit,
                 "Blueprint property edit must participate in undo");
         require(
-            document.redoEdit() &&
+            blueprintHistory.redo(unusedScene, document) &&
                 std::get<scene::WeaponComponent>(document.blueprint.components.front()).damage ==
                     31,
             "Blueprint property edit must participate in redo");
@@ -59,14 +171,17 @@ int main() {
         document.blueprint.components.emplace_back(scene::MeshComponent{});
         require(scene::validate(document.blueprint).empty(),
                 "supported component addition must preserve a valid typed composition");
-        document.commit(beforeEdit);
-        require(document.undoEdit() && document.blueprint.components.size() == 1 &&
-                    document.redoEdit() && document.blueprint.components.size() == 2,
+        blueprintHistory.recordBlueprint(beforeEdit);
+        require(blueprintHistory.undo(unusedScene, document) &&
+                    document.blueprint.components.size() == 1 &&
+                    blueprintHistory.redo(unusedScene, document) &&
+                    document.blueprint.components.size() == 2,
                 "supported component addition must participate in undo and redo");
         beforeEdit = document.blueprint;
         document.blueprint.components.erase(document.blueprint.components.begin() + 1);
-        document.commit(beforeEdit);
-        require(document.undoEdit() && document.blueprint.components.size() == 2,
+        blueprintHistory.recordBlueprint(beforeEdit);
+        require(blueprintHistory.undo(unusedScene, document) &&
+                    document.blueprint.components.size() == 2,
                 "supported component removal must participate in undo");
         require(
             !scene::validate({"Rifle", {scene::MeshComponent{}, scene::MeshComponent{}}}).empty(),
