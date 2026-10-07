@@ -19,11 +19,13 @@ template <typename Function> void rejects(Function function, const char *text) {
     try {
         function();
     } catch (const std::exception &error) {
-        require(std::string(error.what()).find(text) != std::string::npos,
-                (std::string("wrong importer failure; expected ") + text).c_str());
+        if (std::string(error.what()).find(text) == std::string::npos)
+            throw std::runtime_error("wrong importer failure; expected " + std::string(text) +
+                                     ", got: " + error.what());
         return;
     }
-    throw std::runtime_error("invalid model import was accepted");
+    throw std::runtime_error("invalid model import was accepted; expected diagnostic: " +
+                             std::string(text));
 }
 struct TemporaryRoot {
     std::filesystem::path path =
@@ -60,6 +62,9 @@ void writeBytes(const std::filesystem::path &path, const std::vector<std::uint8_
 void appendU32(std::vector<std::uint8_t> &bytes, std::uint32_t value) {
     for (unsigned shift = 0; shift < 32; shift += 8)
         bytes.push_back(static_cast<std::uint8_t>(value >> shift));
+}
+void appendFloat(std::vector<std::uint8_t> &bytes, float value) {
+    appendU32(bytes, std::bit_cast<std::uint32_t>(value));
 }
 void makeTriangleModel(const std::filesystem::path &root) {
     std::vector<std::uint8_t> binary;
@@ -102,6 +107,51 @@ void makeTriangleModel(const std::filesystem::path &root) {
         glb.push_back(0);
     write(root / "triangle.glb",
           std::string(reinterpret_cast<const char *>(glb.data()), glb.size()));
+}
+void makeAnimatedTriangle(const std::filesystem::path &root) {
+    std::vector<std::uint8_t> binary;
+    for (const float value : {-.5f, 0.f, 0.f, .5f, 0.f, 0.f, 0.f, 1.f, 0.f})
+        appendFloat(binary, value);
+    binary.insert(binary.end(), 12, 0); // Three JOINTS_0 VEC4 values, all skin joint 0.
+    for (const float value : {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f})
+        appendFloat(binary, value);
+    binary.insert(binary.end(), {0, 0, 1, 0, 2, 0});
+    while (binary.size() % 4)
+        binary.push_back(0);
+    for (const float value :
+         {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, -.5f, 0.f, 1.f})
+        appendFloat(binary, value);
+    for (const float value : {0.f, 1.f})
+        appendFloat(binary, value);
+    for (const float value : {0.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+        appendFloat(binary, value);
+    writeBytes(root / "animated.bin", binary);
+    write(root / "animated.gltf",
+          "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+          "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"skin\":0,"
+          "\"children\":[1]},{\"name\":\"flag-tip\"}],"
+          "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,"
+          "\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3}]}],"
+          "\"skins\":[{\"joints\":[1],\"inverseBindMatrices\":4}],"
+          "\"animations\":[{\"name\":\"wave\",\"samplers\":[{\"input\":5,"
+          "\"output\":6,\"interpolation\":\"LINEAR\"}],\"channels\":[{"
+          "\"sampler\":0,\"target\":{\"node\":1,\"path\":\"translation\"}}]}],"
+          "\"buffers\":[{\"uri\":\"animated.bin\",\"byteLength\":200}],"
+          "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+          "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12},"
+          "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48},"
+          "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6},"
+          "{\"buffer\":0,\"byteOffset\":104,\"byteLength\":64},"
+          "{\"buffer\":0,\"byteOffset\":168,\"byteLength\":8},"
+          "{\"buffer\":0,\"byteOffset\":176,\"byteLength\":24}],"
+          "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+          "\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5121,\"count\":3,"
+          "\"type\":\"VEC4\"},{\"bufferView\":2,\"componentType\":5126,\"count\":3,"
+          "\"type\":\"VEC4\"},{\"bufferView\":3,\"componentType\":5123,\"count\":3,"
+          "\"type\":\"SCALAR\"},{\"bufferView\":4,\"componentType\":5126,\"count\":1,"
+          "\"type\":\"MAT4\"},{\"bufferView\":5,\"componentType\":5126,\"count\":2,"
+          "\"type\":\"SCALAR\"},{\"bufferView\":6,\"componentType\":5126,\"count\":2,"
+          "\"type\":\"VEC3\"}]} ");
 }
 } // namespace
 
@@ -189,6 +239,28 @@ int main(int argc, char **argv) {
                     textureReference,
                 "reimporting identical pixels must reuse the content-addressed texture");
         makeTriangleModel(modelSource.path);
+        makeAnimatedTriangle(modelSource.path);
+        {
+            std::ifstream jsonFile(modelSource.path / "animated.gltf", std::ios::binary);
+            const std::string json((std::istreambuf_iterator<char>(jsonFile)),
+                                   std::istreambuf_iterator<char>());
+            auto badWeightsJson = json;
+            const auto bufferUri = badWeightsJson.find("animated.bin");
+            badWeightsJson.replace(bufferUri, std::string("animated.bin").size(),
+                                   "bad-weights.bin");
+            write(modelSource.path / "bad-weights.gltf", badWeightsJson);
+            std::ifstream binaryFile(modelSource.path / "animated.bin", std::ios::binary);
+            std::vector<std::uint8_t> badWeights((std::istreambuf_iterator<char>(binaryFile)),
+                                                 std::istreambuf_iterator<char>());
+            std::fill(badWeights.begin() + 48, badWeights.begin() + 96, std::uint8_t{0});
+            writeBytes(modelSource.path / "bad-weights.bin", badWeights);
+            rejects(
+                [&] {
+                    resources::importMesh(modelSource.path, "bad-weights.gltf",
+                                          project.path / "assets");
+                },
+                "positive sum");
+        }
         const auto importedReference =
             resources::importMesh(modelSource.path, "triangle.gltf", project.path / "assets");
         require(importedReference.starts_with("imports/model-") &&
@@ -201,6 +273,50 @@ int main(int argc, char **argv) {
                     std::abs(cooked.authoredSize.x - 2) < .001f &&
                     std::abs(cooked.authoredSize.y - 1) < .001f,
                 "GLTF geometry and source dimensions must survive cook/reload");
+        const auto animatedReference =
+            resources::importMesh(modelSource.path, "animated.gltf", project.path / "assets");
+        const auto animated = resources::loadMesh(project.path / "assets", animatedReference);
+        require(animated.skeleton.size() == 2 && animated.skeleton[1].name == "flag-tip" &&
+                    animated.skeleton[1].parent == 0 && animated.skin.size() == 3 &&
+                    animated.skin[0].joints[0] == 1 && animated.skin[0].weights[0] == 1 &&
+                    std::abs(animated.skeleton[1].inverseBind[13] + .5f) < .001f &&
+                    animated.animations.size() == 1 && animated.animations[0].name == "wave" &&
+                    animated.animations[0].channels[0].keys.size() == 2,
+                "glTF import must retain skeleton hierarchy, skin joint mapping and clip tracks");
+        {
+            const auto source = project.path / "assets" / animatedReference;
+            std::ifstream binaryFile(source, std::ios::binary);
+            std::vector<std::uint8_t> malformed((std::istreambuf_iterator<char>(binaryFile)),
+                                                std::istreambuf_iterator<char>());
+            require(malformed.size() > 32, "cooked v2 skeletal mesh fixture must be non-empty");
+            const std::array<std::uint8_t, 4> nonFiniteValue{0, 0, 192, 127};
+            std::copy(nonFiniteValue.begin(), nonFiniteValue.end(), malformed.end() - 4);
+            writeBytes(project.path / "assets" / "malformed-v2.fpsmesh", malformed);
+            rejects([&] { resources::loadMesh(project.path / "assets", "malformed-v2.fpsmesh"); },
+                    "invalid animation key value");
+        }
+        {
+            std::vector<std::uint8_t> legacy{'F', 'P', 'S', 'M', 'E', 'S', 'H', '1'};
+            appendU32(legacy, 3);
+            appendU32(legacy, 3);
+            for (const auto value : {2.f, 1.f, .01f})
+                appendFloat(legacy, value);
+            for (const auto &vertex : {std::array<float, 8>{-.5f, -.5f, 0, 0, 0, 1, 0, 0},
+                                       std::array<float, 8>{.5f, -.5f, 0, 0, 0, 1, 1, 0},
+                                       std::array<float, 8>{0, .5f, 0, 0, 0, 1, .5f, 1}})
+                for (const auto value : vertex)
+                    appendFloat(legacy, value);
+            for (const auto index : {0u, 1u, 2u})
+                appendU32(legacy, index);
+            writeBytes(project.path / "assets" / "legacy-v1.fpsmesh", legacy);
+            const auto legacyMesh =
+                resources::loadMesh(project.path / "assets", "legacy-v1.fpsmesh");
+            require(legacyMesh.vertices.size() == 3 && legacyMesh.indices.size() == 3 &&
+                        legacyMesh.skeleton.empty() && legacyMesh.animations.empty(),
+                    ".fpsmesh v1 static assets must remain readable");
+            require(std::string(legacy.begin(), legacy.begin() + 8) == "FPSMESH1",
+                    "legacy compatibility fixture must retain its original version header");
+        }
         write(modelSource.path / "triangle-material.gltf",
               "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
               "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"

@@ -62,7 +62,18 @@ std::size_t imageBytes(const Image &image) {
 }
 
 std::size_t meshBytes(const Mesh &mesh) {
-    return mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t);
+    std::size_t bytes =
+        mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(std::uint32_t) +
+        mesh.skin.size() * sizeof(SkinInfluence) + mesh.skeleton.size() * sizeof(SkeletonJoint);
+    for (const auto &joint : mesh.skeleton)
+        bytes += joint.name.size();
+    for (const auto &clip : mesh.animations) {
+        bytes += clip.name.size() + sizeof(AnimationClip) +
+                 clip.channels.size() * sizeof(AnimationChannel);
+        for (const auto &channel : clip.channels)
+            bytes += channel.keys.size() * sizeof(AnimationKeyframe);
+    }
+    return bytes;
 }
 
 GameObjectSource loadGameObjectSource(const std::filesystem::path &root,

@@ -13,10 +13,55 @@ struct MeshVertex {
     core::Vec3 normal;
     std::array<float, 2> uv{};
 };
+
+struct SkinInfluence {
+    std::array<std::uint16_t, 4> joints{};
+    std::array<float, 4> weights{};
+};
+
+struct SkeletonJoint {
+    std::string name;
+    std::int32_t parent = -1;
+    core::Vec3 translation{};
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    core::Vec3 scale{1, 1, 1};
+    // Column-major inverse bind matrix in engine coordinates.
+    std::array<float, 16> inverseBind{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+};
+
+enum class AnimationInterpolation : std::uint8_t { Linear, Step };
+enum class AnimationPath : std::uint8_t { Translation, Rotation, Scale };
+
+struct AnimationKeyframe {
+    float time = 0;
+    // Translation/scale use xyz; rotation uses xyzw.
+    std::array<float, 4> value{};
+};
+
+struct AnimationChannel {
+    std::uint16_t joint = 0;
+    AnimationPath path = AnimationPath::Translation;
+    AnimationInterpolation interpolation = AnimationInterpolation::Linear;
+    std::vector<AnimationKeyframe> keys;
+};
+
+struct AnimationClip {
+    std::string name;
+    float duration = 0;
+    std::vector<AnimationChannel> channels;
+};
+
 struct Mesh {
     // Geometry is centered and normalized to its bounds; apply authoredSize as initial actor scale.
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
+    // Empty skin data means a static mesh. Otherwise each vertex has exactly four validated
+    // influences and joints preserve the imported skin order and parent hierarchy.
+    std::vector<SkinInfluence> skin;
+    std::vector<SkeletonJoint> skeleton;
+    std::vector<AnimationClip> animations;
+    // Inverse world transform of the skinned mesh node at bind pose.
+    std::array<float, 16> meshBindInverse{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     core::Vec3 authoredSize{1, 1, 1};
     // Project/source-relative files consumed by the importer (for example a glTF .bin buffer).
     // Cooked .fpsmesh resources have no external source dependencies.
