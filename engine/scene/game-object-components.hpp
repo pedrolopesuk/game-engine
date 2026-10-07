@@ -20,6 +20,11 @@ struct Collider {
     bool collisionEnabled = true;
     bool queryEnabled = true;
     std::uint32_t target = 0;
+    float friction = 0.2f;
+    float restitution = 0;
+    std::uint32_t surfaceId = 0;
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
 };
 
 inline Collider disabledCollider() {
@@ -64,6 +69,11 @@ struct ColliderComponent {
     ColliderMotion motion = ColliderMotion::Static;
     bool collisionEnabled = true;
     bool queryEnabled = true;
+    float friction = 0.2f;
+    float restitution = 0;
+    std::uint32_t surfaceId = 0;
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
     bool operator==(const ColliderComponent &) const = default;
 };
 

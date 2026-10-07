@@ -6,9 +6,13 @@
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
-- **Most recent completed work:** roadmap issue #17, Gameplay tags and data tables first vertical
-  slice. **Authorized current work:** R6 issue #38, Audio mixer, streaming & compressed formats;
+- **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
+  slice. **Authorized current work:** R7 issue #42, Production physics layer first vertical slice;
   M5 remains deferred.
+- **R7 issue #42 — Production physics layer (first vertical slice):** implementation and focused
+  tests are recorded below; ADR 0027 is Proposed - needs human review. Character-mover replacement,
+  async physics, profiling, authored joints/editor viewer, ragdoll, destruction and vehicles remain
+  deferred. No native visual/manual physics viewer check was performed.
 - **R6 issue #38 — Audio mixer, streaming & compressed formats:** the mixer/attenuation first slice is
   implemented below; ADR 0026 is Proposed - needs human review. Streaming/compressed formats remain
   design-only and audible verification is pending.
@@ -17,6 +21,37 @@
   native Content Drawer visual verification remains pending.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## R7 issue #42 — Production physics layer (first vertical slice)
+
+ADR 0027 is **Proposed - needs human review**. `physics::World` now provides engine-owned raycast,
+sphere/capsule sweep and sphere overlap APIs with two-sided 32-bit layer/mask matching, query-enabled
+filtering and ignored scene entity ids. Results retain target/entity identity and report surface id,
+friction and restitution. Combat and Bot call the descriptor-based raycast with the compatibility
+defaults; the previous `World::raycast` overload remains available.
+
+`ColliderComponent` exposes reflected friction, restitution, surface id, single-bit layer and mask.
+The version-1 `.fpsobj` fields are appended, legacy collider records default to friction 0.2,
+restitution 0, surface 0, layer 1 and all-layer mask. Blueprint resolution carries those values to the
+runtime physics body; Jolt receives the material coefficients. `.fps`, `.fpsmesh`, and `.fpsproj`
+formats and dependency pins are unchanged. A runtime fixed-joint wrapper accepts stable entity ids;
+`bodyPosition` provides copied state for tests. `exportDebugDraw` returns collider descriptors plus
+box wire lines with no renderer dependency.
+
+Focused tests cover query geometry, masks/ignore ids, failure validation, material metadata and
+Blueprint reflection/round-trip/legacy loading, fixed-joint endpoint rejection and separation
+stability, and debug export. Existing player/Combat/Bot and starter-project coverage remains green.
+`docs/architecture/physics.md` documents units, axes, query semantics and boundaries.
+
+Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed with
+CTest **25/25** in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` passed. No dependency or license changes.
+
+Limits: this is a runtime first slice, not the entire R7 issue. `CharacterVirtual` remains the player
+mover; no async stepping/profiling, authored joint serialization/editor controls, renderer/editor
+debug viewer, ragdoll, destruction or vehicles are included. **Pending human verification:** review
+ADR 0027's layer/mask match rule, appended `.fpsobj` compatibility and runtime-only joint/debug
+export decisions. No GUI, visual, GPU or audible physics check was performed.
 
 ## R6 issue #38 — Audio mixer, streaming & compressed formats (first vertical slice)
 

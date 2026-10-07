@@ -9,21 +9,28 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -82,6 +89,41 @@ constexpr JPH::ObjectLayer staticLayer = 0;
 constexpr JPH::ObjectLayer characterQueryLayer = 1;
 constexpr JPH::ObjectLayer targetLayer = 2;
 
+struct BodyMetadata {
+    JPH::BodyID id;
+    std::uint64_t entity = 0;
+    std::uint32_t target = 0;
+    std::uint32_t layer = 1;
+    std::uint32_t mask = 0xffffffffu;
+    std::uint32_t surfaceId = 0;
+    float friction = .2f;
+    float restitution = 0;
+    bool queryEnabled = true;
+};
+
+const BodyMetadata *metadataFor(const std::vector<BodyMetadata> &metadata, const JPH::BodyID &id) {
+    for (const auto &entry : metadata)
+        if (entry.id == id)
+            return &entry;
+    return nullptr;
+}
+
+class QueryBodyFilter final : public JPH::BodyFilter {
+  public:
+    QueryBodyFilter(const std::vector<BodyMetadata> &metadata, QueryFilter filter)
+        : metadata(metadata), filter(filter) {}
+    bool ShouldCollide(const JPH::BodyID &id) const override {
+        const auto *body = metadataFor(metadata, id);
+        return body && body->queryEnabled &&
+               (filter.ignoreEntity == 0 || body->entity != filter.ignoreEntity) &&
+               (body->layer & filter.mask) != 0 && (filter.layer & body->mask) != 0;
+    }
+
+  private:
+    const std::vector<BodyMetadata> &metadata;
+    QueryFilter filter;
+};
+
 class BroadLayers final : public JPH::BroadPhaseLayerInterface {
   public:
     JPH::uint GetNumBroadPhaseLayers() const override {
@@ -134,7 +176,9 @@ struct World::Impl {
     JPH::Ref<JPH::CharacterVirtual> character;
     std::vector<JPH::BodyID> bodies;
     // Scene-built bodies remember their entity id so raycasts can report the source entity.
-    std::vector<std::pair<JPH::BodyID, std::uint64_t>> bodyEntities;
+    std::vector<BodyMetadata> bodyMetadata;
+    std::vector<JPH::Ref<JPH::TwoBodyConstraint>> constraints;
+    std::vector<DebugShape> debugShapes;
     CharacterSettings tuning;
 
     explicit Impl(std::span<const scene::Entity> entities, const CharacterSettings &settings)
@@ -184,6 +228,8 @@ struct World::Impl {
                                            quaternion(entity.transform.rotation), motion, layer);
             body.mUserData = entity.collider.target;
             body.mIsSensor = !entity.collider.collisionEnabled;
+            body.mFriction = entity.collider.friction;
+            body.mRestitution = entity.collider.restitution;
             const auto id = interface.CreateAndAddBody(body, motion == JPH::EMotionType::Dynamic
                                                                  ? JPH::EActivation::Activate
                                                                  : JPH::EActivation::DontActivate);
@@ -191,7 +237,13 @@ struct World::Impl {
                 throw std::runtime_error("physics failed to create scene collision body");
             }
             bodies.push_back(id);
-            bodyEntities.emplace_back(id, entity.id);
+            bodyMetadata.push_back({id, entity.id, entity.collider.target, entity.collider.layer,
+                                    entity.collider.mask, entity.collider.surfaceId,
+                                    entity.collider.friction, entity.collider.restitution,
+                                    entity.collider.queryEnabled});
+            debugShapes.push_back({entity.collider.shape, entity.transform.position,
+                                   entity.transform.scale, entity.transform.rotation,
+                                   entity.collider.layer, entity.id});
         }
         system.OptimizeBroadPhase();
         initializeCharacter(tuning);
@@ -210,11 +262,15 @@ struct World::Impl {
                 JPH::Quat::sIdentity(), JPH::EMotionType::Static,
                 box.target != 0 ? targetLayer : staticLayer);
             body.mUserData = box.target;
+            body.mFriction = .2f;
+            body.mRestitution = 0;
             const auto id = interface.CreateAndAddBody(body, JPH::EActivation::DontActivate);
             if (id.IsInvalid()) {
                 throw std::runtime_error("physics failed to create arena collision body");
             }
             bodies.push_back(id);
+            bodyMetadata.push_back({id, 0, box.target});
+            debugShapes.push_back({scene::ColliderShape::Box, box.position, box.scale, {}, 1, 0});
         };
         for (const auto &box : scene::arenaBoxes) {
             create(box);
@@ -245,6 +301,9 @@ struct World::Impl {
 
     ~Impl() {
         character = nullptr;
+        for (const auto &constraint : constraints)
+            system.RemoveConstraint(constraint.GetPtr());
+        constraints.clear();
         auto &interface = system.GetBodyInterface();
         for (const auto id : bodies) {
             interface.RemoveBody(id);
@@ -294,6 +353,23 @@ void validateCharacter(const CharacterSettings &settings) {
     }
 }
 
+void validateQueryFilter(const QueryFilter &filter) {
+    if (filter.layer == 0 || (filter.layer & (filter.layer - 1)) != 0)
+        throw std::runtime_error("physics query layer must contain exactly one nonzero bit");
+}
+
+core::Vec3 normalizedDirection(core::Vec3 direction, float maxDistance, const char *operation) {
+    if (!finite(direction) || !std::isfinite(maxDistance) || maxDistance <= 0 || maxDistance > 1000)
+        throw std::runtime_error(std::string("physics ") + operation +
+                                 " requires a finite direction and distance within 1000 m");
+    const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y +
+                                   direction.z * direction.z);
+    if (length < 1e-6f)
+        throw std::runtime_error(std::string("physics ") + operation +
+                                 " direction must not be zero");
+    return {direction.x / length, direction.y / length, direction.z / length};
+}
+
 } // namespace
 
 World::World(const CharacterSettings &settings) {
@@ -323,46 +399,200 @@ void World::reset() {
 
 std::optional<RayHit> World::raycast(core::Vec3 origin, core::Vec3 direction,
                                      float maxDistance) const {
-    if (!finite(origin) || !finite(direction) || !std::isfinite(maxDistance) || maxDistance <= 0 ||
-        maxDistance > 1000) {
-        throw std::runtime_error(
-            "physics raycast requires finite origin/direction and distance within 1000 m");
-    }
-    const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y +
-                                   direction.z * direction.z);
-    if (length < 1e-6f) {
-        throw std::runtime_error("physics raycast direction must not be zero");
-    }
-    const core::Vec3 unit{direction.x / length, direction.y / length, direction.z / length};
+    return raycast(origin, direction, maxDistance, {});
+}
+
+std::optional<RayHit> World::raycast(core::Vec3 origin, core::Vec3 direction, float maxDistance,
+                                     const QueryFilter &filter) const {
+    validateQueryFilter(filter);
+    if (!finite(origin))
+        throw std::runtime_error("physics raycast origin must be finite");
+    const auto unit = normalizedDirection(direction, maxDistance, "raycast");
     const JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z),
                             JPH::Vec3(unit.x, unit.y, unit.z) * maxDistance);
     JPH::RayCastResult result;
     const auto &system = impl->system;
+    const QueryBodyFilter bodyFilter(impl->bodyMetadata, filter);
     if (!system.GetNarrowPhaseQuery().CastRay(
             ray, result, system.GetDefaultBroadPhaseLayerFilter(characterQueryLayer),
-            system.GetDefaultLayerFilter(characterQueryLayer))) {
+            system.GetDefaultLayerFilter(characterQueryLayer), bodyFilter)) {
         return std::nullopt;
     }
-    std::uint32_t target = 0;
-    {
-        JPH::BodyLockRead lock(system.GetBodyLockInterface(), result.mBodyID);
-        if (lock.Succeeded()) {
-            target = static_cast<std::uint32_t>(lock.GetBody().GetUserData());
-        }
-    }
-    std::uint64_t entity = 0;
-    for (const auto &[id, sceneEntity] : impl->bodyEntities) {
-        if (id == result.mBodyID) {
-            entity = sceneEntity;
-            break;
-        }
-    }
+    const auto *metadata = metadataFor(impl->bodyMetadata, result.mBodyID);
     const float distance = result.mFraction * maxDistance;
     return RayHit{
         {origin.x + unit.x * distance, origin.y + unit.y * distance, origin.z + unit.z * distance},
         distance,
-        target,
-        entity};
+        metadata ? metadata->target : 0,
+        metadata ? metadata->entity : 0,
+        metadata ? metadata->surfaceId : 0,
+        metadata ? metadata->friction : .2f,
+        metadata ? metadata->restitution : 0};
+}
+
+namespace {
+
+template <typename ImplType, typename ShapeType>
+std::optional<SweepHit> sweep(const ImplType &impl, const ShapeType &shape, core::Vec3 origin,
+                              core::Vec3 direction, float maxDistance, const QueryFilter &filter) {
+    validateQueryFilter(filter);
+    if (!finite(origin))
+        throw std::runtime_error("physics sweep origin must be finite");
+    const auto unit = normalizedDirection(direction, maxDistance, "sweep");
+    const JPH::RVec3 start(origin.x, origin.y, origin.z);
+    const JPH::RMat44 transform = JPH::RMat44::sTranslation(start);
+    const JPH::RShapeCast cast(&shape, JPH::Vec3::sOne(), transform,
+                               JPH::Vec3(unit.x, unit.y, unit.z) * maxDistance);
+    JPH::ShapeCastSettings settings;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+    const QueryBodyFilter bodyFilter(impl.bodyMetadata, filter);
+    const auto &system = impl.system;
+    system.GetNarrowPhaseQuery().CastShape(
+        cast, settings, JPH::RVec3::sZero(), collector,
+        system.GetDefaultBroadPhaseLayerFilter(characterQueryLayer),
+        system.GetDefaultLayerFilter(characterQueryLayer), bodyFilter);
+    if (!collector.HadHit())
+        return std::nullopt;
+    const auto &hit = collector.mHit;
+    const auto *metadata = metadataFor(impl.bodyMetadata, hit.mBodyID2);
+    return SweepHit{value(hit.mContactPointOn2),         hit.mFraction * maxDistance,
+                    metadata ? metadata->target : 0,     metadata ? metadata->entity : 0,
+                    metadata ? metadata->surfaceId : 0,  metadata ? metadata->friction : .2f,
+                    metadata ? metadata->restitution : 0};
+}
+
+} // namespace
+
+std::optional<SweepHit> World::sweepSphere(core::Vec3 origin, float radius, core::Vec3 direction,
+                                           float maxDistance, const QueryFilter &filter) const {
+    if (!std::isfinite(radius) || radius <= 0 || radius > 100)
+        throw std::runtime_error("physics sphere sweep radius must be finite and within (0, 100]");
+    const JPH::SphereShape shape(radius);
+    return sweep(*impl, shape, origin, direction, maxDistance, filter);
+}
+
+std::optional<SweepHit> World::sweepCapsule(core::Vec3 origin, float radius, float height,
+                                            core::Vec3 direction, float maxDistance,
+                                            const QueryFilter &filter) const {
+    if (!std::isfinite(radius) || !std::isfinite(height) || radius <= 0 || height < radius * 2 ||
+        height > 200)
+        throw std::runtime_error("physics capsule sweep dimensions are invalid");
+    const JPH::CapsuleShape shape(height * .5f - radius, radius);
+    return sweep(*impl, shape, origin, direction, maxDistance, filter);
+}
+
+std::vector<OverlapHit> World::overlapSphere(core::Vec3 center, float radius,
+                                             const QueryFilter &filter) const {
+    validateQueryFilter(filter);
+    if (!finite(center) || !std::isfinite(radius) || radius <= 0 || radius > 100)
+        throw std::runtime_error("physics sphere overlap center/radius is invalid");
+    const JPH::SphereShape shape(radius);
+    const JPH::RMat44 transform =
+        JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z));
+    JPH::CollideShapeSettings settings;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+    const QueryBodyFilter bodyFilter(impl->bodyMetadata, filter);
+    const auto &system = impl->system;
+    system.GetNarrowPhaseQuery().CollideShape(
+        &shape, JPH::Vec3::sOne(), transform, settings, JPH::RVec3(center.x, center.y, center.z),
+        collector, system.GetDefaultBroadPhaseLayerFilter(characterQueryLayer),
+        system.GetDefaultLayerFilter(characterQueryLayer), bodyFilter);
+    std::vector<OverlapHit> hits;
+    hits.reserve(collector.mHits.size());
+    for (const auto &hit : collector.mHits) {
+        const auto *metadata = metadataFor(impl->bodyMetadata, hit.mBodyID2);
+        if (metadata)
+            hits.push_back({metadata->target, metadata->entity, metadata->surfaceId,
+                            metadata->friction, metadata->restitution});
+    }
+    std::sort(hits.begin(), hits.end(), [](const OverlapHit &left, const OverlapHit &right) {
+        return left.entity != right.entity ? left.entity < right.entity
+                                           : left.target < right.target;
+    });
+    return hits;
+}
+
+bool World::createFixedJoint(std::uint64_t firstEntity, std::uint64_t secondEntity) {
+    if (firstEntity == 0 || secondEntity == 0 || firstEntity == secondEntity)
+        return false;
+    const auto findBody = [&](std::uint64_t entity) -> JPH::BodyID {
+        for (const auto &metadata : impl->bodyMetadata)
+            if (metadata.entity == entity)
+                return metadata.id;
+        return JPH::BodyID();
+    };
+    const auto firstId = findBody(firstEntity);
+    const auto secondId = findBody(secondEntity);
+    if (firstId.IsInvalid() || secondId.IsInvalid())
+        return false;
+    const JPH::BodyID ids[]{firstId, secondId};
+    JPH::BodyLockMultiWrite locks(impl->system.GetBodyLockInterface(), ids, 2);
+    auto *firstBody = locks.GetBody(0);
+    auto *secondBody = locks.GetBody(1);
+    if (!firstBody || !secondBody)
+        return false;
+    JPH::FixedConstraintSettings settings;
+    settings.mAutoDetectPoint = true;
+    JPH::Ref<JPH::TwoBodyConstraint> constraint(settings.Create(*firstBody, *secondBody));
+    if (!constraint)
+        return false;
+    impl->system.AddConstraint(constraint.GetPtr());
+    impl->constraints.push_back(constraint);
+    return true;
+}
+
+std::optional<core::Vec3> World::bodyPosition(std::uint64_t entity) const {
+    for (const auto &metadata : impl->bodyMetadata)
+        if (metadata.entity == entity) {
+            JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), metadata.id);
+            if (lock.Succeeded())
+                return value(lock.GetBody().GetPosition());
+        }
+    return std::nullopt;
+}
+
+DebugDrawData World::exportDebugDraw() const {
+    DebugDrawData data;
+    data.shapes = impl->debugShapes;
+    for (auto &shape : data.shapes) {
+        if (shape.entity != 0) {
+            const auto found =
+                std::find_if(impl->bodyMetadata.begin(), impl->bodyMetadata.end(),
+                             [&](const BodyMetadata &body) { return body.entity == shape.entity; });
+            if (found != impl->bodyMetadata.end()) {
+                JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), found->id);
+                if (lock.Succeeded()) {
+                    shape.position = value(lock.GetBody().GetPosition());
+                    shape.rotation = value(lock.GetBody().GetRotation().GetEulerAngles());
+                }
+            }
+        }
+        if (shape.shape != scene::ColliderShape::Box)
+            continue;
+        const core::Vec3 half{shape.scale.x * .5f, shape.scale.y * .5f, shape.scale.z * .5f};
+        const core::Vec3 points[]{{-half.x, -half.y, -half.z}, {half.x, -half.y, -half.z},
+                                  {half.x, half.y, -half.z},   {-half.x, half.y, -half.z},
+                                  {-half.x, -half.y, half.z},  {half.x, -half.y, half.z},
+                                  {half.x, half.y, half.z},    {-half.x, half.y, half.z}};
+        constexpr unsigned edges[][2]{{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                                      {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        const auto rotate = [&](core::Vec3 p) {
+            const float cx = std::cos(shape.rotation.x), sx = std::sin(shape.rotation.x);
+            const float cy = std::cos(shape.rotation.y), sy = std::sin(shape.rotation.y);
+            const float cz = std::cos(shape.rotation.z), sz = std::sin(shape.rotation.z);
+            const core::Vec3 x{p.x, cx * p.y - sx * p.z, sx * p.y + cx * p.z};
+            const core::Vec3 y{cy * x.x + sy * x.z, x.y, -sy * x.x + cy * x.z};
+            return core::Vec3{cz * y.x - sz * y.y, sz * y.x + cz * y.y, y.z};
+        };
+        for (const auto &edge : edges) {
+            const auto a = rotate(points[edge[0]]);
+            const auto b = rotate(points[edge[1]]);
+            data.lines.push_back(
+                {{a.x + shape.position.x, a.y + shape.position.y, a.z + shape.position.z},
+                 {b.x + shape.position.x, b.y + shape.position.y, b.z + shape.position.z}});
+        }
+    }
+    return data;
 }
 
 CharacterState World::state() const {

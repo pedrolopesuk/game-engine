@@ -161,7 +161,7 @@ struct Bot::Impl {
         if (range > config.perceptionRange || range <= .001f)
             return false;
         const core::Vec3 direction{offset.x / range, offset.y / range, offset.z / range};
-        const auto hit = world.raycast(eye, direction, range + .05f);
+        const auto hit = world.raycast(eye, direction, range + .05f, physics::QueryFilter{});
         return hit && hit->target == candidate.id;
     }
 

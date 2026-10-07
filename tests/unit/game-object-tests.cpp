@@ -108,6 +108,12 @@ int main(int argc, char **argv) {
                                       true, true},
              scene::WeaponComponent{"rifle-pickup", "Rifle Pickup", scene::WeaponFireMode::Hitscan,
                                     35, .15f, 12, 36, 1.25f, 90}}};
+        auto &physicsMaterial = std::get<scene::ColliderComponent>(authored.components[1]);
+        physicsMaterial.friction = .65f;
+        physicsMaterial.restitution = .3f;
+        physicsMaterial.surfaceId = 7;
+        physicsMaterial.layer = 4;
+        physicsMaterial.mask = 5;
         require(scene::validate(authored).empty(), "valid typed composition must validate");
         const auto assetPath = fixture.path / "rifle.fpsobj";
         scene::saveGameObjectBlueprint(assetPath, authored);
@@ -122,10 +128,24 @@ int main(int argc, char **argv) {
                     std::string(weaponType->fields[2].enumValues[0].name) == "hitscan",
                 "weapon descriptors must expose field types, ranges, category and enum metadata");
         require(scene::propertyType("mesh")->fieldCount == 4 &&
-                    scene::propertyType("collider")->fieldCount == 4 &&
+                    scene::propertyType("collider")->fieldCount == 9 &&
                     scene::propertyType("animation")->fieldCount == 3 &&
                     scene::propertyType("audio-emitter")->fieldCount == 8,
                 "all supported GameObject component fields must be registered");
+        const auto *colliderType = scene::propertyType("collider");
+        require(colliderType->fields[4].minimum == 0.0 && colliderType->fields[4].maximum == 4.0 &&
+                    colliderType->fields[5].maximum == 1.0,
+                "collider material fields must expose reflected safety ranges");
+        auto reflectedCollider = scene::GameObjectComponent{scene::ColliderComponent{}};
+        require(scene::setProperty(reflectedCollider, "friction", .8) &&
+                    scene::setProperty(reflectedCollider, "surface-id", std::int64_t{12}) &&
+                    !scene::setProperty(reflectedCollider, "restitution", 1.1) &&
+                    !scene::setProperty(reflectedCollider, "layer", std::int64_t{3}),
+                "reflected collider material values must enforce ranges and single-bit layers");
+        auto invalidMaterial = authored;
+        std::get<scene::ColliderComponent>(invalidMaterial.components[1]).friction = -0.1f;
+        require(!scene::validate(invalidMaterial).empty(),
+                "Blueprint validation must reject out-of-range physics materials");
         auto reflectedWeapon = scene::GameObjectComponent{scene::WeaponComponent{}};
         require(scene::setProperty(reflectedWeapon, "damage", 75.0) &&
                     std::get<scene::WeaponComponent>(reflectedWeapon).damage == 75.0f &&
@@ -215,6 +235,23 @@ int main(int argc, char **argv) {
         require(composed.components.size() == 3 &&
                     std::get<scene::WeaponComponent>(composed.components[2]).damage == 35,
                 "runtime resolution must reproduce the serialized typed component composition");
+        const auto resolvedMaterial = std::get<scene::ColliderComponent>(composed.components[1]);
+        require(resolvedMaterial == physicsMaterial,
+                "collider material and filter fields must survive Blueprint serialization");
+        {
+            std::ofstream legacy(fixture.path / "legacy-collider.fpsobj", std::ios::binary);
+            legacy << "fps-game-object 1\nname \"Legacy Collider\"\ncomponent collider\n"
+                      "shape 1\nmotion 0\ncollision 1\nquery 1\nendcomponent\n";
+        }
+        resources::ResourceManager legacyManager(fixture.path);
+        const auto legacyCollider =
+            scene::loadGameObjectBlueprint(legacyManager, "legacy-collider.fpsobj");
+        const auto legacyMaterial =
+            std::get<scene::ColliderComponent>(legacyCollider.components.front());
+        require(legacyMaterial.friction == .2f && legacyMaterial.restitution == 0 &&
+                    legacyMaterial.surfaceId == 0 && legacyMaterial.layer == 1 &&
+                    legacyMaterial.mask == 0xffffffffu,
+                "legacy collider records must load with behavior-preserving physics defaults");
 
         scene::Scene instances;
         const auto entity = instances.create("Rifle", {{2, 3, 4}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1,
@@ -241,6 +278,12 @@ int main(int argc, char **argv) {
                 std::get<scene::WeaponComponent>(resolvedOverride.composition.components[2])
                         .magazine == 8,
             "scene instance identity/Transform and sparse typed overrides must resolve together");
+        require(resolvedOverride.entity.collider.friction == .65f &&
+                    resolvedOverride.entity.collider.restitution == .3f &&
+                    resolvedOverride.entity.collider.surfaceId == 7 &&
+                    resolvedOverride.entity.collider.layer == 4 &&
+                    resolvedOverride.entity.collider.mask == 5,
+                "runtime instance resolution must carry material and query-layer metadata");
 
         auto second = rifleBlueprint(70, 5);
         const auto secondPath = fixture.path / "second.fpsobj";

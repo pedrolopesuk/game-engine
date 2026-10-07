@@ -114,7 +114,13 @@ constexpr PropertyFieldDescriptor colliderFields[]{
     FIELD(ColliderComponent, collisionEnabled, "collision", Boolean, "Collision", std::nullopt,
           std::nullopt),
     FIELD(ColliderComponent, queryEnabled, "query", Boolean, "Collision", std::nullopt,
-          std::nullopt)};
+          std::nullopt),
+    FIELD(ColliderComponent, friction, "friction", Number, "Physics Material", 0.0, 4.0),
+    FIELD(ColliderComponent, restitution, "restitution", Number, "Physics Material", 0.0, 1.0),
+    FIELD(ColliderComponent, surfaceId, "surface-id", Integer, "Physics Material", 0.0,
+          4294967295.0),
+    FIELD(ColliderComponent, layer, "layer", Integer, "Collision", 1.0, 2147483648.0),
+    FIELD(ColliderComponent, mask, "mask", Integer, "Collision", 0.0, 4294967295.0)};
 constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, weaponId, "id", String, "Weapon", std::nullopt, std::nullopt),
     FIELD(WeaponComponent, displayName, "name", String, "Weapon", std::nullopt, std::nullopt),
@@ -197,6 +203,10 @@ bool validatePropertyRange(const PropertyFieldDescriptor &field, const PropertyV
             if (field.enumValues[index].value == *number)
                 return true;
         return false;
+    }
+    if (std::string_view(field.name) == "layer") {
+        const auto *integer = std::get_if<std::int64_t>(&value);
+        return integer && *integer > 0 && (*integer & (*integer - 1)) == 0;
     }
     double number = 0;
     if (const auto *floating = std::get_if<double>(&value))

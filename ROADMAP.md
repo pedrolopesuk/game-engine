@@ -174,7 +174,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Audio editors | Audio editor | MISSING | emitter Inspector | waveform, attenuation, meters | P1 | mixer | R6 | Y/N/N |
 | Spatialization / occlusion / reverb | Spatial audio | MISSING | equal-power pan | HRTF, occlusion, reverb | P2 | mixer | R6 | Y/Y/N |
 | MetaSounds | Audio graph | MISSING | - | all | P3 | audio editor | R6 | Y/Y/N |
-| Chaos basics | Jolt wrapper | PARTIAL | Jolt world, colliders | queries API, constraints, materials, debug | P1 | - | R7 | Y/Y/N |
+| Chaos basics | Jolt wrapper | FOUNDATION ONLY | Jolt world; issue #42 first slice adds filtered ray/sphere/capsule queries, reflected materials, fixed joint and debug-data export | character mover, async stepping, profiling, authored joints/editor viewer | P1 | - | R7 | Y/Y/N |
 | Physics Asset / ragdoll | Ragdoll | MISSING | - | all | P2 | anim | R7 | Y/Y/N |
 | Destruction / Vehicles / Cloth | - | MISSING | - | all | P3 | physics | R7 | Y/Y/N |
 

@@ -118,7 +118,8 @@ GameObjectComponent readReflectedComponent(std::istringstream &source, std::stri
     for (std::size_t index = 0; index < type->fieldCount; ++index) {
         const auto &field = type->fields[index];
         auto content = line(source, field.name);
-        if (name == "audio-emitter" && index >= 5 && content == "endcomponent") {
+        if (((name == "audio-emitter" && index >= 5) || (name == "collider" && index >= 4)) &&
+            content == "endcomponent") {
             consumedTerminator = true;
             break;
         }
@@ -228,6 +229,13 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         static_cast<unsigned>(value.motion) >
                             static_cast<unsigned>(ColliderMotion::Dynamic))
                         add("collider.enum", "collider shape or motion is unsupported");
+                    if (!std::isfinite(value.friction) || value.friction < 0 || value.friction > 4)
+                        add("collider.friction", "friction must be finite and within 0..4");
+                    if (!std::isfinite(value.restitution) || value.restitution < 0 ||
+                        value.restitution > 1)
+                        add("collider.restitution", "restitution must be finite and within 0..1");
+                    if (value.layer == 0 || (value.layer & (value.layer - 1)) != 0)
+                        add("collider.layer", "layer must contain exactly one nonzero bit");
                 } else if constexpr (std::is_same_v<T, WeaponComponent>) {
                     ++weaponCount;
                     if (value.weaponId.empty() || value.weaponId.size() > 48 ||
@@ -521,6 +529,11 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.motion = collider->motion;
             resolvedEntity.collider.collisionEnabled = collider->collisionEnabled;
             resolvedEntity.collider.queryEnabled = collider->queryEnabled;
+            resolvedEntity.collider.friction = collider->friction;
+            resolvedEntity.collider.restitution = collider->restitution;
+            resolvedEntity.collider.surfaceId = collider->surfaceId;
+            resolvedEntity.collider.layer = collider->layer;
+            resolvedEntity.collider.mask = collider->mask;
         }
     }
     return {std::move(resolvedEntity), std::move(composition)};
