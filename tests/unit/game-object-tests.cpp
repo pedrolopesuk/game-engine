@@ -74,6 +74,21 @@ int main(int argc, char **argv) {
         scene::saveGameObjectBlueprint(assetPath, authored);
 
         resources::ResourceManager manager(fixture.path);
+        scene::GameObjectBlueprint animatedBlueprint{
+            "Animated Flag",
+            {scene::MeshComponent{"imports/flag.fpsmesh"},
+             scene::AnimationComponent{"wave", 1.25f, true}}};
+        require(scene::validate(animatedBlueprint).empty(),
+                "typed AnimationComponent values must validate in a Blueprint");
+        scene::saveGameObjectBlueprint(fixture.path / "animated.fpsobj", animatedBlueprint);
+        const auto reloadedAnimation = scene::loadGameObjectBlueprint(manager, "animated.fpsobj");
+        require(reloadedAnimation == animatedBlueprint &&
+                    scene::gameObjectComponentSchemas().size() == 4,
+                "AnimationComponent schema and values must survive Blueprint serialization");
+        auto invalidAnimation = animatedBlueprint;
+        std::get<scene::AnimationComponent>(invalidAnimation.components[1]).playbackSpeed = 20;
+        require(!scene::validate(invalidAnimation).empty(),
+                "AnimationComponent must reject unsafe playback speeds");
         const auto composed = scene::resolveGameObjectInstance(manager, "rifle.fpsobj");
         const auto blueprintId =
             manager.identify(resources::ResourceKind::GameObject, "rifle.fpsobj");

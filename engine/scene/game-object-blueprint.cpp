@@ -34,6 +34,10 @@ constexpr ComponentFieldSchema weaponFields[]{
     {"reserve", ComponentPropertyType::Integer, true},
     {"reload-seconds", ComponentPropertyType::Number, true},
     {"range", ComponentPropertyType::Number, true}};
+constexpr ComponentFieldSchema animationFields[]{
+    {"clip", ComponentPropertyType::String, true},
+    {"playback-speed", ComponentPropertyType::Number, true},
+    {"loop", ComponentPropertyType::Boolean, true}};
 
 [[noreturn]] void fail(const std::string &message) {
     throw std::runtime_error("game-object blueprint invalid: " + message);
@@ -121,7 +125,8 @@ const std::vector<ComponentSchema> &gameObjectComponentSchemas() {
     static const std::vector<ComponentSchema> schemas{
         {"mesh", meshFields, std::size(meshFields)},
         {"collider", colliderFields, std::size(colliderFields)},
-        {"weapon", weaponFields, std::size(weaponFields)}};
+        {"weapon", weaponFields, std::size(weaponFields)},
+        {"animation", animationFields, std::size(animationFields)}};
     return schemas;
 }
 
@@ -136,7 +141,7 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("gameobject.name", "display name must contain 1..64 single-line characters");
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
-    unsigned meshCount = 0, colliderCount = 0, weaponCount = 0;
+    unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -194,6 +199,15 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         add("weapon.reload", "reload time must be finite and within (0, 60]");
                     if (!std::isfinite(value.range) || value.range <= 0 || value.range > 1000)
                         add("weapon.range", "range must be finite and within (0, 1000]");
+                } else if constexpr (std::is_same_v<T, AnimationComponent>) {
+                    ++animationCount;
+                    if (value.clip.empty() || value.clip.size() > 128 ||
+                        value.clip.find_first_of("\r\n") != std::string::npos)
+                        add("animation.clip",
+                            "clip name must contain 1..128 single-line characters");
+                    if (!std::isfinite(value.playbackSpeed) || value.playbackSpeed < 0 ||
+                        value.playbackSpeed > 16)
+                        add("animation.speed", "playback speed must be finite and within [0, 16]");
                 }
             },
             component);
@@ -204,6 +218,16 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.collider", "only one collider component is currently supported");
     if (weaponCount > 1)
         add("component.weapon", "only one weapon component is currently supported");
+    if (animationCount > 1)
+        add("component.animation", "only one animation component is currently supported");
+    if (animationCount) {
+        const auto mesh = std::find_if(
+            blueprint.components.begin(), blueprint.components.end(),
+            [](const auto &component) { return std::holds_alternative<MeshComponent>(component); });
+        if (mesh == blueprint.components.end() ||
+            std::get<MeshComponent>(*mesh).meshResource.empty())
+            add("animation.mesh", "AnimationComponent requires a skeletal MeshComponent resource");
+    }
     return errors;
 }
 
@@ -237,6 +261,10 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
                          << "\nfire-interval " << value.fireInterval << "\nmagazine "
                          << value.magazine << "\nreserve " << value.reserve << "\nreload-seconds "
                          << value.reloadSeconds << "\nrange " << value.range << "\nendcomponent\n";
+                } else if constexpr (std::is_same_v<T, AnimationComponent>) {
+                    text << "component animation\nclip " << std::quoted(value.clip)
+                         << "\nplayback-speed " << value.playbackSpeed << "\nloop "
+                         << (value.loop ? 1 : 0) << "\nendcomponent\n";
                 }
             },
             component);
@@ -350,6 +378,16 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
                 if (line(input, "component terminator") != "endcomponent")
                     fail("missing weapon component terminator");
                 result.components.emplace_back(std::move(value));
+            } else if (type == "animation") {
+                AnimationComponent value;
+                value.clip = readQuotedLine(input, "clip");
+                value.playbackSpeed = readFloatLine(input, "playback-speed");
+                const int loop = readIntLine(input, "loop");
+                if ((loop != 0 && loop != 1) ||
+                    line(input, "component terminator") != "endcomponent")
+                    fail("invalid animation component fields");
+                value.loop = loop != 0;
+                result.components.emplace_back(std::move(value));
             } else {
                 fail("unknown component type '" + type + "'");
             }
@@ -390,6 +428,7 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
 
     try {
         std::vector<resources::ResourceId> dependencies;
+        std::shared_ptr<const resources::Mesh> animationMesh;
         for (const auto &component : resolved.components) {
             if (const auto *mesh = std::get_if<MeshComponent>(&component)) {
                 if (!mesh->meshResource.empty()) {
@@ -398,6 +437,7 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
                         throw std::runtime_error("mesh dependency unavailable: " +
                                                  resource.info.diagnostic.describe());
                     dependencies.push_back(resource.info.id);
+                    animationMesh = resource.data;
                 }
                 if (!mesh->textureResource.empty()) {
                     const auto resource = resources.loadImage(mesh->textureResource);
@@ -407,6 +447,19 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
                     dependencies.push_back(resource.info.id);
                 }
             }
+        }
+        const auto animation = std::find_if(
+            resolved.components.begin(), resolved.components.end(), [](const auto &component) {
+                return std::holds_alternative<AnimationComponent>(component);
+            });
+        if (animation != resolved.components.end()) {
+            if (!animationMesh || animationMesh->skeleton.empty())
+                throw std::runtime_error("AnimationComponent requires a skeletal MeshComponent");
+            const auto &settings = std::get<AnimationComponent>(*animation);
+            if (std::none_of(animationMesh->animations.begin(), animationMesh->animations.end(),
+                             [&](const auto &clip) { return clip.name == settings.clip; }))
+                throw std::runtime_error("AnimationComponent clip '" + settings.clip +
+                                         "' is not present in its mesh resource");
         }
         for (const auto &dependency : dependencies)
             resources.registerDependency(blueprintId, dependency);

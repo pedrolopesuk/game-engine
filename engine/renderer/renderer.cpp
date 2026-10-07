@@ -278,6 +278,12 @@ struct Renderer::Impl {
         std::uint64_t revision = 0;
     };
     std::unordered_map<std::string, GpuMesh> importedMeshes;
+    struct AnimatedGpuMesh {
+        std::string asset;
+        GpuMesh gpu;
+        std::size_t vertexCount = 0;
+    };
+    std::unordered_map<std::uint64_t, AnimatedGpuMesh> animatedMeshes;
     VkDeviceSize importedMeshBytes = 0;
     bool useScenario = false;
     std::uint64_t selectedEntity = 0;
@@ -295,7 +301,8 @@ struct Renderer::Impl {
 
     void clearImportedResources() {
         reportedAssetFailures.clear();
-        if (!device || (importedMeshes.empty() && importedTextures.empty()))
+        if (!device ||
+            (importedMeshes.empty() && importedTextures.empty() && animatedMeshes.empty()))
             return;
         check(vkDeviceWaitIdle(device), "wait before clearing project resource cache");
         for (const auto &[key, mesh] : importedMeshes) {
@@ -307,6 +314,14 @@ struct Renderer::Impl {
         }
         importedMeshes.clear();
         importedMeshBytes = 0;
+        for (const auto &[entity, animated] : animatedMeshes) {
+            (void)entity;
+            if (animated.gpu.buffer)
+                vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
+            if (animated.gpu.memory)
+                vkFreeMemory(device, animated.gpu.memory, nullptr);
+        }
+        animatedMeshes.clear();
         for (const auto &[key, cachedTexture] : importedTextures) {
             (void)key;
             if (cachedTexture.descriptor)
@@ -702,6 +717,113 @@ struct Renderer::Impl {
             if (gpu.memory)
                 vkFreeMemory(device, gpu.memory, nullptr);
             throw;
+        }
+    }
+
+    void setAnimatedMesh(std::uint64_t entity, const std::string &asset,
+                         std::span<const resources::MeshVertex> vertices) {
+        if (!entity)
+            throw std::invalid_argument("animated renderer mesh requires a stable entity id");
+        const auto existing = animatedMeshes.find(entity);
+        if (vertices.empty()) {
+            if (existing != animatedMeshes.end()) {
+                check(vkDeviceWaitIdle(device), "wait before removing animated mesh override");
+                importedMeshBytes -= existing->second.gpu.bytes;
+                vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
+                vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+                animatedMeshes.erase(existing);
+            }
+            return;
+        }
+        const auto resource = resourceManager.loadMesh(asset);
+        if (!resource)
+            throw std::runtime_error(resource.info.diagnostic.describe());
+        const auto &source = *resource.data;
+        if (source.skeleton.empty() || source.vertices.size() != vertices.size() ||
+            source.indices.empty())
+            throw std::invalid_argument(
+                "CPU-skinned vertices do not match a skeletal mesh resource");
+        if (existing != animatedMeshes.end() && existing->second.asset == asset &&
+            existing->second.vertexCount == vertices.size()) {
+            check(vkDeviceWaitIdle(device), "wait before updating CPU-skinned vertex buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, existing->second.gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map CPU-skinned vertex buffer");
+            std::memcpy(mapped, vertices.data(), vertices.size_bytes());
+            vkUnmapMemory(device, existing->second.gpu.memory);
+            return;
+        }
+        if (existing != animatedMeshes.end()) {
+            check(vkDeviceWaitIdle(device), "wait before replacing CPU-skinned mesh");
+            importedMeshBytes -= existing->second.gpu.bytes;
+            vkDestroyBuffer(device, existing->second.gpu.buffer, nullptr);
+            vkFreeMemory(device, existing->second.gpu.memory, nullptr);
+            animatedMeshes.erase(existing);
+        }
+        const VkDeviceSize vertexBytes = vertices.size_bytes();
+        const VkDeviceSize indexBytes = source.indices.size() * sizeof(std::uint32_t);
+        const VkDeviceSize hullBytes = indexBytes;
+        const VkDeviceSize totalBytes = vertexBytes + indexBytes + hullBytes;
+        if (totalBytes > 64 * 1024 * 1024 || importedMeshBytes + totalBytes > 256 * 1024 * 1024)
+            throw std::runtime_error("CPU-skinned mesh exceeds renderer GPU cache bounds");
+        GpuMesh gpu;
+        VkBufferCreateInfo create{};
+        create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        create.size = totalBytes;
+        create.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateBuffer(device, &create, nullptr, &gpu.buffer),
+              "create CPU-skinned mesh buffer");
+        try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     gpu.memory);
+            check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
+                  "bind CPU-skinned mesh buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map CPU-skinned mesh buffer");
+            std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vertexBytes));
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes, source.indices.data(),
+                        static_cast<std::size_t>(indexBytes));
+            auto reversed = source.indices;
+            for (std::size_t triangle = 0; triangle < reversed.size(); triangle += 3)
+                std::swap(reversed[triangle + 1], reversed[triangle + 2]);
+            std::memcpy(static_cast<char *>(mapped) + vertexBytes + indexBytes, reversed.data(),
+                        static_cast<std::size_t>(hullBytes));
+            vkUnmapMemory(device, gpu.memory);
+            gpu.indexOffset = vertexBytes;
+            gpu.hullOffset = vertexBytes + indexBytes;
+            gpu.bytes = totalBytes;
+            gpu.indices = static_cast<std::uint32_t>(source.indices.size());
+            gpu.hullIndices = gpu.indices;
+            AnimatedGpuMesh animated{asset, gpu, vertices.size()};
+            if (!animatedMeshes.emplace(entity, std::move(animated)).second)
+                throw std::runtime_error("CPU-skinned entity cache insertion failed");
+            importedMeshBytes += totalBytes;
+        } catch (...) {
+            if (gpu.buffer)
+                vkDestroyBuffer(device, gpu.buffer, nullptr);
+            if (gpu.memory)
+                vkFreeMemory(device, gpu.memory, nullptr);
+            throw;
+        }
+    }
+
+    void removeMissingAnimatedMeshes(std::span<const scene::Entity> entities) {
+        for (auto iterator = animatedMeshes.begin(); iterator != animatedMeshes.end();) {
+            if (std::none_of(entities.begin(), entities.end(),
+                             [&](const auto &entity) { return entity.id == iterator->first; })) {
+                check(vkDeviceWaitIdle(device), "wait before removing animated entity mesh");
+                importedMeshBytes -= iterator->second.gpu.bytes;
+                vkDestroyBuffer(device, iterator->second.gpu.buffer, nullptr);
+                vkFreeMemory(device, iterator->second.gpu.memory, nullptr);
+                iterator = animatedMeshes.erase(iterator);
+            } else {
+                ++iterator;
+            }
         }
     }
 
@@ -1665,7 +1787,10 @@ struct Renderer::Impl {
                              entity.transform.position, entity.transform.scale, entity.tint,
                              entity.tiling, entity.transform.rotation);
                     } else {
-                        const auto &mesh = cachedMesh(entity.meshAsset);
+                        const auto animated = animatedMeshes.find(entity.id);
+                        const auto &mesh = animated == animatedMeshes.end()
+                                               ? cachedMesh(entity.meshAsset)
+                                               : animated->second.gpu;
                         draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
                              VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
                              entity.transform.scale, entity.tint, entity.tiling,
@@ -1698,7 +1823,10 @@ struct Renderer::Impl {
                 VkIndexType selectedIndexType = VK_INDEX_TYPE_UINT16;
                 std::uint32_t selectedIndexCount = 36;
                 if (!entity.meshAsset.empty()) {
-                    const auto &mesh = cachedMesh(entity.meshAsset);
+                    const auto animated = animatedMeshes.find(entity.id);
+                    const auto &mesh = animated == animatedMeshes.end()
+                                           ? cachedMesh(entity.meshAsset)
+                                           : animated->second.gpu;
                     selectedBuffer = mesh.buffer;
                     selectedIndexOffset = mesh.hullOffset;
                     selectedIndexType = VK_INDEX_TYPE_UINT32;
@@ -2250,6 +2378,14 @@ struct Renderer::Impl {
                     vkFreeMemory(device, mesh.memory, nullptr);
             }
             importedMeshes.clear();
+            for (auto &[entity, animated] : animatedMeshes) {
+                (void)entity;
+                if (animated.gpu.buffer)
+                    vkDestroyBuffer(device, animated.gpu.buffer, nullptr);
+                if (animated.gpu.memory)
+                    vkFreeMemory(device, animated.gpu.memory, nullptr);
+            }
+            animatedMeshes.clear();
             importedMeshBytes = 0;
             if (meshMemory) {
                 vkFreeMemory(device, meshMemory, nullptr);
@@ -2427,7 +2563,13 @@ void Renderer::setScenario(std::span<const scene::Entity> entities) {
     }
     impl->resourceManager.replaceDependencies(dependencies);
     impl->scenario.assign(entities.begin(), entities.end());
+    impl->removeMissingAnimatedMeshes(entities);
     impl->useScenario = !impl->scenario.empty();
+}
+
+void Renderer::setAnimatedMesh(std::uint64_t entity, const std::string &asset,
+                               std::span<const resources::MeshVertex> vertices) {
+    impl->setAnimatedMesh(entity, asset, vertices);
 }
 
 void Renderer::setSelectedEntity(std::uint64_t id) {

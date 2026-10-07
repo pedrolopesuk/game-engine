@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/resources/mesh.hpp"
 #include "engine/scene/scene.hpp"
 
 #include <array>
@@ -94,6 +95,10 @@ class Renderer {
     // Editor scene override: draw mesh entities from an editable scene instead of the built-in
     // arena. An empty span restores the built-in confirm-scene.
     void setScenario(std::span<const scene::Entity> entities);
+    // CPU-skinned per-entity vertex replacement for the active frame. Empty data removes the
+    // override and returns that entity to its immutable ResourceManager mesh snapshot.
+    void setAnimatedMesh(std::uint64_t entity, const std::string &asset,
+                         std::span<const resources::MeshVertex> vertices);
     // Depth-tested, thin selected-mesh silhouette; 0 clears. Scenario path only.
     void setSelectedEntity(std::uint64_t id);
     // Confine the 3D scene (and optional UI) to a pixel rectangle for a contained editor viewport.

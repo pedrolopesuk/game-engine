@@ -35,6 +35,14 @@ struct MeshComponent {
     bool operator==(const MeshComponent &) const = default;
 };
 
+// Clip selection/configuration only. AnimationSystem owns transient playback time per entity.
+struct AnimationComponent {
+    std::string clip;
+    float playbackSpeed = 1;
+    bool loop = true;
+    bool operator==(const AnimationComponent &) const = default;
+};
+
 struct ColliderComponent {
     ColliderShape shape = ColliderShape::Box;
     ColliderMotion motion = ColliderMotion::Static;
@@ -81,7 +89,8 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
-using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent>;
+using GameObjectComponent =
+    std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

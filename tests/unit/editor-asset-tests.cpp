@@ -295,6 +295,27 @@ int main(int argc, char **argv) {
             rejects([&] { resources::loadMesh(project.path / "assets", "malformed-v2.fpsmesh"); },
                     "invalid animation key value");
         }
+        resources::ResourceManager animationResources(project.path / "assets");
+        scene::GameObjectBlueprint animatedBlueprint{
+            "Animated Triangle",
+            {scene::MeshComponent{animatedReference}, scene::AnimationComponent{"wave", 1, true}}};
+        scene::saveGameObjectBlueprint(project.path / "assets" / "animated.fpsobj",
+                                       animatedBlueprint);
+        const auto resolvedAnimation =
+            scene::resolveGameObjectInstance(animationResources, "animated.fpsobj");
+        require(resolvedAnimation.components.size() == 2 &&
+                    animationResources
+                            .inspect(animationResources.identify(
+                                resources::ResourceKind::GameObject, "animated.fpsobj"))
+                            .state == resources::ResourceState::Ready,
+                "Blueprint animation settings must resolve against a skeletal mesh clip");
+        auto missingClip = animatedBlueprint;
+        std::get<scene::AnimationComponent>(missingClip.components.back()).clip = "missing";
+        scene::saveGameObjectBlueprint(project.path / "assets" / "missing-clip.fpsobj",
+                                       missingClip);
+        rejects(
+            [&] { scene::resolveGameObjectInstance(animationResources, "missing-clip.fpsobj"); },
+            "not present in its mesh resource");
         {
             std::vector<std::uint8_t> legacy{'F', 'P', 'S', 'M', 'E', 'S', 'H', '1'};
             appendU32(legacy, 3);

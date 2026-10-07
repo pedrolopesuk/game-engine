@@ -1,4 +1,5 @@
 #include "engine/core/application.hpp"
+#include "engine/animation/animation-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
@@ -99,6 +100,14 @@ void runApplication(const ApplicationOptions &options) {
         std::unique_ptr<renderer::Renderer> renderer;
         std::unique_ptr<gameplay::Player> player;
         std::vector<scene::Entity> runtimeEntities;
+        struct AnimatedActor {
+            std::uint64_t id = 0;
+            std::string mesh;
+            animation::PlaybackSettings settings;
+            std::shared_ptr<const resources::Mesh> resource;
+        };
+        std::vector<AnimatedActor> animatedActors;
+        animation::AnimationSystem animationSystem;
         gameplay::PlayerConfig playerTuning;
         scene::WeaponComponent starterWeapon;
         float weaponReloadSeconds = 1;
@@ -108,6 +117,29 @@ void runApplication(const ApplicationOptions &options) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
             renderer->setAssetRoot(project.assets);
             runtimeEntities = resolveScene(renderer->resourceManager(), authoredScene);
+            for (const auto &entity : runtimeEntities) {
+                if (!entity.gameObject)
+                    continue;
+                const auto composition =
+                    scene::resolveGameObjectInstance(renderer->resourceManager(), entity);
+                const scene::MeshComponent *meshComponent = nullptr;
+                const scene::AnimationComponent *animationComponent = nullptr;
+                for (const auto &component : composition.composition.components) {
+                    if (const auto *mesh = std::get_if<scene::MeshComponent>(&component))
+                        meshComponent = mesh;
+                    if (const auto *animation = std::get_if<scene::AnimationComponent>(&component))
+                        animationComponent = animation;
+                }
+                if (!animationComponent)
+                    continue;
+                const auto mesh = renderer->resourceManager().loadMesh(meshComponent->meshResource);
+                animatedActors.push_back(
+                    {entity.id,
+                     meshComponent->meshResource,
+                     {animationComponent->clip, animationComponent->playbackSpeed,
+                      animationComponent->loop},
+                     mesh.data});
+            }
             playerTuning = gameplay::loadPlayerConfig(project.assets);
             starterWeapon = scene::loadWeaponComponent(renderer->resourceManager(), options.weapon);
             weaponReloadSeconds = starterWeapon.reloadSeconds;
@@ -186,6 +218,8 @@ void runApplication(const ApplicationOptions &options) {
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
                                                                 starterWeapon);
                     started = true;
+                    for (const auto &actor : animatedActors)
+                        animationSystem.play(actor.id, actor.resource, actor.settings);
                     paused = false;
                     lastKills = 0;
                     hitMarker = 0;
@@ -195,6 +229,8 @@ void runApplication(const ApplicationOptions &options) {
                                 " | P: Pause | F: Restart | Q: Return";
                 } else if (started && input.action(InputAction::Pause).pressed) {
                     paused = !paused;
+                    for (const auto &actor : animatedActors)
+                        animationSystem.pause(actor.id, paused);
                     if (paused)
                         window.setMouseCaptured(false);
                     else
@@ -206,6 +242,10 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && input.action(InputAction::ReturnToMenu).pressed) {
                     player.reset();
+                    for (const auto &actor : animatedActors) {
+                        animationSystem.remove(actor.id);
+                        renderer->setAnimatedMesh(actor.id, actor.mesh, {});
+                    }
                     started = false;
                     paused = false;
                     camera = startCamera;
@@ -218,6 +258,13 @@ void runApplication(const ApplicationOptions &options) {
                 if (started && !paused && player) {
                     playerFrame = player->advance(input, frame.clampedSeconds);
                     camera = playerFrame.camera;
+                }
+                if (started && !paused && !animatedActors.empty()) {
+                    animationSystem.advance(frame.clampedSeconds);
+                    for (const auto &actor : animatedActors) {
+                        const auto vertices = animationSystem.deform(actor.id);
+                        renderer->setAnimatedMesh(actor.id, actor.mesh, vertices);
+                    }
                 }
                 if (started && player && playerFrame.droppedSeconds > 0) {
                     log.info("subsystem=timing event=catch-up-dropped seconds=" +
