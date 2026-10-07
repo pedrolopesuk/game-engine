@@ -109,6 +109,13 @@ BotConfig loadBotConfig(const std::filesystem::path &path) {
     return config;
 }
 
+BotConfig botConfigFromTableRow(const resources::BotTuningRow &row) {
+    BotConfig config{row.speed, row.perceptionRange, row.reactionSeconds, row.aimErrorDegrees,
+                     row.engageDistance};
+    validate(config);
+    return config;
+}
+
 struct Bot::Impl {
     struct Candidate {
         std::uint32_t id;

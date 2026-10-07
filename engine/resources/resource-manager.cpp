@@ -113,6 +113,13 @@ std::size_t resourceBytes(const NavigationData &navigation) {
     return navigation.tileData.size() + navigation.debugVertices.size() * sizeof(float);
 }
 
+std::size_t resourceBytes(const DataTable &table) {
+    std::size_t bytes = 0;
+    for (const auto &row : table.botTuningRows)
+        bytes += row.name.size() + sizeof(row);
+    return bytes;
+}
+
 } // namespace
 
 const char *resourceKindName(ResourceKind kind) noexcept {
@@ -127,6 +134,8 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Audio";
     case ResourceKind::Navigation:
         return "Navigation Mesh";
+    case ResourceKind::DataTable:
+        return "Data Table";
     }
     return "Unknown";
 }
@@ -182,6 +191,7 @@ struct ResourceManager::Impl {
         std::shared_ptr<const GameObjectSource> gameObject;
         std::shared_ptr<const AudioClip> audio;
         std::shared_ptr<const NavigationData> navigation;
+        std::shared_ptr<const DataTable> dataTable;
     };
 
     struct ResolvedPath {
@@ -258,6 +268,7 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::Mesh       ? "mesh://"
                             : kind == ResourceKind::Audio      ? "audio://"
                             : kind == ResourceKind::Navigation ? "nav://"
+                            : kind == ResourceKind::DataTable  ? "table://"
                                                                : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
@@ -269,6 +280,7 @@ struct ResourceManager::Impl {
         constexpr std::string_view gameObjectPrefix = "gameobject://";
         constexpr std::string_view audioPrefix = "audio://";
         constexpr std::string_view navigationPrefix = "nav://";
+        constexpr std::string_view tablePrefix = "table://";
         if (value.starts_with(imagePrefix)) {
             const auto id = identify(ResourceKind::Image, value.substr(imagePrefix.size()));
             if (id.value == value)
@@ -289,6 +301,10 @@ struct ResourceManager::Impl {
         } else if (value.starts_with(navigationPrefix)) {
             const auto id =
                 identify(ResourceKind::Navigation, value.substr(navigationPrefix.size()));
+            if (id.value == value)
+                return id;
+        } else if (value.starts_with(tablePrefix)) {
+            const auto id = identify(ResourceKind::DataTable, value.substr(tablePrefix.size()));
             if (id.value == value)
                 return id;
         }
@@ -483,7 +499,8 @@ struct ResourceManager::Impl {
                 ? (extension == ".fpsmesh" || extension == ".gltf" || extension == ".glb")
             : kind == ResourceKind::GameObject ? extension == ".fpsobj"
             : kind == ResourceKind::Audio      ? extension == ".wav"
-                                               : extension == ".fpsnav";
+            : kind == ResourceKind::Navigation ? extension == ".fpsnav"
+                                               : extension == ".fpstable";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,
                                   std::string("unsupported ") + resourceKindName(kind) +
@@ -579,6 +596,7 @@ struct ResourceManager::Impl {
         record.gameObject.reset();
         record.audio.reset();
         record.navigation.reset();
+        record.dataTable.reset();
         record.info.diagnostic = {error, operation, message, action};
     }
 
@@ -696,6 +714,7 @@ struct ResourceManager::Impl {
             record.gameObject.reset();
             record.audio.reset();
             record.navigation.reset();
+            record.dataTable.reset();
             if constexpr (std::is_same_v<T, Image>)
                 record.image = loaded;
             else if constexpr (std::is_same_v<T, Mesh>)
@@ -704,8 +723,10 @@ struct ResourceManager::Impl {
                 record.gameObject = loaded;
             else if constexpr (std::is_same_v<T, AudioClip>)
                 record.audio = loaded;
-            else
+            else if constexpr (std::is_same_v<T, NavigationData>)
                 record.navigation = loaded;
+            else
+                record.dataTable = loaded;
             record.info.sourceDependencies = std::move(sourceDependencies);
             record.dependencyStamps = std::move(sourceDependencyStamps);
             record.stamp = currentStamp;
@@ -724,6 +745,7 @@ struct ResourceManager::Impl {
             record.gameObject.reset();
             record.audio.reset();
             record.navigation.reset();
+            record.dataTable.reset();
             record.info.residentBytes = 0;
             record.stamp = currentStamp;
             record.hasStamp = true;
@@ -774,8 +796,10 @@ struct ResourceManager::Impl {
             result.data = record.gameObject;
         else if constexpr (std::is_same_v<T, AudioClip>)
             result.data = record.audio;
-        else
+        else if constexpr (std::is_same_v<T, NavigationData>)
             result.data = record.navigation;
+        else
+            result.data = record.dataTable;
         return result;
     }
 
@@ -790,8 +814,15 @@ struct ResourceManager::Impl {
             (void)load<GameObjectSource>(id, true, loadGameObjectSource, propagate);
         else if (id.kind == ResourceKind::Audio)
             (void)load<AudioClip>(id, true, fps::resources::loadAudioClip, propagate);
-        else
+        else if (id.kind == ResourceKind::Navigation)
             (void)load<NavigationData>(id, true, fps::resources::loadNavigationData, propagate);
+        else
+            (void)load<DataTable>(
+                id, true,
+                [](const auto &root, const auto &relative) {
+                    return fps::resources::loadDataTable(root / relative);
+                },
+                propagate);
         return infoFor(id);
     }
 
@@ -822,8 +853,15 @@ struct ResourceManager::Impl {
             (void)load<GameObjectSource>(id, true, loadGameObjectSource, false);
         else if (id.kind == ResourceKind::Audio)
             (void)load<AudioClip>(id, true, fps::resources::loadAudioClip, false);
-        else
+        else if (id.kind == ResourceKind::Navigation)
             (void)load<NavigationData>(id, true, fps::resources::loadNavigationData, false);
+        else
+            (void)load<DataTable>(
+                id, true,
+                [](const auto &root, const auto &relative) {
+                    return fps::resources::loadDataTable(root / relative);
+                },
+                false);
         const auto dependencies = dependencyMap.find(id.value);
         if (dependencies != dependencyMap.end()) {
             for (const auto &dependency : dependencies->second) {
@@ -950,6 +988,25 @@ ResourceManager::loadNavigation(const std::filesystem::path &relativePath) {
     }
 }
 
+ResourceSnapshot<DataTable>
+ResourceManager::loadDataTable(const std::filesystem::path &relativePath) {
+    try {
+        return impl->load<DataTable>(identify(ResourceKind::DataTable, relativePath), false,
+                                     [](const auto &root, const auto &relative) {
+                                         return fps::resources::loadDataTable(root / relative);
+                                     });
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<DataTable> result;
+        result.info.state = error.code == ResourceError::MissingFile ? ResourceState::Missing
+                                                                     : ResourceState::Failed;
+        result.info.diagnostic = {error.code, "load data table", error.what(),
+                                  "Use a project-relative version-1 .fpstable asset."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   result.info.state};
+        return result;
+    }
+}
+
 ResourceSnapshot<Image> ResourceManager::reloadImage(const std::filesystem::path &relativePath) {
     try {
         return impl->load<Image>(identify(ResourceKind::Image, relativePath), true,
@@ -1028,6 +1085,24 @@ ResourceManager::reloadNavigation(const std::filesystem::path &relativePath) {
     }
 }
 
+ResourceSnapshot<DataTable>
+ResourceManager::reloadDataTable(const std::filesystem::path &relativePath) {
+    try {
+        return impl->load<DataTable>(identify(ResourceKind::DataTable, relativePath), true,
+                                     [](const auto &root, const auto &relative) {
+                                         return fps::resources::loadDataTable(root / relative);
+                                     });
+    } catch (const ResourceFailure &error) {
+        ResourceSnapshot<DataTable> result;
+        result.info.state = ResourceState::Failed;
+        result.info.diagnostic = {error.code, "reload data table", error.what(),
+                                  "Repair the table schema/rows under the project asset root."};
+        result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
+                                   ResourceState::Failed};
+        return result;
+    }
+}
+
 ResourceInfo ResourceManager::reload(const ResourceId &id) {
     if (id.value.empty())
         throw std::invalid_argument("resource id is empty");
@@ -1096,8 +1171,12 @@ std::vector<ResourceInfo> ResourceManager::refresh() {
             (void)impl->load<GameObjectSource>(id, false, loadGameObjectSource);
         else if (id.kind == ResourceKind::Audio)
             (void)impl->load<AudioClip>(id, false, fps::resources::loadAudioClip);
-        else
+        else if (id.kind == ResourceKind::Navigation)
             (void)impl->load<NavigationData>(id, false, fps::resources::loadNavigationData);
+        else
+            (void)impl->load<DataTable>(id, false, [](const auto &root, const auto &relative) {
+                return fps::resources::loadDataTable(root / relative);
+            });
     }
     return resources();
 }

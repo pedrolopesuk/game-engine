@@ -29,6 +29,8 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Audio;
     if (extension == ".fpsnav")
         return ResourceKind::Navigation;
+    if (extension == ".fpstable")
+        return ResourceKind::DataTable;
     return std::nullopt;
 }
 
@@ -156,6 +158,9 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
             break;
         case ResourceKind::Navigation:
             info = resources.loadNavigation(asset.path).info;
+            break;
+        case ResourceKind::DataTable:
+            info = resources.loadDataTable(asset.path).info;
             break;
         }
         if (info.state != ResourceState::Ready) {

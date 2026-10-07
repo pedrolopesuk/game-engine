@@ -317,7 +317,13 @@ int main(int argc, char **argv) {
         const auto botSpawn = botInstance->transform.position;
         const auto botId = botInstance->id;
         std::erase_if(botEntities, [&](const auto &entity) { return entity.id == botId; });
-        const auto botSettings = gameplay::loadBotConfig(project.assetRoot() / "bot.cfg");
+        const auto botTable = resources.loadDataTable("bot-tuning.fpstable");
+        require(static_cast<bool>(botTable),
+                "starter bot tuning must load as a ResourceManager-backed typed data table");
+        const auto *starterBotRow = botTable.data->findBotTuning("StarterBot");
+        require(starterBotRow != nullptr,
+                "starter bot tuning table must contain the StarterBot row");
+        const auto botSettings = gameplay::botConfigFromTableRow(*starterBotRow);
         require(botSettings.reactionSeconds == .35f && botSettings.aimErrorDegrees == 3,
                 "bot reaction and aim tuning must load from project data");
         gameplay::Bot starterBot(botEntities, starterNavigation, botSpawn, botSettings,

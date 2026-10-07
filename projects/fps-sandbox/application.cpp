@@ -6,6 +6,7 @@
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/modules/module-registry.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
@@ -154,6 +155,13 @@ void runApplication(const ApplicationOptions &options) {
         log.info("subsystem=platform event=window-created width=1280 height=720");
         const auto project =
             loadStarterProject(platform::executableDirectory() / "starter-project/starter.fpsproj");
+        gameplay::GameplayTagRegistry gameplayTags;
+        gameplayTags.load(project.assets / "gameplay-tags.fptags");
+        const auto starterBotTag = gameplayTags.find("Gameplay.Bot.Starter");
+        if (!starterBotTag ||
+            !gameplayTags.matches(starterBotTag, gameplayTags.find("Gameplay.Bot")))
+            throw std::runtime_error(
+                "starter project gameplay tag registry is missing its bot hierarchy");
         auto authoredScene = scene::Scene::load(project.scene);
         log.info("subsystem=project event=loaded scene=" + project.scene.generic_string() +
                  " entities=" + std::to_string(authoredScene.entities().size()));
@@ -357,7 +365,16 @@ void runApplication(const ApplicationOptions &options) {
                                   [&](const auto &item) { return item.id == botEntityId; });
                     const auto botWeapon = scene::loadWeaponComponent(
                         renderer->resourceManager(), "gameobjects/starter-bot.fpsobj");
-                    const auto botConfig = gameplay::loadBotConfig(project.assets / "bot.cfg");
+                    const auto table =
+                        renderer->resourceManager().loadDataTable("bot-tuning.fpstable");
+                    if (!table)
+                        throw std::runtime_error("starter bot tuning table failed to load: " +
+                                                 table.info.diagnostic.describe());
+                    const auto *botRow = table.data->findBotTuning("StarterBot");
+                    if (!botRow)
+                        throw std::runtime_error(
+                            "starter bot tuning table is missing row StarterBot");
+                    const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
                     started = true;

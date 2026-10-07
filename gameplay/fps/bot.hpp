@@ -2,6 +2,7 @@
 
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/physics/world.hpp"
+#include "engine/resources/data-table.hpp"
 #include "gameplay/fps/combat.hpp"
 
 #include <filesystem>
@@ -19,6 +20,7 @@ struct BotConfig {
 };
 
 BotConfig loadBotConfig(const std::filesystem::path &path);
+BotConfig botConfigFromTableRow(const resources::BotTuningRow &row);
 
 enum class BotState : std::uint8_t { Idle, Navigate, Engage, Defeated };
 

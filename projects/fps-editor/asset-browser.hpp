@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -97,7 +98,7 @@ class AssetBrowser {
         const auto &entry = items.at(index);
         if (!resourceManager || entry.source != 0 ||
             (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object" &&
-             entry.type != "Audio" && entry.type != "Navigation"))
+             entry.type != "Audio" && entry.type != "Navigation" && entry.type != "Data Table"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -248,7 +249,7 @@ class AssetBrowser {
                         if (source == 0 && resourceManager &&
                             (asset.type == "Image" || asset.type == "3D Model" ||
                              asset.type == "Game Object" || asset.type == "Audio" ||
-                             asset.type == "Navigation")) {
+                             asset.type == "Navigation" || asset.type == "Data Table")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -318,7 +319,7 @@ class AssetBrowser {
             const auto name = lower(entry.relativePath.filename().string());
             if (entry.source == 0 && resourceManager &&
                 (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio" ||
-                 entry.type == "Navigation")) {
+                 entry.type == "Navigation" || entry.type == "Data Table")) {
                 if (entry.type == "Image") {
                     const auto resource = resourceManager->loadImage(entry.relativePath);
                     entry.resourceId = resource.info.id.value;
@@ -355,6 +356,24 @@ class AssetBrowser {
                                        std::to_string(resource.data->tileData.size()) + " bytes; " +
                                        "source signature " +
                                        std::to_string(resource.data->sourceSignature) + ".";
+                    } else {
+                        entry.detail = resource.info.diagnostic.describe();
+                    }
+                } else if (entry.type == "Data Table") {
+                    const auto resource = resourceManager->loadDataTable(entry.relativePath);
+                    entry.resourceId = resource.info.id.value;
+                    entry.status = statusFor(resource.info.state);
+                    if (resource) {
+                        entry.detail = "Resource " + entry.resourceId + ": BotTuning table, " +
+                                       std::to_string(resource.data->botTuningRows.size()) +
+                                       " typed rows.";
+                        for (const auto &row : resource.data->botTuningRows)
+                            entry.detail += "\n" + row.name + " | speed " +
+                                            std::to_string(row.speed) + " | range " +
+                                            std::to_string(row.perceptionRange) + " | reaction " +
+                                            std::to_string(row.reactionSeconds) + " | aim error " +
+                                            std::to_string(row.aimErrorDegrees) + " | engage " +
+                                            std::to_string(row.engageDistance);
                     } else {
                         entry.detail = resource.info.diagnostic.describe();
                     }
@@ -416,6 +435,11 @@ class AssetBrowser {
                                std::to_string(config.damage) + "; magazine " +
                                std::to_string(config.magazine) + "; reload " +
                                std::to_string(config.reloadSeconds) + " s.";
+            } else if (extension == ".fptags") {
+                gameplay::GameplayTagRegistry registry;
+                registry.load(path);
+                entry.detail = "Ready: " + std::to_string(registry.tags().size()) +
+                               " canonical gameplay tags; hierarchy and stable IDs validated.";
             } else if (extension == ".fps") {
                 if (std::filesystem::file_size(path) > 16 * 1024 * 1024) {
                     throw std::runtime_error(
@@ -438,7 +462,8 @@ class AssetBrowser {
                 entry.detail =
                     "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
                     "PCM16 mono WAV, static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
-                    "weapon.cfg, navigation .fpsnav and .fps scenes.";
+                    "weapon.cfg, navigation .fpsnav, .fpstable tables, .fptags registries and .fps "
+                    "scenes.";
                 return;
             }
             entry.status = AssetStatus::Ready;
@@ -456,7 +481,7 @@ class AssetBrowser {
         auto &entry = items.at(index);
         if (resourceManager && entry.source == 0 &&
             (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object" ||
-             entry.type == "Audio" || entry.type == "Navigation")) {
+             entry.type == "Audio" || entry.type == "Navigation" || entry.type == "Data Table")) {
             const auto id = resourceIdFor(entry);
             const auto info = resourceManager->reload(id);
             entry.resourceId = info.id.value;
@@ -509,6 +534,9 @@ class AssetBrowser {
         if (entry.type == "Navigation")
             return resourceManager->identify(resources::ResourceKind::Navigation,
                                              entry.relativePath);
+        if (entry.type == "Data Table")
+            return resourceManager->identify(resources::ResourceKind::DataTable,
+                                             entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -532,6 +560,9 @@ class AssetBrowser {
         if (resourceManager && entry.type == "Navigation")
             return resourceManager
                 ->identify(resources::ResourceKind::Navigation, entry.relativePath)
+                .value;
+        if (resourceManager && entry.type == "Data Table")
+            return resourceManager->identify(resources::ResourceKind::DataTable, entry.relativePath)
                 .value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
@@ -708,6 +739,10 @@ class AssetBrowser {
             return "Audio";
         if (extension == ".fpsnav")
             return "Navigation";
+        if (extension == ".fpstable")
+            return "Data Table";
+        if (extension == ".fptags")
+            return "Gameplay Tags";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

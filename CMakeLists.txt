@@ -79,6 +79,7 @@ set_target_properties(fps_stb_image PROPERTIES CXX_EXTENSIONS OFF)
 
 add_library(fps_resources STATIC engine/resources/image.cpp engine/resources/mesh.cpp
     engine/resources/audio-clip.cpp engine/resources/navigation-data.cpp
+    engine/resources/data-table.cpp
     engine/resources/resource-manager.cpp)
 target_include_directories(fps_resources PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_resources PUBLIC cxx_std_20)
@@ -188,7 +189,8 @@ target_link_libraries(fps_physics PUBLIC fps_core fps_scene PRIVATE Jolt)
 set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
-add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp)
+add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
+    engine/gameplay/gameplay-tags.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
@@ -335,6 +337,11 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_game_object_tests)
     add_test(NAME gameplay.game-objects COMMAND fps_game_object_tests "${CMAKE_BINARY_DIR}/assets")
     set_tests_properties(gameplay.game-objects PROPERTIES TIMEOUT 30)
+    add_executable(fps_gameplay_data_tests tests/unit/gameplay-data-tests.cpp)
+    target_link_libraries(fps_gameplay_data_tests PRIVATE fps_player)
+    fps_target_warnings(fps_gameplay_data_tests)
+    add_test(NAME gameplay.tags-and-data-tables COMMAND fps_gameplay_data_tests)
+    set_tests_properties(gameplay.tags-and-data-tables PROPERTIES TIMEOUT 30)
     add_executable(fps_animation_tests tests/unit/animation-tests.cpp)
     target_link_libraries(fps_animation_tests PRIVATE fps_animation)
     fps_target_warnings(fps_animation_tests)

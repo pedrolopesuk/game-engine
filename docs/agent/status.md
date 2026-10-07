@@ -6,10 +6,44 @@
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
-- **Authorized current work:** R2 issue #10, Asset Registry first vertical slice. M5 remains
-  deferred; this R2 work is explicitly authorized beyond M4 for this run.
+- **Authorized current work:** roadmap issue #17, Gameplay tags and data tables first vertical
+  slice. M5 remains deferred; this post-M4 roadmap work is explicitly authorized for this run.
+- **Roadmap issue #17 — Gameplay tags and data tables:** first vertical slice implemented below;
+  ADR 0025 is Proposed - needs human review. The typed BotTuning table is consumed by StarterBot;
+  native Content Drawer visual verification remains pending.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## Roadmap issue #17 — Gameplay tags and data tables (first vertical slice)
+
+ADR 0025 is **Proposed - needs human review**. `GameplayTagRegistry` loads version-1 project tag data
+with deterministic nonzero 64-bit FNV-1a IDs, explicit parent validation, collision/duplicate checks,
+and hierarchical matching. The starter project loads and validates its bot tag hierarchy at startup.
+The Content Drawer validates selected `.fptags` files and reports tag count.
+
+`ResourceKind::DataTable` adds stable `table://` identity, manager-backed load/reload/cache state and
+diagnostics for bounded, versioned `.fpstable` sources. The first closed typed schema is `BotTuning`;
+the starter `StarterBot` row supplies all existing `BotConfig` tuning values to the runtime Bot. The
+old `bot.cfg` reader remains available for compatibility, while the starter runtime no longer reads
+it. The Content Drawer displays table row values read-only. `.fps`, `.fpsobj`, `.fpsmesh`, and
+`.fpsproj` formats remain unchanged; no dependency or license changes.
+
+Focused `gameplay.tags-and-data-tables` coverage exercises deterministic IDs, parent matching,
+invalid-version/missing-parent non-replacement, manager identity/loading, typed BotConfig adaptation,
+unsupported versions/extensions, and duplicate row failures. `editor.assets` checks that the Content
+Drawer validates and shows the read-only typed table row and tag-registry summary. The starter-project
+integration now gets runtime bot tuning from the ResourceManager table. Debug and Release
+`scripts\build.cmd windows-debug` / `scripts\build.cmd windows-release` passed with CTest **25/25**
+in each configuration. clang-format **20.1.8**, `python scripts/check-format.py`, and
+`git diff --check` pass.
+
+Limits: tags are loaded as a startup registry rather than ResourceManager resources; there is no tag
+manager/editor authoring UI. Only BotTuning tables are typed; generic schema registration, table
+editing, data-asset inheritance, cooking and migrations are deferred. **Pending human verification:**
+open `projects/fps-sandbox` in `fps_editor`, select and Validate `assets/bot-tuning.fpstable`, confirm
+the StarterBot row/typed values display read-only, select and Validate `assets/gameplay-tags.fptags`,
+confirm the tag count, then Play and verify the StarterBot still moves/engages from the table-driven
+tuning. Review ADR 0025's stable hash/collision, explicit-parent, file-format and closed-schema choices.
 
 ## R2 issue #10 — Asset Registry (first vertical slice)
 

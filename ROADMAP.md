@@ -123,7 +123,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Actor/Component model | Scene entities + typed components | PARTIAL | closed set (Mesh/Collider/Weapon/Animation/Audio) | open registration, lifecycle, tick | P0 | reflection | R3 | Y/Y/N |
 | GameMode/State/Controller/Pawn/Character | Gameplay framework | MISSING | `Player`, `Combat` classes | all framework, possession, spawning, timers | P0 | reflection | R3 | Y/Y/N |
 | Enhanced Input | Input framework | FOUNDATION ONLY | SDL3 raw input, fixed timing | contexts, rebind, gamepad, hotplug | P1 | - | R3 | Y/Y/N |
-| Gameplay Tags / Data Assets / Tables | Tags & data | MISSING | `.fpsobj` weapon data only | tags, tables, editors | P1 | reflection, registry | R3 | Y/Y/N |
+| Gameplay Tags / Data Assets / Tables | Tags & data | FOUNDATION ONLY | Issue #17 first slice: deterministic hierarchical tag registry, ResourceManager-backed typed BotTuning table, StarterBot consumer, read-only Content Drawer | tag manager/editor, table editing, generic schemas/data assets, migrations | P1 | reflection, registry | R3 | Y/Y/N |
 | **Blueprint** | **GameObjectBlueprint -> Visual scripting** | **FOUNDATION ONLY** | typed composition + Inspector | VM, variables, events, functions, macros, interfaces, inheritance, graph editor, debugger, diff | P1 | reflection, framework | R3 | Y/Y/N |
 | Blueprint Editor / Debugger | Blueprint graph editor | MISSING | Inspector | graph, nodes, search, breakpoints, watches | P1 | BP runtime, shell | R3 | Y/N/N |
 | GAS | Ability system | MISSING | - | attributes/effects/abilities | P2 | tags, BP | R3 | Y/Y/N |
