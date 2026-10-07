@@ -86,6 +86,13 @@ target_link_libraries(fps_resources PRIVATE SDL3::SDL3-static fps_cgltf fps_stb_
 set_target_properties(fps_resources PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_resources)
 
+add_library(fps_asset_registry STATIC engine/resources/asset-registry.cpp)
+target_include_directories(fps_asset_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_asset_registry PUBLIC cxx_std_20)
+target_link_libraries(fps_asset_registry PUBLIC fps_game_objects)
+set_target_properties(fps_asset_registry PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_asset_registry)
+
 file(GLOB FPS_RECAST_SOURCES CONFIGURE_DEPENDS "${recastnavigation_SOURCE_DIR}/Recast/Source/*.cpp")
 file(GLOB FPS_DETOUR_SOURCES CONFIGURE_DEPENDS "${recastnavigation_SOURCE_DIR}/Detour/Source/*.cpp")
 add_library(fps_recast STATIC ${FPS_RECAST_SOURCES})
@@ -205,6 +212,11 @@ target_link_libraries(fps_package_nav PRIVATE fps_game_objects fps_navigation)
 set_target_properties(fps_package_nav PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_package_nav)
 
+add_executable(fps_validate_assets tools/validate-assets.cpp)
+target_link_libraries(fps_validate_assets PRIVATE fps_asset_registry)
+set_target_properties(fps_validate_assets PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_validate_assets)
+
 add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
@@ -292,6 +304,16 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_resource_manager_tests)
     add_test(NAME resources.lifecycle COMMAND fps_resource_manager_tests)
     set_tests_properties(resources.lifecycle PROPERTIES TIMEOUT 30)
+    add_executable(fps_asset_registry_tests tests/unit/asset-registry-tests.cpp)
+    target_link_libraries(fps_asset_registry_tests PRIVATE fps_asset_registry)
+    fps_target_warnings(fps_asset_registry_tests)
+    add_test(NAME resources.asset-registry COMMAND fps_asset_registry_tests)
+    set_tests_properties(resources.asset-registry PROPERTIES TIMEOUT 30)
+    add_test(NAME tools.asset-validation-failure
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/asset-validation-failure.py
+                $<TARGET_FILE:fps_validate_assets>
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/asset-registry-broken/assets)
+    set_tests_properties(tools.asset-validation-failure PROPERTIES TIMEOUT 30)
     add_executable(fps_audio_resource_tests tests/unit/audio-resource-tests.cpp)
     target_link_libraries(fps_audio_resource_tests PRIVATE fps_resources)
     fps_target_warnings(fps_audio_resource_tests)

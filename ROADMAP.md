@@ -108,7 +108,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Modules/Plugins | Module+plugin system | MISSING | static CMake libs | load phases, manifests, enable/disable | P0 | reflection | R2 | Y/Y/Y |
 | Transactions/Undo | Unified transactions | PARTIAL | per-document snapshot undo | cross-asset, scene+asset | P0 | reflection | R2 | Y/N/N |
 | Editor shell/docking/workspaces | Editor platform | FOUNDATION ONLY | ImGui window; incremental menu/Outliner modules, Scene+Blueprint tabs, command palette | docking, full module extraction, multi-asset editors, workspace settings | P0 | plugins, transactions | R2 | Y/N/N |
-| Asset Registry/Reference Viewer/Validation | Asset Registry | MISSING | ResourceManager for loaded assets only | registry, referencers, validators, redirectors | P0 | serialization | R2 | Y/Y/N |
+| Asset Registry/Reference Viewer/Validation | Asset Registry | FOUNDATION ONLY | Issue #10 first slice: in-memory scan, ResourceManager graph queries, explicit path refresh, headless validation | registry persistence, scene/project references, tags, redirectors, file watcher | P0 | serialization | R2 | Y/Y/N |
 | Content Browser | Content Browser | FOUNDATION ONLY | Content Drawer + diagnostics | search, collections, thumbs, rename/migrate | P1 | registry, shell | R2 | Y/N/N |
 | Import/Interchange/DDC/Factories | Import pipeline | PARTIAL | glTF, WAV, bitmaps; hash-keyed reload | factories, reimport, DDC, FBX decision | P1 | plugins, registry | R2 | Y/Y/N |
 | Level Editor tools | Scene tools | PARTIAL | transform gizmo, basic ops | snapping, grid, copy/paste, multi-edit | P1 | transactions | R2 | Y/N/N |

@@ -1101,6 +1101,15 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                 }
                 row("Depends On", dependencies.c_str(), ui::color::textPrimary);
             }
+            if (!info.dependents.empty()) {
+                std::string referencers;
+                for (const auto &referencer : info.dependents) {
+                    if (!referencers.empty())
+                        referencers += ", ";
+                    referencers += referencer.value;
+                }
+                row("Referenced By", referencers.c_str(), ui::color::textPrimary);
+            }
         }
         row("Status", fps::editor::assetStatusName(found->status), statusColor(*found));
         ImGui::Dummy({0, 6});

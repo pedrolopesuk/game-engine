@@ -6,10 +6,39 @@
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
-- **Authorized current work:** R2 issue #9, Editor architecture first structural slice. M5 remains
-  deferred; this editor-platform work is explicitly authorized beyond M4 for this run.
+- **Authorized current work:** R2 issue #10, Asset Registry first vertical slice. M5 remains
+  deferred; this R2 work is explicitly authorized beyond M4 for this run.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## R2 issue #10 — Asset Registry (first vertical slice)
+
+ADR 0024 is **Proposed - needs human review**. `resources::AssetRegistry` scans supported image,
+mesh, game-object, audio and navigation files under an asset root and assigns existing ResourceManager
+stable IDs. It reports size/write-time metadata and exposes dependency/referencer queries from the
+manager's existing graph. A per-path refresh updates changed files and removes absent paths; a rename
+is intentionally remove-old/add-new, with no redirect persistence or on-disk format change.
+
+`fps_validate_assets <asset-root>` scans and loads each supported resource, validates GameObject
+references through the existing resolver, invokes a naming-rule hook, prints errors and exits nonzero
+when validation fails. `scripts\\validate-assets.cmd <asset-root>` runs the Release tool. The Content
+Drawer's selected-asset Details now shows both **Depends On** and **Referenced By** from the same
+ResourceManager graph. `resources.asset-registry` covers scan, graph queries, missing references,
+per-file refresh, rename identity and naming-hook failures.
+
+Limits: inventory is in-memory; only resource kinds currently recognized by ResourceManager are
+indexed; arbitrary scene/project/config references, persistent redirects, filesystem watching, tags,
+registry caching/cooked runtime form and bulk refactoring remain future work. Headless validation is a
+first-slice tool rather than a packaged runtime registry. **Pending human verification:** run
+`scripts\\validate-assets.cmd projects\\fps-sandbox\\assets` and confirm success; add a deliberately
+broken `.fpsobj` under a temporary project assets folder and confirm an `ERROR` line and exit code 1;
+open the starter project in `fps_editor`, validate a game-object asset with dependencies, and confirm
+both reference directions display in Content Drawer Details. Review ADR 0024's path-ID rename policy.
+
+Debug and Release builds + CTest passed **24/24** in both configurations. clang-format **20.1.8**,
+`python scripts/check-format.py`, and `git diff --check` pass. `scripts/validate-assets.cmd
+projects\\fps-sandbox\\assets` reports 13 supported assets and zero issues. Automated integration
+coverage confirms the deliberately broken fixture produces an error and nonzero validator exit.
 
 ## R2 issue #9 — Editor architecture (first structural slice)
 
