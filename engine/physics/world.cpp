@@ -216,16 +216,28 @@ struct World::Impl {
             return z * y * x; // Matches core::modelMatrix order (X then Y then Z).
         };
         const auto shapeFor = [](const scene::Entity &entity) -> JPH::RefConst<JPH::Shape> {
+            // Editors produce thin (planes), zero and negative scales; Jolt asserts on degenerate
+            // extents and on a convex radius larger than the thinnest box half extent.
+            static constexpr float minimumHalfExtent = .001f;
+            const auto half = [](float scale) {
+                return std::max(std::abs(scale) * .5f, minimumHalfExtent);
+            };
             const auto &s = entity.transform.scale;
             switch (entity.collider.shape) {
-            case scene::ColliderShape::Box:
-                return new JPH::BoxShape(JPH::Vec3(s.x * .5f, s.y * .5f, s.z * .5f));
+            case scene::ColliderShape::Box: {
+                const JPH::Vec3 extents(half(s.x), half(s.y), half(s.z));
+                const float convexRadius =
+                    std::min(JPH::cDefaultConvexRadius, extents.ReduceMin() * .5f);
+                return new JPH::BoxShape(extents, convexRadius);
+            }
             case scene::ColliderShape::Sphere:
-                return new JPH::SphereShape(s.x * .5f);
+                return new JPH::SphereShape(half(s.x));
             case scene::ColliderShape::Capsule: {
-                const float radius = std::min(s.x, s.z) * .5f;
-                const float height = std::max(0.f, s.y - 2 * radius);
-                return new JPH::CapsuleShape(height * .5f, radius);
+                const float radius = std::min(half(s.x), half(s.z));
+                const float halfHeight = half(s.y) - radius;
+                if (halfHeight <= minimumHalfExtent)
+                    return new JPH::SphereShape(radius);
+                return new JPH::CapsuleShape(halfHeight, radius);
             }
             case scene::ColliderShape::None:
                 return nullptr;

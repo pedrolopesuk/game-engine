@@ -407,6 +407,29 @@ int main(int argc, char **argv) {
                     "parented target must not leave a collider at its old local pose");
         }
         {
+            {
+                // Degenerate editor scales (thin plane boxes, near-zero scale, capsules
+                // shorter than their width) must build valid bodies instead of asserting.
+                scene::Scene degenerate;
+                const auto plane = degenerate.create(
+                    "plane", {{0, 0, 0}, {10, .02f, 10}}, false, {1, 1, 1, 1}, 1, 0,
+                    {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 0});
+                degenerate.create(
+                    "flat-dynamic", {{0, 2, 0}, {1, .0005f, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                    {scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true, true, 0});
+                degenerate.create(
+                    "tiny-sphere", {{3, 2, 0}, {.001f, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                    {scene::ColliderShape::Sphere, scene::ColliderMotion::Dynamic, true, true, 0});
+                degenerate.create(
+                    "squat-capsule", {{-3, 2, 0}, {2, 1, 2}}, false, {1, 1, 1, 1}, 1, 0,
+                    {scene::ColliderShape::Capsule, scene::ColliderMotion::Dynamic, true, true, 0});
+                physics::World world(degenerate.entities());
+                for (int i = 0; i < 30; ++i)
+                    world.step({}, false);
+                require(world.raycast({4, 1, 4}, {0, -1, 0}, 2).has_value() &&
+                            world.raycast({4, 1, 4}, {0, -1, 0}, 2)->entity == plane,
+                        "a thin plane box collider must be created and hit by queries");
+            }
             scene::Scene queryScene;
             const auto box = queryScene.create(
                 "query-target", {{0, 0, 0}, {2, 2, 2}}, false, {1, 1, 1, 1}, 1, 9,
