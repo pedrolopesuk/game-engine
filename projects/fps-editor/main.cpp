@@ -29,6 +29,7 @@
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
+#include "projects/fps-editor/placement.hpp"
 #include "projects/fps-editor/project.hpp"
 #include "projects/fps-editor/scene-panel.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
@@ -79,7 +80,55 @@ struct ViewportDrag {
     float length = 1;
     fps::scene::Scene sceneBefore;
     bool dirtyBefore = false;
+    // Placement (ADR 0041), captured when a Move drag starts: the dragged subtree's bounds, the
+    // Solid in Editor obstacles and the subtree ids excluded from surface picking.
+    fps::editor::Aabb movingBounds;
+    std::vector<fps::editor::Aabb> solids;
+    std::vector<std::uint64_t> excluded;
+    std::vector<fps::scene::Entity> surfaceEntities;
 };
+
+// Axis index of the gizmo's centre handle, shown for Move while Surface Snap is on.
+constexpr int surfaceHandle = 3;
+
+struct PlacementContext {
+    std::vector<std::uint64_t> moving;
+    fps::editor::Aabb bounds;
+    std::vector<fps::editor::Aabb> solids;
+    std::vector<fps::editor::Aabb> surfaces;
+};
+
+// Bounds of the subtree rooted at `root` (visible meshes, or the root alone when none are
+// visible), plus Solid in Editor obstacles and visible surfaces outside that subtree.
+PlacementContext placementContext(const fps::scene::Scene &scene, std::uint64_t root,
+                                  const std::vector<fps::scene::Entity> &world) {
+    PlacementContext context;
+    context.moving = fps::editor::subtree(scene, root);
+    const auto inSubtree = [&](std::uint64_t id) {
+        return std::find(context.moving.begin(), context.moving.end(), id) != context.moving.end();
+    };
+    bool hasBounds = false;
+    fps::editor::Aabb rootBounds;
+    for (const auto &entity : world) {
+        const auto bounds = fps::editor::placementBounds(entity);
+        if (inSubtree(entity.id)) {
+            if (entity.id == root)
+                rootBounds = bounds;
+            if (entity.mesh) {
+                context.bounds = hasBounds ? fps::editor::merged(context.bounds, bounds) : bounds;
+                hasBounds = true;
+            }
+            continue;
+        }
+        if (entity.solidInEditor)
+            context.solids.push_back(bounds);
+        if (entity.mesh)
+            context.surfaces.push_back(bounds);
+    }
+    if (!hasBounds)
+        context.bounds = rootBounds;
+    return context;
+}
 
 enum class PendingDocumentAction { None, Load, OpenScene, OpenProject, CreateProject, Exit };
 
@@ -184,6 +233,7 @@ struct InteractOptions {
     bool pointerOverViewport = false;
     bool focused = false;
     bool selectionOnly = false;
+    bool surfaceSnap = false;
 };
 
 void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
@@ -219,6 +269,24 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
             return;
         }
         const auto ray = fps::editor::viewportRay(camera, viewport, pointer);
+        const auto *keys = SDL_GetKeyboardState(nullptr);
+        const bool alt = keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
+        if (drag.axis == surfaceHandle) {
+            // Surface Snap: rest the dragged bounds on whatever is under the cursor (ADR 0041).
+            const auto hit = fps::editor::raycastSurfaces(ray, drag.surfaceEntities, drag.excluded,
+                                                          camera.nearPlane);
+            if (hit) {
+                try {
+                    scene.setWorldTransform(
+                        drag.entity, fps::editor::placeOnSurface(drag.origin, drag.movingBounds,
+                                                                 hit->point, hit->normal));
+                } catch (const std::exception &error) {
+                    std::cout << "editor event=transform-rejected detail=" << error.what() << '\n'
+                              << std::flush;
+                }
+            }
+            return;
+        }
         const auto coordinate =
             drag.tool == fps::editor::TransformTool::Rotate
                 ? fps::editor::rotationAngle(ray, drag.origin.position, drag.direction)
@@ -227,11 +295,17 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
             const float delta = drag.tool == fps::editor::TransformTool::Rotate
                                     ? std::remainder(*coordinate - drag.coordinate, 6.2831853f)
                                     : *coordinate - drag.coordinate;
-            const auto *keys = SDL_GetKeyboardState(nullptr);
-            const auto transform = fps::editor::applyDrag(
+            auto transform = fps::editor::applyDrag(
                 drag.origin, drag.tool, drag.axis, drag.direction, delta, drag.length,
                 keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT], options.snapStep,
                 options.local);
+            // Solid in Editor: translation stops at contact and slides; Alt ignores it.
+            if (fps::editor::placementCollisionActive(drag.tool, alt, !drag.solids.empty())) {
+                const auto allowed = fps::editor::clampMove(
+                    drag.movingBounds,
+                    fps::editor::subtract(transform.position, drag.origin.position), drag.solids);
+                transform.position = fps::editor::add(drag.origin.position, allowed);
+            }
             try {
                 scene.setWorldTransform(drag.entity, transform);
             } catch (const std::exception &error) {
@@ -250,9 +324,38 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
         if (const auto *entity = scene.find(selected)) {
             auto worldEntity = *entity;
             worldEntity.transform = scene.worldTransform(selected);
-            const int axis = hoveredHandle(
+            int axis = hoveredHandle(
                 moveHandles(worldEntity, camera, viewport, options.tool, options.local), pointer);
+            const bool surfaceMove =
+                options.surfaceSnap && options.tool == fps::editor::TransformTool::Move;
+            if (surfaceMove) {
+                if (const auto centre =
+                        fps::editor::project(camera, viewport, worldEntity.transform.position);
+                    centre && std::abs(pointer.x - centre->x) <= 9 &&
+                    std::abs(pointer.y - centre->y) <= 9)
+                    axis = surfaceHandle;
+            }
             if (axis >= 0) {
+                const auto world = pickableEntities();
+                auto context = placementContext(scene, selected, world);
+                ViewportDrag started;
+                started.entity = selected;
+                started.axis = axis;
+                started.origin = worldEntity.transform;
+                started.tool = options.tool;
+                started.sceneBefore = scene;
+                started.dirtyBefore = dirty;
+                started.movingBounds = context.bounds;
+                started.solids = std::move(context.solids);
+                started.excluded = context.moving;
+                for (const auto &candidate : world)
+                    if (std::find(context.moving.begin(), context.moving.end(), candidate.id) ==
+                        context.moving.end())
+                        started.surfaceEntities.push_back(candidate);
+                if (axis == surfaceHandle) {
+                    drag = std::move(started);
+                    return;
+                }
                 const auto direction = fps::editor::gizmoAxis(worldEntity.transform, options.tool,
                                                               axis, options.local);
                 const auto ray = fps::editor::viewportRay(camera, viewport, pointer);
@@ -265,15 +368,11 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
                     const float depth = fps::editor::dot(
                         fps::editor::subtract(worldEntity.transform.position, camera.position),
                         fps::editor::forward(camera));
-                    drag = {selected,
-                            axis,
-                            worldEntity.transform,
-                            *coordinate,
-                            options.tool,
-                            direction,
-                            90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height,
-                            scene,
-                            dirty};
+                    started.coordinate = *coordinate;
+                    started.direction = direction;
+                    started.length =
+                        90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height;
+                    drag = std::move(started);
                     return;
                 }
             }
@@ -287,8 +386,20 @@ void interactViewport(fps::scene::Scene &scene, std::uint64_t &selected,
 
 void drawViewportSelection(const fps::scene::Entity &entity, const fps::core::Camera &camera,
                            fps::editor::Viewport viewport, const ViewportDrag &drag,
-                           fps::editor::TransformTool tool, bool local = false) {
+                           fps::editor::TransformTool tool, bool local = false,
+                           bool surfaceSnap = false) {
     auto *draw = ImGui::GetBackgroundDrawList();
+    if (surfaceSnap && tool == fps::editor::TransformTool::Move) {
+        // Centre handle: drag it to place the selection on the surface under the cursor.
+        if (const auto centre = fps::editor::project(camera, viewport, entity.transform.position)) {
+            const auto &mouse = ImGui::GetIO().MousePos;
+            const bool hot = drag.axis == surfaceHandle || (std::abs(mouse.x - centre->x) <= 9 &&
+                                                            std::abs(mouse.y - centre->y) <= 9);
+            draw->AddRectFilled({centre->x - 6, centre->y - 6}, {centre->x + 6, centre->y + 6},
+                                hot ? IM_COL32(255, 220, 80, 255) : IM_COL32(235, 235, 240, 220),
+                                2);
+        }
+    }
     draw->PushClipRect({viewport.x, viewport.y},
                        {viewport.x + viewport.width, viewport.y + viewport.height});
     const auto handles = moveHandles(entity, camera, viewport, tool, local);
@@ -802,6 +913,10 @@ void loadEditorLayout(const std::filesystem::path &path,
         return;
     }
     settings.dockExpanded = expanded != 0;
+    // Optional trailing field: older layout files keep Surface Snap off.
+    int surfaceSnap = 0;
+    if (file >> surfaceSnap)
+        settings.surfaceSnap = surfaceSnap == 1;
 }
 
 void saveEditorLayout(const std::filesystem::path &path,
@@ -818,7 +933,7 @@ void saveEditorLayout(const std::filesystem::path &path,
     file << "fps-editor-layout 1\n"
          << settings.rightWidth << ' ' << settings.outlinerHeight << ' '
          << settings.expandedDockHeight << ' ' << (settings.dockExpanded ? 1 : 0) << ' '
-         << settings.bottomTab << '\n';
+         << settings.bottomTab << ' ' << (settings.surfaceSnap ? 1 : 0) << '\n';
     file.close();
     if (!file)
         return;
@@ -3047,6 +3162,47 @@ int main() {
                     fps::editor::frameCamera(camera, scene.worldTransform(entity->id),
                                              viewportWidth / viewportHeight);
             };
+            // Drop to Surface (ADR 0041): straight down onto the first visible bounds below.
+            const auto dropSelectionToSurface = [&] {
+                if (playing || scene.find(selected) == nullptr) {
+                    status = "Drop to Surface: select an actor first";
+                    return;
+                }
+                const auto context =
+                    placementContext(scene, selected, resolvedNavigationEntities());
+                const auto distance = fps::editor::dropDistance(context.bounds, context.surfaces);
+                if (!distance) {
+                    status = "Drop to Surface: nothing below the selection";
+                    return;
+                }
+                if (*distance <= 0) {
+                    status = "Drop to Surface: already resting on a surface";
+                    return;
+                }
+                finishInspectorTransaction();
+                const auto before = scene;
+                try {
+                    auto world = scene.worldTransform(selected);
+                    world.position.y -= *distance;
+                    scene.setWorldTransform(selected, world);
+                    history.recordScene(before);
+                    sceneDirty = true;
+                    status = "Dropped to surface";
+                    std::cout << "editor event=drop-to-surface entity=" << selected
+                              << " distance=" << *distance << '\n'
+                              << std::flush;
+                } catch (const std::exception &error) {
+                    scene = before;
+                    status = std::string("Drop to Surface failed: ") + error.what();
+                }
+            };
+            const auto toggleSurfaceSnap = [&] {
+                layoutSettings.surfaceSnap = !layoutSettings.surfaceSnap;
+                saveEditorLayout(layoutPath, layoutSettings);
+                status = layoutSettings.surfaceSnap
+                             ? "Surface Snap on: drag the Move gizmo centre onto a surface"
+                             : "Surface Snap off";
+            };
 
             // Native menu: keep enabled/checked state current, then run queued commands.
             nativeMenu.setEnabled(MenuNewProject, !playing);
@@ -3064,6 +3220,8 @@ int main() {
             for (int create = MenuCreateCube; create <= MenuCreatePlane; ++create)
                 nativeMenu.setEnabled(create, !playing);
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
+            nativeMenu.setEnabled(MenuDropToSurface, !playing && selected != 0);
+            nativeMenu.setChecked(MenuSurfaceSnap, layoutSettings.surfaceSnap);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
             nativeMenu.setChecked(MenuNavigationOverlay, showNavigation && navigationSystem);
@@ -3161,6 +3319,13 @@ int main() {
                         sceneDirty = true;
                     }
                     break;
+                case MenuDropToSurface:
+                    if (editable)
+                        dropSelectionToSurface();
+                    break;
+                case MenuSurfaceSnap:
+                    toggleSurfaceSnap();
+                    break;
                 case MenuContentDrawer:
                     toggleAssetBrowser();
                     break;
@@ -3241,6 +3406,8 @@ int main() {
                         SDL_MESSAGEBOX_INFORMATION, "Keyboard Shortcuts",
                         "Viewport: RMB fly (WASD/QE), MMB pan, wheel zoom, Alt+LMB orbit\n"
                         "Tools: Q select, W move, E rotate, R scale, F frame, X space, C snap\n"
+                        "Placement: End drop to surface, Alt while moving ignores Solid in "
+                        "Editor\n"
                         "Scene: Ctrl+S save, Ctrl+Z undo, Ctrl+Y redo, Ctrl+Shift+A add actor\n"
                         "Blueprint: Ctrl+Shift+B save the open Game Object Blueprint\n"
                         "Play: Alt+P play, F9 pause/resume, F10 stop",
@@ -3678,6 +3845,8 @@ int main() {
                     ImGui::Separator();
                     if (ImGui::MenuItem("Frame Selected", "F"))
                         frameSelection();
+                    if (ImGui::MenuItem("Drop to Surface", "End"))
+                        dropSelectionToSurface();
                     if (ImGui::MenuItem("Reset Transform"))
                         applySceneEdit("Reset transform",
                                        [&] { fps::editor::resetTransform(scene, id); });
@@ -3866,6 +4035,8 @@ int main() {
                     localSpace = !localSpace;
                 if (pressed(SDL_SCANCODE_C))
                     snapStep = snapStep > 0 ? 0 : defaultSnapStep;
+                if (pressed(SDL_SCANCODE_END))
+                    dropSelectionToSurface();
             }
             // Undo/Redo works anywhere in edit mode, except while typing into a text field.
             if (!playing && navigation == 0 && viewportDrag.axis < 0 && window.input().focused() &&
@@ -3934,7 +4105,7 @@ int main() {
             const InteractOptions options{activeTool,          snapStep,
                                           localSpace,          !playing && navigation == 0,
                                           pointerOverViewport, window.input().focused(),
-                                          selectionMode};
+                                          selectionMode,       layoutSettings.surfaceSnap};
             interactViewport(scene, selected, camera, viewport, viewportDrag, history, sceneDirty,
                              options, resolvedNavigationEntities);
             // A quick right-click that did not fly the camera opens the actor (or empty-scene)
@@ -4475,8 +4646,15 @@ int main() {
                         }
                     }
                     if ((!inspectorFilter.IsActive() || inspectorFilter.PassFilter("Advanced") ||
-                         inspectorFilter.PassFilter("Id")) &&
+                         inspectorFilter.PassFilter("Id") || inspectorFilter.PassFilter("Solid")) &&
                         ui::section("Advanced", false)) {
+                        fieldLabel("Solid in Editor");
+                        if (ImGui::Checkbox("##solid-in-editor", &entity->solidInEditor))
+                            inspectorChanged = true;
+                        ImGui::SetItemTooltip(
+                            "Editor only: Move gizmo drags stop at this actor's bounds instead "
+                            "of passing through (hold Alt to ignore). Does not affect Play or "
+                            "physics.");
                         fieldLabel("Entity Id");
                         ImGui::TextDisabled("%llu", static_cast<unsigned long long>(entity->id));
                         ImGui::TextDisabled("Scene values are versioned and project-relative.");
@@ -5467,7 +5645,8 @@ int main() {
                 // group, vertically centered in the footer, left of the frame timing.
                 constexpr float snapButton = 28;
                 constexpr float snapFieldWidth = 54;
-                const float snapGroupWidth = snapButton + 4 + snapFieldWidth;
+                // Surface Snap toggle (ADR 0041) sits right after the grid snap step field.
+                const float snapGroupWidth = snapButton + 4 + snapFieldWidth + 4 + snapButton;
                 const float snapX = layout.status.width - timingWidth - 20 - snapGroupWidth;
                 const float messageWidth = std::max(0.f, snapX - ImGui::GetCursorPosX() - 16);
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -5496,6 +5675,15 @@ int main() {
                     ImGui::SetNextItemWidth(snapFieldWidth);
                     ui::dragFloat("##snap", &snapStep, defaultSnapStep, .05f, 0.f, 45.f,
                                   snapStep > 0 ? "%.2f" : "off", 0, "Snap step (units / degrees)");
+                    ImGui::SameLine();
+                    if (ui::toolButton({.id = "surface-snap",
+                                        .icon = ui::Icon::SurfaceSnap,
+                                        .tooltip = "Surface Snap: drag the Move gizmo centre to "
+                                                   "place the selection on the surface under "
+                                                   "the cursor",
+                                        .active = layoutSettings.surfaceSnap,
+                                        .size = {snapButton, snapButton}}))
+                        toggleSurfaceSnap();
                     ImGui::EndDisabled();
                     ImGui::PopStyleVar(2);
                     ImGui::PushFont(ui::fonts().caption);
@@ -5536,7 +5724,7 @@ int main() {
                     auto worldEntity = *entity;
                     worldEntity.transform = scene.worldTransform(entity->id);
                     drawViewportSelection(worldEntity, camera, viewport, viewportDrag, activeTool,
-                                          localSpace);
+                                          localSpace, layoutSettings.surfaceSnap);
                 }
             }
             // A drag from an asset tile can be dropped into the unobstructed scene viewport.

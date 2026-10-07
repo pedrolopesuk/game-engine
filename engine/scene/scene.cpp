@@ -131,6 +131,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "texture \"\"\n";
             if (fromVersion == 6)
                 output << "gameobject \"\"\nweapon-overrides 0\n";
+            if (fromVersion == 10)
+                output << "editor 0\n"; // Not solid in editor (ADR 0041).
             meshLine.clear();
         }
         output << line << '\n';
@@ -299,7 +301,8 @@ bool Scene::sameContent(const Scene &other) const {
         if (a.id != b.id || a.name != b.name || a.mesh != b.mesh || a.tiling != b.tiling ||
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
             a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
-            a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
+            a.solidInEditor != b.solidInEditor || a.collider.shape != b.collider.shape ||
+            a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
             a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
@@ -539,6 +542,7 @@ void Scene::save(const std::filesystem::path &path) const {
             writeOptional(overrides.weapon->range);
         }
         text << '\n';
+        text << "editor " << (entity.solidInEditor ? 1 : 0) << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -660,6 +664,9 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("entity texture block is truncated");
         if (!std::getline(file, gameObjectLine) || !std::getline(file, overridesLine))
             fail("entity game-object instance block is truncated");
+        std::string editorLine;
+        if (!std::getline(file, editorLine))
+            fail("entity editor block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -820,6 +827,13 @@ Scene Scene::load(const std::filesystem::path &path) {
         }
         if (instance->gameObject)
             validateGameObjectOverrides(instance->gameObject->overrides);
+        std::istringstream editorStream(editorLine);
+        std::string editorKeyword;
+        int solid = 0;
+        if (!(editorStream >> editorKeyword >> solid) || editorKeyword != "editor" ||
+            (solid != 0 && solid != 1) || !(editorStream >> std::ws).eof())
+            fail("malformed editor line: expected 'editor 0' or 'editor 1'");
+        instance->solidInEditor = solid == 1;
         lastId = id;
         scene.nextId = id + 1;
     }

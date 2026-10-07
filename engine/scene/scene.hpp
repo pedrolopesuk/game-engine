@@ -31,6 +31,9 @@ struct Entity {
     std::string meshAsset;    // Empty = built-in cube; otherwise project-assets-relative .fpsmesh.
     std::string textureAsset; // Empty = project checker; otherwise project-relative BMP/PNG/JPEG.
     std::optional<GameObjectInstance> gameObject;
+    // Editor-only placement blocker (ADR 0041): gizmo moves stop at this entity's bounds. Never
+    // read by Play, physics or the sandbox.
+    bool solidInEditor = false;
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
@@ -69,10 +72,11 @@ class Scene {
   public:
     // v8: collider records carry physics material (friction, restitution, surface) and
     // collision channels (object layer bit, response mask). v9: collider records append body
-    // // physics (mass override, linear/angular damping, gravity). v10: collider records append air
+    // physics (mass override, linear/angular damping, gravity). v10: collider records append air
     // drag coefficient and initial velocity, an optional `world-physics` record holds gravity and
-    // air density, and meshAsset may name a built-in shape ("builtin:sphere"); v1-v9 migrate.
-    static constexpr std::uint32_t formatVersion = 10;
+    // air density, and meshAsset may name a built-in shape ("builtin:sphere"). v11: each entity
+    // block ends with an `editor <solid>` record (ADR 0041); v1-v10 migrate.
+    static constexpr std::uint32_t formatVersion = 11;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

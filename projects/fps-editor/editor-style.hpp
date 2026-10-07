@@ -240,6 +240,7 @@ enum class Icon {
     NavMesh,
     NavBake,
     NavRoute,
+    SurfaceSnap,
 };
 
 namespace detail {
@@ -374,6 +375,13 @@ inline void drawVectorIcon(ImDrawList *draw, Icon icon, ImVec2 c, ImU32 col) {
         draw->AddCircle(at(6, -5), 2.4f, col, 0, 1.3f);
         break;
     }
+    case Icon::SurfaceSnap:
+        // Box with a down arrow resting on a ground line: place on surface.
+        draw->AddLine(at(-7, 6), at(7, 6), col, 1.4f);
+        draw->AddRect(at(-3.5f, -0.5f), at(3.5f, 5), col, 0, 0, 1.2f);
+        draw->AddLine(at(0, -7), at(0, -3), col, 1.2f);
+        detail::arrowHead(draw, at(0, -3.5f), {0, 1}, 2.5f, col);
+        break;
     case Icon::Collision:
         draw->AddRect(at(-6.5f, -3), at(3, 6.5f), col, 0, 0, 1.2f);
         draw->AddRect(at(-3, -6.5f), at(6.5f, 3), col, 0, 0, 1.2f);
@@ -488,6 +496,7 @@ inline unsigned int iconGlyph(Icon icon) {
     case Icon::NavMesh:
     case Icon::NavBake:
     case Icon::NavRoute:
+    case Icon::SurfaceSnap:
         return 0;
     }
     return 0;

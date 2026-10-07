@@ -47,6 +47,9 @@ enum MenuCommand : int {
     MenuCreateCylinder,
     MenuCreateCapsule,
     MenuCreatePlane,
+    // Placement (ADR 0041).
+    MenuDropToSurface,
+    MenuSurfaceSnap,
 };
 
 struct EditorCommand {

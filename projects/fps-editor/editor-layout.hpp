@@ -18,6 +18,8 @@ struct EditorLayoutSettings {
     float expandedDockHeight = 0;
     bool dockExpanded = false;
     int bottomTab = 0;
+    // Footer "Surface Snap" toggle (ADR 0041); optional trailing field in the layout file.
+    bool surfaceSnap = false;
 };
 
 struct EditorLayout {

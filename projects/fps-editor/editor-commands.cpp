@@ -55,6 +55,8 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuRedo, "Redo", "Ctrl+Y", "Edit"});
     commands.add({MenuAddActor, "Add Actor", "Ctrl+Shift+A", "Edit"});
     commands.add({MenuDeleteSelected, "Delete Selected", "Del", "Edit"});
+    commands.add({MenuDropToSurface, "Drop to Surface", "End", "Edit"});
+    commands.add({MenuSurfaceSnap, "Toggle Surface Snap", {}, "Edit"});
     commands.add({MenuCreateCube, "Shape: Cube", {}, "Create"});
     commands.add({MenuCreateSphere, "Shape: Sphere", {}, "Create"});
     commands.add({MenuCreateCylinder, "Shape: Cylinder", {}, "Create"});

@@ -324,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..10");
+                "unsupported version 99 for fps-scene; expected 1..11");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -528,6 +528,33 @@ int main() {
         auto badWorld = version9;
         badWorld.world().physics.airDensity = 2001;
         rejects([&] { badWorld.save(file); }, "air density is outside");
+        // v11 (ADR 0041): editor-only "Solid in Editor" flag; v10 migrates to not solid.
+        write(v10Entity("collider 1 0 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 0 0 0"));
+        const auto version10 = scene::Scene::load(file);
+        require(!version10.find(9)->solidInEditor,
+                "version-10 migration must default Solid in Editor to off");
+        auto solid = version10;
+        solid.find(9)->solidInEditor = true;
+        require(!solid.sameContent(version10), "Solid in Editor edits must mark content changed");
+        solid.save(file);
+        {
+            std::ifstream saved(file, std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(saved),
+                                   std::istreambuf_iterator<char>()};
+            require(text.rfind("fps-scene 11\n", 0) == 0 &&
+                        text.find("\neditor 1\nend\n") != std::string::npos,
+                    "scene v11 must write the editor record before end");
+        }
+        const auto reloadedSolid = scene::Scene::load(file);
+        require(reloadedSolid.sameContent(solid) && reloadedSolid.find(9)->solidInEditor,
+                "Solid in Editor must survive a version-11 save/load");
+        for (const auto *bad : {"editor 2", "editor", "editor 1 1", "solid 1"}) {
+            write("fps-scene 11\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+                  "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 0 0 0\n"
+                  "parent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\nweapon-overrides 0\n" +
+                  std::string(bad) + "\nend\n");
+            rejects([&] { scene::Scene::load(file); }, "malformed editor line");
+        }
         // ADR 0040: built-in shape mesh references.
         auto shapes = version9;
         for (const auto shape : scene::builtinShapes) {

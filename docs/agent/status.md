@@ -362,6 +362,12 @@ Every runtime capability added overnight that has editable data now has editor U
 - Built-in shapes: `builtin:cube|sphere|cylinder|capsule|plane` mesh ids (empty = cube),
   procedural meshes cached by the renderer, Create > Shape menu/palette/context menu with
   matching colliders, Static Mesh picker (ADR 0040, Proposed). Native visual check pending.
+- Editor placement (edit mode only): per-actor Advanced > "Solid in Editor" (scene v11, v10
+  migrates to off) clamps Move-gizmo drags with swept-AABB stop + slide (Alt ignores); End /
+  Edit > "Drop to Surface"; footer "Surface Snap" toggle (persisted in the editor layout prefs)
+  adds a Move-gizmo centre handle that rests the selection on the surface under the cursor.
+  Pure helpers in `projects/fps-editor/placement.hpp`, test `editor.placement` (ADR 0041,
+  Proposed). Native check pending.
 - Audio emitter: mixer bus, attenuation curve, priority.
 - World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
   saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.
