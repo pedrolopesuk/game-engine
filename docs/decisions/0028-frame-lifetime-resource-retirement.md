@@ -46,6 +46,16 @@ lifetime model is a prerequisite rather than a side task.
    because these passes share one `VkRenderPass`, its attachment ops/layouts realize the compiled
    transitions. `RendererStats::framePasses` reports the executed pass count.
 
+8. **First multi-pass frame.** The scene render pass (scene, HUD, editor UI) now targets an
+   offscreen color image per swapchain image (swapchain format, color-attachment + sampled; the
+   driver must support both, else an actionable error). A `composite` pass reads it and writes the
+   swapchain image through a dedicated present render pass and a fullscreen-triangle `texelFetch`
+   copy (exact 1:1, no filtering; sRGB decode/encode round-trips 8-bit values). The frame graph's
+   compiled `color-attachment -> shader-read` transition for the scene color is recorded as an
+   explicit `vkCmdPipelineBarrier` via an engine-state -> Vulkan layout/access/stage mapping;
+   backbuffer transitions are realized by the present render pass. `RendererStats::graphBarriers`
+   counts recorded graph barriers. This is the hook for post-processing passes.
+
 ## Alternatives considered
 
 - **Keep `vkDeviceWaitIdle`** - simplest but stalls every animated frame.
@@ -65,6 +75,5 @@ lifetime model is a prerequisite rather than a side task.
 
 ## Remaining for issue #24
 
-Mapping compiled transitions to Vulkan barriers/render passes once a frame has more than one
-render pass, transient resource allocation/aliasing from the computed lifetimes, GPU memory sub-allocation decision, shader permutation/cache, splitting
+Transient resource allocation/aliasing from the computed lifetimes, GPU memory sub-allocation decision, shader permutation/cache, splitting
 `renderer.cpp` into cohesive translation units, multithreaded recording.

@@ -234,6 +234,20 @@ struct Renderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
     };
     std::vector<Depth> depths;
+    // Offscreen scene color per swapchain image. The scene render pass (scene, HUD, editor UI)
+    // targets it; the composite pass samples it into the swapchain image. The frame graph's
+    // color-attachment -> shader-read transition between them is recorded as an explicit barrier.
+    std::vector<Depth> sceneColors;
+    VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
+    VkRenderPass presentRenderPass = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> presentFramebuffers;
+    VkPipelineLayout compositeLayout = VK_NULL_HANDLE;
+    VkPipeline compositePipeline = VK_NULL_HANDLE;
+    VkShaderModule compositeVertex = VK_NULL_HANDLE;
+    VkShaderModule compositeFragment = VK_NULL_HANDLE;
+    VkSampler compositeSampler = VK_NULL_HANDLE;
+    VkDescriptorPool compositePool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> compositeSets;
     core::Camera camera;
     struct Vertex {
         core::Vec3 position;
@@ -1653,6 +1667,18 @@ struct Renderer::Impl {
         loadShader("overlay.frag.spv", overlayFragment);
         loadShader("ui.vert.spv", uiVertex);
         loadShader("ui.frag.spv", uiFragment);
+        loadShader("composite.vert.spv", compositeVertex);
+        loadShader("composite.frag.spv", compositeFragment);
+        VkSamplerCreateInfo compositeSampling{};
+        compositeSampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        compositeSampling.magFilter = VK_FILTER_NEAREST;
+        compositeSampling.minFilter = VK_FILTER_NEAREST;
+        compositeSampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        compositeSampling.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        compositeSampling.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        compositeSampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(device, &compositeSampling, nullptr, &compositeSampler),
+              "create composite sampler");
         for (std::size_t i = 0; i < targetTints.size(); ++i) {
             targetTints[i] = scene::arenaTargets[i].tint;
         }
@@ -1869,6 +1895,118 @@ struct Renderer::Impl {
         uiInfo.layout = uiLayout;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &uiInfo, nullptr, &uiPipeline),
               "create UI graphics pipeline");
+        createCompositePipeline(raster, samples, viewport);
+    }
+
+    // Fullscreen copy of the offscreen scene color into the swapchain image. Shares the UI's
+    // single combined-image-sampler set layout; built against the present render pass.
+    void createCompositePipeline(const VkPipelineRasterizationStateCreateInfo &raster,
+                                 const VkPipelineMultisampleStateCreateInfo &samples,
+                                 const VkPipelineViewportStateCreateInfo &viewport) {
+        if (!compositeLayout) {
+            VkPipelineLayoutCreateInfo layout{};
+            layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            layout.setLayoutCount = 1;
+            layout.pSetLayouts = &uiSetLayout;
+            check(vkCreatePipelineLayout(device, &layout, nullptr, &compositeLayout),
+                  "create composite pipeline layout");
+        }
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        for (auto &stage : stages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = compositeVertex;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = compositeFragment;
+        VkPipelineVertexInputStateCreateInfo noVertices{};
+        noVertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineColorBlendAttachmentState opaque{};
+        opaque.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        blend.attachmentCount = 1;
+        blend.pAttachments = &opaque;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = static_cast<std::uint32_t>(stages.size());
+        info.pStages = stages.data();
+        info.pVertexInputState = &noVertices;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = compositeLayout;
+        info.renderPass = presentRenderPass;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr,
+                                        &compositePipeline),
+              "create composite graphics pipeline");
+    }
+
+    // Engine resource state -> Vulkan image layout/access/stage for explicit frame graph barriers.
+    struct VulkanState {
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkAccessFlags access = 0;
+        VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    };
+
+    static VulkanState vulkanState(ResourceState state) {
+        switch (state) {
+        case ResourceState::Undefined:
+            return {};
+        case ResourceState::ColorAttachment:
+            return {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+        case ResourceState::DepthAttachment:
+            return {VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT};
+        case ResourceState::ShaderRead:
+            return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
+        case ResourceState::TransferSource:
+            return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT};
+        case ResourceState::TransferDestination:
+            return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT};
+        case ResourceState::Present:
+            return {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT};
+        }
+        throw std::logic_error("renderer frame graph state has no Vulkan mapping");
+    }
+
+    void recordTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
+                          const FrameTransition &transition) {
+        const auto from = vulkanState(transition.from);
+        const auto to = vulkanState(transition.to);
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.srcAccessMask = from.access;
+        barrier.dstAccessMask = to.access;
+        barrier.oldLayout = from.layout;
+        barrier.newLayout = to.layout;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(commands, from.stage, to.stage, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        ++stats.graphBarriers;
     }
 
     VkRect2D sceneScissor() const {
@@ -2122,6 +2260,30 @@ struct Renderer::Impl {
             }
         }
         framebuffers.clear();
+        for (const auto framebuffer : presentFramebuffers) {
+            if (framebuffer)
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+        presentFramebuffers.clear();
+        if (compositePipeline)
+            vkDestroyPipeline(device, compositePipeline, nullptr);
+        compositePipeline = VK_NULL_HANDLE;
+        if (compositePool)
+            vkDestroyDescriptorPool(device, compositePool, nullptr);
+        compositePool = VK_NULL_HANDLE;
+        compositeSets.clear();
+        for (const auto &target : sceneColors) {
+            if (target.view)
+                vkDestroyImageView(device, target.view, nullptr);
+            if (target.image)
+                vkDestroyImage(device, target.image, nullptr);
+            if (target.memory)
+                vkFreeMemory(device, target.memory, nullptr);
+        }
+        sceneColors.clear();
+        if (presentRenderPass)
+            vkDestroyRenderPass(device, presentRenderPass, nullptr);
+        presentRenderPass = VK_NULL_HANDLE;
         if (pipeline) {
             vkDestroyPipeline(device, pipeline, nullptr);
         }
@@ -2177,6 +2339,101 @@ struct Renderer::Impl {
         images.clear();
     }
 
+    void createSceneColor(Depth &target) {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = swapchainFormat;
+        image.extent = {extent.width, extent.height, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &target.image), "create scene color image");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device, target.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, target.memory);
+        check(vkBindImageMemory(device, target.image, target.memory, 0), "bind scene color memory");
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = target.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = swapchainFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        check(vkCreateImageView(device, &view, nullptr, &target.view), "create scene color view");
+    }
+
+    void createPresentRenderPass(VkFormat format) {
+        VkAttachmentDescription attachment{};
+        attachment.format = format;
+        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        // The composite triangle overwrites every pixel.
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &reference;
+        // Swapchain acquisition is waited at color-attachment output; order the layout
+        // transition and writes after it.
+        VkSubpassDependency dependency{};
+        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependency.dstSubpass = 0;
+        dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo pass{};
+        pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        pass.attachmentCount = 1;
+        pass.pAttachments = &attachment;
+        pass.subpassCount = 1;
+        pass.pSubpasses = &subpass;
+        pass.dependencyCount = 1;
+        pass.pDependencies = &dependency;
+        check(vkCreateRenderPass(device, &pass, nullptr, &presentRenderPass),
+              "create present render pass");
+    }
+
+    void createCompositeDescriptors(std::uint32_t count) {
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count};
+        VkDescriptorPoolCreateInfo pool{};
+        pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool.maxSets = count;
+        pool.poolSizeCount = 1;
+        pool.pPoolSizes = &size;
+        check(vkCreateDescriptorPool(device, &pool, nullptr, &compositePool),
+              "create composite descriptor pool");
+        compositeSets.assign(count, VK_NULL_HANDLE);
+        const std::vector<VkDescriptorSetLayout> layouts(count, uiSetLayout);
+        VkDescriptorSetAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool = compositePool;
+        allocation.descriptorSetCount = count;
+        allocation.pSetLayouts = layouts.data();
+        check(vkAllocateDescriptorSets(device, &allocation, compositeSets.data()),
+              "allocate composite descriptor sets");
+    }
+
+    void writeCompositeDescriptor(std::uint32_t image) {
+        const VkDescriptorImageInfo info{compositeSampler, sceneColors[image].view,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = compositeSets[image];
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
     bool recreateSwapchain() {
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
             return false;
@@ -2228,6 +2485,17 @@ struct Renderer::Impl {
         if (format.format == VK_FORMAT_UNDEFINED) {
             format.format = VK_FORMAT_B8G8R8A8_SRGB;
         }
+        {
+            VkFormatProperties properties{};
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, format.format, &properties);
+            constexpr VkFormatFeatureFlags offscreen =
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            if ((properties.optimalTilingFeatures & offscreen) != offscreen)
+                throw std::runtime_error(
+                    "renderer GPU cannot render to and sample the swapchain color format "
+                    "offscreen; update the graphics driver");
+        }
+        swapchainFormat = format.format;
         auto imageCount = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount != 0) {
             imageCount = std::min(imageCount, capabilities.maxImageCount);
@@ -2274,6 +2542,8 @@ struct Renderer::Impl {
         framebuffers.resize(count, VK_NULL_HANDLE);
         presentationReady.resize(count, VK_NULL_HANDLE);
         depths.resize(count);
+        sceneColors.resize(count);
+        presentFramebuffers.resize(count, VK_NULL_HANDLE);
         VkAttachmentDescription attachment{};
         attachment.format = format.format;
         attachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -2282,7 +2552,9 @@ struct Renderer::Impl {
         attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        // The scene pass renders offscreen; the frame graph moves the image to shader-read for the
+        // composite pass with an explicit barrier.
+        attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentDescription depthAttachment{};
         depthAttachment.format = depthFormat;
         depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -2321,7 +2593,9 @@ struct Renderer::Impl {
         pass.dependencyCount = 1;
         pass.pDependencies = &dependency;
         check(vkCreateRenderPass(device, &pass, nullptr, &renderPass), "create clear render pass");
+        createPresentRenderPass(format.format);
         createPipeline();
+        createCompositeDescriptors(count);
         for (std::uint32_t i = 0; i < count; ++i) {
             VkImageViewCreateInfo view{};
             view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -2335,7 +2609,8 @@ struct Renderer::Impl {
                   "create swapchain image view");
             VkFramebufferCreateInfo framebuffer{};
             createDepth(depths[i]);
-            const std::array framebufferViews{views[i], depths[i].view};
+            createSceneColor(sceneColors[i]);
+            const std::array framebufferViews{sceneColors[i].view, depths[i].view};
             framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             framebuffer.renderPass = renderPass;
             framebuffer.attachmentCount = 2;
@@ -2345,6 +2620,14 @@ struct Renderer::Impl {
             framebuffer.layers = 1;
             check(vkCreateFramebuffer(device, &framebuffer, nullptr, &framebuffers[i]),
                   "create clear framebuffer");
+            VkFramebufferCreateInfo presentFramebuffer = framebuffer;
+            presentFramebuffer.renderPass = presentRenderPass;
+            presentFramebuffer.attachmentCount = 1;
+            presentFramebuffer.pAttachments = &views[i];
+            check(
+                vkCreateFramebuffer(device, &presentFramebuffer, nullptr, &presentFramebuffers[i]),
+                "create present framebuffer");
+            writeCompositeDescriptor(i);
             VkSemaphoreCreateInfo semaphore{};
             semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
             check(vkCreateSemaphore(device, &semaphore, nullptr, &presentationReady[i]),
@@ -2402,30 +2685,73 @@ struct Renderer::Impl {
         pass.renderArea.extent = extent;
         pass.clearValueCount = 2;
         pass.pClearValues = clears.data();
-        vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
-        // The frame graph is the authoritative pass list and order. All current passes share one
-        // forward render pass whose attachment load/store ops and initial/final layouts encode the
-        // compiled transitions (undefined -> attachment, attachment -> present), so no explicit
-        // barriers are recorded yet; multi-pass frames will map compiled transitions to barriers.
+        // The frame graph is the authoritative pass list, order and transition source. Scene, HUD
+        // and editor UI share the offscreen scene render pass (its load/store ops and layouts
+        // realize their attachment transitions). The composite pass reads the scene color: its
+        // compiled color-attachment -> shader-read transition is recorded as an explicit barrier,
+        // and the present render pass realizes backbuffer undefined -> attachment -> present.
         FrameGraph graph;
         const auto backbuffer = graph.createResource(
             {"backbuffer", true, ResourceState::Undefined, ResourceState::Present});
+        const auto sceneColor = graph.createResource({"scene-color"});
         const auto depthTarget = graph.createResource({"scene-depth"});
+        bool scenePassOpen = false;
         graph.addPass("scene",
-                      {{backbuffer, ResourceState::ColorAttachment, true},
+                      {{sceneColor, ResourceState::ColorAttachment, true},
                        {depthTarget, ResourceState::DepthAttachment, true}},
-                      [&](const CompiledFramePass &) { drawScene(frame.commands); });
-        graph.addPass("hud", {{backbuffer, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &) {
+                          vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+                          scenePassOpen = true;
+                          drawScene(frame.commands);
+                      });
+        graph.addPass("hud", {{sceneColor, ResourceState::ColorAttachment, true}},
                       [&](const CompiledFramePass &) { drawHud(frame.commands); });
         const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
         if (drawUiPass)
-            graph.addPass("editor-ui", {{backbuffer, ResourceState::ColorAttachment, true}},
+            graph.addPass("editor-ui", {{sceneColor, ResourceState::ColorAttachment, true}},
                           [&](const CompiledFramePass &) { recordUi(frame); });
+        graph.addPass("composite",
+                      {{sceneColor, ResourceState::ShaderRead, false},
+                       {backbuffer, ResourceState::ColorAttachment, true}},
+                      [&](const CompiledFramePass &entry) {
+                          if (scenePassOpen) {
+                              vkCmdEndRenderPass(frame.commands);
+                              scenePassOpen = false;
+                          }
+                          for (const auto &transition : entry.before) {
+                              // Backbuffer transitions are realized by the present render pass.
+                              if (transition.resource == sceneColor &&
+                                  transition.from != transition.to)
+                                  recordTransition(frame.commands, sceneColors.at(image).image,
+                                                   VK_IMAGE_ASPECT_COLOR_BIT, transition);
+                          }
+                          recordComposite(frame.commands, image);
+                      });
         const auto compiled = graph.execute();
         stats.framePasses = static_cast<std::uint32_t>(compiled.order.size());
-        vkCmdEndRenderPass(frame.commands);
+        if (scenePassOpen)
+            throw std::logic_error("renderer frame graph left the scene render pass open");
         check(vkEndCommandBuffer(frame.commands), "end frame commands");
         return submitAndPresent(frame, image, acquired);
+    }
+
+    void recordComposite(VkCommandBuffer commands, std::uint32_t image) {
+        VkRenderPassBeginInfo present{};
+        present.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        present.renderPass = presentRenderPass;
+        present.framebuffer = presentFramebuffers.at(image);
+        present.renderArea.extent = extent;
+        vkCmdBeginRenderPass(commands, &present, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport fullViewport{
+            0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
+        const VkRect2D fullScissor{{0, 0}, extent};
+        vkCmdSetViewport(commands, 0, 1, &fullViewport);
+        vkCmdSetScissor(commands, 0, 1, &fullScissor);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1,
+                                &compositeSets.at(image), 0, nullptr);
+        vkCmdDraw(commands, 3, 1, 0, 0);
+        vkCmdEndRenderPass(commands);
     }
 
     void recordUi(Frame &frame) {
@@ -2613,6 +2939,14 @@ struct Renderer::Impl {
             if (uiFragment) {
                 vkDestroyShaderModule(device, uiFragment, nullptr);
             }
+            if (compositeLayout)
+                vkDestroyPipelineLayout(device, compositeLayout, nullptr);
+            if (compositeSampler)
+                vkDestroySampler(device, compositeSampler, nullptr);
+            if (compositeVertex)
+                vkDestroyShaderModule(device, compositeVertex, nullptr);
+            if (compositeFragment)
+                vkDestroyShaderModule(device, compositeFragment, nullptr);
             if (uiPool) {
                 vkDestroyDescriptorPool(device, uiPool, nullptr);
             }

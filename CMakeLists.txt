@@ -121,7 +121,7 @@ if(NOT FPS_GLSLC)
     message(FATAL_ERROR "glslc is required for scene shaders. Install Vulkan SDK 1.3.296.0 or set FPS_GLSLC.")
 endif()
 set(FPS_SHADER_OUTPUTS)
-foreach(shader scene overlay ui)
+foreach(shader scene overlay ui composite)
     foreach(stage vert frag)
         set(output "${CMAKE_BINARY_DIR}/shaders/${shader}.${stage}.spv")
         add_custom_command(OUTPUT "${output}"

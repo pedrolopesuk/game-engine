@@ -40,6 +40,8 @@ struct RendererStats {
     std::uint64_t deferredReleases = 0;
     // Passes executed by the last recorded frame graph (scene, HUD, optional editor UI).
     std::uint32_t framePasses = 0;
+    // Explicit image barriers recorded from frame graph transitions (cumulative).
+    std::uint64_t graphBarriers = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts

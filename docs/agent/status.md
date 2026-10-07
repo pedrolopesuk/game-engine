@@ -29,8 +29,11 @@ Verification: strict Debug and Release `--gpu-tests` (validation + synchronizati
 assert zero device-idle waits across 24 animated update frames and across an in-flight override
 replacement, with no validation warnings or errors.
 
-Limits: compiled transitions are realized by the single forward render pass, not yet mapped to
-explicit barriers; the editor UI font texture upload
+The scene now renders offscreen and a composite pass copies it to the swapchain; the graph's
+scene-color transition is an explicit barrier (`graphBarriers`). Strict GPU tests stay validation-
+and sync-clean, and the renderer visual capture matched its reference colors.
+
+Limits: transient images are not yet allocated/aliased by the graph; the editor UI font texture upload
 still waits for the device; `renderer.cpp` is not split yet. Pending human verification:
 watch the animated banner in sandbox/editor Play for flicker or stale frames.
 
