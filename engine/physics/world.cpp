@@ -88,6 +88,8 @@ struct Registration {
 constexpr JPH::ObjectLayer staticLayer = 0;
 constexpr JPH::ObjectLayer characterQueryLayer = 1;
 constexpr JPH::ObjectLayer targetLayer = 2;
+// Dynamic/kinematic scene bodies: collide with everything, including each other.
+constexpr JPH::ObjectLayer movingLayer = 3;
 
 struct BodyMetadata {
     JPH::BodyID id;
@@ -142,15 +144,18 @@ class BroadLayers final : public JPH::BroadPhaseLayerInterface {
 class LayerPairs final : public JPH::ObjectLayerPairFilter {
   public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        return (a == characterQueryLayer && (b == staticLayer || b == targetLayer)) ||
-               (b == characterQueryLayer && (a == staticLayer || a == targetLayer));
+        const auto solid = [](JPH::ObjectLayer layer) {
+            return layer == staticLayer || layer == targetLayer || layer == movingLayer;
+        };
+        return (a == characterQueryLayer && solid(b)) || (b == characterQueryLayer && solid(a)) ||
+               (a == movingLayer && solid(b)) || (b == movingLayer && solid(a));
     }
 };
 
 class BroadPairs final : public JPH::ObjectVsBroadPhaseLayerFilter {
   public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer) const override {
-        return layer == characterQueryLayer;
+        return layer == characterQueryLayer || layer == movingLayer;
     }
 };
 
@@ -185,6 +190,15 @@ struct World::Impl {
         : tuning(settings) {
         system.Init(64, 0, 128, 128, broadLayers, broadPairs, layerPairs);
         system.SetGravity({0, -settings.gravity, 0});
+        // ADR 0036: friction combines as the geometric mean (Jolt default), restitution as the
+        // max of both bodies so a bouncy body bounces on a default 0-restitution floor.
+        system.SetCombineFriction(
+            [](const JPH::Body &a, const JPH::SubShapeID &, const JPH::Body &b,
+               const JPH::SubShapeID &) { return std::sqrt(a.GetFriction() * b.GetFriction()); });
+        system.SetCombineRestitution([](const JPH::Body &a, const JPH::SubShapeID &,
+                                        const JPH::Body &b, const JPH::SubShapeID &) {
+            return std::max(a.GetRestitution(), b.GetRestitution());
+        });
         auto &interface = system.GetBodyInterface();
         bodies.reserve(entities.size());
         const auto quaternion = [](core::Vec3 radians) {
@@ -215,12 +229,18 @@ struct World::Impl {
             if (!shape) {
                 continue;
             }
-            const auto motion = entity.collider.motion == scene::ColliderMotion::Dynamic
-                                    ? JPH::EMotionType::Dynamic
-                                : entity.collider.motion == scene::ColliderMotion::Kinematic
-                                    ? JPH::EMotionType::Kinematic
-                                    : JPH::EMotionType::Static;
-            const JPH::ObjectLayer layer = entity.collider.target != 0 ? targetLayer : staticLayer;
+            // A dynamic collider with physics collision disabled would be a sensor falling
+            // forever; it is held kinematic so query-only entities never move by themselves.
+            const auto motion =
+                entity.collider.motion == scene::ColliderMotion::Dynamic
+                    ? (entity.collider.collisionEnabled ? JPH::EMotionType::Dynamic
+                                                        : JPH::EMotionType::Kinematic)
+                : entity.collider.motion == scene::ColliderMotion::Kinematic
+                    ? JPH::EMotionType::Kinematic
+                    : JPH::EMotionType::Static;
+            const JPH::ObjectLayer layer = motion != JPH::EMotionType::Static ? movingLayer
+                                           : entity.collider.target != 0      ? targetLayer
+                                                                              : staticLayer;
             JPH::BodyCreationSettings body(shape,
                                            JPH::RVec3(entity.transform.position.x,
                                                       entity.transform.position.y,
@@ -549,6 +569,21 @@ std::optional<core::Vec3> World::bodyPosition(std::uint64_t entity) const {
                 return value(lock.GetBody().GetPosition());
         }
     return std::nullopt;
+}
+
+std::vector<BodyTransform> World::dynamicBodyTransforms() const {
+    std::vector<BodyTransform> transforms;
+    for (const auto &metadata : impl->bodyMetadata) {
+        if (metadata.entity == 0)
+            continue;
+        JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), metadata.id);
+        if (!lock.Succeeded() || lock.GetBody().IsStatic())
+            continue;
+        const auto &body = lock.GetBody();
+        transforms.push_back({metadata.entity, value(body.GetPosition()),
+                              value(body.GetRotation().GetEulerAngles())});
+    }
+    return transforms;
 }
 
 DebugDrawData World::exportDebugDraw() const {

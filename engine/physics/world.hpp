@@ -67,6 +67,14 @@ struct DebugShape {
     std::uint64_t entity = 0;
 };
 
+// World-space pose of one simulated (dynamic or kinematic) scene body. Rotation uses the scene
+// Euler convention (radians, X then Y then Z) so it can be written straight into a Transform.
+struct BodyTransform {
+    std::uint64_t entity = 0;
+    core::Vec3 position;
+    core::Vec3 rotation;
+};
+
 struct DebugLine {
     core::Vec3 from;
     core::Vec3 to;
@@ -110,6 +118,9 @@ class World {
     // observable through this engine-owned value API for deterministic integration tests.
     bool createFixedJoint(std::uint64_t firstEntity, std::uint64_t secondEntity);
     std::optional<core::Vec3> bodyPosition(std::uint64_t entity) const;
+    // Current poses of every dynamic/kinematic scene-built body, in scene entity order. Static
+    // bodies are never reported, so callers can write the result back without moving them.
+    std::vector<BodyTransform> dynamicBodyTransforms() const;
     DebugDrawData exportDebugDraw() const;
 
   private:

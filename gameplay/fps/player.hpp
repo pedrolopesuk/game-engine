@@ -36,6 +36,8 @@ struct PlayerFrame {
     double droppedSeconds = 0;
     int health = 100;
     bool alive = true;
+    // Latest dynamic/kinematic scene body poses after this advance (see body-sync.hpp).
+    std::vector<physics::BodyTransform> bodies;
 };
 
 // Presentation look consumes each mouse count once. Simulation buffers jump/reset press

@@ -15,6 +15,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/graph-runtime.hpp"
@@ -277,6 +278,7 @@ void runApplication(const ApplicationOptions &options) {
         bool navigationOverlayReported = false;
         std::unique_ptr<gameplay::Player> player;
         std::vector<scene::Entity> runtimeEntities;
+        std::vector<scene::Entity> playStartEntities;
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
@@ -477,6 +479,7 @@ void runApplication(const ApplicationOptions &options) {
             if (renderer) {
                 const auto &startAction = gameInput.action(InputAction::Jump);
                 if (!started && startAction.pressed) {
+                    playStartEntities = runtimeEntities;
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
                                                                 starterWeapon);
                     auto botWorld = runtimeEntities;
@@ -556,6 +559,9 @@ void runApplication(const ApplicationOptions &options) {
                     emitterPlayback.clear();
                     player.reset();
                     bot.reset();
+                    // Simulated bodies return to their authored start pose.
+                    runtimeEntities = playStartEntities;
+                    renderer->setScenario(runtimeEntities);
                     for (auto &entity : runtimeEntities)
                         if (entity.id == botEntityId)
                             entity.transform.position = botSpawn;
@@ -574,6 +580,8 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && !paused && player) {
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
+                    if (gameplay::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
+                        renderer->setScenario(runtimeEntities);
                     camera = playerFrame.camera;
                     graphRuntime.advance(frame.clampedSeconds);
                     for (const auto &hit : playerFrame.combat.damageEvents)

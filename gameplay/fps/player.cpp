@@ -258,9 +258,16 @@ struct Player::Impl {
         camera.position = {previous.x + (state.feet.x - previous.x) * alpha,
                            previous.y + (state.feet.y - previous.y) * alpha + 1.6f,
                            previous.z + (state.feet.z - previous.z) * alpha};
-        return {camera,       state, combat.weapon(),     combat.targets(),
-                combatEvents, ticks, plan.droppedSeconds, health,
-                alive};
+        return {camera,
+                state,
+                combat.weapon(),
+                combat.targets(),
+                combatEvents,
+                ticks,
+                plan.droppedSeconds,
+                health,
+                alive,
+                world.dynamicBodyTransforms()};
     }
 };
 

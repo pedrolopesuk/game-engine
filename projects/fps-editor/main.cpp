@@ -11,6 +11,7 @@
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/graph-runtime.hpp"
@@ -5301,6 +5302,8 @@ int main() {
                 const auto playInput = inputManager.buildInputState("gameplay");
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(playInput, deltaSeconds);
+                // Runtime copy only: the authored document is never touched, so Stop restores it.
+                fps::gameplay::applyBodyTransforms(runtimeScene, frame.bodies);
                 graphRuntime.advance(deltaSeconds);
                 for (const auto &hit : frame.combat.damageEvents)
                     graphRuntime.hit(hit.target, hit.damage);

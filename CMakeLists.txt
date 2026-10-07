@@ -230,6 +230,7 @@ set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
+    gameplay/fps/body-sync.cpp
     engine/gameplay/gameplay-tags.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)

@@ -3,6 +3,7 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -472,6 +473,66 @@ int main(int argc, char **argv) {
                                            (a->z - b->z) * (a->z - b->z)) -
                                  2) < .08f,
                     "fixed joint must keep dynamic bodies at a stable relative separation");
+        }
+        {
+            // Dynamic scene bodies fall, bounce on a 0-restitution floor (max combine, ADR 0036)
+            // and are written back to runtime entities; static/no-collision bodies never move.
+            scene::Scene bounceScene;
+            const auto floor = bounceScene.create(
+                "floor", {{0, -.5f, 0}, {20, 1, 20}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 0});
+            const auto ball = bounceScene.create(
+                "bouncy", {{0, 3.5f, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, true, true, 0});
+            bounceScene.find(ball)->collider.restitution = 1;
+            const auto ghost = bounceScene.create(
+                "ghost", {{3, 3, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Dynamic, false, true, 0});
+            const auto pillar = bounceScene.create(
+                "pillar", {{-3, 2, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0,
+                {scene::ColliderShape::Box, scene::ColliderMotion::Static, true, true, 0});
+            auto runtime = bounceScene.worldEntities();
+            physics::World world(runtime, {{8, 0, 8}, 9.81f, 5});
+            const auto initial = world.dynamicBodyTransforms();
+            require(std::none_of(initial.begin(), initial.end(),
+                                 [&](const auto &body) {
+                                     return body.entity == floor || body.entity == pillar;
+                                 }),
+                    "static bodies must never be reported for write-back");
+            float lowest = 10, peakAfterContact = 0;
+            bool contacted = false;
+            for (int tick = 0; tick < 240; ++tick) {
+                world.step({}, false);
+                const auto bodies = world.dynamicBodyTransforms();
+                gameplay::applyBodyTransforms(runtime, bodies);
+                const auto found = std::find_if(runtime.begin(), runtime.end(),
+                                                [&](const auto &item) { return item.id == ball; });
+                const float bottom = found->transform.position.y - .5f;
+                lowest = std::min(lowest, bottom);
+                if (bottom < .05f)
+                    contacted = true;
+                else if (contacted)
+                    peakAfterContact = std::max(peakAfterContact, bottom);
+            }
+            require(lowest < .05f && contacted, "dynamic box must fall onto the static floor");
+            require(peakAfterContact > 1.5f, "restitution 1 must bounce the box visibly upward");
+            for (const auto &entity : runtime) {
+                if (entity.id == floor)
+                    require(entity.transform.position.y == -.5f, "static floor must not move");
+                if (entity.id == pillar)
+                    require(entity.transform.position.y == 2, "static entity must not move");
+                if (entity.id == ghost)
+                    require(entity.transform.position.y == 3,
+                            "no-collision dynamic entity must not fall through the world");
+            }
+            require(bounceScene.find(ball)->transform.position.y == 3.5f,
+                    "write-back must target the runtime copy, never the authored scene");
+            scene::Scene hierarchical = bounceScene;
+            gameplay::applyBodyTransforms(
+                hierarchical, std::vector<physics::BodyTransform>{{ball, {1, 2, 3}, {0, .5f, 0}}});
+            require(hierarchical.worldTransform(ball).position.y == 2 &&
+                        hierarchical.worldTransform(ball).rotation.y == .5f,
+                    "scene write-back must set the simulated world pose");
         }
         {
             // Editor Play uses both loaded configs with scene-authored colliders.
