@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/post-process.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/scene/scene.hpp"
 
@@ -42,6 +43,8 @@ struct RendererStats {
     std::uint32_t framePasses = 0;
     // Explicit image barriers recorded from frame graph transitions (cumulative).
     std::uint64_t graphBarriers = 0;
+    // True when the scene renders to RGBA16F (HDR); false on the LDR swapchain-format fallback.
+    bool hdrSceneColor = false;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -115,6 +118,10 @@ class Renderer {
     // framebuffer pixels with the origin at the top-left.
     void setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,
                          std::uint32_t height);
+    // Final-image controls applied by the composite pass. Throws std::invalid_argument for
+    // non-finite or out-of-range values (see post-process.hpp); takes effect on the next frame.
+    void setPostProcess(const PostProcessSettings &settings);
+    PostProcessSettings postProcess() const;
     RendererStats statistics() const;
 
   private:

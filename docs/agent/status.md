@@ -10,6 +10,16 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## R4 issue #28 — HDR scene color and post-process first slice
+
+The scene renders to RGBA16F when supported (LDR swapchain-format fallback is logged). The
+composite pass applies validated `PostProcessSettings` (exposure, None/Reinhard/ACES-fitted
+tonemapping, contrast, saturation, vignette) via push constants; defaults are an exact identity.
+API: `Renderer::setPostProcess` / `postProcess`. ADR 0030 (Proposed). Verification: new
+`renderer.post-process` unit test; strict Debug/Release GPU tests render a graded frame
+validation-clean; the default visual capture is unchanged. Pending human verification: try graded
+settings visually; there is no editor UI for them yet. Remaining: bloom, AA, AO, SSR, LUTs, volumes.
+
 ## R4 issue #24 — Frame-lifetime resource retirement (render graph groundwork)
 
 The renderer now tracks a submission index per frame slot and releases replaced GPU buffers only

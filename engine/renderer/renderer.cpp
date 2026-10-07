@@ -239,6 +239,10 @@ struct Renderer::Impl {
     // color-attachment -> shader-read transition between them is recorded as an explicit barrier.
     std::vector<Depth> sceneColors;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
+    // Scene color format: RGBA16F (HDR) when the GPU can render, blend and sample it; otherwise the
+    // swapchain format (LDR). Exposure/tonemapping then operate on clamped values.
+    VkFormat sceneFormat = VK_FORMAT_UNDEFINED;
+    PostProcessSettings post;
     VkRenderPass presentRenderPass = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> presentFramebuffers;
     VkPipelineLayout compositeLayout = VK_NULL_HANDLE;
@@ -1898,6 +1902,18 @@ struct Renderer::Impl {
         createCompositePipeline(raster, samples, viewport);
     }
 
+    // Matches the push_constant block in shaders/composite.frag.
+    struct CompositePush {
+        float exposure = 1;
+        float contrast = 1;
+        float saturation = 1;
+        float vignette = 0;
+        std::array<float, 2> inverseExtent{};
+        std::int32_t tonemapper = 0;
+        std::int32_t reserved = 0;
+    };
+    static_assert(sizeof(CompositePush) == 32);
+
     // Fullscreen copy of the offscreen scene color into the swapchain image. Shares the UI's
     // single combined-image-sampler set layout; built against the present render pass.
     void createCompositePipeline(const VkPipelineRasterizationStateCreateInfo &raster,
@@ -1908,6 +1924,9 @@ struct Renderer::Impl {
             layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
             layout.setLayoutCount = 1;
             layout.pSetLayouts = &uiSetLayout;
+            const VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(CompositePush)};
+            layout.pushConstantRangeCount = 1;
+            layout.pPushConstantRanges = &range;
             check(vkCreatePipelineLayout(device, &layout, nullptr, &compositeLayout),
                   "create composite pipeline layout");
         }
@@ -2343,7 +2362,7 @@ struct Renderer::Impl {
         VkImageCreateInfo image{};
         image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = swapchainFormat;
+        image.format = sceneFormat;
         image.extent = {extent.width, extent.height, 1};
         image.mipLevels = 1;
         image.arrayLayers = 1;
@@ -2360,7 +2379,7 @@ struct Renderer::Impl {
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = target.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = swapchainFormat;
+        view.format = sceneFormat;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         check(vkCreateImageView(device, &view, nullptr, &target.view), "create scene color view");
     }
@@ -2485,17 +2504,30 @@ struct Renderer::Impl {
         if (format.format == VK_FORMAT_UNDEFINED) {
             format.format = VK_FORMAT_B8G8R8A8_SRGB;
         }
-        {
-            VkFormatProperties properties{};
-            vkGetPhysicalDeviceFormatProperties(physicalDevice, format.format, &properties);
-            constexpr VkFormatFeatureFlags offscreen =
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-            if ((properties.optimalTilingFeatures & offscreen) != offscreen)
-                throw std::runtime_error(
-                    "renderer GPU cannot render to and sample the swapchain color format "
-                    "offscreen; update the graphics driver");
-        }
         swapchainFormat = format.format;
+        {
+            constexpr VkFormatFeatureFlags offscreen =
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            const auto supports = [&](VkFormat candidate) {
+                VkFormatProperties properties{};
+                vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &properties);
+                return (properties.optimalTilingFeatures & offscreen) == offscreen;
+            };
+            const auto previous = sceneFormat;
+            if (supports(VK_FORMAT_R16G16B16A16_SFLOAT))
+                sceneFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+            else if (supports(format.format))
+                sceneFormat = format.format;
+            else
+                throw std::runtime_error(
+                    "renderer GPU cannot render, blend and sample an offscreen scene color "
+                    "format; update the graphics driver");
+            if (sceneFormat != previous)
+                log.info(std::string("subsystem=renderer event=scene-color-format format=") +
+                         (sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? "rgba16f-hdr"
+                                                                       : "swapchain-ldr"));
+        }
         auto imageCount = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount != 0) {
             imageCount = std::min(imageCount, capabilities.maxImageCount);
@@ -2545,7 +2577,7 @@ struct Renderer::Impl {
         sceneColors.resize(count);
         presentFramebuffers.resize(count, VK_NULL_HANDLE);
         VkAttachmentDescription attachment{};
-        attachment.format = format.format;
+        attachment.format = sceneFormat;
         attachment.samples = VK_SAMPLE_COUNT_1_BIT;
         attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2750,6 +2782,16 @@ struct Renderer::Impl {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1,
                                 &compositeSets.at(image), 0, nullptr);
+        CompositePush push;
+        push.exposure = post.exposure;
+        push.contrast = post.contrast;
+        push.saturation = post.saturation;
+        push.vignette = post.vignette;
+        push.inverseExtent = {1.0f / static_cast<float>(extent.width),
+                              1.0f / static_cast<float>(extent.height)};
+        push.tonemapper = static_cast<std::int32_t>(post.tonemapper);
+        vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
+                           &push);
         vkCmdDraw(commands, 3, 1, 0, 0);
         vkCmdEndRenderPass(commands);
     }
@@ -3090,8 +3132,18 @@ void Renderer::setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t w
     impl->viewportConstrained = true;
 }
 
+void Renderer::setPostProcess(const PostProcessSettings &settings) {
+    validatePostProcess(settings);
+    impl->post = settings;
+}
+
+PostProcessSettings Renderer::postProcess() const {
+    return impl->post;
+}
+
 RendererStats Renderer::statistics() const {
     auto stats = impl->stats;
+    stats.hdrSceneColor = impl->sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
     stats.validationErrors = impl->errors.load();
     stats.validationWarnings = impl->warnings.load();
     return stats;

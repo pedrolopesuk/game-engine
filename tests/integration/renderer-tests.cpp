@@ -168,6 +168,29 @@ int main(int argc, char **argv) {
             renderFrames(window, renderer, 8);
             require(renderer.statistics().framePasses == 4,
                     "frame graph must add the editor UI pass when UI geometry is submitted");
+            // Non-default final-image controls run through the composite pass under strict
+            // validation; invalid settings are rejected without changing the active ones.
+            fps::renderer::PostProcessSettings graded;
+            graded.exposure = 1.5f;
+            graded.tonemapper = fps::renderer::Tonemapper::AcesFitted;
+            graded.contrast = 1.1f;
+            graded.saturation = 0.8f;
+            graded.vignette = 0.35f;
+            renderer.setPostProcess(graded);
+            renderFrames(window, renderer, 6);
+            bool rejected = false;
+            try {
+                renderer.setPostProcess({0.0f});
+            } catch (const std::invalid_argument &) {
+                rejected = true;
+            }
+            require(rejected && renderer.postProcess() == graded,
+                    "invalid post-process settings must be rejected and leave the active ones");
+            renderer.setPostProcess({});
+            renderFrames(window, renderer, 2);
+            require(renderer.statistics().validationErrors == 0 &&
+                        renderer.statistics().validationWarnings == 0,
+                    "graded composite must stay validation-clean");
             // Editor scenario path: a selected entity draws with a highlight; a constrained
             // viewport must not trip synchronization validation.
             auto scenario = fps::scene::Scene::defaultArena();
