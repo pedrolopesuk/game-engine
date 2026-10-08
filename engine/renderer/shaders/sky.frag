@@ -27,7 +27,9 @@ void main() {
     float elevation = ray.y;
     if (elevation < 0.0) {
         float horizon = smoothstep(-0.28, 0.0, elevation);
-        color = vec4(mix(lighting.groundAmbient.rgb * 0.35, lighting.horizonColor.rgb, horizon), 1.0);
+        // Below the horizon: a light ground haze, never a dark void under the level.
+        vec3 haze = lighting.horizonColor.rgb * 0.82;
+        color = vec4(mix(haze, lighting.horizonColor.rgb, horizon), 1.0);
     } else {
         float zenith = smoothstep(0.02, 0.78, elevation);
         color = vec4(mix(lighting.horizonColor.rgb, lighting.zenithColor.rgb, zenith), 1.0);

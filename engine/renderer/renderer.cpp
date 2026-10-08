@@ -2710,7 +2710,7 @@ struct Renderer::Impl {
         const auto draw = [&](VkDescriptorSet image, VkBuffer buffer, VkDeviceSize indicesOffset,
                               VkIndexType indexType, std::uint32_t indexCount, core::Vec3 position,
                               core::Vec3 scale, const std::array<float, 4> &tint, float tiling,
-                              core::Vec3 rotation = {}) {
+                              core::Vec3 rotation = {}, bool meshUv = false) {
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
                                     &image, 0, nullptr);
             vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
@@ -2718,7 +2718,9 @@ struct Renderer::Impl {
             const Push push{core::modelMatrix(position, scale, rotation),
                             tint,
                             {tiling, tiling, 0, 0},
-                            {.72f, 0, tiling / 8.0f, 0}};
+                            // material.w selects authored mesh UVs (imported art) over the
+                            // world-space grid projection used for primitives (ADR 0044).
+                            {.72f, 0, tiling / 8.0f, meshUv ? 1.f : 0.f}};
             vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
@@ -2748,7 +2750,7 @@ struct Renderer::Impl {
                         draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
                              VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
                              entity.transform.scale, entity.tint, entity.tiling,
-                             entity.transform.rotation);
+                             entity.transform.rotation, true);
                     }
                     ++count;
                 } catch (const std::exception &error) {

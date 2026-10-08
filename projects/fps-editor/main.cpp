@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2104,6 +2105,15 @@ int main() {
         // Play-mode body + rifle presentation shared with the sandbox (ADR 0044).
         std::unique_ptr<fps::gameplay::CharacterPresentation> playCharacter;
         std::vector<fps::scene::Entity> characterEntities;
+        struct ResolvedInstanceCache {
+            fps::scene::GameObjectInstance instance;
+            std::uint32_t target = 0;
+            std::filesystem::file_time_type stamp{};
+            fps::scene::Entity resolved;
+            bool failed = false;
+            bool valid = false;
+        };
+        std::unordered_map<std::uint64_t, ResolvedInstanceCache> resolvedInstanceCache;
         std::unique_ptr<fps::gameplay::Bot> bot;
         std::unique_ptr<fps::navigation::NavigationSystem> runtimeNavigation;
         std::uint64_t botEntityId = 0;
@@ -2329,6 +2339,7 @@ int main() {
                             .entity;
             return entities;
         };
+        std::chrono::steady_clock::time_point lastNavigationSync{};
         const auto syncNavigationResource = [&] {
             const auto entities = resolvedNavigationEntities();
             const auto signature = fps::navigation::NavigationSystem::sourceSignature(entities);
@@ -2612,8 +2623,19 @@ int main() {
             log.info(std::string("subsystem=editor event=file-dialog-requested purpose=") + name);
             log.flush();
         };
-        if (const char *projectOverride = SDL_getenv("FPS_ENGINE_TEST_PROJECT"))
+        if (const char *projectOverride = SDL_getenv("FPS_ENGINE_TEST_PROJECT")) {
             openProjectAt(projectOverride);
+        } else if (!SDL_getenv("FPS_ENGINE_TEST_SCENE")) {
+            // Like UE opening its template map: start in the bundled starter level when the
+            // build ships it next to the executable. Test sessions keep their scratch scene.
+            if (const char *base = SDL_GetBasePath()) {
+                const auto starter =
+                    std::filesystem::path(base) / "starter-project" / "starter.fpsproj";
+                std::error_code missing;
+                if (std::filesystem::is_regular_file(starter, missing))
+                    openProjectAt(starter.string());
+            }
+        }
         const auto toggleAssetBrowser = [&] {
             if (layoutSettings.dockExpanded && layoutSettings.bottomTab == 0) {
                 layoutSettings.dockExpanded = false;
@@ -2800,7 +2822,14 @@ int main() {
                        state == fps::audio::PlaybackState::Invalid;
             });
             try {
-                syncNavigationResource();
+                // Staleness re-resolves every Blueprint instance and hashes the level (~8 ms on
+                // the starter level), so it refreshes twice a second instead of every frame.
+                // Bake, load and preview paths still call syncNavigationResource directly.
+                const auto navigationClock = std::chrono::steady_clock::now();
+                if (navigationClock - lastNavigationSync >= std::chrono::milliseconds(500)) {
+                    lastNavigationSync = navigationClock;
+                    syncNavigationResource();
+                }
             } catch (const std::exception &error) {
                 navigationDiagnostic = std::string("Navigation resource error: ") + error.what();
                 navigationStale = true;
@@ -6677,15 +6706,47 @@ int main() {
                 for (auto &entity : authoredRenderEntities) {
                     if (!entity.gameObject)
                         continue;
-                    try {
-                        entity = fps::scene::resolveGameObjectInstance(renderer.resourceManager(),
-                                                                       entity)
-                                     .entity;
-                    } catch (const std::exception &) {
+                    // Resolving re-reads and validates the Blueprint; doing that for every
+                    // instance every frame cost ~15 ms on the starter level. Blueprint-derived
+                    // render/collider fields only depend on the instance reference, its
+                    // overrides, its target id and the Blueprint file, so they are cached.
+                    std::error_code statError;
+                    const auto stamp =
+                        std::filesystem::last_write_time(renderer.resourceManager().projectRoot() /
+                                                             entity.gameObject->blueprintResource,
+                                                         statError);
+                    auto &cached = resolvedInstanceCache[entity.id];
+                    const bool fresh = cached.valid && cached.instance == *entity.gameObject &&
+                                       cached.target == entity.collider.target && !statError &&
+                                       cached.stamp == stamp;
+                    if (!fresh) {
+                        cached = {};
+                        cached.instance = *entity.gameObject;
+                        cached.target = entity.collider.target;
+                        cached.stamp = statError ? std::filesystem::file_time_type{} : stamp;
+                        try {
+                            cached.resolved = fps::scene::resolveGameObjectInstance(
+                                                  renderer.resourceManager(), entity)
+                                                  .entity;
+                            cached.failed = false;
+                        } catch (const std::exception &) {
+                            cached.failed = true;
+                        }
+                        cached.valid = !statError;
+                    }
+                    if (cached.failed) {
                         // Keep the entity selectable in the Outliner; Inspector/Content Drawer
                         // provide the ResourceManager diagnostic for the missing Blueprint.
                         entity.mesh = false;
+                        continue;
                     }
+                    const auto &derived = cached.resolved;
+                    entity.mesh = derived.mesh;
+                    entity.meshAsset = derived.meshAsset;
+                    entity.textureAsset = derived.textureAsset;
+                    entity.tint = derived.tint;
+                    entity.tiling = derived.tiling;
+                    entity.collider = derived.collider;
                 }
                 renderer.setScenario(authoredRenderEntities);
             }
