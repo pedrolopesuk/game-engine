@@ -74,9 +74,11 @@ struct ImportedModel {
     std::array<float, 4> baseColor{.85f, .85f, .9f, 1};
     bool hasBaseColorMaterial = false;
 };
-// Bounded, root-confined static triangle geometry. GLB/glTF node transforms are baked; skins,
-// animation, sparse/compressed data and non-triangle primitives fail explicitly. Materials/images
-// are not imported by this geometry slice. .fpsmesh is the versioned engine-owned cooked format.
+// Bounded, root-confined triangle geometry: static (node transforms baked) or one skinned mesh
+// with its skeleton and clips. Authored NORMALs are kept (smooth shading; face normals otherwise),
+// zero-area triangles are dropped, and skinless node animations are ignored (rest pose). Sparse/
+// compressed data and non-triangle primitives fail explicitly. .fpsmesh is the versioned
+// engine-owned cooked format.
 Mesh loadMesh(const std::filesystem::path &root, const std::filesystem::path &relativePath);
 // Cook validated geometry to project assets/imports. Content-addressed relative paths reuse imports
 // and never overwrite an unrelated asset. Returned references contain no absolute source paths.

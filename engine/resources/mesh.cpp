@@ -20,7 +20,9 @@ constexpr std::size_t maxVertices = 300000;
 constexpr std::size_t maxIndices = 900000;
 constexpr std::size_t maxJoints = 256;
 constexpr std::size_t maxClips = 128;
-constexpr std::size_t maxAnimationKeys = 65536;
+// Whole-asset keyframe budget. Animation libraries ship many clips (the CC0 Quaternius
+// mannequin has ~330k keys over 46 clips, ~7 MB cooked); 1M keys bounds memory at ~20 MB.
+constexpr std::size_t maxAnimationKeys = 1u << 20;
 [[noreturn]] void fail(const std::string &reason) {
     throw std::runtime_error("mesh import failed: " + reason +
                              "; use a static triangle GLB/glTF inside the source folder");
@@ -331,11 +333,28 @@ core::Vec3 subtract(core::Vec3 a, core::Vec3 b) {
 core::Vec3 cross(core::Vec3 a, core::Vec3 b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
-core::Vec3 normalized(core::Vec3 v) {
-    const float length = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-    if (!std::isfinite(length) || length < 1e-8f)
-        fail("degenerate/non-finite triangle");
-    return {v.x / length, v.y / length, v.z / length};
+// Face normal of a triangle, or nothing for zero-area slivers. Exported art routinely contains a
+// few collapsed triangles; they contribute no pixels, so the importer drops them instead of
+// rejecting the asset. Non-finite positions still fail.
+std::optional<core::Vec3> faceNormal(const std::array<MeshVertex, 3> &corners) {
+    const auto n = cross(subtract(corners[1].position, corners[0].position),
+                         subtract(corners[2].position, corners[0].position));
+    const float length = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (!std::isfinite(length))
+        fail("non-finite triangle");
+    if (length < 1e-12f)
+        return std::nullopt;
+    return core::Vec3{n.x / length, n.y / length, n.z / length};
+}
+// Authored NORMAL when present and usable (smooth shading), otherwise the face normal.
+core::Vec3 vertexNormal(const cgltf_accessor *normals, cgltf_size index, core::Vec3 face) {
+    float value[3]{};
+    if (!normals || index >= normals->count || !cgltf_accessor_read_float(normals, index, value, 3))
+        return face;
+    const float length = std::sqrt(value[0] * value[0] + value[1] * value[1] + value[2] * value[2]);
+    if (!std::isfinite(length) || length < 1e-6f)
+        return face;
+    return {value[0] / length, value[1] / length, value[2] / length};
 }
 Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &relative,
                 const std::vector<std::uint8_t> &bytes) {
@@ -523,6 +542,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                 fail("only uncompressed skinned triangle primitives are supported");
             const cgltf_accessor *positions = nullptr;
             const cgltf_accessor *uvs = nullptr;
+            const cgltf_accessor *normals = nullptr;
             const cgltf_accessor *joints = nullptr;
             const cgltf_accessor *weights = nullptr;
             for (std::size_t a = 0; a < primitive.attributes_count; ++a) {
@@ -531,6 +551,8 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                     positions = attribute.data;
                 else if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 0)
                     uvs = attribute.data;
+                else if (attribute.type == cgltf_attribute_type_normal)
+                    normals = attribute.data->type == cgltf_type_vec3 ? attribute.data : nullptr;
                 else if (attribute.type == cgltf_attribute_type_joints && attribute.index == 0)
                     joints = attribute.data;
                 else if (attribute.type == cgltf_attribute_type_weights && attribute.index == 0)
@@ -560,6 +582,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
             for (std::size_t triangle = 0; triangle < count; triangle += 3) {
                 std::array<MeshVertex, 3> vertices{};
                 std::array<SkinInfluence, 3> influences{};
+                std::array<cgltf_size, 3> sourceIndex{};
                 for (std::size_t corner = 0; corner < 3; ++corner) {
                     const auto index =
                         primitive.indices
@@ -567,6 +590,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                             : triangle + corner;
                     if (index >= positions->count)
                         fail("skinned index outside POSITION accessor");
+                    sourceIndex[corner] = index;
                     float position[3]{};
                     std::uint32_t jointIndices[4]{};
                     float jointWeights[4]{};
@@ -593,11 +617,12 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                     for (auto &weight : influences[corner].weights)
                         weight /= sum;
                 }
-                const auto normal =
-                    normalized(cross(subtract(vertices[1].position, vertices[0].position),
-                                     subtract(vertices[2].position, vertices[0].position)));
+                const auto face = faceNormal(vertices);
+                if (!face)
+                    continue;
                 for (std::size_t corner = 0; corner < 3; ++corner) {
-                    vertices[corner].normal = normal;
+                    // Skinned normals stay in mesh-bind space, like positions.
+                    vertices[corner].normal = vertexNormal(normals, sourceIndex[corner], *face);
                     mesh.indices.push_back(static_cast<std::uint32_t>(mesh.vertices.size()));
                     mesh.vertices.push_back(vertices[corner]);
                     mesh.skin.push_back(influences[corner]);
@@ -689,8 +714,8 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
         validate(mesh);
         return mesh;
     }
-    if (data->animations_count)
-        fail("animation clips require a supported skin");
+    // Skinless node animations (e.g. a prop lid opening) are not supported by the static path;
+    // the mesh imports in its authored rest pose and those clips are ignored.
     // Bake each mesh node in the active scene (or the sole root hierarchy when no scene is
     // declared).
     for (std::size_t n = 0; n < data->nodes_count; ++n) {
@@ -721,12 +746,16 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                 fail("only uncompressed static triangle primitives are supported");
             const cgltf_accessor *positions = nullptr;
             const cgltf_accessor *uvs = nullptr;
+            const cgltf_accessor *normals = nullptr;
             for (std::size_t a = 0; a < primitive.attributes_count; ++a) {
                 const auto &attribute = primitive.attributes[a];
                 if (attribute.type == cgltf_attribute_type_position)
                     positions = attribute.data;
                 if (attribute.type == cgltf_attribute_type_texcoord && attribute.index == 0)
                     uvs = attribute.data;
+                if (attribute.type == cgltf_attribute_type_normal &&
+                    attribute.data->type == cgltf_type_vec3)
+                    normals = attribute.data;
             }
             if (!positions || positions->type != cgltf_type_vec3)
                 fail("triangle mesh requires POSITION vec3");
@@ -736,8 +765,27 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                 fail("triangle geometry limit/count");
             if (primitive.indices && primitive.indices->type != cgltf_type_scalar)
                 fail("indices must be scalar");
+            // Normals use the inverse-transpose of the node basis (cofactor matrix with the sign of
+            // the determinant) so non-uniform node scale keeps them perpendicular to the surface.
+            const core::Vec3 c0{matrix[0], matrix[1], matrix[2]};
+            const core::Vec3 c1{matrix[4], matrix[5], matrix[6]};
+            const core::Vec3 c2{matrix[8], matrix[9], matrix[10]};
+            const auto k0 = cross(c1, c2);
+            const auto k1 = cross(c2, c0);
+            const auto k2 = cross(c0, c1);
+            const float orientation = c0.x * k0.x + c0.y * k0.y + c0.z * k0.z < 0 ? -1.f : 1.f;
+            const auto transformNormal = [&](core::Vec3 n, core::Vec3 fallback) {
+                const core::Vec3 t{(n.x * k0.x + n.y * k1.x + n.z * k2.x) * orientation,
+                                   (n.x * k0.y + n.y * k1.y + n.z * k2.y) * orientation,
+                                   (n.x * k0.z + n.y * k1.z + n.z * k2.z) * orientation};
+                const float length = std::sqrt(t.x * t.x + t.y * t.y + t.z * t.z);
+                return std::isfinite(length) && length > 1e-12f
+                           ? core::Vec3{t.x / length, t.y / length, t.z / length}
+                           : fallback;
+            };
             for (std::size_t triangle = 0; triangle < count; triangle += 3) {
                 std::array<MeshVertex, 3> vertices{};
+                std::array<cgltf_size, 3> sourceIndex{};
                 for (std::size_t corner = 0; corner < 3; ++corner) {
                     const auto index =
                         primitive.indices
@@ -745,6 +793,7 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                             : triangle + corner;
                     if (index >= positions->count)
                         fail("index outside POSITION accessor");
+                    sourceIndex[corner] = index;
                     float position[3]{};
                     if (!cgltf_accessor_read_float(positions, index, position, 3))
                         fail("unreadable position accessor");
@@ -759,11 +808,16 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
                                 !cgltf_accessor_read_float(uvs, index, v.uv.data(), 2)))
                         fail("invalid texture coordinate accessor");
                 }
-                const auto normal =
-                    normalized(cross(subtract(vertices[1].position, vertices[0].position),
-                                     subtract(vertices[2].position, vertices[0].position)));
-                for (auto &vertex : vertices) {
-                    vertex.normal = normal;
+                const auto face = faceNormal(vertices);
+                if (!face)
+                    continue;
+                for (std::size_t corner = 0; corner < 3; ++corner) {
+                    auto &vertex = vertices[corner];
+                    // vertices hold world positions, so the face normal is already in world space.
+                    vertex.normal =
+                        normals ? transformNormal(vertexNormal(normals, sourceIndex[corner], *face),
+                                                  *face)
+                                : *face;
                     mesh.indices.push_back(static_cast<std::uint32_t>(mesh.vertices.size()));
                     mesh.vertices.push_back(vertex);
                 }

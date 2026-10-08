@@ -206,6 +206,22 @@ before distribution. Original scope documents remain owner-authored content.
   and bake compatibility before changing the immutable pin; rerun Debug/Release and editor visual
   checks. `.fpsnav` generator-version metadata makes prior data explicitly reject after upgrades.
 
+## Third-party art assets (CC0)
+
+Stored under `projects/fps-sandbox/assets/third-party/`, each folder keeping the upstream
+`License.txt`. All are CC0 1.0 Universal (public domain dedication): commercial use, modification
+and redistribution allowed, attribution not required (credited here voluntarily). Downloaded
+2026-10-08; files are unmodified upstream exports unless noted.
+
+| Folder | Asset | Author | Source | Use |
+| --- | --- | --- | --- | --- |
+| `quaternius-ual/mannequin.glb` | Universal Animation Library (Standard), Godot glTF export: 53-joint humanoid mannequin + 46 animations | Quaternius | https://opengameart.org/content/universal-animation-library (`universal_animation_librarystandard.zip`) | Player/third-person character, animations |
+| `kenney-blaster-kit/models/` | Blaster Kit 2.1 GLB models + shared `Textures/colormap.png` | Kenney (kenney.nl) | https://opengameart.org/node/118852 (`kenney_blaster-kit_2.1.zip`) | Rifle, magazines, crates, targets |
+| `kenney-prototype-textures/{Dark,Light,Orange}/` | Prototype Textures, 1024x1024 PNG grid textures (3 of 6 colour sets) | Kenney (kenney.nl) | https://opengameart.org/content/prototype-textures (`kenney_prototypeTextures.zip`) | Level grid materials |
+
+Rejected candidates: OpenGameArt "Male Body SubD Mesh" (GPL/CC-BY-SA, copyleft) and "Base Human
+Models" (CC-BY, unrigged .blend only).
+
 ## Development tools
 
 - MSVC/Windows SDK, CMake, Ninja, Git, Python: installed tools, not runtime dependencies;
