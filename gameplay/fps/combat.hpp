@@ -40,6 +40,13 @@ struct CombatEvents {
         float damage = 0;
     };
     std::vector<Hit> damageEvents;
+    // Presentation only (tracers/impacts): where each shot of this tick ended. `hit` is false
+    // when the ray reached the weapon range without touching anything.
+    struct Shot {
+        core::Vec3 end;
+        bool hit = false;
+    };
+    std::vector<Shot> shotEnds;
 };
 
 // Deterministic hitscan combat advanced one fixed tick at a time. Fire cadence, ammo and

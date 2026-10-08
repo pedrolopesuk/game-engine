@@ -322,6 +322,24 @@ Pose blendPoses(const Pose &a, const Pose &b, float weight) {
     return blend(a, b, weight);
 }
 
+std::vector<core::Mat4> poseJointMatrices(const resources::Mesh &mesh, const Pose &pose) {
+    if (pose.size() != mesh.skeleton.size() || pose.empty())
+        throw std::invalid_argument("pose joint count must match the skeletal mesh");
+    std::vector<core::Mat4> world;
+    world.reserve(pose.size());
+    for (std::size_t i = 0; i < pose.size(); ++i) {
+        const auto local = compose(pose[i].translation, pose[i].scale, pose[i].rotation);
+        const auto parent = mesh.skeleton[i].parent;
+        if (parent >= static_cast<std::int32_t>(i) || parent < -1)
+            throw std::invalid_argument("skeleton parent order is invalid");
+        world.push_back(parent < 0 ? local : core::multiply(world[parent], local));
+    }
+    const auto inverse = matrix(mesh.meshBindInverse);
+    for (auto &joint : world)
+        joint = core::multiply(inverse, joint);
+    return world;
+}
+
 std::vector<core::Mat4> poseSkinMatrices(const resources::Mesh &mesh, const Pose &pose) {
     if (pose.size() != mesh.skeleton.size() || pose.empty())
         throw std::invalid_argument("pose joint count must match the skeletal mesh");
