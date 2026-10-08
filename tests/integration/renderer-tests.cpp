@@ -19,6 +19,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -312,6 +313,8 @@ int main(int argc, char **argv) {
                 const auto beforeTextureReload = renderer.statistics();
                 modifyBitmapAndAdvanceStamp(gpuTestAssets / gpuTextureReference);
                 renderer.setScenario(importedScenario.entities());
+                // Already-uploaded assets are re-checked for source edits at most every 250 ms.
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 renderFrames(window, renderer, 8);
                 require(
                     renderer.statistics().textureUploads == 3,
