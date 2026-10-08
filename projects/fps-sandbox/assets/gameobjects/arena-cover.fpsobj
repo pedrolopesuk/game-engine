@@ -1,9 +1,9 @@
 fps-game-object 1
-name "Arena Cover"
+name "Concrete Barrier"
 component mesh
-mesh ""
-texture "third-party/kenney-prototype-textures/Dark/texture_01.png"
-tint 0.92 0.97 1 1
+mesh "third-party/polyhaven/concrete_road_barrier_02/concrete_road_barrier_02.gltf"
+texture "third-party/polyhaven/concrete_road_barrier_02/textures/concrete_road_barrier_02_diff_1k.jpg"
+tint 1 1 1 1
 tiling 1
 endcomponent
 component collider

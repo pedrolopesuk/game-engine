@@ -1,10 +1,13 @@
 // Imports the bundled CC0 showcase assets through the real engine importers so a pack update or
 // importer change that breaks them fails in CI instead of in the editor.
+#include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -19,6 +22,62 @@ void require(bool condition, const std::string &message) {
 bool hasClip(const fps::resources::Mesh &mesh, const std::string &name) {
     return std::any_of(mesh.animations.begin(), mesh.animations.end(),
                        [&](const auto &clip) { return clip.name == name; });
+}
+
+std::string quotedField(const std::string &line, const std::string &key) {
+    if (line.rfind(key + " \"", 0) != 0 || line.size() < key.size() + 3 || line.back() != '"')
+        return {};
+    return line.substr(key.size() + 2, line.size() - key.size() - 3);
+}
+
+float linear(std::uint8_t srgb) {
+    const float c = static_cast<float>(srgb) / 255.f;
+    return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f);
+}
+
+// Regression for black arena props: imported meshes draw with their authored UVs, so a Blueprint
+// that pairs a palette-mapped model (Kenney colormap UVs) with an unrelated dark grid texture
+// samples a near-black patch. Average the albedo each Blueprint actually samples at its mesh UVs.
+void requireBlueprintAlbedoVisible(const std::filesystem::path &root) {
+    std::size_t checked = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(root / "gameobjects")) {
+        if (entry.path().extension() != ".fpsobj")
+            continue;
+        std::ifstream file(entry.path());
+        std::string line, meshPath, texturePath;
+        while (std::getline(file, line)) {
+            if (auto value = quotedField(line, "mesh"); !value.empty())
+                meshPath = value;
+            if (auto value = quotedField(line, "texture"); !value.empty())
+                texturePath = value;
+        }
+        const auto extension = std::filesystem::path(meshPath).extension();
+        if (texturePath.empty() || (extension != ".glb" && extension != ".gltf"))
+            continue;
+        const auto mesh = fps::resources::loadMesh(root, meshPath);
+        const auto image = fps::resources::loadImage(root, texturePath);
+        double sum = 0;
+        for (const auto &vertex : mesh.vertices) {
+            const auto wrap = [](float value, std::uint32_t size) {
+                const float fraction = value - std::floor(value);
+                return std::min(static_cast<std::uint32_t>(fraction * static_cast<float>(size)),
+                                size - 1);
+            };
+            const auto x = wrap(vertex.uv[0], image.width);
+            const auto y = wrap(vertex.uv[1], image.height);
+            const auto *texel = &image.pixels[(static_cast<std::size_t>(y) * image.width + x) * 4];
+            sum +=
+                .2126f * linear(texel[0]) + .7152f * linear(texel[1]) + .0722f * linear(texel[2]);
+        }
+        const auto average = sum / static_cast<double>(mesh.vertices.size());
+        std::cout << entry.path().filename().string() << " sampled albedo luminance=" << average
+                  << '\n';
+        require(average > .06, "Blueprint samples a near-black albedo at its mesh UVs (pair the "
+                               "model with its own base-colour texture): " +
+                                   entry.path().filename().string());
+        ++checked;
+    }
+    require(checked >= 4, "expected the starter Blueprints that use imported models");
 }
 
 } // namespace
@@ -66,6 +125,30 @@ int main(int argc, char **argv) {
             fps::resources::loadMesh(root, pack / "quaternius-guns" / "AssaultRifle2_1.glb");
         require(!rifle.vertices.empty() && rifle.authoredSize.z > .8f && rifle.authoredSize.z < .9f,
                 "converted Quaternius rifle must import as a 0.85 m +Z-forward mesh");
+        // Poly Haven arena props ship only their base-colour JPEG (the engine draws one albedo
+        // texture per entity), so the geometry must import without the omitted PBR maps.
+        for (const auto *model :
+             {"barrel_01/Barrel_01.gltf", "barrel_03/barrel_03.gltf",
+              "wooden_crate_01/wooden_crate_01.gltf", "wooden_crate_02/wooden_crate_02.gltf",
+              "wooden_military_crate/wooden_military_crate.gltf",
+              "concrete_road_barrier/concrete_road_barrier.gltf",
+              "concrete_road_barrier_02/concrete_road_barrier_02.gltf"}) {
+            const auto mesh = fps::resources::loadMesh(root, pack / "polyhaven" / model);
+            std::cout << model << " vertices=" << mesh.vertices.size()
+                      << " size=" << mesh.authoredSize.x << 'x' << mesh.authoredSize.y << 'x'
+                      << mesh.authoredSize.z << '\n';
+            require(!mesh.vertices.empty() && !mesh.indices.empty(),
+                    std::string("Poly Haven prop must import geometry: ") + model);
+            // Real-world metre scale: every prop is between 20 cm and 3 m on each axis.
+            for (const auto extent :
+                 {mesh.authoredSize.x, mesh.authoredSize.y, mesh.authoredSize.z})
+                require(extent > .2f && extent < 3.f,
+                        std::string("Poly Haven prop must be authored in metres: ") + model);
+            const bool textured = std::any_of(mesh.vertices.begin(), mesh.vertices.end(),
+                                              [](const auto &v) { return v.uv[0] != 0.f; });
+            require(textured, std::string("Poly Haven prop must carry TEXCOORD_0: ") + model);
+        }
+        requireBlueprintAlbedoVisible(root);
         std::cout << "third-party assets imported\n";
         return 0;
     } catch (const std::exception &error) {

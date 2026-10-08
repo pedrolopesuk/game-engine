@@ -1,8 +1,8 @@
 fps-game-object 1
-name "Kenney Medium Crate"
+name "Military Crate"
 component mesh
-mesh "third-party/kenney-blaster-kit/models/crate-medium.glb"
-texture "third-party/kenney-prototype-textures/Dark/texture_02.png"
+mesh "third-party/polyhaven/wooden_military_crate/wooden_military_crate.gltf"
+texture "third-party/polyhaven/wooden_military_crate/textures/wooden_military_crate_diff_1k.jpg"
 tint 1 1 1 1
 tiling 1
 endcomponent

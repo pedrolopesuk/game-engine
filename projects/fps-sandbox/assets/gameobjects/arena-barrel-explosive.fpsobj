@@ -1,0 +1,14 @@
+fps-game-object 1
+name "Explosive Barrel"
+component mesh
+mesh "third-party/polyhaven/barrel_01/Barrel_01.gltf"
+texture "third-party/polyhaven/barrel_01/textures/Barrel_01_explosive_diff_1k.jpg"
+tint 1 1 1 1
+tiling 1
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+endcomponent
