@@ -5,6 +5,7 @@
 #include "engine/platform/window.hpp"
 #include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
+#include "engine/renderer/lighting.hpp"
 #include "engine/resources/builtin-mesh.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -19,6 +20,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -135,6 +138,7 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
     X(vkCmdBindIndexBuffer)                                                                        \
     X(vkCmdPushConstants)                                                                          \
     X(vkCmdDrawIndexed)                                                                            \
+    X(vkCmdCopyImageToBuffer)                                                                      \
     X(vkCmdPipelineBarrier)                                                                        \
     X(vkCmdCopyBufferToImage)                                                                      \
     X(vkCreateSampler)                                                                             \
@@ -152,6 +156,7 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
 } // namespace
 
 struct Renderer::Impl {
+    static constexpr std::size_t framesInFlight = 2;
     SDL_Window *window;
     core::Log &log;
     std::filesystem::path assetRoot;
@@ -177,10 +182,15 @@ struct Renderer::Impl {
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline selectionPipeline = VK_NULL_HANDLE;
+    VkPipeline shadowPipeline = VK_NULL_HANDLE;
+    VkPipeline skyPipeline = VK_NULL_HANDLE;
     VkPipelineLayout overlayLayout = VK_NULL_HANDLE;
     VkPipeline overlayPipeline = VK_NULL_HANDLE;
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
+    VkShaderModule shadowVertex = VK_NULL_HANDLE;
+    VkShaderModule skyVertex = VK_NULL_HANDLE;
+    VkShaderModule skyFragment = VK_NULL_HANDLE;
     VkShaderModule overlayVertex = VK_NULL_HANDLE;
     VkShaderModule overlayFragment = VK_NULL_HANDLE;
     HudState hud;
@@ -235,6 +245,17 @@ struct Renderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
     };
+    static constexpr std::uint32_t shadowMapResolution = 2048;
+    Depth shadowDepth;
+    VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer shadowFramebuffer = VK_NULL_HANDLE;
+    VkSampler shadowSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout lightingLayout = VK_NULL_HANDLE;
+    VkDescriptorPool lightingPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, framesInFlight> lightingSets{};
+    std::array<VkBuffer, framesInFlight> lightingBuffers{};
+    std::array<VkDeviceMemory, framesInFlight> lightingMemory{};
+    bool shadowInitialized = false;
     std::vector<Depth> depths;
     // Offscreen scene color per swapchain image. The scene render pass (scene, HUD, editor UI)
     // targets it; the composite pass samples it into the swapchain image. The frame graph's
@@ -244,7 +265,15 @@ struct Renderer::Impl {
     // Scene color format: RGBA16F (HDR) when the GPU can render, blend and sample it; otherwise the
     // swapchain format (LDR). Exposure/tonemapping then operate on clamped values.
     VkFormat sceneFormat = VK_FORMAT_UNDEFINED;
+    bool swapchainSrgb = true;
     PostProcessSettings post;
+    scene::WorldLighting worldLighting;
+    VkBuffer pixelReadbackBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory pixelReadbackMemory = VK_NULL_HANDLE;
+    bool pixelReadbackRequested = false;
+    bool pixelReadbackAvailable = false;
+    float pixelReadbackX = 0;
+    float pixelReadbackY = 0;
     VkRenderPass presentRenderPass = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> presentFramebuffers;
     VkPipelineLayout compositeLayout = VK_NULL_HANDLE;
@@ -261,11 +290,28 @@ struct Renderer::Impl {
         std::array<float, 2> uv;
     };
     struct Push {
-        core::Mat4 mvp;
+        core::Mat4 model;
         std::array<float, 4> tint;
         std::array<float, 4> uvScale;
+        std::array<float, 4> material;
     };
-    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 96);
+    struct alignas(16) FrameLighting {
+        core::Mat4 viewProjection;
+        core::Mat4 lightViewProjection;
+        std::array<float, 4> sunDirectionIntensity{};
+        std::array<float, 4> sunColorShadow{};
+        std::array<float, 4> skyAmbient{};
+        std::array<float, 4> groundAmbient{};
+        std::array<float, 4> shadowParameters{};
+        std::array<float, 4> horizonColor{};
+        std::array<float, 4> zenithColor{};
+        std::array<float, 4> cameraForward{};
+        std::array<float, 4> cameraRight{};
+        std::array<float, 4> cameraUp{};
+        std::array<float, 4> cameraParameters{};
+        std::array<float, 4> viewportOrigin{};
+    };
+    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 && sizeof(FrameLighting) == 320);
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
@@ -284,7 +330,6 @@ struct Renderer::Impl {
         VkDeviceMemory uiIndexMemory = VK_NULL_HANDLE;
         VkDeviceSize uiIndexCapacity = 0;
     };
-    static constexpr std::size_t framesInFlight = 2;
     std::array<Frame, framesInFlight> frames{};
     std::size_t currentFrame = 0;
     // Frame-lifetime tracking. Every frame submission gets a monotonically increasing index;
@@ -1736,6 +1781,9 @@ struct Renderer::Impl {
         createBuiltinMeshes();
         loadShader("scene.vert.spv", vertexShader);
         loadShader("scene.frag.spv", fragmentShader);
+        loadShader("shadow.vert.spv", shadowVertex);
+        loadShader("sky.vert.spv", skyVertex);
+        loadShader("sky.frag.spv", skyFragment);
         loadShader("overlay.vert.spv", overlayVertex);
         loadShader("overlay.frag.spv", overlayFragment);
         loadShader("ui.vert.spv", uiVertex);
@@ -1744,8 +1792,8 @@ struct Renderer::Impl {
         loadShader("composite.frag.spv", compositeFragment);
         VkSamplerCreateInfo compositeSampling{};
         compositeSampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        compositeSampling.magFilter = VK_FILTER_NEAREST;
-        compositeSampling.minFilter = VK_FILTER_NEAREST;
+        compositeSampling.magFilter = VK_FILTER_LINEAR;
+        compositeSampling.minFilter = VK_FILTER_LINEAR;
         compositeSampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         compositeSampling.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         compositeSampling.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1756,15 +1804,6 @@ struct Renderer::Impl {
             targetTints[i] = scene::arenaTargets[i].tint;
         }
         createTexture();
-        VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push)};
-        VkPipelineLayoutCreateInfo layout{};
-        layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        layout.pushConstantRangeCount = 1;
-        layout.pPushConstantRanges = &range;
-        layout.setLayoutCount = 1;
-        layout.pSetLayouts = &materialLayout;
-        check(vkCreatePipelineLayout(device, &layout, nullptr, &pipelineLayout),
-              "create scene pipeline layout");
         const VkPushConstantRange overlayRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(OverlayPush)};
         VkPipelineLayoutCreateInfo overlayCreate{};
         overlayCreate.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -1776,14 +1815,30 @@ struct Renderer::Impl {
             VkFormatProperties properties{};
             vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
             if ((properties.optimalTilingFeatures &
-                 VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
+                 (VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                  VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) ==
+                (VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
                 depthFormat = format;
                 break;
             }
         }
         if (depthFormat == VK_FORMAT_UNDEFINED) {
-            throw std::runtime_error("renderer has no supported depth attachment format");
+            throw std::runtime_error(
+                "renderer has no depth format supporting both shadow attachments and sampling");
         }
+        createShadowResources();
+        createLightingResources();
+        VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push)};
+        VkPipelineLayoutCreateInfo layout{};
+        layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layout.pushConstantRangeCount = 1;
+        layout.pPushConstantRanges = &range;
+        const std::array layouts{materialLayout, lightingLayout};
+        layout.setLayoutCount = static_cast<std::uint32_t>(layouts.size());
+        layout.pSetLayouts = layouts.data();
+        check(vkCreatePipelineLayout(device, &layout, nullptr, &pipelineLayout),
+              "create scene pipeline layout");
         log.info("subsystem=renderer event=mesh-uploaded vertices=24 indices=36");
     }
 
@@ -1811,6 +1866,231 @@ struct Renderer::Impl {
         view.format = depthFormat;
         view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         check(vkCreateImageView(device, &view, nullptr, &depth.view), "create depth view");
+    }
+
+    void createShadowResources() {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = depthFormat;
+        image.extent = {shadowMapResolution, shadowMapResolution, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &shadowDepth.image), "create sun shadow map");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device, shadowDepth.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowDepth.memory);
+        check(vkBindImageMemory(device, shadowDepth.image, shadowDepth.memory, 0),
+              "bind sun shadow map memory");
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = shadowDepth.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = depthFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        check(vkCreateImageView(device, &view, nullptr, &shadowDepth.view),
+              "create sun shadow map view");
+
+        VkAttachmentDescription attachment{};
+        attachment.format = depthFormat;
+        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference depthReference{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.pDepthStencilAttachment = &depthReference;
+        VkSubpassDependency dependency{};
+        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependency.dstSubpass = 0;
+        dependency.srcStageMask =
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependency.srcAccessMask =
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dependency.dstStageMask =
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo renderPassInfo{};
+        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        renderPassInfo.attachmentCount = 1;
+        renderPassInfo.pAttachments = &attachment;
+        renderPassInfo.subpassCount = 1;
+        renderPassInfo.pSubpasses = &subpass;
+        renderPassInfo.dependencyCount = 1;
+        renderPassInfo.pDependencies = &dependency;
+        check(vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowRenderPass),
+              "create sun shadow render pass");
+        VkFramebufferCreateInfo framebuffer{};
+        framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        framebuffer.renderPass = shadowRenderPass;
+        framebuffer.attachmentCount = 1;
+        framebuffer.pAttachments = &shadowDepth.view;
+        framebuffer.width = shadowMapResolution;
+        framebuffer.height = shadowMapResolution;
+        framebuffer.layers = 1;
+        check(vkCreateFramebuffer(device, &framebuffer, nullptr, &shadowFramebuffer),
+              "create sun shadow framebuffer");
+
+        VkSamplerCreateInfo sampling{};
+        sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampling.magFilter = VK_FILTER_NEAREST;
+        sampling.minFilter = VK_FILTER_NEAREST;
+        sampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sampling.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        sampling.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        sampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        sampling.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        sampling.maxLod = 0;
+        check(vkCreateSampler(device, &sampling, nullptr, &shadowSampler),
+              "create sun shadow sampler");
+    }
+
+    void createLightingResources() {
+        const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{
+            {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+             nullptr},
+        }};
+        VkDescriptorSetLayoutCreateInfo layout{};
+        layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        layout.bindingCount = static_cast<std::uint32_t>(bindings.size());
+        layout.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &lightingLayout),
+              "create lighting descriptor layout");
+        const std::array<VkDescriptorPoolSize, 2> sizes{{
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, static_cast<std::uint32_t>(framesInFlight)},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, static_cast<std::uint32_t>(framesInFlight)},
+        }};
+        VkDescriptorPoolCreateInfo pool{};
+        pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool.maxSets = static_cast<std::uint32_t>(framesInFlight);
+        pool.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
+        pool.pPoolSizes = sizes.data();
+        check(vkCreateDescriptorPool(device, &pool, nullptr, &lightingPool),
+              "create lighting descriptor pool");
+        const std::vector<VkDescriptorSetLayout> layouts(framesInFlight, lightingLayout);
+        VkDescriptorSetAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool = lightingPool;
+        allocation.descriptorSetCount = static_cast<std::uint32_t>(layouts.size());
+        allocation.pSetLayouts = layouts.data();
+        check(vkAllocateDescriptorSets(device, &allocation, lightingSets.data()),
+              "allocate frame lighting descriptors");
+
+        for (std::size_t slot = 0; slot < framesInFlight; ++slot) {
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = sizeof(FrameLighting);
+            buffer.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &lightingBuffers[slot]),
+                  "create frame lighting buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, lightingBuffers[slot], &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     lightingMemory[slot]);
+            check(vkBindBufferMemory(device, lightingBuffers[slot], lightingMemory[slot], 0),
+                  "bind frame lighting buffer");
+            const VkDescriptorBufferInfo uniform{lightingBuffers[slot], 0, sizeof(FrameLighting)};
+            const VkDescriptorImageInfo shadow{shadowSampler, shadowDepth.view,
+                                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 2> writes{};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = lightingSets[slot];
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[0].pBufferInfo = &uniform;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = lightingSets[slot];
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[1].pImageInfo = &shadow;
+            vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(),
+                                   0, nullptr);
+        }
+    }
+
+    void requestPixelReadback(float x, float y) {
+        if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1)
+            throw std::invalid_argument("scene pixel readback coordinates must be within 0..1");
+        if (pixelReadbackRequested || pixelReadbackAvailable)
+            throw std::logic_error("read the previous scene pixel before requesting another");
+        if (!pixelReadbackBuffer) {
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = 8;
+            buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &pixelReadbackBuffer),
+                  "create scene pixel readback buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, pixelReadbackBuffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     pixelReadbackMemory);
+            check(vkBindBufferMemory(device, pixelReadbackBuffer, pixelReadbackMemory, 0),
+                  "bind scene pixel readback buffer");
+        }
+        pixelReadbackX = x;
+        pixelReadbackY = y;
+        pixelReadbackRequested = true;
+    }
+
+    std::array<float, 4> readPixel() {
+        if (!pixelReadbackAvailable)
+            throw std::logic_error(
+                "no rendered scene pixel is available; request one before render");
+        finish();
+        void *mapped = nullptr;
+        check(vkMapMemory(device, pixelReadbackMemory, 0, 8, 0, &mapped),
+              "map scene pixel readback buffer");
+        std::array<float, 4> result{};
+        if (sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT) {
+            std::array<std::uint16_t, 4> channels{};
+            std::memcpy(channels.data(), mapped, sizeof(channels));
+            for (std::size_t i = 0; i < channels.size(); ++i) {
+                const auto half = channels[i];
+                const auto exponent = static_cast<int>((half >> 10) & 0x1f);
+                const float mantissa = static_cast<float>(half & 0x3ff) / 1024.0f;
+                float value = exponent == 0    ? std::ldexp(mantissa, -14)
+                              : exponent == 31 ? (mantissa == 0 ? INFINITY : NAN)
+                                               : std::ldexp(1.0f + mantissa, exponent - 15);
+                if ((half & 0x8000) != 0)
+                    value = -value;
+                result[i] = value;
+            }
+        } else {
+            const auto *bytes = static_cast<const std::uint8_t *>(mapped);
+            const bool blueFirst =
+                sceneFormat == VK_FORMAT_B8G8R8A8_SRGB || sceneFormat == VK_FORMAT_B8G8R8A8_UNORM;
+            const bool srgb = sceneFormat == VK_FORMAT_B8G8R8A8_SRGB ||
+                              sceneFormat == VK_FORMAT_R8G8B8A8_SRGB ||
+                              sceneFormat == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const auto index = blueFirst ? 2 - channel : channel;
+                float value = static_cast<float>(bytes[index]) / 255.0f;
+                if (srgb)
+                    value = value <= 0.04045f ? value / 12.92f
+                                              : std::pow((value + 0.055f) / 1.055f, 2.4f);
+                result[channel] = value;
+            }
+            result[3] = static_cast<float>(bytes[3]) / 255.0f;
+        }
+        vkUnmapMemory(device, pixelReadbackMemory);
+        pixelReadbackAvailable = false;
+        return result;
     }
 
     void createPipeline() {
@@ -1972,6 +2252,134 @@ struct Renderer::Impl {
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &uiInfo, nullptr, &uiPipeline),
               "create UI graphics pipeline");
         createCompositePipeline(raster, samples, viewport);
+        createSkyPipeline();
+        createShadowPipeline();
+    }
+
+    void createSkyPipeline() {
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        for (auto &stage : stages) {
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.pName = "main";
+        }
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = skyVertex;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = skyFragment;
+        VkPipelineVertexInputStateCreateInfo noVertices{};
+        noVertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{};
+        viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewport.viewportCount = 1;
+        viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{};
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        raster.lineWidth = 1;
+        VkPipelineMultisampleStateCreateInfo samples{};
+        samples.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth{};
+        depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        depth.depthTestEnable = VK_FALSE;
+        depth.depthWriteEnable = VK_FALSE;
+        VkPipelineColorBlendAttachmentState color{};
+        color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        blend.attachmentCount = 1;
+        blend.pAttachments = &color;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = static_cast<std::uint32_t>(stages.size());
+        info.pStages = stages.data();
+        info.pVertexInputState = &noVertices;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = pipelineLayout;
+        info.renderPass = renderPass;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &skyPipeline),
+              "create gradient sky pipeline");
+    }
+
+    void createShadowPipeline() {
+        VkPipelineShaderStageCreateInfo stage{};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stage.module = shadowVertex;
+        stage.pName = "main";
+        const VkVertexInputBindingDescription binding{0, sizeof(Vertex),
+                                                      VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+        VkPipelineVertexInputStateCreateInfo vertex{};
+        vertex.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vertex.vertexBindingDescriptionCount = 1;
+        vertex.pVertexBindingDescriptions = &binding;
+        vertex.vertexAttributeDescriptionCount = 1;
+        vertex.pVertexAttributeDescriptions = &attribute;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{};
+        viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewport.viewportCount = 1;
+        viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{};
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        raster.depthBiasEnable = VK_TRUE;
+        raster.depthBiasConstantFactor = 1.25f;
+        raster.depthBiasSlopeFactor = 2.0f;
+        raster.lineWidth = 1;
+        VkPipelineMultisampleStateCreateInfo samples{};
+        samples.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth{};
+        depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        depth.depthTestEnable = VK_TRUE;
+        depth.depthWriteEnable = VK_TRUE;
+        depth.depthCompareOp = VK_COMPARE_OP_LESS;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = 1;
+        info.pStages = &stage;
+        info.pVertexInputState = &vertex;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = pipelineLayout;
+        info.renderPass = shadowRenderPass;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowPipeline),
+              "create sun shadow depth pipeline");
     }
 
     // Matches the push_constant block in shaders/composite.frag.
@@ -1982,9 +2390,10 @@ struct Renderer::Impl {
         float vignette = 0;
         std::array<float, 2> inverseExtent{};
         std::int32_t tonemapper = 0;
-        std::int32_t reserved = 0;
+        std::int32_t fxaa = 0;
+        std::int32_t outputIsSrgb = 1;
     };
-    static_assert(sizeof(CompositePush) == 32);
+    static_assert(sizeof(CompositePush) == 36);
 
     // Fullscreen copy of the offscreen scene color into the swapchain image. Shares the UI's
     // single combined-image-sampler set layout; built against the present render pass.
@@ -2067,6 +2476,9 @@ struct Renderer::Impl {
                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT};
+        case ResourceState::DepthRead:
+            return {VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
         case ResourceState::ShaderRead:
             return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT};
@@ -2104,10 +2516,186 @@ struct Renderer::Impl {
         return viewportConstrained ? viewportRect : VkRect2D{{0, 0}, extent};
     }
 
+    Bounds shadowBounds() const {
+        std::optional<Bounds> bounds;
+        const auto include = [&](core::Vec3 position, core::Vec3 scale) {
+            const float radius =
+                std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}) * 0.9f;
+            includeBox(bounds, position, {radius, radius, radius});
+        };
+        if (useScenario) {
+            for (const auto &entity : scenario)
+                if (entity.mesh)
+                    include(entity.transform.position, entity.transform.scale);
+        } else {
+            for (const auto &box : scene::arenaBoxes)
+                include(box.position, box.scale);
+            for (const auto &target : scene::arenaTargets)
+                include(target.position, target.scale);
+        }
+        if (!bounds)
+            includeBox(bounds, camera.position, {8, 8, 8});
+        return *bounds;
+    }
+
+    void updateFrameLighting(std::size_t slot) {
+        scene::WorldSettings world;
+        world.lighting = worldLighting;
+        scene::validateWorldSettings(world);
+        const float directionLength =
+            std::sqrt(worldLighting.sunDirection.x * worldLighting.sunDirection.x +
+                      worldLighting.sunDirection.y * worldLighting.sunDirection.y +
+                      worldLighting.sunDirection.z * worldLighting.sunDirection.z);
+        const core::Vec3 direction{worldLighting.sunDirection.x / directionLength,
+                                   worldLighting.sunDirection.y / directionLength,
+                                   worldLighting.sunDirection.z / directionLength};
+        const auto scissor = sceneScissor();
+        const float aspect =
+            static_cast<float>(scissor.extent.width) / static_cast<float>(scissor.extent.height);
+        FrameLighting data{};
+        data.viewProjection = core::cameraMatrix(camera, aspect);
+        const auto bounds = shadowBounds();
+        data.lightViewProjection = lightViewProjection(direction, bounds, shadowMapResolution);
+        const core::Vec3 half{(bounds.maximum.x - bounds.minimum.x) * 0.5f,
+                              (bounds.maximum.y - bounds.minimum.y) * 0.5f,
+                              (bounds.maximum.z - bounds.minimum.z) * 0.5f};
+        const float radius =
+            std::max(std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z), 0.01f);
+        const float worldTexel = 2.0f * radius / static_cast<float>(shadowMapResolution);
+        data.sunDirectionIntensity = {direction.x, direction.y, direction.z,
+                                      worldLighting.sunIntensity};
+        data.sunColorShadow = {worldLighting.sunColor.x, worldLighting.sunColor.y,
+                               worldLighting.sunColor.z, worldLighting.castShadows ? 1.0f : 0.0f};
+        data.skyAmbient = {worldLighting.skyAmbient.x, worldLighting.skyAmbient.y,
+                           worldLighting.skyAmbient.z, 0};
+        data.groundAmbient = {worldLighting.groundAmbient.x, worldLighting.groundAmbient.y,
+                              worldLighting.groundAmbient.z, 0};
+        data.shadowParameters = {worldTexel * 1.5f, 0, 0, 0};
+        data.horizonColor = {worldLighting.horizonColor.x, worldLighting.horizonColor.y,
+                             worldLighting.horizonColor.z, 0};
+        data.zenithColor = {worldLighting.zenithColor.x, worldLighting.zenithColor.y,
+                            worldLighting.zenithColor.z, 0};
+        const float cosPitch = std::cos(camera.pitch);
+        const core::Vec3 forward{-std::sin(camera.yaw) * cosPitch, std::sin(camera.pitch),
+                                 -std::cos(camera.yaw) * cosPitch};
+        const core::Vec3 right{std::cos(camera.yaw), 0, -std::sin(camera.yaw)};
+        const core::Vec3 up{-right.z * forward.y, right.z * forward.x - right.x * forward.z,
+                            right.x * forward.y};
+        data.cameraForward = {forward.x, forward.y, forward.z, 0};
+        data.cameraRight = {right.x, right.y, right.z, 0};
+        data.cameraUp = {up.x, up.y, up.z, 0};
+        data.cameraParameters = {aspect, std::tan(camera.verticalFov * 0.5f),
+                                 static_cast<float>(scissor.extent.width),
+                                 static_cast<float>(scissor.extent.height)};
+        data.viewportOrigin = {static_cast<float>(scissor.offset.x),
+                               static_cast<float>(scissor.offset.y), 0, 0};
+        void *mapped = nullptr;
+        check(vkMapMemory(device, lightingMemory[slot], 0, sizeof(data), 0, &mapped),
+              "map frame lighting buffer");
+        std::memcpy(mapped, &data, sizeof(data));
+        vkUnmapMemory(device, lightingMemory[slot]);
+    }
+
+    void drawSky(VkCommandBuffer commands) {
+        const auto scissor = sceneScissor();
+        const VkViewport viewport{static_cast<float>(scissor.offset.x),
+                                  static_cast<float>(scissor.offset.y),
+                                  static_cast<float>(scissor.extent.width),
+                                  static_cast<float>(scissor.extent.height),
+                                  0,
+                                  1};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &scissor);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
+                                &lightingSets[currentFrame], 0, nullptr);
+        vkCmdDraw(commands, 3, 1, 0, 0);
+    }
+
+    void drawShadowMap(VkCommandBuffer commands) {
+        const auto start = std::chrono::steady_clock::now();
+        VkClearValue clear{};
+        clear.depthStencil = {1, 0};
+        VkRenderPassBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        begin.renderPass = shadowRenderPass;
+        begin.framebuffer = shadowFramebuffer;
+        begin.renderArea.extent = {shadowMapResolution, shadowMapResolution};
+        begin.clearValueCount = 1;
+        begin.pClearValues = &clear;
+        vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport viewport{
+            0, 0, static_cast<float>(shadowMapResolution), static_cast<float>(shadowMapResolution),
+            0, 1};
+        const VkRect2D scissor{{0, 0}, {shadowMapResolution, shadowMapResolution}};
+        vkCmdSetViewport(commands, 0, 1, &viewport);
+        vkCmdSetScissor(commands, 0, 1, &scissor);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
+                                &lightingSets[currentFrame], 0, nullptr);
+        const VkDeviceSize offset = 0;
+        std::uint32_t draws = 0;
+        const auto draw = [&](VkBuffer buffer, VkDeviceSize indexOffset, VkIndexType indexType,
+                              std::uint32_t indexCount, const scene::Transform &transform) {
+            vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
+            vkCmdBindIndexBuffer(commands, buffer, indexOffset, indexType);
+            const auto model =
+                core::modelMatrix(transform.position, transform.scale, transform.rotation);
+            vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                               sizeof(model), &model);
+            vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
+            ++draws;
+        };
+        if (worldLighting.castShadows) {
+            if (useScenario) {
+                for (const auto &entity : scenario) {
+                    if (!entity.mesh)
+                        continue;
+                    try {
+                        if (drawsFallbackCube(entity.meshAsset)) {
+                            draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                                 entity.transform);
+                        } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
+                            draw(builtin->buffer, builtin->indexOffset, VK_INDEX_TYPE_UINT32,
+                                 builtin->indices, entity.transform);
+                        } else {
+                            const auto animated = animatedMeshes.find(entity.id);
+                            const auto &mesh = animated == animatedMeshes.end()
+                                                   ? cachedMesh(entity.meshAsset)
+                                                   : animated->second.slots[currentFrame];
+                            draw(mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32, mesh.indices,
+                                 entity.transform);
+                        }
+                    } catch (const std::exception &) {
+                        // Missing/invalid source resources follow the same skip-one-actor path as
+                        // the visible scene; the resource failure is already reported there.
+                    }
+                }
+            } else {
+                for (const auto &box : scene::arenaBoxes)
+                    draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                         {{box.position.x, box.position.y, box.position.z}, box.scale, {}});
+                for (const auto &target : scene::arenaTargets)
+                    draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                         {{target.position.x, target.position.y, target.position.z},
+                          target.scale,
+                          {}});
+            }
+        }
+        vkCmdEndRenderPass(commands);
+        stats.shadowDrawCalls = draws;
+        stats.shadowPassMilliseconds =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        shadowInitialized = true;
+    }
+
     void drawScene(VkCommandBuffer commands) {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
                                 &material, 0, nullptr);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
+                                &lightingSets[currentFrame], 0, nullptr);
         const auto scissor = sceneScissor();
         const VkViewport viewport{static_cast<float>(scissor.offset.x),
                                   static_cast<float>(scissor.offset.y),
@@ -2119,9 +2707,6 @@ struct Renderer::Impl {
         vkCmdSetScissor(commands, 0, 1, &scissor);
         const VkDeviceSize offset = 0;
         // Near orange cube precedes a farther blue cube; depth must win over draw order.
-        const auto viewProjection =
-            core::cameraMatrix(camera, static_cast<float>(scissor.extent.width) /
-                                           static_cast<float>(scissor.extent.height));
         const auto draw = [&](VkDescriptorSet image, VkBuffer buffer, VkDeviceSize indicesOffset,
                               VkIndexType indexType, std::uint32_t indexCount, core::Vec3 position,
                               core::Vec3 scale, const std::array<float, 4> &tint, float tiling,
@@ -2130,10 +2715,10 @@ struct Renderer::Impl {
                                     &image, 0, nullptr);
             vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
             vkCmdBindIndexBuffer(commands, buffer, indicesOffset, indexType);
-            const Push push{
-                core::multiply(viewProjection, core::modelMatrix(position, scale, rotation)),
-                tint,
-                {tiling, tiling, 0, 0}};
+            const Push push{core::modelMatrix(position, scale, rotation),
+                            tint,
+                            {tiling, tiling, 0, 0},
+                            {.72f, 0, 0, 0}};
             vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
@@ -2216,13 +2801,12 @@ struct Renderer::Impl {
                 vkCmdBindVertexBuffers(commands, 0, 1, &selectedBuffer, &offset);
                 vkCmdBindIndexBuffer(commands, selectedBuffer, selectedIndexOffset,
                                      selectedIndexType);
-                const Push push{
-                    core::multiply(viewProjection, core::modelMatrix(entity.transform.position,
-                                                                     entity.transform.scale,
-                                                                     entity.transform.rotation)),
-                    {1.f, .32f, .015f, 1.f},
-                    {4.f / static_cast<float>(scissor.extent.width),
-                     4.f / static_cast<float>(scissor.extent.height), 1, 0}};
+                const Push push{core::modelMatrix(entity.transform.position, entity.transform.scale,
+                                                  entity.transform.rotation),
+                                {1.f, .32f, .015f, 1.f},
+                                {4.f / static_cast<float>(scissor.extent.width),
+                                 4.f / static_cast<float>(scissor.extent.height), 1, 0},
+                                {.72f, 0, 0, 0}};
                 vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                    sizeof(push), &push);
                 vkCmdDrawIndexed(commands, selectedIndexCount, 1, 0, 0, 0);
@@ -2376,6 +2960,12 @@ struct Renderer::Impl {
         if (compositePipeline)
             vkDestroyPipeline(device, compositePipeline, nullptr);
         compositePipeline = VK_NULL_HANDLE;
+        if (shadowPipeline)
+            vkDestroyPipeline(device, shadowPipeline, nullptr);
+        shadowPipeline = VK_NULL_HANDLE;
+        if (skyPipeline)
+            vkDestroyPipeline(device, skyPipeline, nullptr);
+        skyPipeline = VK_NULL_HANDLE;
         if (compositePool)
             vkDestroyDescriptorPool(device, compositePool, nullptr);
         compositePool = VK_NULL_HANDLE;
@@ -2457,7 +3047,8 @@ struct Renderer::Impl {
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         check(vkCreateImage(device, &image, nullptr, &target.image), "create scene color image");
         VkMemoryRequirements requirements{};
@@ -2594,10 +3185,14 @@ struct Renderer::Impl {
             format.format = VK_FORMAT_B8G8R8A8_SRGB;
         }
         swapchainFormat = format.format;
+        swapchainSrgb = format.format == VK_FORMAT_B8G8R8A8_SRGB ||
+                        format.format == VK_FORMAT_R8G8B8A8_SRGB ||
+                        format.format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
         {
             constexpr VkFormatFeatureFlags offscreen =
                 VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
             const auto supports = [&](VkFormat candidate) {
                 VkFormatProperties properties{};
                 vkGetPhysicalDeviceFormatProperties(physicalDevice, candidate, &properties);
@@ -2610,8 +3205,8 @@ struct Renderer::Impl {
                 sceneFormat = format.format;
             else
                 throw std::runtime_error(
-                    "renderer GPU cannot render, blend and sample an offscreen scene color "
-                    "format; update the graphics driver");
+                    "renderer GPU cannot render, blend, sample and read back an offscreen scene "
+                    "color format; update the graphics driver");
             if (sceneFormat != previous)
                 log.info(std::string("subsystem=renderer event=scene-color-format format=") +
                          (sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? "rgba16f-hdr"
@@ -2791,6 +3386,9 @@ struct Renderer::Impl {
         if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
             check(acquired, "acquire swapchain image");
         }
+        updateFrameLighting(currentFrame);
+        stats.shadowDrawCalls = 0;
+        stats.shadowPassMilliseconds = 0;
         check(vkResetCommandBuffer(frame.commands, 0), "reset frame commands");
         VkCommandBufferBeginInfo begin{};
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -2815,18 +3413,81 @@ struct Renderer::Impl {
         FrameGraph graph;
         const auto backbuffer = graph.createResource(
             {"backbuffer", true, ResourceState::Undefined, ResourceState::Present});
+        const auto shadowMap = graph.createResource(
+            {"sun-shadow", true,
+             shadowInitialized ? ResourceState::DepthRead : ResourceState::Undefined,
+             ResourceState::DepthRead});
         const auto sceneColor = graph.createResource({"scene-color"});
         const auto depthTarget = graph.createResource({"scene-depth"});
         bool scenePassOpen = false;
         bool presentPassOpen = false;
+        bool pixelReadbackRecorded = false;
+        graph.addPass("sun-shadow", {{shadowMap, ResourceState::DepthAttachment, true}},
+                      [&](const CompiledFramePass &entry) {
+                          for (const auto &transition : entry.before)
+                              if (transition.resource == shadowMap &&
+                                  transition.from != transition.to)
+                                  recordTransition(frame.commands, shadowDepth.image,
+                                                   VK_IMAGE_ASPECT_DEPTH_BIT, transition);
+                          drawShadowMap(frame.commands);
+                      });
         graph.addPass("scene",
                       {{sceneColor, ResourceState::ColorAttachment, true},
-                       {depthTarget, ResourceState::DepthAttachment, true}},
-                      [&](const CompiledFramePass &) {
+                       {depthTarget, ResourceState::DepthAttachment, true},
+                       {shadowMap, ResourceState::DepthRead, false}},
+                      [&](const CompiledFramePass &entry) {
+                          for (const auto &transition : entry.before)
+                              if (transition.resource == shadowMap &&
+                                  transition.from != transition.to)
+                                  recordTransition(frame.commands, shadowDepth.image,
+                                                   VK_IMAGE_ASPECT_DEPTH_BIT, transition);
                           vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
                           scenePassOpen = true;
+                          drawSky(frame.commands);
                           drawScene(frame.commands);
                       });
+        if (pixelReadbackRequested) {
+            graph.addPass(
+                "scene-pixel-readback", {{sceneColor, ResourceState::TransferSource, false}},
+                [&](const CompiledFramePass &entry) {
+                    if (scenePassOpen) {
+                        vkCmdEndRenderPass(frame.commands);
+                        scenePassOpen = false;
+                    }
+                    for (const auto &transition : entry.before)
+                        if (transition.resource == sceneColor && transition.from != transition.to)
+                            recordTransition(frame.commands, sceneColors.at(image).image,
+                                             VK_IMAGE_ASPECT_COLOR_BIT, transition);
+                    VkBufferImageCopy copy{};
+                    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    copy.imageOffset = {
+                        static_cast<std::int32_t>(
+                            std::min(static_cast<std::uint32_t>(pixelReadbackX * extent.width),
+                                     extent.width - 1)),
+                        static_cast<std::int32_t>(
+                            std::min(static_cast<std::uint32_t>(pixelReadbackY * extent.height),
+                                     extent.height - 1)),
+                        0};
+                    copy.imageExtent = {1, 1, 1};
+                    vkCmdCopyImageToBuffer(frame.commands, sceneColors.at(image).image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                           pixelReadbackBuffer, 1, &copy);
+                    VkBufferMemoryBarrier hostRead{};
+                    hostRead.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                    hostRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                    hostRead.srcQueueFamilyIndex = hostRead.dstQueueFamilyIndex =
+                        VK_QUEUE_FAMILY_IGNORED;
+                    hostRead.buffer = pixelReadbackBuffer;
+                    hostRead.offset = 0;
+                    hostRead.size = 8;
+                    vkCmdPipelineBarrier(frame.commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &hostRead, 0,
+                                         nullptr);
+                    pixelReadbackRecorded = true;
+                },
+                true);
+        }
         graph.addPass("composite",
                       {{sceneColor, ResourceState::ShaderRead, false},
                        {backbuffer, ResourceState::ColorAttachment, true}},
@@ -2858,7 +3519,12 @@ struct Renderer::Impl {
         if (scenePassOpen)
             throw std::logic_error("renderer frame graph left the scene render pass open");
         check(vkEndCommandBuffer(frame.commands), "end frame commands");
-        return submitAndPresent(frame, image, acquired);
+        const bool presented = submitAndPresent(frame, image, acquired);
+        if (pixelReadbackRecorded) {
+            pixelReadbackRequested = false;
+            pixelReadbackAvailable = true;
+        }
+        return presented;
     }
 
     void recordComposite(VkCommandBuffer commands, std::uint32_t image) {
@@ -2884,6 +3550,8 @@ struct Renderer::Impl {
         push.inverseExtent = {1.0f / static_cast<float>(extent.width),
                               1.0f / static_cast<float>(extent.height)};
         push.tonemapper = static_cast<std::int32_t>(post.tonemapper);
+        push.fxaa = post.fxaa ? 1 : 0;
+        push.outputIsSrgb = swapchainSrgb ? 1 : 0;
         vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                            &push);
         vkCmdDraw(commands, 3, 1, 0, 0);
@@ -3032,6 +3700,33 @@ struct Renderer::Impl {
             if (pipelineLayout) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
             }
+            if (lightingPool)
+                vkDestroyDescriptorPool(device, lightingPool, nullptr);
+            lightingPool = VK_NULL_HANDLE;
+            for (std::size_t slot = 0; slot < framesInFlight; ++slot) {
+                if (lightingBuffers[slot])
+                    vkDestroyBuffer(device, lightingBuffers[slot], nullptr);
+                if (lightingMemory[slot])
+                    vkFreeMemory(device, lightingMemory[slot], nullptr);
+            }
+            if (lightingLayout)
+                vkDestroyDescriptorSetLayout(device, lightingLayout, nullptr);
+            if (shadowFramebuffer)
+                vkDestroyFramebuffer(device, shadowFramebuffer, nullptr);
+            if (shadowRenderPass)
+                vkDestroyRenderPass(device, shadowRenderPass, nullptr);
+            if (shadowDepth.view)
+                vkDestroyImageView(device, shadowDepth.view, nullptr);
+            if (shadowDepth.image)
+                vkDestroyImage(device, shadowDepth.image, nullptr);
+            if (shadowDepth.memory)
+                vkFreeMemory(device, shadowDepth.memory, nullptr);
+            if (shadowSampler)
+                vkDestroySampler(device, shadowSampler, nullptr);
+            if (pixelReadbackBuffer)
+                vkDestroyBuffer(device, pixelReadbackBuffer, nullptr);
+            if (pixelReadbackMemory)
+                vkFreeMemory(device, pixelReadbackMemory, nullptr);
             if (overlayLayout) {
                 vkDestroyPipelineLayout(device, overlayLayout, nullptr);
             }
@@ -3071,6 +3766,12 @@ struct Renderer::Impl {
             if (fragmentShader) {
                 vkDestroyShaderModule(device, fragmentShader, nullptr);
             }
+            if (shadowVertex)
+                vkDestroyShaderModule(device, shadowVertex, nullptr);
+            if (skyVertex)
+                vkDestroyShaderModule(device, skyVertex, nullptr);
+            if (skyFragment)
+                vkDestroyShaderModule(device, skyFragment, nullptr);
             if (overlayVertex) {
                 vkDestroyShaderModule(device, overlayVertex, nullptr);
             }
@@ -3251,6 +3952,21 @@ void Renderer::setPostProcess(const PostProcessSettings &settings) {
 
 PostProcessSettings Renderer::postProcess() const {
     return impl->post;
+}
+
+void Renderer::setWorldLighting(const scene::WorldLighting &settings) {
+    scene::WorldSettings world;
+    world.lighting = settings;
+    scene::validateWorldSettings(world);
+    impl->worldLighting = settings;
+}
+
+void Renderer::requestScenePixelReadback(float normalizedX, float normalizedY) {
+    impl->requestPixelReadback(normalizedX, normalizedY);
+}
+
+std::array<float, 4> Renderer::readScenePixel() {
+    return impl->readPixel();
 }
 
 RendererStats Renderer::statistics() const {

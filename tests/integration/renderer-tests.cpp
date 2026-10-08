@@ -123,6 +123,24 @@ void modifyBitmapAndAdvanceStamp(const std::filesystem::path &path) {
         throw std::runtime_error("could not advance cached imported bitmap timestamp");
 }
 
+std::array<float, 2> projectToNormalizedScreen(const fps::core::Camera &camera,
+                                               fps::core::Vec3 point, float aspect) {
+    const auto matrix = fps::core::cameraMatrix(camera, aspect);
+    const float x = matrix.at(0, 0) * point.x + matrix.at(0, 1) * point.y +
+                    matrix.at(0, 2) * point.z + matrix.at(0, 3);
+    const float y = matrix.at(1, 0) * point.x + matrix.at(1, 1) * point.y +
+                    matrix.at(1, 2) * point.z + matrix.at(1, 3);
+    const float w = matrix.at(3, 0) * point.x + matrix.at(3, 1) * point.y +
+                    matrix.at(3, 2) * point.z + matrix.at(3, 3);
+    if (!(w > 0))
+        throw std::runtime_error("shadow comparison point must be in front of the camera");
+    return {x / w * 0.5f + 0.5f, y / w * 0.5f + 0.5f};
+}
+
+float luminance(const std::array<float, 4> &pixel) {
+    return pixel[0] * 0.2126f + pixel[1] * 0.7152f + pixel[2] * 0.0722f;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -153,8 +171,11 @@ int main(int argc, char **argv) {
             require(original.drawCalls == 13,
                     "scene must submit floor, five objects, four walls and three targets");
             require(original.textureUploads == 1, "scene must upload one shared texture");
-            require(original.framePasses == 3,
-                    "frame graph must run scene, HUD and composite passes without editor UI");
+            require(original.framePasses == 4,
+                    "frame graph must run sun shadow, scene, HUD and composite without editor UI");
+            require(original.shadowDrawCalls == original.drawCalls &&
+                        original.shadowPassMilliseconds > 0,
+                    "sun pass must draw every starter mesh and expose its record time");
             require(original.graphBarriers >= original.presentedFrames,
                     "every frame must record the graph's scene-color -> shader-read barrier");
             std::vector<std::uint8_t> uiPixels(4 * 4 * 4, 255);
@@ -166,8 +187,9 @@ int main(int argc, char **argv) {
             const std::vector<std::uint32_t> uiIndices{0, 1, 2, 2, 3, 0};
             renderer.drawUi(uiVertices, uiIndices);
             renderFrames(window, renderer, 8);
-            require(renderer.statistics().framePasses == 4,
-                    "frame graph must add the editor UI pass when UI geometry is submitted");
+            require(
+                renderer.statistics().framePasses == 5,
+                "frame graph must add editor UI after the sun, scene, HUD and composite passes");
             // Non-default final-image controls run through the composite pass under strict
             // validation; invalid settings are rejected without changing the active ones.
             fps::renderer::PostProcessSettings graded;
@@ -176,6 +198,7 @@ int main(int argc, char **argv) {
             graded.contrast = 1.1f;
             graded.saturation = 0.8f;
             graded.vignette = 0.35f;
+            graded.fxaa = true;
             renderer.setPostProcess(graded);
             renderFrames(window, renderer, 6);
             bool rejected = false;
@@ -186,11 +209,54 @@ int main(int argc, char **argv) {
             }
             require(rejected && renderer.postProcess() == graded,
                     "invalid post-process settings must be rejected and leave the active ones");
+            graded.fxaa = false;
+            renderer.setPostProcess(graded);
+            renderFrames(window, renderer, 2);
+            require(!renderer.postProcess().fxaa,
+                    "the composite pass must accept the per-scene FXAA off setting");
             renderer.setPostProcess({});
             renderFrames(window, renderer, 2);
             require(renderer.statistics().validationErrors == 0 &&
                         renderer.statistics().validationWarnings == 0,
                     "graded composite must stay validation-clean");
+            // Real depth-map acceptance: a lit cube projects a hard caster shadow onto a
+            // checker-textured plane. The two floor points are one checker period apart so their
+            // albedo is equivalent; the scene HDR readback isolates shadowing from display FXAA.
+            fps::scene::Scene shadowScene;
+            shadowScene.create("floor", {{0, 0, 0}, {12, .1f, 12}}, true, {1, 1, 1, 1}, 1, 0);
+            shadowScene.create("shadow-caster", {{0, .55f, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1,
+                               0);
+            renderer.setScenario(shadowScene.entities());
+            fps::scene::WorldLighting testLighting;
+            testLighting.sunDirection = {.70710678f, .70710678f, 0};
+            testLighting.sunColor = {1, 1, 1};
+            testLighting.sunIntensity = 1.5f;
+            testLighting.skyAmbient = {.12f, .12f, .12f};
+            testLighting.groundAmbient = {.08f, .08f, .08f};
+            renderer.setWorldLighting(testLighting);
+            fps::core::Camera shadowCamera;
+            shadowCamera.position = {0, 6, 6};
+            shadowCamera.pitch = -.75f;
+            renderer.setCamera(shadowCamera);
+            const auto capture = [&](fps::core::Vec3 point) {
+                const auto uv = projectToNormalizedScreen(shadowCamera, point, 1280.0f / 720.0f);
+                require(uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1,
+                        "shadow comparison floor point must be on screen");
+                renderer.requestScenePixelReadback(uv[0], uv[1]);
+                renderFrames(window, renderer, 1);
+                return renderer.readScenePixel();
+            };
+            renderFrames(window, renderer, 3);
+            const auto shadowPixel = capture({-.5f, .051f, 0});
+            const auto litPixel = capture({2.5f, .051f, 0});
+            require(renderer.statistics().shadowDrawCalls == 2,
+                    "sun depth pass must include the plane and static caster");
+            require(luminance(shadowPixel) + .02f < luminance(litPixel),
+                    "pixel under the cube's sun shadow must be darker than lit floor");
+            renderer.setWorldLighting(fps::scene::WorldLighting{});
+            renderer.setCamera(fps::core::Camera{});
+            renderer.setScenario({});
+            renderFrames(window, renderer, 2);
             // Editor scenario path: a selected entity draws with a highlight; a constrained
             // viewport must not trip synchronization validation.
             auto scenario = fps::scene::Scene::defaultArena();

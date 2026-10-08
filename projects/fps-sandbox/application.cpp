@@ -405,6 +405,7 @@ void runApplication(const ApplicationOptions &options) {
             // The level's World Settings drive the final image exactly as in the editor.
             renderer->setPostProcess(
                 renderer::postProcessFromWorld(authoredScene.world().postProcess));
+            renderer->setWorldLighting(authoredScene.world().lighting);
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
         }

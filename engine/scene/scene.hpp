@@ -37,14 +37,15 @@ struct Entity {
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
-// post-process settings (tonemapper 0 = none, 1 = Reinhard, 2 = ACES fitted). Defaults are the
-// identity, so scenes without a world record look unchanged.
+// post-process settings (tonemapper 0 = none, 1 = Reinhard, 2 = ACES fitted). Defaults select
+// ACES-fitted tonemapping and FXAA for the linear-lit scene.
 struct WorldPostProcess {
     float exposure = 1;
-    std::uint32_t tonemapper = 0;
-    float contrast = 1;
+    std::uint32_t tonemapper = 2;
+    float contrast = 1.08f;
     float saturation = 1;
     float vignette = 0;
+    bool fxaa = true;
     bool operator==(const WorldPostProcess &) const = default;
 };
 
@@ -57,9 +58,32 @@ struct WorldPhysics {
     bool operator==(const WorldPhysics &) const = default;
 };
 
+// Scene-owned linear-light settings. sunDirection points from a surface toward the sun;
+// ambient/sky colors are linear RGB, while the renderer handles display transfer encoding.
+struct WorldLighting {
+    core::Vec3 sunDirection{0.5f, 0.70710678f, 0.5f};
+    core::Vec3 sunColor{1.0f, 0.88f, 0.72f};
+    float sunIntensity = 1.35f;
+    core::Vec3 skyAmbient{0.18f, 0.24f, 0.34f};
+    core::Vec3 groundAmbient{0.07f, 0.065f, 0.055f};
+    core::Vec3 horizonColor{0.60f, 0.74f, 0.90f};
+    core::Vec3 zenithColor{0.08f, 0.22f, 0.43f};
+    bool castShadows = true;
+    bool operator==(const WorldLighting &other) const {
+        const auto same = [](core::Vec3 left, core::Vec3 right) {
+            return left.x == right.x && left.y == right.y && left.z == right.z;
+        };
+        return same(sunDirection, other.sunDirection) && same(sunColor, other.sunColor) &&
+               sunIntensity == other.sunIntensity && same(skyAmbient, other.skyAmbient) &&
+               same(groundAmbient, other.groundAmbient) && same(horizonColor, other.horizonColor) &&
+               same(zenithColor, other.zenithColor) && castShadows == other.castShadows;
+    }
+};
+
 struct WorldSettings {
     WorldPostProcess postProcess;
     WorldPhysics physics;
+    WorldLighting lighting;
     bool operator==(const WorldSettings &) const = default;
 };
 
@@ -75,8 +99,9 @@ class Scene {
     // physics (mass override, linear/angular damping, gravity). v10: collider records append air
     // drag coefficient and initial velocity, an optional `world-physics` record holds gravity and
     // air density, and meshAsset may name a built-in shape ("builtin:sphere"). v11: each entity
-    // block ends with an `editor <solid>` record (ADR 0041); v1-v10 migrate.
-    static constexpr std::uint32_t formatVersion = 11;
+    // block ends with an `editor <solid>` record (ADR 0041). v12 adds optional `world-light` and
+    // FXAA's trailing world-post field; v1-v11 migrate with modern lighting defaults.
+    static constexpr std::uint32_t formatVersion = 12;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

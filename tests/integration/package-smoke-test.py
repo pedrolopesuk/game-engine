@@ -32,7 +32,13 @@ class PackageSmokeTests(unittest.TestCase):
             )
             self.assertEqual(package.returncode, 0, package.stdout + package.stderr)
             self.assertTrue((output / "fps_sandbox.exe").is_file())
-            self.assertTrue((output / "shaders/scene.vert.spv").is_file())
+            for shader in (
+                "scene.vert.spv", "scene.frag.spv", "shadow.vert.spv", "sky.vert.spv",
+                "sky.frag.spv", "overlay.vert.spv", "overlay.frag.spv", "ui.vert.spv",
+                "ui.frag.spv", "composite.vert.spv", "composite.frag.spv",
+            ):
+                with self.subTest(shader=shader):
+                    self.assertTrue((output / "shaders" / shader).is_file())
             cache_text = (BUILD_DIR / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
             if "CMAKE_BUILD_TYPE:STRING=Release" in cache_text:
                 self.assertTrue((output / "msvcp140.dll").is_file(), "Release MSVC CRT is packaged")

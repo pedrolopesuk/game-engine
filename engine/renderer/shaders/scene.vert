@@ -2,31 +2,51 @@
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 uv;
-layout(location = 0) out vec3 litColor;
-layout(location = 1) out vec2 textureUV;
-layout(location = 2) flat out float solid;
+layout(set = 1, binding = 0, std140) uniform Lighting {
+    mat4 viewProjection;
+    mat4 lightViewProjection;
+    vec4 sunDirectionIntensity;
+    vec4 sunColorShadow;
+    vec4 skyAmbient;
+    vec4 groundAmbient;
+    vec4 shadowParameters;
+    vec4 horizonColor;
+    vec4 zenithColor;
+    vec4 cameraForward;
+    vec4 cameraRight;
+    vec4 cameraUp;
+    vec4 cameraParameters;
+    vec4 viewportOrigin;
+} lighting;
+layout(location = 0) out vec3 worldPosition;
+layout(location = 1) out vec3 worldNormal;
+layout(location = 2) out vec2 textureUV;
+layout(location = 3) flat out float solid;
+layout(location = 4) flat out vec2 material;
+layout(location = 5) flat out vec4 tint;
 layout(push_constant) uniform Draw {
-    mat4 mvp;
+    mat4 model;
     vec4 tint;
     vec4 uvScale;
+    vec4 material;
 } draw;
 void main() {
-    gl_Position = draw.mvp * vec4(position, 1.0);
+    vec4 world = draw.model * vec4(position, 1.0);
+    gl_Position = lighting.viewProjection * world;
+    worldPosition = world.xyz;
+    worldNormal = normalize(transpose(inverse(mat3(draw.model))) * normal);
     solid = draw.uvScale.z;
-    if (solid > 0.5) {
-        vec4 center = draw.mvp * vec4(0.0, 0.0, 0.0, 1.0);
-        if (center.w > 0.0 && gl_Position.w > 0.0) {
+    material = draw.material.xy;
+    tint = draw.tint;
+    textureUV = uv * draw.uvScale.xy;
+    if (solid > 0.5 && gl_Position.w > 0.0) {
+        vec4 center = lighting.viewProjection * draw.model * vec4(0.0, 0.0, 0.0, 1.0);
+        if (center.w > 0.0) {
             vec2 offset = gl_Position.xy / gl_Position.w - center.xy / center.w;
             vec2 pixelOffset = offset / draw.uvScale.xy;
             float lengthSquared = dot(pixelOffset, pixelOffset);
             if (lengthSquared > 0.0001)
                 gl_Position.xy += pixelOffset * inversesqrt(lengthSquared) * draw.uvScale.xy * gl_Position.w;
         }
-        litColor = draw.tint.rgb;
-        textureUV = vec2(0.0);
-        return;
     }
-    float light = 0.25 + 0.75 * max(dot(normal, normalize(vec3(0.4, 0.8, 0.5))), 0.0);
-    litColor = draw.tint.rgb * light;
-    textureUV = uv * draw.uvScale.xy;
 }

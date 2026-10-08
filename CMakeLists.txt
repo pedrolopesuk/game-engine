@@ -147,7 +147,7 @@ if(NOT FPS_GLSLC)
     message(FATAL_ERROR "glslc is required for scene shaders. Install Vulkan SDK 1.3.296.0 or set FPS_GLSLC.")
 endif()
 set(FPS_SHADER_OUTPUTS)
-foreach(shader scene overlay ui composite)
+foreach(shader scene overlay ui composite sky)
     foreach(stage vert frag)
         set(output "${CMAKE_BINARY_DIR}/shaders/${shader}.${stage}.spv")
         add_custom_command(OUTPUT "${output}"
@@ -159,12 +159,21 @@ foreach(shader scene overlay ui composite)
         list(APPEND FPS_SHADER_OUTPUTS "${output}")
     endforeach()
 endforeach()
+set(output "${CMAKE_BINARY_DIR}/shaders/shadow.vert.spv")
+add_custom_command(OUTPUT "${output}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
+    COMMAND "${FPS_GLSLC}" --target-env=vulkan1.1 -Werror
+            "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/shadow.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/shadow.vert"
+    VERBATIM)
+list(APPEND FPS_SHADER_OUTPUTS "${output}")
 add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
 # Graphics-API-free frame graph: pass ordering, culling and resource state transitions.
 add_library(fps_frame_graph STATIC engine/renderer/frame-graph.cpp
-    engine/renderer/post-process.cpp)
+    engine/renderer/post-process.cpp engine/renderer/lighting.cpp)
 target_include_directories(fps_frame_graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_frame_graph PUBLIC cxx_std_20)
+target_link_libraries(fps_frame_graph PUBLIC fps_core)
 set_target_properties(fps_frame_graph PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_frame_graph)
 
@@ -378,6 +387,10 @@ if(BUILD_TESTING)
     target_link_libraries(fps_post_process_tests PRIVATE fps_frame_graph)
     fps_target_warnings(fps_post_process_tests)
     add_test(NAME renderer.post-process COMMAND fps_post_process_tests)
+    add_executable(fps_lighting_tests tests/unit/lighting-tests.cpp)
+    target_link_libraries(fps_lighting_tests PRIVATE fps_frame_graph)
+    fps_target_warnings(fps_lighting_tests)
+    add_test(NAME renderer.lighting COMMAND fps_lighting_tests)
     add_executable(fps_image_tests tests/unit/image-tests.cpp)
     target_link_libraries(fps_image_tests PRIVATE fps_resources)
     add_dependencies(fps_image_tests fps_assets)

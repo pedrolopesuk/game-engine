@@ -1,14 +1,14 @@
 # Current implementation status
 
-## Roadmap status — 2026-10-07
+## Roadmap status — 2026-10-08
 
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
 - **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
-  slice. **Authorized current work:** R3 issue #18, Visual scripting runtime first vertical slice;
-  M5 remains deferred.
+  slice. **Active user-authorized branch slice:** showcase/lighting, renderer lighting and image
+  quality (ADR 0043); M5 remains deferred.
 - **R3 issue #18 — Visual scripting runtime integration:** ADR 0030 and ADR 0035 are Proposed - needs
   human review. `ScriptComponent { graphResource }` is reflected and serialized as an additive v1
   `.fpsobj` record; old records still load. ResourceManager assigns `.fpsgraph` stable identity,
@@ -46,6 +46,43 @@
   watching and drag/drop improvements remain deferred.
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
+
+## Showcase/lighting — Lighting and image-quality slice (2026-10-08)
+
+ADR 0043 is **Proposed - needs human review**. Scene format v12 persists optional `world-light`
+settings (directional sun, warm RGB/intensity, shadow toggle, sky/ground ambient, and horizon/zenith
+gradient); v1-v11 scenes migrate in memory to the pleasant raised-sun defaults. `world-post` gains an
+optional FXAA toggle, default on. World Settings exposes Lighting controls through the existing
+drag/vector helpers and continues to use the scene snapshot/undo transaction path.
+
+The renderer now records a 2048² directional depth pass in the frame graph, fitted to scene mesh
+bounds with texel-snapped light-space projection. Static and CPU-skinned meshes cast; Lambert plus
+roughness-controlled Blinn-Phong shading receives 5x5 PCF shadows with raster slope bias and a
+1.5-texel normal offset. The follow-up lowered sky/ground ambient, set default post contrast to 1.08
+(exposure remains 1.0), and retained a 45-degree sun; the HDR scene pass draws the camera-oriented
+sky gradient. Shadow visibility attenuates only direct sun/specular light; the reduced, blue-tinted
+hemispheric fill remains unshadowed. Composite processing uses ACES and FXAA with exactly one sRGB
+transfer. `RendererStats`
+reports shadow draw count and CPU command-recording milliseconds. Packager validation requires the
+full 11-stage scene, shadow, sky, overlay, UI, and composite SPIR-V set.
+
+Focused tests cover scene v11 migration/v12 lighting and FXAA round-trip, invalid light records,
+shadow bounds/texel snapping, frame-graph depth-read transitions, both FXAA modes, packaged shader
+presence, and a GPU readback assertion that a cube's floor shadow is darker than an unshadowed floor
+pixel. Final verification: Debug `scripts\build.cmd windows-debug` CTest **38/38** and
+`scripts\build.cmd windows-debug --gpu-tests` **40/40**; Release equivalents **38/38** and **40/40**.
+Strict GPU suites ran with Vulkan validation and synchronization validation. `clang-format` 20.1.8,
+`python scripts/check-format.py`, and `git diff --check` pass.
+
+The existing `renderer-visual-test.ps1` captured and visually inspected the starter arena before and
+after at `docs/agent/screenshots/starter-before.png` and `docs/agent/screenshots/starter-after.png`.
+The final after capture shows center target RGB **223,131,123** (baseline **191,98,98**) and passed its
+scene/texture/sky/shutdown assertions. No assets or dependencies were added.
+
+**Pending human verification:** in `fps_editor`, edit/reset sun direction, intensity, ambient and sky
+colors; toggle Cast Shadows/FXAA; save/reload; exercise undo/redo and Play/Stop preservation. Visually
+inspect the editor viewport and a moving or animated caster, and review the single-map quality and
+performance trade-off in ADR 0043. The GPU test is not a substitute for that GUI/art review.
 
 ## R5 issue #32 — Animation graph runtime integration
 
@@ -523,7 +560,7 @@ movement and target response in both applications.
 
 `scripts\package.cmd [windows-debug|windows-release] [output-directory]` creates a relocatable
 loose-file package from the selected CMake build output (default Release). It contains
-`fps_sandbox.exe`, the six compiled SPIR-V shaders, the generated checker texture, and the complete
+`fps_sandbox.exe`, all 11 compiled SPIR-V shader stages, the generated checker texture, and the complete
 build-tree starter project with scene, Blueprint assets, bot/player/weapon configuration, WAV audio,
 and animated mesh. `fps_package_nav` resolves the project scene and Blueprints and writes a matching
 versioned `.fpsnav` into the staged project; source/build project data is not modified. The packager

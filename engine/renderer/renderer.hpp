@@ -39,8 +39,11 @@ struct RendererStats {
     std::uint64_t deviceIdleWaits = 0;
     // GPU buffers whose release was deferred until the frames that used them completed.
     std::uint64_t deferredReleases = 0;
-    // Passes executed by the last recorded frame graph (scene, HUD, optional editor UI).
+    // Passes executed by the last frame graph (sun shadow, scene, composite, HUD, optional UI).
     std::uint32_t framePasses = 0;
+    // Scene mesh submissions in the sun depth pass and CPU command-recording time for that pass.
+    std::uint32_t shadowDrawCalls = 0;
+    double shadowPassMilliseconds = 0;
     // Explicit image barriers recorded from frame graph transitions (cumulative).
     std::uint64_t graphBarriers = 0;
     // True when the scene renders to RGBA16F (HDR); false on the LDR swapchain-format fallback.
@@ -75,8 +78,9 @@ struct HudState {
 
 // Maps a scene's engine-level world post-process values onto renderer settings.
 inline PostProcessSettings postProcessFromWorld(const scene::WorldPostProcess &world) {
-    return {world.exposure, static_cast<Tonemapper>(world.tonemapper), world.contrast,
-            world.saturation, world.vignette};
+    return {world.exposure, static_cast<Tonemapper>(world.tonemapper),
+            world.contrast, world.saturation,
+            world.vignette, world.fxaa};
 }
 
 // Single main-thread Vulkan backend. Window and log must outlive this owner. Constructor
@@ -130,6 +134,12 @@ class Renderer {
     // non-finite or out-of-range values (see post-process.hpp); takes effect on the next frame.
     void setPostProcess(const PostProcessSettings &settings);
     PostProcessSettings postProcess() const;
+    // Per-scene directional sun, ambient hemispheres, sky gradient and shadow-casting policy.
+    void setWorldLighting(const scene::WorldLighting &settings);
+    // Explicit one-pixel HDR scene readback for GPU diagnostics and renderer acceptance tests.
+    // Coordinates are normalized within the rendered image; call readScenePixel after a frame.
+    void requestScenePixelReadback(float normalizedX, float normalizedY);
+    std::array<float, 4> readScenePixel();
     RendererStats statistics() const;
 
   private:

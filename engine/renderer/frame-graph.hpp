@@ -14,6 +14,7 @@ enum class ResourceState : std::uint8_t {
     Undefined,
     ColorAttachment,
     DepthAttachment,
+    DepthRead,
     ShaderRead,
     TransferSource,
     TransferDestination,

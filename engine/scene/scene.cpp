@@ -148,6 +148,12 @@ void requireWorldRange(float value, float minimum, float maximum, const char *fi
              ".." + std::to_string(maximum));
 }
 
+void requireWorldColor(core::Vec3 value, const char *field) {
+    if (!finite(value) || value.x < 0 || value.x > 4 || value.y < 0 || value.y > 4 || value.z < 0 ||
+        value.z > 4)
+        fail(std::string("world lighting ") + field + " must be finite RGB in 0..4");
+}
+
 const std::vector<DocumentMigration> &sceneMigrations() {
     static const std::vector<DocumentMigration> migrations = [] {
         std::vector<DocumentMigration> steps;
@@ -475,6 +481,20 @@ void validateWorldSettings(const WorldSettings &settings) {
         fail("world physics gravity is outside -100..100 m/s^2");
     if (!std::isfinite(physics.airDensity) || physics.airDensity < 0 || physics.airDensity > 2000)
         fail("world physics air density is outside 0..2000 kg/m^3");
+    const auto &lighting = settings.lighting;
+    if (!finite(lighting.sunDirection) ||
+        std::sqrt(lighting.sunDirection.x * lighting.sunDirection.x +
+                  lighting.sunDirection.y * lighting.sunDirection.y +
+                  lighting.sunDirection.z * lighting.sunDirection.z) < 1e-6f)
+        fail("world lighting sun direction must be finite and non-zero");
+    requireWorldColor(lighting.sunColor, "sun color");
+    if (!std::isfinite(lighting.sunIntensity) || lighting.sunIntensity < 0 ||
+        lighting.sunIntensity > 16)
+        fail("world lighting sun intensity is outside 0..16");
+    requireWorldColor(lighting.skyAmbient, "sky ambient");
+    requireWorldColor(lighting.groundAmbient, "ground ambient");
+    requireWorldColor(lighting.horizonColor, "horizon color");
+    requireWorldColor(lighting.zenithColor, "zenith color");
 }
 
 void Scene::save(const std::filesystem::path &path) const {
@@ -486,9 +506,19 @@ void Scene::save(const std::filesystem::path &path) const {
     validateWorldSettings(worldSettings);
     const auto &post = worldSettings.postProcess;
     text << "world-post " << post.exposure << ' ' << post.tonemapper << ' ' << post.contrast << ' '
-         << post.saturation << ' ' << post.vignette << '\n';
+         << post.saturation << ' ' << post.vignette << ' ' << (post.fxaa ? 1 : 0) << '\n';
     text << "world-physics " << worldSettings.physics.gravity << ' '
          << worldSettings.physics.airDensity << '\n';
+    const auto &lighting = worldSettings.lighting;
+    text << "world-light " << lighting.sunDirection.x << ' ' << lighting.sunDirection.y << ' '
+         << lighting.sunDirection.z << ' ' << lighting.sunColor.x << ' ' << lighting.sunColor.y
+         << ' ' << lighting.sunColor.z << ' ' << lighting.sunIntensity << ' '
+         << (lighting.castShadows ? 1 : 0) << ' ' << lighting.skyAmbient.x << ' '
+         << lighting.skyAmbient.y << ' ' << lighting.skyAmbient.z << ' ' << lighting.groundAmbient.x
+         << ' ' << lighting.groundAmbient.y << ' ' << lighting.groundAmbient.z << ' '
+         << lighting.horizonColor.x << ' ' << lighting.horizonColor.y << ' '
+         << lighting.horizonColor.z << ' ' << lighting.zenithColor.x << ' '
+         << lighting.zenithColor.y << ' ' << lighting.zenithColor.z << '\n';
     std::vector<const Entity *> orderedEntities;
     orderedEntities.reserve(items.size());
     for (const auto &entity : items)
@@ -619,6 +649,14 @@ Scene Scene::load(const std::filesystem::path &path) {
             if (!(entityLine >> post.exposure >> post.tonemapper >> post.contrast >>
                   post.saturation >> post.vignette))
                 fail("malformed world-post line");
+            entityLine >> std::ws;
+            if (!entityLine.eof()) {
+                int fxaa = 0;
+                if (!(entityLine >> fxaa) || (fxaa != 0 && fxaa != 1) ||
+                    !(entityLine >> std::ws).eof())
+                    fail("malformed world-post line");
+                post.fxaa = fxaa != 0;
+            }
             validateWorldSettings(scene.worldSettings);
             continue;
         }
@@ -627,6 +665,23 @@ Scene Scene::load(const std::filesystem::path &path) {
             if (!(entityLine >> physics.gravity >> physics.airDensity) ||
                 !(entityLine >> std::ws).eof())
                 fail("malformed world-physics line");
+            validateWorldSettings(scene.worldSettings);
+            continue;
+        }
+        if (keyword == "world-light") {
+            auto &lighting = scene.worldSettings.lighting;
+            int shadows = 0;
+            if (!(entityLine >> lighting.sunDirection.x >> lighting.sunDirection.y >>
+                  lighting.sunDirection.z >> lighting.sunColor.x >> lighting.sunColor.y >>
+                  lighting.sunColor.z >> lighting.sunIntensity >> shadows >>
+                  lighting.skyAmbient.x >> lighting.skyAmbient.y >> lighting.skyAmbient.z >>
+                  lighting.groundAmbient.x >> lighting.groundAmbient.y >>
+                  lighting.groundAmbient.z >> lighting.horizonColor.x >> lighting.horizonColor.y >>
+                  lighting.horizonColor.z >> lighting.zenithColor.x >> lighting.zenithColor.y >>
+                  lighting.zenithColor.z) ||
+                (shadows != 0 && shadows != 1) || !(entityLine >> std::ws).eof())
+                fail("malformed world-light line");
+            lighting.castShadows = shadows != 0;
             validateWorldSettings(scene.worldSettings);
             continue;
         }
