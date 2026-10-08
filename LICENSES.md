@@ -221,7 +221,13 @@ and redistribution allowed, attribution not required (credited here voluntarily)
 | `kenney-prototype-textures/{Dark,Light,Orange}/` | Prototype Textures, 1024x1024 PNG grid textures (3 of 6 colour sets) | Kenney (kenney.nl) | https://opengameart.org/content/prototype-textures (`kenney_prototypeTextures.zip`) | Level grid materials |
 | `polyhaven/{barrel_01,barrel_03,wooden_crate_01,wooden_crate_02,wooden_military_crate,concrete_road_barrier,concrete_road_barrier_02}/` | Poly Haven 1k glTF models: `.gltf` + `.bin` + 1k base-colour JPEG only (normal/ARM maps omitted; the engine draws one albedo per entity), ~6.9 MB total | Poly Haven (polyhaven.com) | https://polyhaven.com/a/Barrel_01, https://polyhaven.com/a/barrel_03, https://polyhaven.com/a/wooden_crate_01, https://polyhaven.com/a/wooden_crate_02, https://polyhaven.com/a/wooden_military_crate, https://polyhaven.com/a/concrete_road_barrier, https://polyhaven.com/a/concrete_road_barrier_02 (files via `api.polyhaven.com/files/<id>`) | Arena barrels, crates, concrete cover |
 
-Rejected candidates: OpenGameArt "Male Body SubD Mesh" (GPL/CC-BY-SA, copyleft) and "Base Human
+| `weapon-audio/` | Weapon sounds (ADR 0046), trimmed/normalized to PCM16 mono WAV by `scripts/convert-weapon-audio.py`, ~0.8 MB: `rifle-shot-01/02` from The Free Firearm Sound Library `Prepared SFX Library/AR-15/D_32P.wav` (downmixed, 96 to 48 kHz) | Ben Jaszczak, Brian Nelson, Kevin Heras, Matthew Nanney | https://opengameart.org/content/the-free-firearm-sound-library (`Prepared SFX Library.7z`) | Rifle shot |
+| `weapon-audio/` | `reload-mag-out`, `reload-mag-in`, `reload-bolt` cut from `assaultriflereload1.wav` | SpringySpringo | https://opengameart.org/content/gun-reload-sounds | Reload |
+| `weapon-audio/` | `dry-fire` cut from `clipload2.wav` | Brian MacIntosh (BMacZero) | https://opengameart.org/content/gun-reload-sound-effects | Empty trigger click |
+| `weapon-audio/` | `impact-concrete/wood/metal/target-0N` from Impact Sounds `impactMining`, `impactWood_light`, `impactMetal_medium`, `impactPlate_light`; `shell-casing-0N` from `impactMetal_light` pitched up 1.35x (OGG decoded to WAV) | Kenney (kenney.nl) | https://kenney.nl/assets/impact-sounds (`kenney_impact-sounds.zip`) | Bullet impacts, casings |
+
+Rejected candidates: OpenGameArt "Gunshot Sounds" by Tabasco is listed as CC0, but its archive
+ships a CC-BY 3.0 notice, so the license is ambiguous. OpenGameArt "Male Body SubD Mesh" (GPL/CC-BY-SA, copyleft) and "Base Human
 Models" (CC-BY, unrigged .blend only).
 
 ## Development tools

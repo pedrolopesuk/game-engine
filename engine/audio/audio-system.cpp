@@ -65,7 +65,8 @@ struct AudioSystem::Impl {
             if (voice.state != PlaybackState::Playing || !voice.clip)
                 continue;
             const auto &clip = *voice.clip;
-            const double step = static_cast<double>(clip.sampleRate) / outputRate;
+            const double step =
+                static_cast<double>(clip.sampleRate) / outputRate * voice.options.pitch;
             const auto spatial =
                 voice.options.spatial
                     ? spatialAttenuation(listener.position, listener.forward, listener.up,
@@ -87,8 +88,17 @@ struct AudioSystem::Impl {
                         break;
                     }
                 }
+                // Linear interpolation between neighbouring frames: nearest-sample resampling of
+                // 44.1 kHz clips to the 48 kHz device audibly aliases sharp transients.
                 const auto sampleIndex = static_cast<std::size_t>(voice.cursor);
-                const float sample = static_cast<float>(clip.pcm[sampleIndex]) / 32768.f;
+                const auto nextIndex = sampleIndex + 1 < clip.frameCount
+                                           ? sampleIndex + 1
+                                           : (voice.options.loop ? 0 : sampleIndex);
+                const float fraction =
+                    static_cast<float>(voice.cursor - static_cast<double>(sampleIndex));
+                const float sample = (static_cast<float>(clip.pcm[sampleIndex]) * (1 - fraction) +
+                                      static_cast<float>(clip.pcm[nextIndex]) * fraction) /
+                                     32768.f;
                 output[static_cast<std::size_t>(frame) * 2] += sample * gains.left;
                 output[static_cast<std::size_t>(frame) * 2 + 1] += sample * gains.right;
                 voice.cursor += step;
@@ -159,8 +169,9 @@ PlayResult AudioSystem::play(std::shared_ptr<const resources::AudioClip> clip,
         !std::isfinite(clip->durationSeconds) || clip->durationSeconds <= 0 ||
         clip->durationSeconds > resources::AudioClip::maximumDurationSeconds)
         return {{}, "audio playback requires a valid, loaded AudioClip snapshot"};
-    if (!validGain(options.gain) || !finite(options.position) ||
-        options.priority < minimumPriority || options.priority > maximumPriority ||
+    if (!validGain(options.gain) || !finite(options.position) || !std::isfinite(options.pitch) ||
+        options.pitch < .5f || options.pitch > 2 || options.priority < minimumPriority ||
+        options.priority > maximumPriority ||
         (options.bus != AudioBus::Master && options.bus != AudioBus::Sfx &&
          options.bus != AudioBus::Ambient) ||
         (options.attenuationCurve != AttenuationCurve::InverseDistance &&
@@ -324,7 +335,7 @@ void AudioSystem::update(float elapsedSeconds) {
     for (auto &voice : impl->voices) {
         if (voice.state != PlaybackState::Playing || !voice.clip)
             continue;
-        voice.cursor += elapsedSeconds * voice.clip->sampleRate;
+        voice.cursor += elapsedSeconds * voice.clip->sampleRate * voice.options.pitch;
         if (voice.cursor >= static_cast<double>(voice.clip->frameCount)) {
             if (voice.options.loop)
                 voice.cursor = std::fmod(voice.cursor, static_cast<double>(voice.clip->frameCount));

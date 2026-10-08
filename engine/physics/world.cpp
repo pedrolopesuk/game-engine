@@ -500,14 +500,43 @@ std::optional<RayHit> World::raycast(core::Vec3 origin, core::Vec3 direction, fl
     }
     const auto *metadata = metadataFor(impl->bodyMetadata, result.mBodyID);
     const float distance = result.mFraction * maxDistance;
-    return RayHit{
-        {origin.x + unit.x * distance, origin.y + unit.y * distance, origin.z + unit.z * distance},
-        distance,
-        metadata ? metadata->target : 0,
-        metadata ? metadata->entity : 0,
-        metadata ? metadata->surfaceId : 0,
-        metadata ? metadata->friction : .2f,
-        metadata ? metadata->restitution : 0};
+    const core::Vec3 point{origin.x + unit.x * distance, origin.y + unit.y * distance,
+                           origin.z + unit.z * distance};
+    // Surface normal at the hit, facing the ray origin; falls back to the reversed ray.
+    core::Vec3 normal{-unit.x, -unit.y, -unit.z};
+    {
+        JPH::BodyLockRead lock(system.GetBodyLockInterface(), result.mBodyID);
+        if (lock.Succeeded()) {
+            const auto n = lock.GetBody().GetWorldSpaceSurfaceNormal(
+                result.mSubShapeID2, JPH::RVec3(point.x, point.y, point.z));
+            if (n.Dot(JPH::Vec3(unit.x, unit.y, unit.z)) < 0 && finite(value(n)))
+                normal = value(n);
+        }
+    }
+    return RayHit{point,
+                  distance,
+                  metadata ? metadata->target : 0,
+                  metadata ? metadata->entity : 0,
+                  metadata ? metadata->surfaceId : 0,
+                  metadata ? metadata->friction : .2f,
+                  metadata ? metadata->restitution : 0,
+                  normal};
+}
+
+bool World::applyImpulse(std::uint64_t entity, core::Vec3 point, core::Vec3 impulse) {
+    if (entity == 0 || !finite(point) || !finite(impulse))
+        return false;
+    for (const auto &metadata : impl->bodyMetadata) {
+        if (metadata.entity != entity)
+            continue;
+        auto &interface = impl->system.GetBodyInterface();
+        if (interface.GetMotionType(metadata.id) != JPH::EMotionType::Dynamic)
+            return false;
+        interface.AddImpulse(metadata.id, JPH::Vec3(impulse.x, impulse.y, impulse.z),
+                             JPH::RVec3(point.x, point.y, point.z));
+        return true;
+    }
+    return false;
 }
 
 namespace {

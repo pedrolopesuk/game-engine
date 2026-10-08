@@ -49,6 +49,9 @@ struct PlaybackOptions {
     int priority = 0;
     bool spatial = false;
     bool loop = false;
+    // Playback-rate multiplier (0.5..2): 1.05 plays 5% faster and higher. Used for per-shot
+    // variation so repeated one-shots do not sound machine-identical.
+    float pitch = 1;
 };
 
 struct PlayResult {

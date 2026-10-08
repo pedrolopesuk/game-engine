@@ -19,6 +19,8 @@
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/fps/weapon-audio.hpp"
+#include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
@@ -302,6 +304,8 @@ void runApplication(const ApplicationOptions &options) {
         std::vector<fps::audio::PlaybackHandle> activeAudio;
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
+        gameplay::WeaponFeedback weaponFeedback;
+        gameplay::WeaponAudio weaponAudio;
         animation::AnimationSystem animationSystem;
         gameplay::GameplayGraphRuntime graphRuntime;
         std::size_t scriptLogCursor = 0;
@@ -405,6 +409,8 @@ void runApplication(const ApplicationOptions &options) {
             else
                 log.info("subsystem=audio event=firing-resource-unavailable detail=" +
                          firing.info.diagnostic.describe());
+            for (const auto &missing : weaponAudio.load(renderer->resourceManager()))
+                log.info("subsystem=audio event=weapon-clip-unavailable detail=" + missing);
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
             // The level's World Settings drive the final image exactly as in the editor.
@@ -517,6 +523,8 @@ void runApplication(const ApplicationOptions &options) {
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
                     graphRuntime.start(renderer->resourceManager(), runtimeEntities);
+                    weaponFeedback.reset();
+                    weaponFeedback.setScene(runtimeEntities);
                     scriptLogCursor = 0;
                     scriptDiagnosticCursor = 0;
                     started = true;
@@ -616,7 +624,9 @@ void runApplication(const ApplicationOptions &options) {
                          ++scriptDiagnosticCursor)
                         log.info("subsystem=script event=diagnostic " +
                                  scriptDiagnostics[scriptDiagnosticCursor]);
-                    if (playerFrame.combat.shots > 0 && firingClip) {
+                    // Legacy single clip only when the CC0 weapon set is missing.
+                    if (playerFrame.combat.shots > 0 && firingClip &&
+                        !weaponAudio.loaded(gameplay::SoundCue::Shot)) {
                         for (int shot = 0; shot < playerFrame.combat.shots; ++shot) {
                             const auto played = audio.playOneShot(firingClip, camera.position, .9f);
                             if (played)
@@ -705,6 +715,7 @@ void runApplication(const ApplicationOptions &options) {
                     gameTitle = "Defeated | F: Restart | Q: Return";
                 if (started && player)
                     camera = playerFrame.camera;
+                core::Vec3 muzzle = camera.position;
                 if (started && player && character) {
                     // Body, rifle and shot effects ride on top of the simulated scene each frame.
                     gameplay::CharacterView view;
@@ -720,11 +731,40 @@ void runApplication(const ApplicationOptions &options) {
                         view, paused ? 0.f : static_cast<float>(frame.clampedSeconds));
                     characterScene = runtimeEntities;
                     gameplay::appendCharacterEntities(characterScene, characterFrame);
-                    renderer->setScenario(characterScene);
                     renderer->setAnimatedMesh(gameplay::characterBodyId,
                                               characterFrame.body.meshAsset,
                                               characterFrame.bodyVertices);
                     camera = characterFrame.camera;
+                    muzzle = characterFrame.muzzle;
+                } else if (started && player) {
+                    characterScene = runtimeEntities;
+                    // Bodiless fallback: shots leave from just below and right of the eye.
+                    muzzle = {camera.position.x + std::cos(camera.yaw) * .12f -
+                                  std::sin(camera.yaw) * .5f,
+                              camera.position.y - .12f,
+                              camera.position.z - std::sin(camera.yaw) * .12f -
+                                  std::cos(camera.yaw) * .5f};
+                }
+                if (started && player) {
+                    // Tracers, flash, impacts, decals, shake and weapon sounds (ADR 0046).
+                    gameplay::FeedbackView feedbackView;
+                    feedbackView.camera = camera;
+                    feedbackView.muzzle = muzzle;
+                    feedbackView.weapon = playerFrame.weapon;
+                    if (!paused)
+                        feedbackView.combat = playerFrame.combat;
+                    feedbackView.reloadSeconds = weaponReloadSeconds;
+                    weaponFeedback.advance(feedbackView,
+                                           paused ? 0.f : static_cast<float>(frame.clampedSeconds));
+                    const auto &effects = weaponFeedback.entities();
+                    characterScene.insert(characterScene.end(), effects.begin(), effects.end());
+                    renderer->setScenario(characterScene);
+                    weaponAudio.play(audio, weaponFeedback.sounds(), activeAudio);
+                    const auto shake = weaponFeedback.shake();
+                    camera.pitch = std::clamp(camera.pitch + shake.pitch, -1.5f, 1.5f);
+                    camera.yaw += shake.yaw;
+                    camera.verticalFov *= shake.fovScale;
+                    hitMarker = std::max(hitMarker, weaponFeedback.hitMarkerSeconds());
                 }
                 renderer->setCamera(camera);
                 if (navigationDebug) {

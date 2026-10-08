@@ -54,6 +54,12 @@ void main() {
         color = vec4(1.0, 0.32, 0.015, 1.0);
         return;
     }
+    // Emissive (ADR 0046): tint alpha above 1.5 marks an unlit, self-illuminated surface such as
+    // a muzzle flash, tracer or spark; rgb * (alpha - 1) is its HDR radiance before tonemapping.
+    if (tint.a > 1.5) {
+        color = vec4(tint.rgb * (tint.a - 1.0), 1.0);
+        return;
+    }
     vec3 normal = normalize(worldNormal);
     vec3 projectionWeights = pow(abs(normal), vec3(8.0));
     projectionWeights /= max(dot(projectionWeights, vec3(1.0)), 0.0001);

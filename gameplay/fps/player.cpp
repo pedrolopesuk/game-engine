@@ -239,6 +239,9 @@ struct Player::Impl {
                 }
                 const auto events = combat.tick(world, eye, aim, fireHeld, reload,
                                                 static_cast<float>(core::simulationStepSeconds));
+                // Bullets push what they hit (ADR 0046): dynamic bodies only, mass-scaled.
+                applyShotImpulses(world, events);
+                combatEvents.dryFire = combatEvents.dryFire || events.dryFire;
                 combatEvents.shots += events.shots;
                 combatEvents.hits += events.hits;
                 combatEvents.kills += events.kills;

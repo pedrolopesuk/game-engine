@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
         require(ammoText(WeaponState{0, 0}) == "EMPTY", "no ammo anywhere reads EMPTY");
 
         // Full presentation on the real CC0 mannequin: body deforms, rifle sits near the right
-        // hand in front of the camera, the head is hidden in first person, shots spawn effects.
+        // hand in front of the camera, the head is hidden in first person.
         auto body = std::make_shared<fps::resources::Mesh>(
             fps::resources::loadMesh(argv[1], "third-party/quaternius-ual/mannequin.glb"));
         CharacterPresentation character(
@@ -131,7 +131,6 @@ int main(int argc, char **argv) {
         require(rifle.z < 0 && rifle.y > .9f && rifle.y < 1.8f,
                 "rifle must sit in front of the eye at chest/shoulder height");
         require(frame.muzzle.z < rifle.z, "muzzle must be further forward than the grip");
-        require(frame.effects.empty(), "no effects before the first shot");
         // Two-hand IK: the posed skin must reach both grip points (hands on the rifle).
         const auto nearestSkin = [&](fps::core::Vec3 point) {
             const float yawAngle = frame.body.transform.rotation.y;
@@ -153,14 +152,12 @@ int main(int argc, char **argv) {
         view.combat.shots = 1;
         view.combat.shotEnds.push_back({{0, 1.6f, -10}, true});
         frame = character.advance(view, 1.f / 60);
-        require(frame.effects.size() == 3, "a hit shot spawns flash, tracer and impact");
         require(frame.camera.pitch > view.camera.pitch, "firing must kick the camera up");
         require(frame.action == UpperBodyAction::Fire, "a shot must play the fire pose");
 
         view.combat = {};
         for (int i = 0; i < 30; ++i)
             frame = character.advance(view, 1.f / 60);
-        require(frame.effects.empty(), "effects must expire");
         require(near(frame.camera.pitch, view.camera.pitch, .01f), "recoil must recover");
 
         view.weapon.reloading = true;

@@ -16,6 +16,8 @@
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/fps/weapon-audio.hpp"
+#include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
@@ -2105,6 +2107,9 @@ int main() {
         // Play-mode body + rifle presentation shared with the sandbox (ADR 0044).
         std::unique_ptr<fps::gameplay::CharacterPresentation> playCharacter;
         std::vector<fps::scene::Entity> characterEntities;
+        // Tracers, flash, impacts, decals, shake and weapon sounds for Play (ADR 0046).
+        fps::gameplay::WeaponFeedback playFeedback;
+        fps::gameplay::WeaponAudio weaponAudio;
         struct ResolvedInstanceCache {
             fps::scene::GameObjectInstance instance;
             std::uint32_t target = 0;
@@ -3061,6 +3066,8 @@ int main() {
                     const auto firing =
                         renderer.resourceManager().loadAudio("audio/rifle-shot.wav");
                     firingClip = firing ? firing.data : nullptr;
+                    for (const auto &missing : weaponAudio.load(renderer.resourceManager()))
+                        log.info("subsystem=audio event=weapon-clip-unavailable detail=" + missing);
                     if (!firing)
                         log.info("subsystem=audio event=firing-resource-unavailable detail=" +
                                  firing.info.diagnostic.describe());
@@ -3181,6 +3188,8 @@ int main() {
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
+                    playFeedback.reset();
+                    playFeedback.setScene(runtimeScene.worldEntities());
                     animationSystem = std::move(candidateAnimations);
                     graphRuntime = std::move(candidateGraphRuntime);
                     graphLogCursor = 0;
@@ -6627,7 +6636,8 @@ int main() {
                         std::cout << "editor: bot hit target " << botFrame.target << '\n'
                                   << std::flush;
                 }
-                if (frame.combat.shots > 0 && firingClip) {
+                if (frame.combat.shots > 0 && firingClip &&
+                    !weaponAudio.loaded(fps::gameplay::SoundCue::Shot)) {
                     for (int shot = 0; shot < frame.combat.shots; ++shot) {
                         const auto played =
                             audio.playOneShot(firingClip, frame.camera.position, .9f);
@@ -6647,6 +6657,13 @@ int main() {
                     renderer.setAnimatedMesh(actor.id, actor.mesh, vertices);
                 }
                 *playCamera = frame.camera;
+                // Bodiless fallback muzzle: just below and right of the eye.
+                fps::core::Vec3 muzzle{frame.camera.position.x + std::cos(frame.camera.yaw) * .12f -
+                                           std::sin(frame.camera.yaw) * .5f,
+                                       frame.camera.position.y - .12f,
+                                       frame.camera.position.z - std::sin(frame.camera.yaw) * .12f -
+                                           std::cos(frame.camera.yaw) * .5f};
+                characterEntities.clear();
                 if (playCharacter) {
                     fps::gameplay::CharacterView view;
                     view.camera = frame.camera;
@@ -6657,16 +6674,34 @@ int main() {
                     view.combat = frame.combat;
                     view.reloadSeconds = weapon.reloadSeconds;
                     const auto characterFrame = playCharacter->advance(view, deltaSeconds);
-                    characterEntities.clear();
                     fps::gameplay::appendCharacterEntities(characterEntities, characterFrame);
                     renderer.setAnimatedMesh(fps::gameplay::characterBodyId,
                                              characterFrame.body.meshAsset,
                                              characterFrame.bodyVertices);
                     *playCamera = characterFrame.camera;
+                    muzzle = characterFrame.muzzle;
+                }
+                {
+                    fps::gameplay::FeedbackView feedbackView;
+                    feedbackView.camera = *playCamera;
+                    feedbackView.muzzle = muzzle;
+                    feedbackView.weapon = frame.weapon;
+                    feedbackView.combat = frame.combat;
+                    feedbackView.reloadSeconds = weapon.reloadSeconds;
+                    playFeedback.advance(feedbackView, deltaSeconds);
+                    const auto &effects = playFeedback.entities();
+                    characterEntities.insert(characterEntities.end(), effects.begin(),
+                                             effects.end());
+                    weaponAudio.play(audio, playFeedback.sounds(), oneShotPlayback);
+                    const auto shake = playFeedback.shake();
+                    playCamera->pitch = std::clamp(playCamera->pitch + shake.pitch, -1.5f, 1.5f);
+                    playCamera->yaw += shake.yaw;
+                    playCamera->verticalFov *= shake.fovScale;
                 }
                 if (frame.combat.hits > 0) {
                     hitMarker = .12f;
                 }
+                hitMarker = std::max(hitMarker, playFeedback.hitMarkerSeconds());
                 hitMarker = std::max(0.f, hitMarker - deltaSeconds);
                 for (std::size_t i = 0; i < targetTints.size() && i < frame.targets.size(); ++i) {
                     const auto &target = frame.targets[i];

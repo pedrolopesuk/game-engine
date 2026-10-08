@@ -1,0 +1,15 @@
+Weapon audio (trimmed, mono PCM16 WAV conversions by scripts/convert-weapon-audio.py)
+
+All source recordings are CC0 1.0 Universal (public domain dedication):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+rifle-shot-*.wav      The Free Firearm Sound Library, "Prepared SFX Library/AR-15/D_32P.wav"
+                      Ben Jaszczak, Brian Nelson, Kevin Heras, Matthew Nanney
+                      https://opengameart.org/content/the-free-firearm-sound-library
+reload-*.wav          "Gun Reload Sounds" (assaultriflereload1.wav), SpringySpringo
+                      https://opengameart.org/content/gun-reload-sounds
+dry-fire.wav          "Gun Reload Sound Effects" (clipload2.wav), Brian MacIntosh (BMacZero)
+                      https://opengameart.org/content/gun-reload-sound-effects
+impact-*.wav,         Kenney "Impact Sounds" (impactMining, impactWood_light, impactMetal_medium,
+shell-casing-*.wav    impactPlate_light, impactMetal_light pitched up 1.35x), Kenney (kenney.nl)
+                      https://kenney.nl/assets/impact-sounds
