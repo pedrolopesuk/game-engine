@@ -4393,11 +4393,11 @@ int main() {
                 if (!scene.find(selected)) {
                     const float worldLabelWidth =
                         ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
-                    const bool showWorld = !inspectorFilter.IsActive() ||
-                                           inspectorFilter.PassFilter("World") ||
-                                           inspectorFilter.PassFilter("Post") ||
-                                           inspectorFilter.PassFilter("Exposure") ||
-                                           inspectorFilter.PassFilter("Tonemap");
+                    const bool showWorld =
+                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
+                        inspectorFilter.PassFilter("Post") || inspectorFilter.PassFilter("FXAA") ||
+                        inspectorFilter.PassFilter("Exposure") ||
+                        inspectorFilter.PassFilter("Tonemap");
                     if (showWorld && ui::section("World Settings  /  Post Process")) {
                         auto &post = scene.world().postProcess;
                         static constexpr const char *tonemappers[]{"None (clamp)", "Reinhard",
@@ -4429,6 +4429,9 @@ int main() {
                         if (ImGui::SliderFloat("##world-vignette", &post.vignette, 0, 1, "%.2f",
                                                ImGuiSliderFlags_AlwaysClamp))
                             inspectorChanged = true;
+                        ui::propertyLabel("Anti-Aliasing", worldLabelWidth);
+                        if (ImGui::Checkbox("FXAA", &post.fxaa))
+                            inspectorChanged = true;
                         if (ImGui::Button("Reset Post Process",
                                           {ImGui::GetContentRegionAvail().x, 26}) &&
                             !(post == fps::scene::WorldPostProcess{})) {
@@ -4437,6 +4440,75 @@ int main() {
                         }
                         ImGui::TextDisabled("Saved with the scene; Play and packaged builds use "
                                             "the same values.");
+                    }
+                    const bool showLighting =
+                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
+                        inspectorFilter.PassFilter("Lighting") ||
+                        inspectorFilter.PassFilter("Sun") || inspectorFilter.PassFilter("Shadow") ||
+                        inspectorFilter.PassFilter("Sky");
+                    if (showLighting && ui::section("World Settings  /  Lighting")) {
+                        auto &light = scene.world().lighting;
+                        const fps::scene::WorldLighting lightDefaults{};
+                        const auto vector = [](fps::core::Vec3 value) {
+                            return std::array<float, 3>{value.x, value.y, value.z};
+                        };
+                        const auto field = [&](const char *label, const char *id, auto &value,
+                                               const auto &defaults, float speed, float minimum,
+                                               float maximum, const char *format) {
+                            auto edited = vector(value);
+                            const auto reset = vector(defaults);
+                            ui::propertyLabel(label, worldLabelWidth);
+                            if (!ui::vectorField(id, edited.data(), reset.data(), speed, minimum,
+                                                 maximum, format))
+                                return false;
+                            value = {edited[0], edited[1], edited[2]};
+                            return true;
+                        };
+                        if (field("Sun Direction", "##world-sun-direction", light.sunDirection,
+                                  lightDefaults.sunDirection, .005f, -1, 1, "%.3f")) {
+                            const auto &direction = light.sunDirection;
+                            const float length =
+                                std::sqrt(direction.x * direction.x + direction.y * direction.y +
+                                          direction.z * direction.z);
+                            if (length > .001f) {
+                                light.sunDirection = {direction.x / length, direction.y / length,
+                                                      direction.z / length};
+                                inspectorChanged = true;
+                            } else {
+                                light.sunDirection = lightDefaults.sunDirection;
+                                status = "Sun Direction must not be zero.";
+                            }
+                        }
+                        if (field("Sun Color", "##world-sun-color", light.sunColor,
+                                  lightDefaults.sunColor, .01f, 0, 4, "%.2f"))
+                            inspectorChanged = true;
+                        ui::propertyLabel("Sun Intensity", worldLabelWidth);
+                        if (ui::dragFloat("##world-sun-intensity", &light.sunIntensity,
+                                          lightDefaults.sunIntensity, .01f, 0, 16, "%.2f",
+                                          ImGuiSliderFlags_AlwaysClamp))
+                            inspectorChanged = true;
+                        if (field("Sky Ambient", "##world-sky-ambient", light.skyAmbient,
+                                  lightDefaults.skyAmbient, .01f, 0, 4, "%.2f"))
+                            inspectorChanged = true;
+                        if (field("Ground Ambient", "##world-ground-ambient", light.groundAmbient,
+                                  lightDefaults.groundAmbient, .01f, 0, 4, "%.2f"))
+                            inspectorChanged = true;
+                        if (field("Horizon Color", "##world-horizon", light.horizonColor,
+                                  lightDefaults.horizonColor, .01f, 0, 4, "%.2f"))
+                            inspectorChanged = true;
+                        if (field("Zenith Color", "##world-zenith", light.zenithColor,
+                                  lightDefaults.zenithColor, .01f, 0, 4, "%.2f"))
+                            inspectorChanged = true;
+                        ui::propertyLabel("Cast Shadows", worldLabelWidth);
+                        if (ImGui::Checkbox("##world-cast-shadows", &light.castShadows))
+                            inspectorChanged = true;
+                        if (ImGui::Button("Reset Lighting",
+                                          {ImGui::GetContentRegionAvail().x, 26}) &&
+                            !(light == lightDefaults)) {
+                            light = lightDefaults;
+                            inspectorChanged = true;
+                        }
+                        ImGui::TextDisabled("2048 px sun map; changes are saved with the scene.");
                     }
                     const bool showPhysics =
                         !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
@@ -6587,6 +6659,7 @@ int main() {
             try {
                 renderer.setPostProcess(
                     fps::renderer::postProcessFromWorld(scene.world().postProcess));
+                renderer.setWorldLighting(scene.world().lighting);
             } catch (const std::exception &error) {
                 status = std::string("World post-process ignored: ") + error.what();
             }

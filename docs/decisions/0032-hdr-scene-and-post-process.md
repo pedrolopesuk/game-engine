@@ -17,12 +17,14 @@ exposure or tonemapping could run.
   attachment with blending and as a sampled image; otherwise it falls back to the swapchain format
   (logged once as `scene-color-format=swapchain-ldr`). `RendererStats::hdrSceneColor` reports it.
 - `PostProcessSettings` (exposure, tonemapper None/Reinhard/ACES-fitted, contrast, saturation,
-  vignette) lives in the graphics-API-free renderer core (`post-process.hpp`, in `fps_frame_graph`)
+  vignette, plus the later FXAA toggle) lives in the graphics-API-free renderer core
+  (`post-process.hpp`, in `fps_frame_graph`)
   with `validatePostProcess` (finite, documented ranges) and a CPU reference `applyPostProcess`.
 - `Renderer::setPostProcess` validates before applying; invalid input leaves the active settings.
-- The composite fragment shader applies the same steps through a 32-byte push-constant block.
-  Identity steps are skipped by branches, so defaults reproduce the scene color exactly; `None`
-  clamps to [0, 1], matching the old 8-bit target.
+- The composite fragment shader applies the color-grade steps through push constants. Identity color
+  operations are skipped by branches; `None` clamps to [0, 1], matching the old 8-bit target. ADR
+  0043 enables FXAA by default, so edge pixels may change even when color-grade controls are at
+  identity.
 - ACES uses Krzysztof Narkowicz's published curve fit (a public formula, implemented independently).
 
 ## Alternatives considered

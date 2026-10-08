@@ -324,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..11");
+                "unsupported version 99 for fps-scene; expected 1..12");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -541,15 +541,15 @@ int main() {
             std::ifstream saved(file, std::ios::binary);
             const std::string text{std::istreambuf_iterator<char>(saved),
                                    std::istreambuf_iterator<char>()};
-            require(text.rfind("fps-scene 11\n", 0) == 0 &&
+            require(text.rfind("fps-scene 12\n", 0) == 0 &&
                         text.find("\neditor 1\nend\n") != std::string::npos,
-                    "scene v11 must write the editor record before end");
+                    "scene v12 must write the editor record before end");
         }
         const auto reloadedSolid = scene::Scene::load(file);
         require(reloadedSolid.sameContent(solid) && reloadedSolid.find(9)->solidInEditor,
-                "Solid in Editor must survive a version-11 save/load");
+                "Solid in Editor must survive a version-12 save/load");
         for (const auto *bad : {"editor 2", "editor", "editor 1 1", "solid 1"}) {
-            write("fps-scene 11\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
+            write("fps-scene 12\nentity 9 bad\ntransform 0 0 0 1 1 1 0 0 0\n"
                   "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 0 1 1 0 0.05 0.05 1 0 0 0 0\n"
                   "parent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\nweapon-overrides 0\n" +
                   std::string(bad) + "\nend\n");
@@ -580,23 +580,51 @@ int main() {
         }
         shapes.find(9)->meshAsset = "builtin:torus";
         rejects([&] { shapes.save(file); }, "unknown built-in mesh");
-        // World settings: post-process persists per scene; defaults are the identity.
+        // Legacy scenes receive modern lighting/FXAA defaults, and world settings survive
+        // round-trip.
         require(version7.world() == scene::WorldSettings{},
-                "scenes without a world record get identity post-process settings");
+                "legacy scenes without world records get the modern world defaults");
+        const auto &defaultLighting = version7.world().lighting;
+        require(defaultLighting.sunDirection.y > .7f &&
+                    defaultLighting.sunColor.x > defaultLighting.sunColor.y &&
+                    defaultLighting.sunColor.y > defaultLighting.sunColor.z &&
+                    defaultLighting.skyAmbient.y > 0 && defaultLighting.skyAmbient.y <= .25f &&
+                    defaultLighting.groundAmbient.y < .1f && defaultLighting.castShadows &&
+                    version7.world().postProcess.exposure == 1 &&
+                    version7.world().postProcess.contrast > 1,
+                "legacy defaults must include an elevated warm sun, sky ambient and shadows");
         auto graded = version7;
-        graded.world().postProcess = {1.5f, 2, 1.1f, .8f, .35f};
+        graded.world().postProcess = {1.5f, 2, 1.1f, .8f, .35f, false};
+        graded.world().lighting.sunDirection = {0.25f, 0.91f, -0.35f};
+        graded.world().lighting.sunColor = {1.2f, 0.85f, 0.62f};
+        graded.world().lighting.sunIntensity = 2.75f;
+        graded.world().lighting.skyAmbient = {0.3f, 0.4f, 0.7f};
+        graded.world().lighting.groundAmbient = {0.12f, 0.11f, 0.09f};
+        graded.world().lighting.horizonColor = {0.55f, 0.7f, 0.9f};
+        graded.world().lighting.zenithColor = {0.05f, 0.18f, 0.4f};
+        graded.world().lighting.castShadows = false;
         require(!graded.sameContent(version7),
-                "world post-process edits must mark content changed");
+                "world lighting and post-process edits must mark content changed");
         graded.save(file);
         const auto reloadedGraded = scene::Scene::load(file);
         require(reloadedGraded.world() == graded.world(),
-                "world post-process settings must survive save/load");
+                "world lighting, FXAA and post-process settings must survive save/load");
         graded.world().postProcess.exposure = 0;
         rejects([&] { graded.save(file); }, "exposure is outside");
         write("fps-scene 8\nworld-post 1 7 1 1 0\n");
         rejects([&] { scene::Scene::load(file); }, "tonemapper must be 0");
         write("fps-scene 8\nworld-post 1 0 1 1\n");
         rejects([&] { scene::Scene::load(file); }, "malformed world-post line");
+        write("fps-scene 11\nworld-post 1 0 1 1 0\n");
+        const auto migratedLighting = scene::Scene::load(file);
+        require(migratedLighting.world().lighting == scene::WorldLighting{} &&
+                    migratedLighting.world().postProcess.fxaa,
+                "version-11 scenes must migrate absent light/FXAA fields to scene defaults");
+        write("fps-scene 12\nworld-light 0 0 0 1 1 1 1 1 .2 .3 .4 .1 .1 .1 .4 .5 .6 .1 .2 .3\n");
+        rejects([&] { scene::Scene::load(file); }, "sun direction must be finite and non-zero");
+        write("fps-scene 12\nworld-light 0 .707 .707 1 1 1 1 2 .2 .3 .4 .1 .1 .1 .4 .5 .6 .1 .2 "
+              ".3\n");
+        rejects([&] { scene::Scene::load(file); }, "malformed world-light line");
         write("not-a-scene 1\n");
         rejects([&] { scene::Scene::load(file); }, "fps-scene header");
         write("fps-scene 1\nentity 1 a\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 0\nend\n"

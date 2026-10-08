@@ -12,6 +12,8 @@ std::string_view resourceStateName(ResourceState state) noexcept {
         return "color-attachment";
     case ResourceState::DepthAttachment:
         return "depth-attachment";
+    case ResourceState::DepthRead:
+        return "depth-read";
     case ResourceState::ShaderRead:
         return "shader-read";
     case ResourceState::TransferSource:

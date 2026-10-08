@@ -1,0 +1,35 @@
+#version 450
+layout(set = 1, binding = 0, std140) uniform Lighting {
+    mat4 viewProjection;
+    mat4 lightViewProjection;
+    vec4 sunDirectionIntensity;
+    vec4 sunColorShadow;
+    vec4 skyAmbient;
+    vec4 groundAmbient;
+    vec4 shadowParameters;
+    vec4 horizonColor;
+    vec4 zenithColor;
+    vec4 cameraForward;
+    vec4 cameraRight;
+    vec4 cameraUp;
+    vec4 cameraParameters;
+    vec4 viewportOrigin;
+} lighting;
+layout(location = 0) out vec4 color;
+void main() {
+    vec2 local = (gl_FragCoord.xy - lighting.viewportOrigin.xy) / lighting.cameraParameters.zw;
+    vec2 ndc = local * 2.0 - 1.0;
+    ndc.y = -ndc.y;
+    vec3 ray = normalize(lighting.cameraForward.xyz +
+                         lighting.cameraRight.xyz * ndc.x * lighting.cameraParameters.x *
+                             lighting.cameraParameters.y +
+                         lighting.cameraUp.xyz * ndc.y * lighting.cameraParameters.y);
+    float elevation = ray.y;
+    if (elevation < 0.0) {
+        float horizon = smoothstep(-0.28, 0.0, elevation);
+        color = vec4(mix(lighting.groundAmbient.rgb * 0.35, lighting.horizonColor.rgb, horizon), 1.0);
+    } else {
+        float zenith = smoothstep(0.02, 0.78, elevation);
+        color = vec4(mix(lighting.horizonColor.rgb, lighting.zenithColor.rgb, zenith), 1.0);
+    }
+}

@@ -89,18 +89,18 @@ void unusedPassesAreCulled() {
                   [&](const CompiledFramePass &) { ++shadowRuns; });
     graph.addPass("debug", {write(debug, ResourceState::ColorAttachment)},
                   [&](const CompiledFramePass &) { ++debugRuns; });
-    graph.addPass("lighting",
-                  {read(shadow, ResourceState::ShaderRead),
-                   write(backbuffer, ResourceState::ColorAttachment)},
-                  [](const CompiledFramePass &) {});
+    graph.addPass(
+        "lighting",
+        {read(shadow, ResourceState::DepthRead), write(backbuffer, ResourceState::ColorAttachment)},
+        [](const CompiledFramePass &) {});
     const auto compiled = graph.execute();
     require(shadowRuns == 1, "a pass whose output is consumed must run");
     require(debugRuns == 0, "a pass with no consumed output must be culled");
     require(compiled.culled.size() == 1 && compiled.culled[0] == 1,
             "culled list must name the unused pass");
     require(hasTransition(compiled.order[1].before, shadow, ResourceState::DepthAttachment,
-                          ResourceState::ShaderRead),
-            "reading a written depth target must transition it to shader-read");
+                          ResourceState::DepthRead),
+            "reading a written shadow depth target must transition it to depth-read");
     require(compiled.lifetimes[debug.index].first == -1,
             "a resource touched only by culled passes has no lifetime");
 }

@@ -30,6 +30,9 @@ not agree on a level's look.
   `renderer::postProcessFromWorld`, so the packaged game matches the editor.
 - HUD and editor UI render after the composite pass, so post-processing affects only the scene.
 
+ADR 0043 later adds the optional trailing FXAA value and changes defaults for scenes without a
+`world-post` record to ACES-fitted tonemapping and FXAA-on. Authored legacy grade values remain intact.
+
 ## Consequences
 
 - Saving any older scene in the editor rewrites it as v8 (one-way, intentional).
