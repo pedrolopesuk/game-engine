@@ -362,6 +362,18 @@ int main(int argc, char **argv) {
             "../escape.fpsmesh";
         require(!scene::validate(invalidReference).empty(),
                 "out-of-project resource references must be rejected during validation");
+        auto sourceMesh = scene::GameObjectBlueprint{
+            "GLB Source", {scene::MeshComponent{"third-party/kenney/crate-small.glb"}}};
+        require(scene::validate(sourceMesh).empty(),
+                "ResourceManager-backed static GLB source meshes must be valid Blueprint assets");
+        std::get<scene::MeshComponent>(sourceMesh.components.front()).meshResource =
+            "third-party/kenney/crate.gltf";
+        require(scene::validate(sourceMesh).empty(),
+                "ResourceManager-backed static glTF source meshes must be valid Blueprint assets");
+        std::get<scene::MeshComponent>(sourceMesh.components.front()).meshResource =
+            "third-party/kenney/crate.obj";
+        require(!scene::validate(sourceMesh).empty(),
+                "unsupported source-mesh formats must remain rejected");
         rejects([&] { instances.setGameObjectInstance(entity, "../outside.fpsobj"); },
                 "outside project root");
         scene::GameObjectOverrides badOverrides;

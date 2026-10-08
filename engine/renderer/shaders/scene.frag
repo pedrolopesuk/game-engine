@@ -1,10 +1,10 @@
 #version 450
 layout(location = 0) in vec3 worldPosition;
 layout(location = 1) in vec3 worldNormal;
-layout(location = 2) in vec2 textureUV;
 layout(location = 3) flat in float solid;
 layout(location = 4) flat in vec2 material;
 layout(location = 5) flat in vec4 tint;
+layout(location = 6) flat in float textureScale;
 layout(set = 0, binding = 0) uniform sampler2D baseColor;
 layout(set = 1, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
@@ -52,8 +52,14 @@ void main() {
         color = vec4(1.0, 0.32, 0.015, 1.0);
         return;
     }
-    vec4 albedo = texture(baseColor, textureUV) * tint;
     vec3 normal = normalize(worldNormal);
+    vec3 projectionWeights = pow(abs(normal), vec3(8.0));
+    projectionWeights /= max(dot(projectionWeights, vec3(1.0)), 0.0001);
+    vec3 projectedAlbedo =
+        texture(baseColor, worldPosition.zy * textureScale).rgb * projectionWeights.x +
+        texture(baseColor, worldPosition.xz * textureScale).rgb * projectionWeights.y +
+        texture(baseColor, worldPosition.xy * textureScale).rgb * projectionWeights.z;
+    vec4 albedo = vec4(projectedAlbedo, 1.0) * tint;
     vec3 lightDirection = normalize(lighting.sunDirectionIntensity.xyz);
     float noL = max(dot(normal, lightDirection), 0.0);
     float visibility = shadowVisibility(normal, lightDirection);

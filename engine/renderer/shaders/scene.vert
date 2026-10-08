@@ -20,10 +20,10 @@ layout(set = 1, binding = 0, std140) uniform Lighting {
 } lighting;
 layout(location = 0) out vec3 worldPosition;
 layout(location = 1) out vec3 worldNormal;
-layout(location = 2) out vec2 textureUV;
 layout(location = 3) flat out float solid;
 layout(location = 4) flat out vec2 material;
 layout(location = 5) flat out vec4 tint;
+layout(location = 6) flat out float textureScale;
 layout(push_constant) uniform Draw {
     mat4 model;
     vec4 tint;
@@ -38,7 +38,7 @@ void main() {
     solid = draw.uvScale.z;
     material = draw.material.xy;
     tint = draw.tint;
-    textureUV = uv * draw.uvScale.xy;
+    textureScale = draw.material.z;
     if (solid > 0.5 && gl_Position.w > 0.0) {
         vec4 center = lighting.viewProjection * draw.model * vec4(0.0, 0.0, 0.0, 1.0);
         if (center.w > 0.0) {

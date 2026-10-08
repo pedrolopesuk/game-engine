@@ -12,6 +12,7 @@
 #include "projects/fps-editor/project.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -60,7 +61,7 @@ fps::gameplay::PlayerFrame fireOnce(const std::vector<fps::scene::Entity> &entit
     fps::gameplay::Player player(entities, {}, weapon);
     fps::core::InputState input;
     input.setFocused(true);
-    input.addMouseMotion(0, -101);
+    input.addMouseMotion(0, -42);
     player.advance(input, 0);
     input.beginFrame();
     input.setButton(fps::core::InputButton::MouseLeft, true);
@@ -77,18 +78,73 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
-        require(authored.entities().size() == 15,
-                "starter scene must contain arena geometry, targets, banner, emitter and bot");
+        require(authored.entities().size() == 39, "starter scene must contain the showcase layout, "
+                                                  "targets, props, banner, emitter and bot");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
+        require(authoredSceneBytes.starts_with("fps-scene 12\n"),
+                "the starter scene must be stored in the current v12 format");
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
             "every starter arena object must be a GameObjectInstance");
         auto entities = resolve(resources, authored);
+        require(std::all_of(entities.begin(), entities.end(),
+                            [](const auto &entity) {
+                                return !entity.mesh || !entity.textureAsset.empty();
+                            }),
+                "every visible starter-scene mesh must use its authored material, not the fallback "
+                "checker");
+        for (const auto *texture :
+             {"third-party/kenney-prototype-textures/Light/texture_02.png",
+              "third-party/kenney-prototype-textures/Dark/texture_02.png",
+              "third-party/kenney-prototype-textures/Orange/texture_02.png"}) {
+            const auto loaded = resources.loadImage(texture);
+            require(
+                loaded && loaded.data->width == 1024 && loaded.data->height == 1024,
+                "the selected Kenney grid textures must resolve as 1024-square image resources");
+        }
         const auto targetCount =
             std::count_if(entities.begin(), entities.end(),
                           [](const auto &entity) { return entity.collider.target != 0; });
         require(targetCount == 3, "resolved starter scene must expose three damageable targets");
+        for (std::uint32_t targetId = 1; targetId <= 3; ++targetId) {
+            const auto target =
+                std::find_if(entities.begin(), entities.end(), [&](const auto &entity) {
+                    return entity.collider.target == targetId;
+                });
+            require(target != entities.end() && target->gameObject &&
+                        target->gameObject->blueprintResource ==
+                            "gameobjects/training-target.fpsobj",
+                    "the authored shooting row must retain all three training-target identities");
+        }
+        const auto dynamicCubeCount =
+            std::count_if(entities.begin(), entities.end(), [](const auto &entity) {
+                return entity.collider.motion == scene::ColliderMotion::Dynamic;
+            });
+        require(dynamicCubeCount == 4 &&
+                    std::all_of(entities.begin(), entities.end(),
+                                [](const auto &entity) {
+                                    return entity.collider.motion !=
+                                               scene::ColliderMotion::Dynamic ||
+                                           (entity.collider.massKg == 3 &&
+                                            entity.collider.restitution == .35f);
+                                }),
+                "starter physics cubes must be Dynamic with authored mass and restitution");
+        for (const auto *model : {"third-party/kenney-blaster-kit/models/crate-small.glb",
+                                  "third-party/kenney-blaster-kit/models/crate-medium.glb",
+                                  "third-party/kenney-blaster-kit/models/crate-wide.glb",
+                                  "third-party/kenney-blaster-kit/models/target-small.glb"}) {
+            const auto loaded = resources.loadMesh(model);
+            require(loaded && !loaded.data->vertices.empty(),
+                    "Kenney crate and target GLBs must load through ResourceManager");
+        }
+        gameplay::Player spawnCheck(entities);
+        core::InputState spawnInput;
+        spawnInput.setFocused(true);
+        const auto spawnFrame = spawnCheck.advance(spawnInput, 1.0 / 60.0);
+        require(spawnFrame.state.grounded && std::abs(spawnFrame.state.feet.y) < .05f &&
+                    std::abs(spawnFrame.state.feet.z - 3) < .01f,
+                "the default first-person spawn must start grounded on the expanded floor");
         gameplay::GameplayGraphRuntime graphRuntime;
         graphRuntime.start(resources, authored.worldEntities());
         const auto scriptedTarget =
@@ -255,7 +311,7 @@ int main(int argc, char **argv) {
         gameplay::Player reloadPlayer(entities, {}, rifleB);
         core::InputState reloadInput;
         reloadInput.setFocused(true);
-        reloadInput.addMouseMotion(0, -101);
+        reloadInput.addMouseMotion(0, -42);
         reloadPlayer.advance(reloadInput, 0);
         reloadInput.beginFrame();
         reloadInput.setButton(core::InputButton::MouseLeft, true);
@@ -275,7 +331,7 @@ int main(int argc, char **argv) {
         gameplay::Player targetPlayer(entities, {}, rifleB);
         core::InputState targetInput;
         targetInput.setFocused(true);
-        targetInput.addMouseMotion(0, -101);
+        targetInput.addMouseMotion(0, -42);
         targetPlayer.advance(targetInput, 0);
         targetInput.beginFrame();
         targetInput.setButton(core::InputButton::MouseLeft, true);
@@ -299,6 +355,19 @@ int main(int argc, char **argv) {
                     restored->health == restored->maxHealth &&
                     targetState.weapon.magazine == rifleB.magazine,
                 "restart must restore target health and weapon state");
+
+        gameplay::Player physicsPreview(entities);
+        core::InputState physicsInput;
+        physicsInput.setFocused(true);
+        gameplay::PlayerFrame physicsFrame;
+        for (int tick = 0; tick < 60; ++tick) {
+            physicsInput.beginFrame();
+            physicsFrame = physicsPreview.advance(physicsInput, 1.0 / 60.0);
+        }
+        require(physicsFrame.bodies.size() == 4 &&
+                    std::all_of(physicsFrame.bodies.begin(), physicsFrame.bodies.end(),
+                                [](const auto &body) { return body.position.y < 2.0f; }),
+                "the four authored dynamic cubes must participate in scene physics");
 
         gameplay::Player mover(entities);
         core::InputState movement;
@@ -338,7 +407,7 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 15,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 39,
                 "starter project scene must survive project-backed save/reload unchanged");
         const auto copiedSceneBytesBeforeNavigation = fileContents(copiedProject.sceneFile());
         resources::ResourceManager copiedResources(copiedProject.assetRoot());
@@ -406,7 +475,7 @@ int main(int argc, char **argv) {
         auto centerTarget =
             std::find_if(centerTargetOnly.begin(), centerTargetOnly.end(),
                          [](const auto &entity) { return entity.collider.target == 2; });
-        centerTarget->transform.position.y = 2.3f;
+        centerTarget->transform.position = {-3, .6f, -9.2f};
         gameplay::Bot occludedBot(centerTargetOnly, starterNavigation, {0, 0, -1}, occludedConfig,
                                   std::get<scene::WeaponComponent>(*botWeaponComponent));
         const auto occludedFrame = occludedBot.advance(1.f / 60.f);
@@ -499,9 +568,9 @@ int main(int argc, char **argv) {
                 "runtime emitter/shot start-stop must leave the authored scene byte-for-byte "
                 "unchanged");
 
-        std::cout << "Starter project/scene, Blueprint bot, navigation, perception, reaction, aim "
-                     "tuning, "
-                     "movement, combat and player loop passed\n";
+        std::cout
+            << "Starter project/scene, showcase assets, dynamic cubes, Blueprint bot, navigation, "
+               "perception, reaction, aim tuning, movement, combat and player loop passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

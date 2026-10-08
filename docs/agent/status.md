@@ -7,8 +7,9 @@
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
   M4.8 clean-machine and rendered-play verification remains pending for acceptance.
 - **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
-  slice. **Active user-authorized branch slice:** showcase/lighting, renderer lighting and image
-  quality (ADR 0043); M5 remains deferred.
+  slice. **Active user-authorized branch slice:** showcase/level, the starter-scene refresh and
+  world-space grid mapping (ADR 0044), building on the lighting/image-quality foundation (ADR 0043);
+  M5 remains deferred.
 - **R3 issue #18 — Visual scripting runtime integration:** ADR 0030 and ADR 0035 are Proposed - needs
   human review. `ScriptComponent { graphResource }` is reflected and serialized as an additive v1
   `.fpsobj` record; old records still load. ResourceManager assigns `.fpsgraph` stable identity,
@@ -83,6 +84,39 @@ scene/texture/sky/shutdown assertions. No assets or dependencies were added.
 colors; toggle Cast Shadows/FXAA; save/reload; exercise undo/redo and Play/Stop preservation. Visually
 inspect the editor viewport and a moving or animated caster, and review the single-map quality and
 performance trade-off in ADR 0043. The GPU test is not a substitute for that GUI/art review.
+
+## Showcase/level — starter scene refresh (2026-10-08)
+
+ADR 0044 is **Proposed - needs human review**. The project startup scene is now authored as current
+scene v12 and keeps the existing player spawn and training-target ids. The checker arena is replaced by
+a light-grey grid floor, low boundaries, darker cover and tall blocks, orange target accents, a raised
+platform with ramp/stairs, Kenney crate/target GLBs, and four Dynamic practice cubes with explicit mass
+and restitution. The training-target Blueprint retains its `OnHit` ScriptComponent. Static source GLBs
+are referenced and loaded through ResourceManager. A world-space normal-weighted triplanar scene shader
+maps the selected Kenney grid textures at a scale intended to keep cells near one meter regardless of
+box scale. Every visible starter actor has an explicit project texture; the bot and animated banner no
+longer inherit the fallback checker. The editor starts from an elevated three-quarter overview; the
+starter scene sun uses a lower angle for longer directional shadows. The sandbox retains its baked
+navigation debug overlay at reduced opacity to keep the grid and gameplay props legible while bots
+continue using the same path data.
+
+The source project has a freshly baked `assets/navigation/scenes/starter_arena.fpsnav`. The expanded
+`integration.starter-project` checks the grounded `(0, 0, 3)` spawn, explicit project materials, three
+retained target IDs and ScriptComponent hit dispatch, direct ResourceManager loading of Kenney GLBs, four Dynamic cubes with
+mass/restitution and simulated movement, scene save/reload, bot navigation/engagement and obstacle
+occlusion. Debug CTest passed **39/39**; Release passed **39/39**; strict Release `--gpu-tests` passed
+**41/41**. `renderer-visual-test.ps1` verified the project grid/target uploads, grey floor, orange target
+samples and clean renderer shutdown. `editor-visual-test.ps1 -ExerciseShowcase` opened the project,
+captured Edit, verified editor Play/Stop preserved the authored scene, and captured sandbox Play.
+clang-format **20.1.8**, `python scripts/check-format.py` and `git diff --check` pass.
+
+Inspected captures: `docs/agent/screenshots/level-editor.png`,
+`docs/agent/screenshots/level-sandbox-play.png`, and `docs/agent/screenshots/level-renderer-polished.png`.
+**Pending human verification:** review ADR 0044; in `fps_editor`, inspect the default framing and
+lighting controls, test undo/redo and Play/Stop manually. In the sandbox, walk/jump around the raised
+platform via both stair and ramp paths, bounce/interact with the physics cubes, and shoot/reload against
+each target. Review one-meter grid readability and the triplanar/nav-overlay cost on target Windows/
+Vulkan hardware. The visual harness does not substitute for this playability/art review.
 
 ## R5 issue #32 — Animation graph runtime integration
 

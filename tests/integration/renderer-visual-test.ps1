@@ -77,30 +77,25 @@ try {
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
     $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
-    $center = $bitmap.GetPixel([int]($width / 2), [int]($height / 2))
-    # The center target in the authored project arena should fill the middle of the start view.
-    if ($center.R -le $center.G -or $center.R -le $center.B -or $center.R -lt 100) {
-        throw "Expected the authored red target at screen center; RGB=$($center.R),$($center.G),$($center.B)."
-    }
-    # Checker contrast on the target proves the project scene uses the sampled material texture.
-    $minRed = 255
-    $maxRed = 0
-    for ($y = [int]($height * 0.44); $y -le [int]($height * 0.50); $y += 3) {
-        for ($x = [int]($width * 0.485); $x -le [int]($width * 0.515); $x += 3) {
+    # The orange target row occupies the central view, with enough distinct pixels to prove the
+    # project-backed target material is rendered after the scene/material redesign.
+    $orangePixels = 0
+    for ($y = [int]($height * 0.20); $y -le [int]($height * 0.72); $y += 2) {
+        for ($x = [int]($width * 0.35); $x -le [int]($width * 0.65); $x += 2) {
             $pixel = $bitmap.GetPixel($x, $y)
-            if ($pixel.R -le $pixel.G -or $pixel.R -le $pixel.B) {
-                throw 'Expected texture samples to stay on the authored red target face.'
-            }
-            $minRed = [Math]::Min($minRed, $pixel.R)
-            $maxRed = [Math]::Max($maxRed, $pixel.R)
+            if ($pixel.R -gt ($pixel.G * 1.18) -and $pixel.R -gt ($pixel.B * 1.8) -and
+                $pixel.R -gt 90 -and $pixel.G -gt 35) { $orangePixels++ }
         }
     }
-    if (($maxRed - $minRed) -lt 25) { throw 'Checker texture is not visibly modulating the flat face.' }
+    if ($orangePixels -lt 40) { throw "Expected the authored orange target row; found $orangePixels orange samples." }
     $floor = $bitmap.GetPixel([int]($width / 2), $height - 30)
-    if ($floor.G -le $floor.R -or $floor.G -le $floor.B) { throw 'Green test floor is not visible.' }
+    if ([Math]::Abs($floor.R - $floor.G) -gt 45 -or
+        [Math]::Abs($floor.G - $floor.B) -gt 45 -or $floor.R -lt 65) {
+        throw "Expected the light-grey grid floor; RGB=$($floor.R),$($floor.G),$($floor.B)."
+    }
     $sky = $bitmap.GetPixel(10, 10)
     if ($sky.B -le $sky.G -or $sky.G -le $sky.R) { throw 'Expected blue scene background.' }
-    Write-Output "Captured $width x $height project-backed arena: center RGB=$($center.R),$($center.G),$($center.B); target texture red range=$minRed..$maxRed; $image"
+    Write-Output "Captured $width x $height project-backed showcase: orange target samples=$orangePixels; floor RGB=$($floor.R),$($floor.G),$($floor.B); $image"
 } finally {
     if ($graphics) { $graphics.Dispose() }
     if ($bitmap) { $bitmap.Dispose() }
@@ -114,7 +109,8 @@ try {
 if ($process.ExitCode -ne 0) { throw "Renderer exited with code $($process.ExitCode)." }
 $log = Get-Content -LiteralPath "$image.log" -Raw -Encoding UTF8
 if ($log -notmatch 'event=synchronization-validation-enabled' -or
-    $log -notmatch 'event=texture-uploaded asset=checker.bmp width=32 height=32 bytes=4096 materials=1' -or
+    $log -notmatch 'event=texture-imported asset=third-party/kenney-prototype-textures/Light/texture_02\.png width=1024 height=1024' -or
+    $log -notmatch 'event=texture-imported asset=third-party/kenney-prototype-textures/Orange/texture_02\.png width=1024 height=1024' -or
     $log -notmatch 'event=shutdown presented=[1-9][0-9]* validation-errors=0 validation-warnings=0' -or
     $log -match 'level=error') {
     throw 'Visual scenario did not complete with clean synchronization validation.'

@@ -1,9 +1,9 @@
 fps-game-object 1
 name "Training Target"
 component mesh
-mesh ""
-texture ""
-tint 0.85 0.20 0.20 1
+mesh "third-party/kenney-blaster-kit/models/target-small.glb"
+texture "third-party/kenney-prototype-textures/Orange/texture_02.png"
+tint 1 0.5 0.2 1
 tiling 1
 endcomponent
 component script

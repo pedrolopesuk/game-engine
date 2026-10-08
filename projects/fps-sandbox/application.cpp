@@ -124,8 +124,9 @@ navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &
                 visible = false;
                 break;
             }
+            // The projected nav triangles overdraw; keep their accumulated tint subtle in gameplay.
             projected[corner] = {
-                clip[0] / clip[3], clip[1] / clip[3], 0, 0, .04f, .86f, .14f, .42f};
+                clip[0] / clip[3], clip[1] / clip[3], 0, 0, .04f, .86f, .14f, .01f};
         }
         if (!visible)
             continue;

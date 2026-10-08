@@ -6,9 +6,11 @@ The authoritative roadmap is [the implementation contract](SPECIFICATION.md).
 ## Current capability: Starter FPS and scene editor
 
 `fps_sandbox` launches the project-backed FPS starter. Its authored `.fpsproj` opens
-`scenes/starter_arena.fps`, whose floor, walls, cover and targets are ordinary Scene instances of
-ResourceManager-backed GameObjectBlueprints. It also includes an original three-joint banner Blueprint
-with a looping `wave` clip; it animates during runtime/editor Play and pauses with the session. Space
+`scenes/starter_arena.fps`, whose light grid floor, low perimeter, raised platform, ramp, stairs,
+cover, target row, Kenney crates and dynamic practice cubes are Scene instances of
+ResourceManager-backed GameObjectBlueprints. Static GLB props resolve directly through ResourceManager.
+The project includes an original three-joint banner Blueprint with a looping `wave` clip; it animates
+during runtime/editor Play and pauses with the session. Space
 starts; WASD/mouse move and look; LMB fires; R
 reloads; P pauses/resumes; F restarts; Q returns to the start screen. A player who falls beyond the
 arena dies and can restart. Rifle A and Rifle B share `Combat` and load from distinct `.fpsobj` assets;
@@ -202,9 +204,10 @@ in ignored build output; CI artifacts include both runtime folders.
 `fps_resources` uses SDL's BMP decoder plus the pinned `stb_image` PNG/JPEG decoder and returns owned,
 top-down RGBA8 pixels; decoder types stay private. Startup loads the generated uncompressed BMP inside
 the executable's `assets` root, with a 16 MiB file limit and 2048×2048 decode limit. Missing, corrupt,
-unsupported or escaped paths fail with rebuild/path guidance. The GPU uploads once to a device-local sRGB image, binds one
-shared sampled-texture descriptor and applies per-draw tint/UV tiling. The floor repeats the pattern
-eight times per face axis; objects use unit tiling. Resize preserves the texture/material.
+unsupported or escaped paths fail with rebuild/path guidance. The GPU uploads once to a device-local
+sRGB image, binds one shared sampled-texture descriptor and applies per-draw tint plus world-space
+triplanar UVs. Kenney prototype grid tiles span eight world meters so their eight subdivisions read at
+about one meter on floors, walls and differently scaled boxes. Resize preserves the texture/material.
 
 This is the working M1 material/texture path, not a PBR renderer. It uses nearest sampling, one mip
 level and opaque materials. The M3 Content Drawer imports bounded BMP/PNG/JPEG to project-owned

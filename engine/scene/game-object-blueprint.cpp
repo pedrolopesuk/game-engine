@@ -43,6 +43,14 @@ bool validResourcePath(const std::string &value, std::string_view extension) {
     return true;
 }
 
+bool validMeshResourcePath(const std::string &value) {
+    if (value.empty())
+        return true;
+    const auto extension = std::filesystem::path(value).extension().string();
+    return (extension == ".fpsmesh" || extension == ".glb" || extension == ".gltf") &&
+           validResourcePath(value, extension);
+}
+
 template <typename T> void expectEnd(T &stream, const std::string &what) {
     if (!(stream >> std::ws).eof())
         fail("unexpected trailing data in " + what);
@@ -208,8 +216,9 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                 using T = std::decay_t<decltype(value)>;
                 if constexpr (std::is_same_v<T, MeshComponent>) {
                     ++meshCount;
-                    if (!validResourcePath(value.meshResource, ".fpsmesh"))
-                        add("mesh.resource", "mesh reference must be a project-relative .fpsmesh");
+                    if (!validMeshResourcePath(value.meshResource))
+                        add("mesh.resource", "mesh reference must be a project-relative static "
+                                             "GLB/glTF or .fpsmesh");
                     const auto textureExtension =
                         std::filesystem::path(value.textureResource).extension().string();
                     if (!value.textureResource.empty() &&

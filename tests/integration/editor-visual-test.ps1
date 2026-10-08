@@ -12,6 +12,7 @@ param(
     [switch]$ExerciseLayout,
     [switch]$ExerciseBlueprintWorkflow,
     [switch]$ExerciseStarterProject,
+    [switch]$ExerciseShowcase,
     [switch]$ExerciseNavigation
 )
 
@@ -38,7 +39,7 @@ public static class EditorWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     public static IntPtr Find(int process) {
         IntPtr result = IntPtr.Zero;
@@ -69,7 +70,7 @@ public static class EditorWindow {
 
 $image = [IO.Path]::GetFullPath($ImagePath)
 if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($image))) { throw 'Screenshot parent directory must exist.' }
-if ([IO.File]::Exists($image)) { throw 'Choose a new screenshot path.' }
+if ([IO.File]::Exists($image) -and -not $ExerciseShowcase) { throw 'Choose a new screenshot path.' }
 $fixture = $null
 $savedPrefs = $env:FPS_ENGINE_TEST_PREFS
 $savedScene = $env:FPS_ENGINE_TEST_SCENE
@@ -82,7 +83,8 @@ $runSceneInteraction = $ExerciseViewport -or $ExerciseEditorTools -or $ExerciseP
 if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     $ExerciseInspectorHistory -or $ExerciseEditorTools -or $ExercisePlayTuning -or
     $ExerciseHierarchy -or $ExerciseProjectWorkflow -or $ExerciseLayout -or
-    $ExerciseBlueprintWorkflow -or $ExerciseStarterProject -or $ExerciseNavigation) {
+    $ExerciseBlueprintWorkflow -or $ExerciseStarterProject -or $ExerciseShowcase -or
+    $ExerciseNavigation) {
     $fixture = "$image.fixture"
     if (Test-Path $fixture) { throw 'Choose a new fixture path.' }
     $source = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Executable))
@@ -90,11 +92,13 @@ if ($runAssetBrowser -or $ExerciseViewport -or $ExerciseUnsavedChanges -or
     Copy-Item ([IO.Path]::GetFullPath($Executable)) "$fixture/fps_editor.exe"
     Copy-Item "$source/assets" "$fixture/assets" -Recurse
     Copy-Item "$source/shaders" "$fixture/shaders" -Recurse
-    if ($ExerciseStarterProject -or $ExerciseNavigation) {
+    if ($ExerciseStarterProject -or $ExerciseShowcase -or $ExerciseNavigation) {
         Copy-Item "$source/starter-project" "$fixture/starter-project" -Recurse
         $env:FPS_ENGINE_TEST_PROJECT = "$fixture/starter-project/starter.fpsproj"
     }
-    if ($ExerciseNavigation) { Copy-Item "$source/fps_sandbox.exe" "$fixture/fps_sandbox.exe" }
+    if ($ExerciseNavigation -or $ExerciseShowcase) {
+        Copy-Item "$source/fps_sandbox.exe" "$fixture/fps_sandbox.exe"
+    }
     $Executable = "$fixture/fps_editor.exe"
 
     if ($ExerciseUnsavedChanges) {
@@ -223,6 +227,8 @@ endcomponent
 $process = Start-Process -FilePath ([IO.Path]::GetFullPath($Executable)) -PassThru `
     -RedirectStandardOutput "$image.stdout.log" -RedirectStandardError "$image.stderr.log"
 $sandbox = $null
+$sandboxBitmap = $null
+$sandboxGraphics = $null
 $null = $process.Handle
 $window = [IntPtr]::Zero
 $bitmap = $null
@@ -363,6 +369,66 @@ try {
             throw 'Editor Play/Stop changed the authored starter scene file.'
         }
         Write-Output 'Starter project animation rendered; Play/Pause/Resume/Stop preserved its authored scene.'
+    }
+
+    if ($ExerciseShowcase) {
+        $log = Get-Content "$image.stdout.log" -Raw
+        if ($log -notmatch 'event=project-opened file=[^\r\n]*starter\.fpsproj scene=scenes/starter_arena\.fps') {
+            throw 'Editor did not open the showcase starter scene.'
+        }
+        $scenePath = "$fixture/starter-project/scenes/starter_arena.fps"
+        $baseline = Get-Content $scenePath -Raw
+        $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
+
+        Click-At 70 60 # Play the project-backed starter scene.
+        if ((Get-Content "$image.stdout.log" -Raw) -notmatch 'event=play-started') {
+            throw 'Editor Play did not start the showcase starter scene.'
+        }
+        Start-Sleep -Milliseconds 500
+        Tap-Key 0x79 # F10 stops editor Play.
+        if ((Get-Content $scenePath -Raw) -cne $baseline) {
+            throw 'Editor Play/Stop changed the authored showcase scene.'
+        }
+
+        $sandboxImage = Join-Path ([IO.Path]::GetDirectoryName($image)) `
+            (([IO.Path]::GetFileNameWithoutExtension($image) -replace '-editor$', '-sandbox-play') + '.png')
+        if ($sandboxImage -eq $image) { throw 'ExerciseShowcase ImagePath must end in -editor.png.' }
+        $sandbox = Start-Process -FilePath "$fixture/fps_sandbox.exe" -PassThru `
+            -RedirectStandardOutput "$image.sandbox.stdout.log" `
+            -RedirectStandardError "$image.sandbox.stderr.log"
+        $sandboxWindow = [IntPtr]::Zero
+        $sandboxDeadline = [DateTime]::UtcNow.AddSeconds(20)
+        while ([DateTime]::UtcNow -lt $sandboxDeadline -and -not $sandbox.HasExited) {
+            $sandboxWindow = [EditorWindow]::FindSandbox($sandbox.Id)
+            if ($sandboxWindow -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 50
+            $sandbox.Refresh()
+        }
+        if ($sandboxWindow -eq [IntPtr]::Zero) { throw 'Sandbox did not create a visible showcase window.' }
+        [void][EditorWindow]::SetWindowPos($sandboxWindow, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+        [void][EditorWindow]::SetForegroundWindow($sandboxWindow)
+        Start-Sleep -Milliseconds 500
+        [void][EditorWindow]::SetForegroundWindow($sandboxWindow)
+        Tap-Key 0x20 # Space starts the player session.
+        [EditorWindow]::mouse_event(1, 0, -42, 0, [UIntPtr]::Zero) # Centre the eye on the target row.
+        Start-Sleep -Seconds 2
+        if ((Get-Content "$image.sandbox.stdout.log" -Raw) -notmatch 'event=started') {
+            throw 'Sandbox did not enter the rendered player session.'
+        }
+        $sandboxRect = New-Object EditorWindow+Rect
+        $sandboxOrigin = New-Object EditorWindow+Point
+        if (-not [EditorWindow]::GetClientRect($sandboxWindow, [ref]$sandboxRect) -or
+            -not [EditorWindow]::ClientToScreen($sandboxWindow, [ref]$sandboxOrigin)) {
+            throw 'Could not obtain sandbox screenshot bounds.'
+        }
+        $sandboxWidth = $sandboxRect.Right - $sandboxRect.Left
+        $sandboxHeight = $sandboxRect.Bottom - $sandboxRect.Top
+        $sandboxBitmap = New-Object Drawing.Bitmap($sandboxWidth, $sandboxHeight)
+        $sandboxGraphics = [Drawing.Graphics]::FromImage($sandboxBitmap)
+        $sandboxGraphics.CopyFromScreen($sandboxOrigin.X, $sandboxOrigin.Y, 0, 0, $sandboxBitmap.Size)
+        $sandboxBitmap.Save($sandboxImage, [Drawing.Imaging.ImageFormat]::Png)
+        Write-Output "Captured starter edit view $image and rendered sandbox Play view $sandboxImage."
     }
 
     if ($ExerciseNavigation) {
@@ -1090,7 +1156,7 @@ endcomponent
         Write-Output 'PNG/JPEG validation, image/model thumbnails, invalid diagnostics, GLTF model drag and JPEG texture drag passed.'
     }
 
-    if (-not $ExerciseNavigation) {
+    if (-not $ExerciseNavigation -and -not $ExerciseShowcase) {
         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
         $bitmap.Save($image, [Drawing.Imaging.ImageFormat]::Png)
     }
@@ -1099,6 +1165,8 @@ endcomponent
 } finally {
     if ($graphics) { $graphics.Dispose() }
     if ($bitmap) { $bitmap.Dispose() }
+    if ($sandboxGraphics) { $sandboxGraphics.Dispose() }
+    if ($sandboxBitmap) { $sandboxBitmap.Dispose() }
     if ($sandbox -and -not $sandbox.HasExited) {
         $sandboxWindow = [EditorWindow]::FindSandbox($sandbox.Id)
         if ($sandboxWindow -ne [IntPtr]::Zero) {
@@ -1118,4 +1186,10 @@ endcomponent
     if ($runSceneInteraction) { [void][EditorWindow]::SetCursorPos($savedPointer.X, $savedPointer.Y) }
 }
 if ($process.ExitCode -ne 0) { throw "Editor exited with code $($process.ExitCode)." }
+if ($ExerciseShowcase) {
+    foreach ($logPath in @("$image.stdout.log", "$image.stderr.log", "$image.sandbox.stdout.log",
+                           "$image.sandbox.stderr.log")) {
+        if ([IO.File]::Exists($logPath)) { [IO.File]::Delete($logPath) }
+    }
+}
 Write-Output 'Editor manual-integration checks passed.'

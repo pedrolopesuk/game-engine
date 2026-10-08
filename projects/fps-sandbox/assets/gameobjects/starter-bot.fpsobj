@@ -2,7 +2,7 @@ fps-game-object 1
 name "Starter Bot"
 component mesh
 mesh ""
-texture ""
+texture "third-party/kenney-prototype-textures/Light/texture_02.png"
 tint 0.12 0.62 0.34 1
 tiling 1
 endcomponent

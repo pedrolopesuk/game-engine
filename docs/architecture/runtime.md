@@ -95,8 +95,10 @@ A dedicated startup fence confirms completion before staging resources are freed
 resources are owned even across partial initialization failure and cleanup waits for device completion.
 The first frame resets the upload command buffer before using it for rendering. A repeating nearest
 sampler, image view, descriptor layout/pool/set and texture live for the device; swapchain recreation
-only rebuilds attachment/pipeline resources. Ten draws share the descriptor, with independent tint and
-UV tiling (floor 8, objects 1, walls 4); shader sampling converts sRGB to linear before lighting/tint multiplication.
+only rebuilds attachment/pipeline resources. Draws share the descriptor and per-entity tint. Scene
+materials use a world-space triplanar projection whose scale is independent of entity dimensions and
+mesh UVs; the Kenney prototype grids repeat every eight meters to keep their eight subdivisions near
+one-meter squares. Shader sampling converts sRGB to linear before lighting/tint multiplication.
 The sRGB swapchain converts output for display on the validated surface format. No mipmap, anisotropic
 filter, alpha blending or PBR claim is made. RGB tint/opaque rendering is the implemented material.
 

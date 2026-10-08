@@ -2,7 +2,7 @@ fps-game-object 1
 name "Waving Starter Banner"
 component mesh
 mesh "gameobjects/animated-flag.fpsmesh"
-texture ""
+texture "third-party/kenney-prototype-textures/Orange/texture_02.png"
 tint 0.95 0.68 0.12 1
 tiling 1
 endcomponent

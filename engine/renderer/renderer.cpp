@@ -2718,7 +2718,7 @@ struct Renderer::Impl {
             const Push push{core::modelMatrix(position, scale, rotation),
                             tint,
                             {tiling, tiling, 0, 0},
-                            {.72f, 0, 0, 0}};
+                            {.72f, 0, tiling / 8.0f, 0}};
             vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);

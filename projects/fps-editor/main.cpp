@@ -2160,8 +2160,9 @@ int main() {
         io.Fonts->SetTexID(static_cast<ImTextureID>(1));
 
         fps::core::Camera camera;
-        camera.position = {0, 2.5f, 3};
-        camera.pitch = -0.15f;
+        camera.position = {-13, 11, 20};
+        camera.yaw = -0.56f;
+        camera.pitch = -0.4f;
 
         std::uint64_t selected = scene.entities().size() > 1 ? scene.entities()[1].id : 0;
         // Multi-selection (ADR 0042). `selected` stays the primary for single-selection code
