@@ -1,5 +1,7 @@
 #include "gameplay/fps/character-presentation.hpp"
 
+#include "engine/resources/resource-manager.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -20,13 +22,15 @@ constexpr float fireHoldSeconds = .18f;
 constexpr float upperFadeRate = 14;
 constexpr float airFadeRate = 10;
 
-// Owner camera sits this far in front of the head joint so the view never sees inside the skull.
-constexpr float firstPersonBodyBack = .12f;
-
-// Rifle grip relative to the right hand, in aim space (forward, right, up), metres.
-constexpr float gripForward = .10f;
-constexpr float gripRight = .0f;
-constexpr float gripUp = .05f;
+// First-person weapon placement in camera space (forward, right, up), metres: lower right of the
+// view like the UE template. The body is moved so the animated right hand holds this grip, which
+// keeps hands on the rifle without IK. The rifle centre sits ahead of the grip.
+constexpr float viewGripForward = .46f;
+constexpr float viewGripRight = .17f;
+constexpr float viewGripUp = -.20f;
+constexpr float rifleAheadOfGrip = .10f;
+// Limits how far the body may be displaced to reach the grip (keeps legs under the camera).
+constexpr float maxBodyCorrection = .6f;
 
 // Shot effects lifetimes (seconds).
 constexpr float flashSeconds = .05f;
@@ -207,8 +211,8 @@ struct CharacterPresentation::Impl {
     }
 
     animation::Pose lowerBody(const CharacterView &view, float seconds) {
-        const float speed = std::sqrt(view.velocity.x * view.velocity.x +
-                                      view.velocity.z * view.velocity.z);
+        const float speed =
+            std::sqrt(view.velocity.x * view.velocity.x + view.velocity.z * view.velocity.z);
         const auto w = locomotionWeights(speed);
         const float cycle = w.idle * duration(idle) + w.walk * duration(walk) +
                             w.jog * duration(jog) + w.sprint * duration(sprint);
@@ -308,56 +312,74 @@ struct CharacterPresentation::Impl {
         const float yaw = view.camera.yaw;
         const float pitch = frame.camera.pitch;
         const auto forward = aimForward(yaw, pitch);
-        const core::Vec3 flatForward{-std::sin(yaw), 0, -std::cos(yaw)};
         const core::Vec3 right{std::cos(yaw), 0, -std::sin(yaw)};
         const core::Vec3 up{-std::sin(yaw) * -std::sin(pitch), std::cos(pitch),
                             -std::cos(yaw) * -std::sin(pitch)};
 
         // Body: the mannequin faces +Z, the engine looks down -Z, so it is turned half a circle.
         const float bodyYaw = yaw + pi;
+        const auto &hand = joints[handRight];
+        const core::Vec3 handLocal{hand.at(0, 3), hand.at(1, 3), hand.at(2, 3)};
+        const float c = std::cos(bodyYaw), s = std::sin(bodyYaw);
+        const core::Vec3 handOffset{c * handLocal.x + s * handLocal.z, handLocal.y,
+                                    -s * handLocal.x + c * handLocal.z};
+        const float speed =
+            std::sqrt(view.velocity.x * view.velocity.x + view.velocity.z * view.velocity.z);
+        const float bob = view.grounded ? std::min(1.f, speed / jogSpeed) : 0;
+        const float swayX = std::sin(bobPhase) * .012f * bob;
+        const float swayY = std::abs(std::cos(bobPhase)) * .010f * bob;
+
         auto bodyOrigin = view.feet;
-        if (view.firstPerson)
-            bodyOrigin = add(bodyOrigin, scaled(flatForward, -firstPersonBodyBack));
+        core::Vec3 grip;
+        if (view.firstPerson) {
+            // Viewmodel grip in camera space (recoil pushes it back, movement sways it).
+            grip = add(frame.camera.position,
+                       scaled(forward, viewGripForward - recoil * .6f - .08f * reloadWeight));
+            grip = add(grip, scaled(right, viewGripRight + swayX));
+            grip = add(grip, scaled(up, viewGripUp - swayY - .05f * reloadWeight));
+            core::Vec3 correction{grip.x - (view.feet.x + handOffset.x),
+                                  grip.y - (view.feet.y + handOffset.y),
+                                  grip.z - (view.feet.z + handOffset.z)};
+            const float distance = length(correction);
+            if (distance > maxBodyCorrection)
+                correction = scaled(correction, maxBodyCorrection / distance);
+            bodyOrigin = add(view.feet, correction);
+        } else {
+            grip = add(add(view.feet, handOffset), scaled(up, .02f));
+        }
         frame.body.id = characterBodyId;
         frame.body.name = "Player Character";
         frame.body.meshAsset = assets.bodyAsset;
         frame.body.transform = {bodyOrigin, {1, 1, 1}, {0, bodyYaw, 0}};
-        frame.body.tint = {1, 1, 1, 1};
+        frame.body.tint = assets.bodyTint;
+        frame.body.textureAsset = assets.bodyTexture;
         frame.body.collider.shape = scene::ColliderShape::None;
         frame.body.collider.collisionEnabled = false;
         frame.body.collider.queryEnabled = false;
 
-        // Rifle: positioned by the animated right hand, oriented by the aim so shots and the
-        // barrel agree regardless of the clip's wrist angles. Reload tilts it down and in.
-        const auto &hand = joints[handRight];
-        const core::Vec3 handLocal{hand.at(0, 3), hand.at(1, 3), hand.at(2, 3)};
-        const float c = std::cos(bodyYaw), s = std::sin(bodyYaw);
-        const core::Vec3 handWorld{bodyOrigin.x + c * handLocal.x + s * handLocal.z,
-                                   bodyOrigin.y + handLocal.y,
-                                   bodyOrigin.z - s * handLocal.x + c * handLocal.z};
-        const float speed = std::sqrt(view.velocity.x * view.velocity.x +
-                                      view.velocity.z * view.velocity.z);
-        const float bob = view.grounded ? std::min(1.f, speed / jogSpeed) : 0;
-        const float swayX = std::sin(bobPhase) * .012f * bob;
-        const float swayY = std::abs(std::cos(bobPhase)) * .010f * bob;
-        auto grip = add(handWorld, scaled(forward, gripForward - recoil * .6f));
-        grip = add(grip, scaled(right, gripRight + swayX));
-        grip = add(grip, scaled(up, gripUp - swayY));
+        // Rifle: held at the grip, oriented by the aim so shots and the barrel agree regardless
+        // of the clip's wrist angles. Reload tilts it down and rolls it in.
+        const auto rifleCentre = add(grip, scaled(forward, rifleAheadOfGrip));
         frame.rifle.id = characterRifleId;
         frame.rifle.name = "Player Rifle";
         frame.rifle.meshAsset = assets.rifleAsset;
         frame.rifle.textureAsset = assets.rifleTexture;
-        frame.rifle.transform = {grip, assets.rifleSize,
-                                 aimEuler(yaw, pitch - .55f * reloadWeight, .6f * reloadWeight)};
+        const float riflePitch = pitch - .55f * reloadWeight;
+        const float rifleRoll = .6f * reloadWeight;
+        // A +Z-forward model is turned half a circle with the pitch mirrored to face the aim.
+        frame.rifle.transform = {rifleCentre, assets.rifleSize,
+                                 assets.rifleFacesPositiveZ
+                                     ? aimEuler(yaw + pi, -riflePitch, -rifleRoll)
+                                     : aimEuler(yaw, riflePitch, rifleRoll)};
         frame.rifle.collider.shape = scene::ColliderShape::None;
         frame.rifle.collider.collisionEnabled = false;
         frame.rifle.collider.queryEnabled = false;
-        frame.muzzle = add(grip, scaled(forward, assets.rifleSize.z * .5f));
+        frame.muzzle = add(rifleCentre, scaled(forward, assets.rifleSize.z * .5f));
 
         // Effects: muzzle flash at the barrel, a tracer to each shot end and a spark on hits.
         for (const auto &shot : view.combat.shotEnds) {
-            spawn("builtin:sphere", frame.muzzle, {.09f, .09f, .09f}, {},
-                  {1.f, .82f, .35f, 1}, flashSeconds, false);
+            spawn("builtin:sphere", frame.muzzle, {.09f, .09f, .09f}, {}, {1.f, .82f, .35f, 1},
+                  flashSeconds, false);
             const core::Vec3 delta{shot.end.x - frame.muzzle.x, shot.end.y - frame.muzzle.y,
                                    shot.end.z - frame.muzzle.z};
             const float distance = length(delta);
@@ -366,8 +388,7 @@ struct CharacterPresentation::Impl {
                 const float tracerPitch =
                     std::atan2(delta.y, std::sqrt(delta.x * delta.x + delta.z * delta.z));
                 spawn("", add(frame.muzzle, scaled(delta, .5f)), {.012f, .012f, distance},
-                      aimEuler(tracerYaw, tracerPitch), {1.f, .9f, .55f, 1}, tracerSeconds,
-                      false);
+                      aimEuler(tracerYaw, tracerPitch), {1.f, .9f, .55f, 1}, tracerSeconds, false);
             }
             if (shot.hit)
                 spawn("builtin:sphere", shot.end, {.08f, .08f, .08f}, {}, {1.f, .66f, .25f, 1},
@@ -387,6 +408,32 @@ struct CharacterPresentation::Impl {
         return frame;
     }
 };
+
+std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &resources,
+                                                    std::string &diagnostic) {
+    constexpr const char *body = "third-party/quaternius-ual/mannequin.glb";
+    constexpr const char *rifle = "third-party/kenney-blaster-kit/models/blaster-k.glb";
+    constexpr const char *texture = "third-party/kenney-blaster-kit/models/Textures/colormap.png";
+    const auto mesh = resources.loadMesh(body);
+    if (!mesh) {
+        diagnostic = "character body unavailable: " + mesh.info.diagnostic.describe();
+        return std::nullopt;
+    }
+    const auto weapon = resources.loadMesh(rifle);
+    if (!weapon) {
+        diagnostic = "character rifle unavailable: " + weapon.info.diagnostic.describe();
+        return std::nullopt;
+    }
+    CharacterAssets assets{mesh.data, body, rifle, texture, weapon.data->authoredSize};
+    assets.bodyTexture = "materials/white.png";
+    return assets;
+}
+
+void appendCharacterEntities(std::vector<scene::Entity> &entities, const CharacterFrame &frame) {
+    entities.push_back(frame.body);
+    entities.push_back(frame.rifle);
+    entities.insert(entities.end(), frame.effects.begin(), frame.effects.end());
+}
 
 CharacterPresentation::CharacterPresentation(CharacterAssets assets)
     : impl(std::make_unique<Impl>(std::move(assets))) {}

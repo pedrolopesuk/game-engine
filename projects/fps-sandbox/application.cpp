@@ -17,6 +17,7 @@
 #include "engine/script/script.hpp"
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
+#include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/graph-runtime.hpp"
 
@@ -277,6 +278,9 @@ void runApplication(const ApplicationOptions &options) {
         gameplay::BotFrame botFrame;
         bool navigationOverlayReported = false;
         std::unique_ptr<gameplay::Player> player;
+        // Player body + rifle presentation (ADR 0044); absent when the project lacks the assets.
+        std::unique_ptr<gameplay::CharacterPresentation> character;
+        std::vector<scene::Entity> characterScene;
         std::vector<scene::Entity> runtimeEntities;
         std::vector<scene::Entity> playStartEntities;
         struct AnimatedActor {
@@ -484,6 +488,16 @@ void runApplication(const ApplicationOptions &options) {
                     player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
                                                                 starterWeapon,
                                                                 authoredScene.world().physics);
+                    std::string characterDiagnostic;
+                    if (auto assets = gameplay::loadDefaultCharacter(renderer->resourceManager(),
+                                                                     characterDiagnostic)) {
+                        character =
+                            std::make_unique<gameplay::CharacterPresentation>(std::move(*assets));
+                        log.info("subsystem=character event=ready");
+                    } else {
+                        log.info("subsystem=character event=unavailable detail=" +
+                                 characterDiagnostic);
+                    }
                     auto botWorld = runtimeEntities;
                     std::erase_if(botWorld,
                                   [&](const auto &item) { return item.id == botEntityId; });
@@ -560,6 +574,11 @@ void runApplication(const ApplicationOptions &options) {
                     activeAudio.clear();
                     emitterPlayback.clear();
                     player.reset();
+                    if (character) {
+                        renderer->setAnimatedMesh(gameplay::characterBodyId,
+                                                  "third-party/quaternius-ual/mannequin.glb", {});
+                        character.reset();
+                    }
                     bot.reset();
                     // Simulated bodies return to their authored start pose.
                     runtimeEntities = playStartEntities;
@@ -685,6 +704,27 @@ void runApplication(const ApplicationOptions &options) {
                     gameTitle = "Defeated | F: Restart | Q: Return";
                 if (started && player)
                     camera = playerFrame.camera;
+                if (started && player && character) {
+                    // Body, rifle and shot effects ride on top of the simulated scene each frame.
+                    gameplay::CharacterView view;
+                    view.camera = playerFrame.camera;
+                    view.feet = playerFrame.state.feet;
+                    view.velocity = playerFrame.state.velocity;
+                    view.grounded = playerFrame.state.grounded;
+                    view.weapon = playerFrame.weapon;
+                    if (!paused)
+                        view.combat = playerFrame.combat;
+                    view.reloadSeconds = weaponReloadSeconds;
+                    const auto characterFrame = character->advance(
+                        view, paused ? 0.f : static_cast<float>(frame.clampedSeconds));
+                    characterScene = runtimeEntities;
+                    gameplay::appendCharacterEntities(characterScene, characterFrame);
+                    renderer->setScenario(characterScene);
+                    renderer->setAnimatedMesh(gameplay::characterBodyId,
+                                              characterFrame.body.meshAsset,
+                                              characterFrame.bodyVertices);
+                    camera = characterFrame.camera;
+                }
                 renderer->setCamera(camera);
                 if (navigationDebug) {
                     auto [vertices, indices] =

@@ -47,6 +47,18 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## Showcase/weapon — Player character and rifle (2026-10-08, ADR 0045)
+
+- Editor Play and the sandbox show the CC0 mannequin in true first person (head hidden) holding the
+  Kenney blaster-k rifle lower right; locomotion/jump/aim/fire/reload animation, recoil, sway,
+  muzzle flash, tracers and impact sparks; HUD ammo readout unchanged (`30/90`).
+- Importer accepts the real assets (smooth normals, sliver triangles dropped, 1M key budget).
+- Tests: `gameplay.character-presentation` (blend weights, actions, aim math, ammo text, real
+  mannequin pose: hidden head, rifle placement, effects lifecycle, recoil recovery, reload pose),
+  `resources.third-party-assets`.
+- Verified by sandbox screenshots (idle first person). Pending human verification: firing feel
+  (flash/tracer/impact visibility), reload animation timing, editor Play visuals, walking bob.
+
 ## Showcase/lighting — Lighting and image-quality slice (2026-10-08)
 
 ADR 0043 is **Proposed - needs human review**. Scene format v12 persists optional `world-light`

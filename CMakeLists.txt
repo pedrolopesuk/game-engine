@@ -253,7 +253,8 @@ fps_target_warnings(fps_character)
 
 add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
-target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input)
+target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input
+    fps_character)
 target_link_libraries(fps_application PRIVATE fps_navigation)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
@@ -279,7 +280,7 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
-    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs
+    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character
     fps_imgui fps_input SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")

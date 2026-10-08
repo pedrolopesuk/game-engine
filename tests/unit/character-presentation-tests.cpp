@@ -74,8 +74,8 @@ int main(int argc, char **argv) {
 
         // Full presentation on the real CC0 mannequin: body deforms, rifle sits near the right
         // hand in front of the camera, the head is hidden in first person, shots spawn effects.
-        auto body = std::make_shared<fps::resources::Mesh>(fps::resources::loadMesh(
-            argv[1], "third-party/quaternius-ual/mannequin.glb"));
+        auto body = std::make_shared<fps::resources::Mesh>(
+            fps::resources::loadMesh(argv[1], "third-party/quaternius-ual/mannequin.glb"));
         CharacterPresentation character(
             {body, "third-party/quaternius-ual/mannequin.glb",
              "third-party/kenney-blaster-kit/models/blaster-k.glb",

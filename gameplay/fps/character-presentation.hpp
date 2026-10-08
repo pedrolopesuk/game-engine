@@ -8,8 +8,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
+
+namespace fps::resources {
+class ResourceManager;
+}
 
 namespace fps::gameplay {
 
@@ -49,17 +54,20 @@ struct CharacterAssets {
     std::string rifleAsset;                      // project-relative static rifle mesh
     std::string rifleTexture;                    // project-relative rifle texture (may be empty)
     core::Vec3 rifleSize{.155f, .334f, .46f};    // authored rifle extents (metres)
+    bool rifleFacesPositiveZ = true;             // Kenney models point their barrel down +Z
+    std::string bodyTexture;                     // plain material texture for the untextured body
+    std::array<float, 4> bodyTint{.78f, .76f, .74f, 1}; // neutral mannequin grey
 };
 
 struct CharacterView {
-    core::Camera camera;      // player camera (eye) from Player::advance
-    core::Vec3 feet;          // character feet
-    core::Vec3 velocity;      // character velocity
+    core::Camera camera; // player camera (eye) from Player::advance
+    core::Vec3 feet;     // character feet
+    core::Vec3 velocity; // character velocity
     bool grounded = true;
-    WeaponState weapon;       // after this frame's ticks
-    CombatEvents combat;      // events produced by this frame's ticks
-    float reloadSeconds = 2;  // configured reload time
-    bool firstPerson = true;  // owner view: head hidden, camera inside the head
+    WeaponState weapon;      // after this frame's ticks
+    CombatEvents combat;     // events produced by this frame's ticks
+    float reloadSeconds = 2; // configured reload time
+    bool firstPerson = true; // owner view: head hidden, camera inside the head
 };
 
 struct CharacterFrame {
@@ -90,5 +98,13 @@ class CharacterPresentation {
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
+
+// Bundled CC0 character: Quaternius mannequin + Kenney blaster (LICENSES.md). Returns nullopt and
+// fills diagnostic when a project does not ship them, so callers fall back to the bodiless view.
+std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &resources,
+                                                    std::string &diagnostic);
+
+// Renderable entities for a frame (body, rifle, effects) appended after the scene's own.
+void appendCharacterEntities(std::vector<scene::Entity> &entities, const CharacterFrame &frame);
 
 } // namespace fps::gameplay
