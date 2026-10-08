@@ -246,15 +246,22 @@ set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
 # Player body/rifle presentation shared by editor Play and the sandbox (ADR 0044).
-add_library(fps_character STATIC gameplay/fps/character-presentation.cpp)
+add_library(fps_character STATIC gameplay/fps/character-presentation.cpp
+    gameplay/fps/weapon-feedback.cpp)
 target_link_libraries(fps_character PUBLIC fps_player fps_animation)
 set_target_properties(fps_character PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_character)
 
+# CC0 weapon sound set bound to WeaponFeedback sound cues (ADR 0046).
+add_library(fps_weapon_audio STATIC gameplay/fps/weapon-audio.cpp)
+target_link_libraries(fps_weapon_audio PUBLIC fps_character fps_audio fps_resources)
+set_target_properties(fps_weapon_audio PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_weapon_audio)
+
 add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
 target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input
-    fps_character)
+    fps_character fps_weapon_audio)
 target_link_libraries(fps_application PRIVATE fps_navigation)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
@@ -280,7 +287,7 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
-    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character
+    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character fps_weapon_audio
     fps_imgui fps_input SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
@@ -410,6 +417,12 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_character_tests)
     add_test(NAME gameplay.character-presentation COMMAND fps_character_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    add_executable(fps_weapon_feedback_tests tests/unit/weapon-feedback-tests.cpp)
+    target_link_libraries(fps_weapon_feedback_tests PRIVATE fps_weapon_audio)
+    fps_target_warnings(fps_weapon_feedback_tests)
+    add_test(NAME gameplay.weapon-feedback COMMAND fps_weapon_feedback_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.weapon-feedback PROPERTIES TIMEOUT 60)
     add_test(NAME resources.third-party-assets COMMAND fps_third_party_asset_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(resources.lifecycle PROPERTIES TIMEOUT 30)

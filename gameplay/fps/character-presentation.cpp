@@ -34,11 +34,6 @@ constexpr float stanceTwist = -.45f;
 // Wrist sits this far behind the palm socket along the knuckle direction.
 constexpr float palmToWrist = .075f;
 
-// Shot effects lifetimes (seconds).
-constexpr float flashSeconds = .05f;
-constexpr float tracerSeconds = .06f;
-constexpr float impactSeconds = .18f;
-
 float clamp01(float value) {
     return std::clamp(value, 0.f, 1.f);
 }
@@ -324,16 +319,6 @@ struct CharacterPresentation::Impl {
     float landing = 0;
     bool wasGrounded = true;
 
-    struct Effect {
-        scene::Entity entity;
-        float remaining = 0;
-        float lifetime = 0;
-        core::Vec3 baseScale;
-        bool shrink = false;
-    };
-    std::vector<Effect> effects;
-    std::uint64_t nextEffect = 0;
-
     explicit Impl(CharacterAssets source) : assets(std::move(source)) {
         if (!assets.body || assets.body->skeleton.empty() ||
             assets.body->skin.size() != assets.body->vertices.size())
@@ -469,17 +454,6 @@ struct CharacterPresentation::Impl {
         const auto aligned =
             alignFrames(currentKnuckles, currentAcross, knuckles, across) * handGlobal;
         pose[arm.hand].rotation = toQuat(foreGlobal.transposed() * aligned);
-    }
-
-    void spawn(std::string mesh, core::Vec3 position, core::Vec3 scale, core::Vec3 rotation,
-               std::array<float, 4> tint, float lifetime, bool shrink) {
-        // Bounded pool: the oldest effect is recycled so automatic fire cannot grow it forever.
-        constexpr std::size_t maxEffects = 48;
-        if (effects.size() >= maxEffects)
-            effects.erase(effects.begin());
-        effects.push_back({presentationEntity(characterEffectBaseId + (nextEffect++ % 4096), "fx",
-                                              std::move(mesh), position, scale, rotation, tint),
-                           lifetime, lifetime, scale, shrink});
     }
 
     CharacterFrame advance(const CharacterView &view, float seconds) {
@@ -647,34 +621,6 @@ struct CharacterPresentation::Impl {
             frame.muzzle = add(frame.muzzle, offset);
         }
 
-        // --- Shot effects ---------------------------------------------------------------------
-        for (const auto &shot : view.combat.shotEnds) {
-            spawn("builtin:sphere", frame.muzzle, {.07f, .07f, .07f}, {}, {1.f, .82f, .35f, 1},
-                  flashSeconds, false);
-            const auto delta = sub(shot.end, frame.muzzle);
-            const float distance = length(delta);
-            if (distance > .05f) {
-                const float tracerYaw = std::atan2(-delta.x, -delta.z);
-                const float tracerPitch =
-                    std::atan2(delta.y, std::sqrt(delta.x * delta.x + delta.z * delta.z));
-                spawn("", add(frame.muzzle, scaled(delta, .5f)), {.01f, .01f, distance},
-                      aimEuler(tracerYaw, tracerPitch), {1.f, .9f, .55f, 1}, tracerSeconds, false);
-            }
-            if (shot.hit)
-                spawn("builtin:sphere", shot.end, {.08f, .08f, .08f}, {}, {1.f, .66f, .25f, 1},
-                      impactSeconds, true);
-        }
-        for (auto &effect : effects)
-            effect.remaining -= seconds;
-        std::erase_if(effects, [](const Effect &effect) { return effect.remaining <= 0; });
-        for (auto &effect : effects) {
-            auto entity = effect.entity;
-            if (effect.shrink) {
-                const float t = clamp01(effect.remaining / effect.lifetime);
-                entity.transform.scale = scaled(effect.baseScale, .35f + .65f * t);
-            }
-            frame.effects.push_back(std::move(entity));
-        }
         return frame;
     }
 };
@@ -720,7 +666,6 @@ std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &
 void appendCharacterEntities(std::vector<scene::Entity> &entities, const CharacterFrame &frame) {
     entities.push_back(frame.body);
     entities.push_back(frame.rifle);
-    entities.insert(entities.end(), frame.effects.begin(), frame.effects.end());
 }
 
 } // namespace fps::gameplay

@@ -158,6 +158,7 @@ Combat::Combat() : targetList({{1, 100, 100, true}}) {
 
 void Combat::reset() {
     state = {config.magazine, config.reserve, false, 0, 0};
+    triggerHeld = false;
     for (auto &target : targetList) {
         target.health = target.maxHealth;
         target.alive = true;
@@ -193,19 +194,37 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
         }
     } else {
         state.cooldownRemaining = std::max(0.0f, state.cooldownRemaining - seconds);
+        if (fireHeld && !triggerHeld && state.magazine == 0)
+            events.dryFire = true;
+        const float length =
+            std::sqrt(forward.x * forward.x + forward.y * forward.y + forward.z * forward.z);
+        const core::Vec3 direction =
+            length > 1e-6f ? core::Vec3{forward.x / length, forward.y / length, forward.z / length}
+                           : core::Vec3{0, 0, -1};
         while (fireHeld && state.magazine > 0 && state.cooldownRemaining <= 0) {
             state.magazine -= 1;
             state.cooldownRemaining = config.fireInterval;
             ++events.shots;
             const auto hit = world.raycast(origin, forward, config.range, physics::QueryFilter{});
             if (!hit) {
-                events.shotEnds.push_back(
-                    {{origin.x + forward.x * config.range, origin.y + forward.y * config.range,
-                      origin.z + forward.z * config.range},
-                     false});
+                CombatEvents::Shot miss;
+                miss.end = {origin.x + direction.x * config.range,
+                            origin.y + direction.y * config.range,
+                            origin.z + direction.z * config.range};
+                miss.direction = direction;
+                miss.normal = {-direction.x, -direction.y, -direction.z};
+                events.shotEnds.push_back(miss);
                 continue;
             }
-            events.shotEnds.push_back({hit->point, true});
+            CombatEvents::Shot shot;
+            shot.end = hit->point;
+            shot.hit = true;
+            shot.direction = direction;
+            shot.normal = hit->normal;
+            shot.entity = hit->entity;
+            shot.surfaceId = hit->surfaceId;
+            shot.target = hit->target;
+            events.shotEnds.push_back(shot);
             events.lastHitDistance = hit->distance;
             if (hit->target == 0) {
                 continue;
@@ -216,6 +235,7 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
             if (found == targetList.end() || !found->alive) {
                 continue;
             }
+            events.shotEnds.back().damaged = true;
             ++events.hits;
             found->health -= config.damage;
             events.damageEvents.push_back({found->id, config.damage});
@@ -234,7 +254,34 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
     if (reloadPressed) {
         beginReload();
     }
+    triggerHeld = fireHeld;
     return events;
+}
+
+core::Vec3 shotImpulse(core::Vec3 direction, float mass) {
+    if (!std::isfinite(mass) || mass <= 0)
+        return {};
+    const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y +
+                                   direction.z * direction.z);
+    if (!std::isfinite(length) || length < 1e-6f)
+        return {};
+    const float deltaVelocity = std::clamp(14.f / std::sqrt(mass), .25f, 6.f);
+    const float scale = mass * deltaVelocity / length;
+    return {direction.x * scale, direction.y * scale, direction.z * scale};
+}
+
+int applyShotImpulses(physics::World &world, const CombatEvents &events) {
+    int pushed = 0;
+    for (const auto &shot : events.shotEnds) {
+        if (!shot.hit || shot.entity == 0)
+            continue;
+        const auto mass = world.bodyMass(shot.entity);
+        if (!mass)
+            continue;
+        if (world.applyImpulse(shot.entity, shot.end, shotImpulse(shot.direction, *mass)))
+            ++pushed;
+    }
+    return pushed;
 }
 
 const WeaponState &Combat::weapon() const {

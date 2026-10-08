@@ -20,7 +20,8 @@ namespace fps::gameplay {
 
 // Presentation of the player's body and rifle (ADR 0044). Pure simulation consumers stay in
 // Player/Combat; this layer only turns their state into a posed mannequin, an attached rifle and
-// short-lived shot effects. Shared by editor Play and the sandbox so both look identical.
+// the camera kick; shot effects live in WeaponFeedback (ADR 0046). Shared by editor Play and the
+// sandbox so both look identical.
 
 // Locomotion clip weights for a horizontal speed (m/s): idle, walk, jog, sprint, in that order.
 // Adjacent clips cross-blend linearly; weights always sum to one.
@@ -88,7 +89,6 @@ struct CharacterFrame {
     std::vector<resources::MeshVertex> bodyVertices; // deformed body (mesh space)
     scene::Entity body;                              // posed body entity (scale 1, skinned)
     scene::Entity rifle;                             // rifle entity attached to the right hand
-    std::vector<scene::Entity> effects;              // muzzle flash, tracers, impacts
     core::Camera camera;                             // camera with recoil/sway applied
     core::Vec3 muzzle;                               // world muzzle position
     core::Vec3 rightGrip;                            // world pistol-grip socket (right palm)
@@ -99,7 +99,6 @@ struct CharacterFrame {
 // Stable entity ids reserved for presentation (far above authored scene ids).
 inline constexpr std::uint64_t characterBodyId = 0xFFFF'FF00'0000'0001ull;
 inline constexpr std::uint64_t characterRifleId = 0xFFFF'FF00'0000'0002ull;
-inline constexpr std::uint64_t characterEffectBaseId = 0xFFFF'FF00'0000'0100ull;
 
 class CharacterPresentation {
   public:
@@ -120,7 +119,7 @@ class CharacterPresentation {
 std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &resources,
                                                     std::string &diagnostic);
 
-// Renderable entities for a frame (body, rifle, effects) appended after the scene's own.
+// Renderable entities for a frame (body, rifle) appended after the scene's own.
 void appendCharacterEntities(std::vector<scene::Entity> &entities, const CharacterFrame &frame);
 
 } // namespace fps::gameplay

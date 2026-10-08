@@ -36,6 +36,8 @@ struct RayHit {
     std::uint32_t surfaceId = 0;
     float friction = .2f;
     float restitution = 0;
+    // Unit world-space surface normal at `point`, facing back toward the ray origin.
+    core::Vec3 normal{0, 1, 0};
 };
 
 struct QueryFilter {
@@ -126,6 +128,9 @@ class World {
     std::optional<float> bodyMass(std::uint64_t entity) const;
     // Linear velocity (m/s) of a scene-built body; nullopt for unknown ids.
     std::optional<core::Vec3> bodyVelocity(std::uint64_t entity) const;
+    // Adds a linear impulse (kg m/s) at a world point to a Dynamic scene body and wakes it.
+    // Returns false, changing nothing, for static/kinematic/unknown bodies or non-finite input.
+    bool applyImpulse(std::uint64_t entity, core::Vec3 point, core::Vec3 impulse);
     // Current poses of every dynamic/kinematic scene-built body, in scene entity order. Static
     // bodies are never reported, so callers can write the result back without moving them.
     std::vector<BodyTransform> dynamicBodyTransforms() const;

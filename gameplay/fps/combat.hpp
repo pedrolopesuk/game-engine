@@ -35,19 +35,37 @@ struct CombatEvents {
     int kills = 0;
     float lastHitDistance = 0;
     bool startedReload = false;
+    // The trigger was pressed (not held) with an empty magazine and no reload running.
+    bool dryFire = false;
     struct Hit {
         std::uint32_t target = 0;
         float damage = 0;
     };
     std::vector<Hit> damageEvents;
-    // Presentation only (tracers/impacts): where each shot of this tick ended. `hit` is false
-    // when the ray reached the weapon range without touching anything.
+    // Presentation/physics feedback (tracers, impacts, impulses; ADR 0046): where each shot of
+    // this tick ended. `hit` is false when the ray reached the weapon range without touching
+    // anything; the remaining fields describe the surface that was hit.
     struct Shot {
         core::Vec3 end;
         bool hit = false;
+        core::Vec3 direction{0, 0, -1}; // unit ray direction
+        core::Vec3 normal{0, 1, 0};     // surface normal facing the shooter
+        std::uint64_t entity = 0;       // scene entity hit (0 = none/arena)
+        std::uint32_t surfaceId = 0;    // physics material surface id
+        std::uint32_t target = 0;       // damageable target id hit (0 = world geometry)
+        bool damaged = false;           // a live target took damage from this shot
     };
     std::vector<Shot> shotEnds;
 };
+
+// Linear impulse (kg m/s) a rifle bullet imparts to a dynamic body of `mass` kg along the unit
+// shot `direction` (ADR 0046). Light props get a strong shove, heavy ones a nudge: the velocity
+// change is 14 / sqrt(mass) m/s clamped to 0.25..6 m/s. Zero for non-finite or non-positive mass.
+core::Vec3 shotImpulse(core::Vec3 direction, float mass);
+
+// Applies shotImpulse at each hit point to the Dynamic body it hit; static, kinematic and
+// target-only bodies are left alone. Returns how many bodies were pushed.
+int applyShotImpulses(physics::World &world, const CombatEvents &events);
 
 // Deterministic hitscan combat advanced one fixed tick at a time. Fire cadence, ammo and
 // reload are simulation-time driven, never frame-rate driven. Damage is applied once per
@@ -70,6 +88,7 @@ class Combat {
     scene::WeaponComponent config;
     WeaponState state;
     std::vector<TargetState> targetList;
+    bool triggerHeld = false;
 };
 
 } // namespace fps::gameplay

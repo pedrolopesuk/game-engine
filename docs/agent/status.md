@@ -55,6 +55,24 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## Showcase/weapon — Hitscan weapon feedback (2026-10-08, ADR 0046)
+
+- `WeaponFeedback` (sandbox and editor Play) adds travelling tracers, a 50 ms muzzle flash,
+  impact particles that depend on the surface (sparks, wood chips, concrete grit/dust) and
+  64 persistent bullet holes on static geometry. It also adds camera shake with an FOV punch and
+  extends the hit marker. Emissive works through tint alpha > 1.5 in `scene.frag`;
+  `renderer.cpp` is unchanged. Pools are bounded with stable ids, and a warm pool makes no
+  per-frame allocation.
+- Shots push Dynamic bodies through `World::applyImpulse` with mass-scaled impulses.
+  `RayHit::normal` and the richer `CombatEvents::Shot` and `dryFire` fields are new.
+- CC0 weapon audio (`third-party/weapon-audio/`, LICENSES.md) covers shot, reload (mag out, mag
+  in, bolt), dry fire, impacts by surface and shell casings. Gain and pitch vary per play. The
+  mixer gained `PlaybackOptions::pitch` and linear interpolation.
+- `gameplay.weapon-feedback` covers lifecycle, caps, classification, impulses and pitch.
+  **Pending human verification:** fire in the sandbox and in editor Play. Check that tracers
+  read, flashes look right, holes stay on walls, crates and barrels get knocked, and sounds
+  are right per surface.
+
 ## Showcase/weapon — Player character and rifle (2026-10-08, ADR 0045)
 
 - Editor Play and the sandbox show the CC0 mannequin in true first person (head hidden) holding the
