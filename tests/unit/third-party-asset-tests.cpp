@@ -62,6 +62,10 @@ int main(int argc, char **argv) {
             require(!mesh.vertices.empty() && !mesh.indices.empty(),
                     std::string("blaster kit model must import geometry: ") + model);
         }
+        const auto rifle =
+            fps::resources::loadMesh(root, pack / "quaternius-guns" / "AssaultRifle2_1.glb");
+        require(!rifle.vertices.empty() && rifle.authoredSize.z > .8f && rifle.authoredSize.z < .9f,
+                "converted Quaternius rifle must import as a 0.85 m +Z-forward mesh");
         std::cout << "third-party assets imported\n";
         return 0;
     } catch (const std::exception &error) {

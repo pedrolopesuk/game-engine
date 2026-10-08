@@ -217,6 +217,7 @@ and redistribution allowed, attribution not required (credited here voluntarily)
 | --- | --- | --- | --- | --- |
 | `quaternius-ual/mannequin.glb` | Universal Animation Library (Standard), Godot glTF export: 53-joint humanoid mannequin + 46 animations | Quaternius | https://opengameart.org/content/universal-animation-library (`universal_animation_librarystandard.zip`) | Player/third-person character, animations |
 | `kenney-blaster-kit/models/` | Blaster Kit 2.1 GLB models + shared `Textures/colormap.png` | Kenney (kenney.nl) | https://opengameart.org/node/118852 (`kenney_blaster-kit_2.1.zip`) | Rifle, magazines, crates, targets |
+| `quaternius-guns/AssaultRifle2_1.glb` + `-palette.png` | Ultimate Gun Pack (July 2019) M4-style rifle, converted from the CC0 OBJ/MTL by `scripts/convert-obj-to-glb.py` (barrel to +Z, 0.85 m long, MTL colours baked to a palette PNG at 6x linear brightness) | Quaternius | https://opengameart.org/content/low-poly-guns-pack (`ultimate_gun_pack_by_quaternius.zip`) | First-person rifle |
 | `kenney-prototype-textures/{Dark,Light,Orange}/` | Prototype Textures, 1024x1024 PNG grid textures (3 of 6 colour sets) | Kenney (kenney.nl) | https://opengameart.org/content/prototype-textures (`kenney_prototypeTextures.zip`) | Level grid materials |
 
 Rejected candidates: OpenGameArt "Male Body SubD Mesh" (GPL/CC-BY-SA, copyleft) and "Base Human

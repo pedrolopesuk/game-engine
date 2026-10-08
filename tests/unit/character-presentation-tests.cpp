@@ -2,6 +2,7 @@
 
 #include "engine/resources/mesh.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -65,6 +66,39 @@ int main(int argc, char **argv) {
                     near(-model.at(2, 2), aim.z),
                 "aimEuler must rotate a -Z forward model onto aimForward");
 
+        // Euler extraction round-trips core::modelMatrix's X-then-Y-then-Z convention.
+        for (const auto angles : {fps::core::Vec3{.3f, -.8f, 1.1f},
+                                  fps::core::Vec3{-1.2f, .4f, -.2f}, fps::core::Vec3{0, 3.0f, 0}}) {
+            const auto matrix = fps::core::modelMatrix({}, {1, 1, 1}, angles);
+            const auto rebuilt = fps::core::modelMatrix({}, {1, 1, 1}, eulerFromRotation(matrix));
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 3; ++column)
+                    require(near(matrix.at(row, column), rebuilt.at(row, column), 1e-4f),
+                            "eulerFromRotation must rebuild the same rotation");
+        }
+
+        // Two-bone IK: reachable targets are hit exactly with bone lengths preserved and the
+        // elbow bent toward the pole; unreachable targets clamp to full extension.
+        {
+            const fps::core::Vec3 shoulder{0, 1.4f, 0};
+            fps::core::Vec3 reached;
+            const auto elbow =
+                solveTwoBoneElbow(shoulder, {.3f, 1.2f, -.35f}, {.2f, .5f, 0}, .3f, .28f, reached);
+            const auto distance = [](fps::core::Vec3 a, fps::core::Vec3 b) {
+                return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) +
+                                 (a.z - b.z) * (a.z - b.z));
+            };
+            require(near(distance(reached, {.3f, 1.2f, -.35f}), 0, 1e-4f),
+                    "reachable IK target must be reached");
+            require(near(distance(shoulder, elbow), .3f, 1e-4f) &&
+                        near(distance(elbow, reached), .28f, 1e-4f),
+                    "IK must preserve bone lengths");
+            require(elbow.y < 1.3f, "elbow must bend toward the downward pole");
+            solveTwoBoneElbow(shoulder, {0, 1.4f, -2}, {0, 0, 0}, .3f, .28f, reached);
+            require(near(distance(shoulder, reached), .58f, 1e-3f),
+                    "unreachable IK target must clamp to full extension");
+        }
+
         // Ammo readout.
         WeaponState ammo{24, 96};
         require(ammoText(ammo) == "24 / 96", "ammo text must read magazine / reserve");
@@ -78,8 +112,8 @@ int main(int argc, char **argv) {
             fps::resources::loadMesh(argv[1], "third-party/quaternius-ual/mannequin.glb"));
         CharacterPresentation character(
             {body, "third-party/quaternius-ual/mannequin.glb",
-             "third-party/kenney-blaster-kit/models/blaster-k.glb",
-             "third-party/kenney-blaster-kit/models/Textures/colormap.png"});
+             "third-party/quaternius-guns/AssaultRifle2_1.glb",
+             "third-party/quaternius-guns/AssaultRifle2_1-palette.png"});
         CharacterView view;
         view.camera.position = {0, 1.6f, 0};
         view.camera.yaw = 0;
@@ -98,6 +132,23 @@ int main(int argc, char **argv) {
                 "rifle must sit in front of the eye at chest/shoulder height");
         require(frame.muzzle.z < rifle.z, "muzzle must be further forward than the grip");
         require(frame.effects.empty(), "no effects before the first shot");
+        // Two-hand IK: the posed skin must reach both grip points (hands on the rifle).
+        const auto nearestSkin = [&](fps::core::Vec3 point) {
+            const float yawAngle = frame.body.transform.rotation.y;
+            const float c = std::cos(yawAngle), s = std::sin(yawAngle);
+            float best = 1e9f;
+            for (const auto &vertex : frame.bodyVertices) {
+                const auto &v = vertex.position;
+                const fps::core::Vec3 world{frame.body.transform.position.x + c * v.x + s * v.z,
+                                            frame.body.transform.position.y + v.y,
+                                            frame.body.transform.position.z - s * v.x + c * v.z};
+                const float dx = world.x - point.x, dy = world.y - point.y, dz = world.z - point.z;
+                best = std::min(best, std::sqrt(dx * dx + dy * dy + dz * dz));
+            }
+            return best;
+        };
+        require(nearestSkin(frame.rightGrip) < .06f, "right hand must hold the pistol grip");
+        require(nearestSkin(frame.leftGrip) < .06f, "left hand must hold the handguard");
 
         view.combat.shots = 1;
         view.combat.shotEnds.push_back({{0, 1.6f, -10}, true});

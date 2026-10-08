@@ -38,3 +38,22 @@ The CC0 Quaternius mannequin (54 joints, 46 clips) and Kenney blaster kit are bu
 - CPU skinning of ~41k vertices per frame is acceptable in Release; GPU skinning is a follow-up.
 - Remaining: dedicated reload/dry-fire sounds, emissive/unlit effect material, IK for the left
   hand, third-person camera, bots wearing the mannequin.
+
+## Amendment (2026-10-08): two-hand IK and procedural rifle motion
+
+Owner feedback: pistol clips held the rifle wrongly and the toy blaster looked amateur.
+
+- Rifle: CC0 Quaternius M4 (`third-party/quaternius-guns/AssaultRifle2_1.glb`), converted from
+  OBJ/MTL by `scripts/convert-obj-to-glb.py`; rifle-local sockets (grip, handguard, magazine,
+  muzzle) live in `CharacterAssets`.
+- The rifle is posed in camera space with procedural layers: breathing, walk bob, landing dip,
+  sprint low-ready, spring recoil and a reload choreography (tilt/roll, left hand to the
+  magazine, down to the pouch, back, slap to the handguard).
+- Both arms are solved with analytic two-bone IK (pole vectors keep elbows down/out) and the
+  hands are aligned to the grip directions; fire/reload clips are no longer blended. The body
+  turns into a shooting stance (left shoulder forward). Third person attaches the rifle to the
+  animated right hand.
+- Tests check IK reach/length/pole behaviour, Euler round-trips and that the posed skin reaches
+  both grip points.
+- Still open: finger curl per grip, a detachable magazine mesh, aim-down-sights (the UE template
+  has none), third-person upper-body rifle clips.

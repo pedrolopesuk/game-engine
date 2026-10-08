@@ -1,0 +1,2 @@
+CC0 1.0 Universal (public domain). "Ultimate Gun Pack" by Quaternius,
+https://opengameart.org/content/low-poly-guns-pack - converted with scripts/convert-obj-to-glb.py.

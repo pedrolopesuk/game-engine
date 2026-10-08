@@ -45,6 +45,15 @@ core::Vec3 aimEuler(float yaw, float pitch, float roll = 0);
 // World-space unit forward for a yaw/pitch view (engine convention: yaw 0 looks down -Z).
 core::Vec3 aimForward(float yaw, float pitch);
 
+// Euler angles (X then Y then Z, matching core::modelMatrix) of a column-major rotation matrix.
+core::Vec3 eulerFromRotation(const core::Mat4 &rotation);
+
+// Analytic two-bone IK: elbow position for a chain rooted at `shoulder` with segment lengths
+// `upper` and `lower` reaching toward `target`, bending toward `pole`. The reach is clamped to
+// the chain's range; `reached` receives the wrist position actually attainable.
+core::Vec3 solveTwoBoneElbow(core::Vec3 shoulder, core::Vec3 target, core::Vec3 pole, float upper,
+                             float lower, core::Vec3 &reached);
+
 // "24 / 96" readout, "RELOADING" while reloading, "EMPTY" with no ammo left anywhere.
 std::string ammoText(const WeaponState &weapon);
 
@@ -53,9 +62,14 @@ struct CharacterAssets {
     std::string bodyAsset;                       // project-relative path of the body mesh
     std::string rifleAsset;                      // project-relative static rifle mesh
     std::string rifleTexture;                    // project-relative rifle texture (may be empty)
-    core::Vec3 rifleSize{.155f, .334f, .46f};    // authored rifle extents (metres)
-    bool rifleFacesPositiveZ = true;             // Kenney models point their barrel down +Z
-    std::string bodyTexture;                     // plain material texture for the untextured body
+    core::Vec3 rifleSize{.057f, .294f, .85f};    // authored rifle extents (metres)
+    // Rifle-local sockets (metres from the model centre, +Z = muzzle, +Y = up), measured on the
+    // CC0 Quaternius M4 (third-party/quaternius-guns/AssaultRifle2_1.glb).
+    core::Vec3 gripSocket{0, -.03f, -.165f};   // right palm on the pistol grip
+    core::Vec3 handguardSocket{0, .03f, .17f}; // left palm under the handguard
+    core::Vec3 magazineSocket{0, -.11f, .0f};  // magazine well (reload)
+    core::Vec3 muzzleSocket{0, .076f, .43f};   // barrel tip
+    std::string bodyTexture;                   // plain material texture for the untextured body
     std::array<float, 4> bodyTint{.78f, .76f, .74f, 1}; // neutral mannequin grey
 };
 
@@ -77,6 +91,8 @@ struct CharacterFrame {
     std::vector<scene::Entity> effects;              // muzzle flash, tracers, impacts
     core::Camera camera;                             // camera with recoil/sway applied
     core::Vec3 muzzle;                               // world muzzle position
+    core::Vec3 rightGrip;                            // world pistol-grip socket (right palm)
+    core::Vec3 leftGrip;                             // world left-hand target this frame
     UpperBodyAction action = UpperBodyAction::Aim;
 };
 
