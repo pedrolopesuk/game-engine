@@ -2340,6 +2340,7 @@ int main() {
             return entities;
         };
         std::chrono::steady_clock::time_point lastNavigationSync{};
+        bool autoPlayRequested = false;
         const auto syncNavigationResource = [&] {
             const auto entities = resolvedNavigationEntities();
             const auto signature = fps::navigation::NavigationSystem::sourceSignature(entities);
@@ -2807,7 +2808,10 @@ int main() {
             io.MouseDown[0] = (buttons & SDL_BUTTON_LMASK) != 0;
             io.MouseDown[1] = (buttons & SDL_BUTTON_RMASK) != 0;
             io.MouseDown[2] = (buttons & SDL_BUTTON_MMASK) != 0;
-            const float deltaSeconds = io.DeltaTime;
+            // Simulation-facing step. A hitch (Play start loading the character, a window drag)
+            // must not hand Player a step beyond its 0.25 s fixed-step contract; like the
+            // sandbox's clamped frame time, long frames are capped and the excess dropped.
+            const float deltaSeconds = std::clamp(io.DeltaTime, 0.f, .1f);
             audio.update(deltaSeconds);
             std::erase_if(emitterPlayback, [&](const auto &entry) {
                 const auto state = audio.state(entry.second);
@@ -3220,6 +3224,11 @@ int main() {
                     log.flush();
                 }
             };
+            // Automated Play smoke tests: FPS_ENGINE_TEST_AUTOPLAY starts Play on the first frame.
+            if (!autoPlayRequested && SDL_getenv("FPS_ENGINE_TEST_AUTOPLAY")) {
+                autoPlayRequested = true;
+                startPlaying();
+            }
             const auto togglePause = [&] {
                 if (!playing) {
                     status = "Start Play before pausing the simulation";

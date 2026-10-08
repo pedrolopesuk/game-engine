@@ -30,7 +30,9 @@ class RendererFailureTests(unittest.TestCase):
             self.assertEqual(strict.returncode, 1, strict.stdout + strict.stderr)
             self.assertIn("validation required but unavailable", strict.stderr)
             self.assertNotIn("status=success", strict.stdout)
-            normal = self.launch(overrides=overrides)
+            # Optimized builds only request validation when asked (FPS_ENGINE_VULKAN_VALIDATION);
+            # a soft request must still fall back to real rendering with a warning.
+            normal = self.launch(overrides={**overrides, "FPS_ENGINE_VULKAN_VALIDATION": "1"})
             self.assertEqual(normal.returncode, 0, normal.stdout + normal.stderr)
             self.assertIn("event=validation-unavailable", normal.stdout)
             self.assertIn("event=initialized api=Vulkan", normal.stdout)

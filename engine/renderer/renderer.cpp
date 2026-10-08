@@ -513,7 +513,16 @@ struct Renderer::Impl {
             std::any_of(available.begin(), available.end(), [](const auto &extension) {
                 return std::strcmp(extension.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
             });
-        stats.validationEnabled = hasLayer && hasDebug;
+        // Validation (and synchronization validation) costs several ms per frame, so optimized
+        // builds only enable it when a caller requires it or FPS_ENGINE_VULKAN_VALIDATION=1.
+#ifdef NDEBUG
+        const char *validationOverride = SDL_getenv("FPS_ENGINE_VULKAN_VALIDATION");
+        const bool wantValidation =
+            requireValidation || (validationOverride && validationOverride[0] == '1');
+#else
+        const bool wantValidation = true;
+#endif
+        stats.validationEnabled = wantValidation && hasLayer && hasDebug;
         if (hasLayer) {
             check(enumerateExtensions("VK_LAYER_KHRONOS_validation", &count, nullptr),
                   "enumerate validation extensions");
@@ -533,7 +542,7 @@ struct Renderer::Impl {
             throw std::runtime_error("renderer validation required but unavailable; install the "
                                      "Vulkan SDK with VK_LAYER_KHRONOS_validation");
         }
-        if (!stats.validationEnabled) {
+        if (!stats.validationEnabled && wantValidation) {
             log.warning(
                 "subsystem=renderer event=validation-unavailable action=install-vulkan-sdk");
         }
