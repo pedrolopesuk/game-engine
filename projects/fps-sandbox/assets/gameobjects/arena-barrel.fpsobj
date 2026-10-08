@@ -1,0 +1,14 @@
+fps-game-object 1
+name "Steel Barrel"
+component mesh
+mesh "third-party/polyhaven/barrel_03/barrel_03.gltf"
+texture "third-party/polyhaven/barrel_03/textures/barrel_03_diff_1k.jpg"
+tint 1 1 1 1
+tiling 1
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+endcomponent

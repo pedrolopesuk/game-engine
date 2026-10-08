@@ -10,6 +10,13 @@
   slice. **Active user-authorized branch slice:** showcase/level, the starter-scene refresh and
   world-space grid mapping (ADR 0044), building on the lighting/image-quality foundation (ADR 0043);
   M5 remains deferred.
+- **Starter arena CC0 prop pass:** crates, barrels, concrete cover and physics props now use Poly
+  Haven 1k glTF models with their own base-colour JPEGs (`third-party/polyhaven/`, CC0, ~6.9 MB).
+  Root cause of the black crates: since ADR 0044 imported meshes sample their authored UVs, and the
+  crate Blueprints paired Kenney palette-UV models with the dark prototype grid, so every face read
+  a ~3% linear-luminance patch. Targets now use the Kenney `colormap.png`. The third-party asset
+  test imports each new model (metre scale, UVs) and fails any Blueprint whose sampled albedo is
+  near-black. Starter scene has 58 entities; navigation was rebaked.
 - **R3 issue #18 — Visual scripting runtime integration:** ADR 0030 and ADR 0035 are Proposed - needs
   human review. `ScriptComponent { graphResource }` is reflected and serialized as an additive v1
   `.fpsobj` record; old records still load. ResourceManager assigns `.fpsgraph` stable identity,

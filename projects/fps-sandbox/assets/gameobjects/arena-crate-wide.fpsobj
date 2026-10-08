@@ -1,8 +1,8 @@
 fps-game-object 1
-name "Kenney Wide Crate"
+name "Long Wooden Crate"
 component mesh
-mesh "third-party/kenney-blaster-kit/models/crate-wide.glb"
-texture "third-party/kenney-prototype-textures/Dark/texture_02.png"
+mesh "third-party/polyhaven/wooden_crate_02/wooden_crate_02.gltf"
+texture "third-party/polyhaven/wooden_crate_02/textures/wooden_crate_02_diff_1k.jpg"
 tint 1 1 1 1
 tiling 1
 endcomponent

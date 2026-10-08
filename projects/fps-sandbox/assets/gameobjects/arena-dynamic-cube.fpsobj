@@ -1,8 +1,8 @@
 fps-game-object 1
-name "Physics Cube"
+name "Physics Crate"
 component mesh
-mesh ""
-texture "third-party/kenney-prototype-textures/Light/texture_02.png"
+mesh "third-party/polyhaven/wooden_crate_01/wooden_crate_01.gltf"
+texture "third-party/polyhaven/wooden_crate_01/textures/wooden_crate_01_diff_1k.jpg"
 tint 1 1 1 1
 tiling 1
 endcomponent
