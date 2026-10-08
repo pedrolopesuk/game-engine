@@ -48,8 +48,58 @@ struct AssetEntry {
 
 struct AssetThumbnail {
     static constexpr std::uint32_t extent = 24;
+    // Axis-aligned block of identical opaque-or-translucent pixels, in thumbnail pixel units
+    // (end exclusive). Drawing blocks instead of one rectangle per pixel keeps UI geometry small.
+    struct Block {
+        std::uint8_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        std::array<std::uint8_t, 4> color{};
+    };
     std::vector<std::uint8_t> rgba;
+    std::vector<Block> blocks;
 };
+
+// Merges equal-colour horizontal runs, then stacks identical runs of consecutive rows. Fully
+// transparent pixels produce no block. Computed once per thumbnail, never per frame.
+inline std::vector<AssetThumbnail::Block> thumbnailBlocks(const std::vector<std::uint8_t> &rgba) {
+    constexpr auto side = AssetThumbnail::extent;
+    std::vector<AssetThumbnail::Block> blocks;
+    if (rgba.size() != side * side * 4)
+        return blocks;
+    const auto pixel = [&](std::uint32_t x, std::uint32_t y) {
+        const auto offset = (static_cast<std::size_t>(y) * side + x) * 4;
+        return std::array<std::uint8_t, 4>{rgba[offset], rgba[offset + 1], rgba[offset + 2],
+                                           rgba[offset + 3]};
+    };
+    // Blocks that ended on the previous row and may continue downwards.
+    std::vector<std::size_t> open;
+    for (std::uint32_t y = 0; y < side; ++y) {
+        std::vector<std::size_t> next;
+        for (std::uint32_t x = 0; x < side;) {
+            const auto color = pixel(x, y);
+            std::uint32_t end = x + 1;
+            while (end < side && pixel(end, y) == color)
+                ++end;
+            if (color[3] != 0) {
+                const auto extend = std::find_if(open.begin(), open.end(), [&](std::size_t index) {
+                    const auto &block = blocks[index];
+                    return block.x0 == x && block.x1 == end && block.color == color;
+                });
+                if (extend != open.end()) {
+                    blocks[*extend].y1 = static_cast<std::uint8_t>(y + 1);
+                    next.push_back(*extend);
+                } else {
+                    blocks.push_back({static_cast<std::uint8_t>(x), static_cast<std::uint8_t>(y),
+                                      static_cast<std::uint8_t>(end),
+                                      static_cast<std::uint8_t>(y + 1), color});
+                    next.push_back(blocks.size() - 1);
+                }
+            }
+            x = end;
+        }
+        open = std::move(next);
+    }
+    return blocks;
+}
 
 // Editor-only browser for project assets plus explicit linked source folders. Refresh/Validate are
 // explicit; drawing never rescans/imports. Source paths stay editor preferences; scenes only refer
@@ -771,6 +821,7 @@ class AssetBrowser {
                         } else {
                             continue;
                         }
+                        thumbnail.blocks = thumbnailBlocks(thumbnail.rgba);
                         result.emplace(identity(entry), std::move(thumbnail));
                     } catch (const std::exception &) {
                         // Invalid/missing assets retain the status tile; a

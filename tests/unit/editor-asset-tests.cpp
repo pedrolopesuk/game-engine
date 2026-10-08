@@ -194,6 +194,43 @@ void makeAnimatedTriangle(const std::filesystem::path &root) {
 int main(int argc, char **argv) {
     try {
         require(argc == 2, "Usage: fps_editor_asset_tests <built-assets-root>");
+        {
+            // Thumbnail blocks: a uniform image is one block, transparent pixels emit nothing,
+            // and the blocks cover exactly the opaque pixels with their colours.
+            constexpr auto side = fps::editor::AssetThumbnail::extent;
+            std::vector<std::uint8_t> uniform(side * side * 4, 200);
+            const auto one = fps::editor::thumbnailBlocks(uniform);
+            require(one.size() == 1 && one[0].x0 == 0 && one[0].y0 == 0 && one[0].x1 == side &&
+                        one[0].y1 == side,
+                    "uniform thumbnail must merge into one block");
+            require(
+                fps::editor::thumbnailBlocks(std::vector<std::uint8_t>(side * side * 4, 0)).empty(),
+                "fully transparent thumbnail must produce no blocks");
+            std::vector<std::uint8_t> pattern(side * side * 4);
+            for (std::uint32_t y = 0; y < side; ++y)
+                for (std::uint32_t x = 0; x < side; ++x) {
+                    const auto offset = (static_cast<std::size_t>(y) * side + x) * 4;
+                    const std::uint8_t value = static_cast<std::uint8_t>((x / 3 + y / 5) % 4 * 60);
+                    pattern[offset] = value;
+                    pattern[offset + 1] = static_cast<std::uint8_t>(255 - value);
+                    pattern[offset + 2] = 7;
+                    pattern[offset + 3] = x == y ? 0 : 255;
+                }
+            std::vector<int> covered(side * side, 0);
+            for (const auto &block : fps::editor::thumbnailBlocks(pattern))
+                for (std::uint32_t y = block.y0; y < block.y1; ++y)
+                    for (std::uint32_t x = block.x0; x < block.x1; ++x) {
+                        const auto offset = (static_cast<std::size_t>(y) * side + x) * 4;
+                        require(block.color[0] == pattern[offset] &&
+                                    block.color[1] == pattern[offset + 1] &&
+                                    block.color[3] == pattern[offset + 3],
+                                "thumbnail block colour must match its pixels");
+                        ++covered[y * side + x];
+                    }
+            for (std::uint32_t i = 0; i < side * side; ++i)
+                require(covered[i] == (pattern[i * 4 + 3] != 0 ? 1 : 0),
+                        "thumbnail blocks must cover each opaque pixel exactly once");
+        }
         using namespace fps;
         resources::ResourceManager builtResources(argv[1]);
         editor::AssetBrowser built(argv[1], &builtResources);
@@ -211,7 +248,7 @@ int main(int argc, char **argv) {
         require(built.entries()[checkerIndex].resourceId == "image://checker.bmp",
                 "project image entries must expose a stable resource identity");
         const auto thumbnailDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        const editor::AssetThumbnail *checkerThumbnail = nullptr;
+        const fps::editor::AssetThumbnail *checkerThumbnail = nullptr;
         while (!checkerThumbnail && std::chrono::steady_clock::now() < thumbnailDeadline) {
             checkerThumbnail = built.thumbnail(checkerIndex);
             if (!checkerThumbnail)
@@ -445,7 +482,7 @@ int main(int argc, char **argv) {
                 "cooked linked mesh must enter the project resource system");
         const auto modelThumbnailDeadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        const editor::AssetThumbnail *modelThumbnail = nullptr;
+        const fps::editor::AssetThumbnail *modelThumbnail = nullptr;
         while (!modelThumbnail && std::chrono::steady_clock::now() < modelThumbnailDeadline) {
             modelThumbnail = linked.thumbnail(linkedModel);
             if (!modelThumbnail)

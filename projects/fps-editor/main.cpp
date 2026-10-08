@@ -1497,6 +1497,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (ImGui::InvisibleButton("asset", {cardWidth, cardHeight}))
             selectedPath = identity;
         const bool hovered = ImGui::IsItemHovered();
+        // Tiles scrolled out of the grid keep their layout slot but emit no draw geometry.
+        const bool tileVisible = ImGui::IsItemVisible();
         if (ImGui::BeginPopupContextItem("asset-context")) {
             if (ImGui::IsKeyPressed(ImGuiKey_Escape))
                 ImGui::CloseCurrentPopup();
@@ -1559,6 +1561,10 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             }
             ImGui::EndPopup();
         }
+        if (!tileVisible) {
+            ImGui::PopID();
+            continue;
+        }
         auto *draw = ImGui::GetWindowDrawList();
         const ImVec2 end{origin.x + cardWidth, origin.y + cardHeight};
         draw->AddRectFilled(origin, end,
@@ -1571,23 +1577,17 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                             IM_COL32(18, 18, 18, 255), 4, ImDrawFlags_RoundCornersTop);
         const auto assetIndex = static_cast<std::size_t>(&asset - browser.entries().data());
         const auto *thumbnail = browser.thumbnail(assetIndex);
-        if (thumbnail && thumbnail->rgba.size() == fps::editor::AssetThumbnail::extent *
-                                                       fps::editor::AssetThumbnail::extent * 4) {
-            constexpr auto extent = fps::editor::AssetThumbnail::extent;
+        if (thumbnail && !thumbnail->blocks.empty()) {
+            // Pre-merged colour blocks (built once off-thread), not one rectangle per pixel.
             constexpr float preview = 72;
-            const float pixel = preview / extent;
+            constexpr float pixel = preview / fps::editor::AssetThumbnail::extent;
             const float left = origin.x + (cardWidth - preview) * .5f;
             const float top = origin.y + (well - preview) * .5f;
-            for (std::uint32_t y = 0; y < extent; ++y) {
-                for (std::uint32_t x = 0; x < extent; ++x) {
-                    const auto offset = (static_cast<std::size_t>(y) * extent + x) * 4;
-                    draw->AddRectFilled(
-                        {left + x * pixel, top + y * pixel},
-                        {left + (x + 1) * pixel, top + (y + 1) * pixel},
-                        IM_COL32(thumbnail->rgba[offset], thumbnail->rgba[offset + 1],
-                                 thumbnail->rgba[offset + 2], thumbnail->rgba[offset + 3]));
-                }
-            }
+            for (const auto &block : thumbnail->blocks)
+                draw->AddRectFilled(
+                    {left + block.x0 * pixel, top + block.y0 * pixel},
+                    {left + block.x1 * pixel, top + block.y1 * pixel},
+                    IM_COL32(block.color[0], block.color[1], block.color[2], block.color[3]));
         } else {
             ui::drawIcon(draw, typeIcon(asset), {origin.x + cardWidth * .5f, origin.y + well * .5f},
                          accent, 36);
