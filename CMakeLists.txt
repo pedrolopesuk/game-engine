@@ -8,6 +8,24 @@ endif()
 include(CTest)
 include(cmake/BuildOptions.cmake)
 include(cmake/CompilerWarnings.cmake)
+
+# Debug keeps symbols and asserts but optimises the per-frame hot modules (physics, animation,
+# character, gameplay), like Unreal's optimised engine modules in DebugGame. /RTC1 forbids /O2,
+# so it is dropped from Debug; turn FPS_OPTIMIZE_HOT_DEBUG off to step those modules line by line.
+option(FPS_OPTIMIZE_HOT_DEBUG "Optimise per-frame hot modules in Debug builds" ON)
+if(MSVC AND FPS_OPTIMIZE_HOT_DEBUG)
+    foreach(flags CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+        string(REPLACE "/RTC1" "" ${flags} "${${flags}}")
+    endforeach()
+endif()
+function(fps_optimize_hot_in_debug)
+    if(MSVC AND FPS_OPTIMIZE_HOT_DEBUG)
+        foreach(target IN LISTS ARGN)
+            target_compile_options(${target} PRIVATE $<$<CONFIG:Debug>:/O2 /Ob2>)
+        endforeach()
+    endif()
+endfunction()
+
 include(cmake/Dependencies.cmake)
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
@@ -251,6 +269,7 @@ add_library(fps_character STATIC gameplay/fps/character-presentation.cpp
 target_link_libraries(fps_character PUBLIC fps_player fps_animation)
 set_target_properties(fps_character PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_character)
+fps_optimize_hot_in_debug(Jolt fps_resources fps_animation fps_physics fps_player fps_character)
 
 # CC0 weapon sound set bound to WeaponFeedback sound cues (ADR 0046).
 add_library(fps_weapon_audio STATIC gameplay/fps/weapon-audio.cpp)
