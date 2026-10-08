@@ -50,6 +50,8 @@ enum MenuCommand : int {
     // Placement (ADR 0041).
     MenuDropToSurface,
     MenuSurfaceSnap,
+    // Unreal-style r.VSync toggle (off by default).
+    MenuVSync,
 };
 
 struct EditorCommand {

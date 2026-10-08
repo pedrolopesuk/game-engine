@@ -48,6 +48,8 @@ struct RendererStats {
     std::uint64_t graphBarriers = 0;
     // True when the scene renders to RGBA16F (HDR); false on the LDR swapchain-format fallback.
     bool hdrSceneColor = false;
+    // Present mode of the live swapchain: "fifo" (VSync), "mailbox" or "immediate".
+    std::string presentMode;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -100,6 +102,11 @@ class Renderer {
     // Explicit completion check reports device/validation failures before success is returned.
     void finish();
     void requestResize();
+    // Matches Unreal's r.VSync: off by default (uncapped, MAILBOX or IMMEDIATE when the surface
+    // offers them); on locks presentation to the display refresh (FIFO). Rebuilds the swapchain
+    // on the next frame when the value changes.
+    void setVSync(bool enabled);
+    bool vSync() const;
     void setCamera(const core::Camera &camera);
     // Per-target tint overrides (same order as scene::arenaTargets); empty keeps authored tints.
     void setTargetTints(std::span<const std::array<float, 4>> tints);

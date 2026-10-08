@@ -423,6 +423,18 @@ int main(int argc, char **argv) {
             SDL_Delay(100);
             renderer.requestResize();
             renderFrames(window, renderer, 8);
+            // r.VSync: off by default; on must rebuild the swapchain with FIFO and keep presenting.
+            require(!renderer.vSync() && !renderer.statistics().presentMode.empty(),
+                    "VSync must default off with a reported present mode");
+            const auto beforeVSync = renderer.statistics();
+            renderer.setVSync(true);
+            renderFrames(window, renderer, 4);
+            require(renderer.statistics().presentMode == "fifo" &&
+                        renderer.statistics().swapchainRecreations >
+                            beforeVSync.swapchainRecreations,
+                    "VSync on must recreate the swapchain with FIFO presentation");
+            renderer.setVSync(false);
+            renderFrames(window, renderer, 4);
             renderer.finish();
             const auto final = renderer.statistics();
             require(final.presentedFrames > original.presentedFrames,

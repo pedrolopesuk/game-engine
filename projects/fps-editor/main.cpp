@@ -3257,7 +3257,14 @@ int main() {
                 consoleLines.push_back("> " + command);
                 if (command == "help") {
                     consoleLines.push_back(
-                        "help save undo redo add delete select <id> play pause stop content clear");
+                        "help save undo redo add delete select <id> play pause stop content clear "
+                        "r.VSync [0|1]");
+                } else if (command.rfind("r.VSync", 0) == 0) {
+                    const auto value = command.substr(7);
+                    if (value == " 0" || value == " 1")
+                        renderer.setVSync(value == " 1");
+                    consoleLines.push_back(std::string("r.VSync = ") +
+                                           (renderer.vSync() ? "1" : "0"));
                 } else if (command == "clear") {
                     consoleLines.clear();
                 } else if (command == "save") {
@@ -3457,6 +3464,7 @@ int main() {
             nativeMenu.setEnabled(MenuPreviewRoute,
                                   !playing && navigationSystem && !navigationStale);
             nativeMenu.setChecked(MenuLocalSpace, localSpace);
+            nativeMenu.setChecked(MenuVSync, renderer.vSync());
             nativeMenu.setEnabled(MenuFrameSelected, !playing && selected != 0);
             nativeMenu.setEnabled(MenuPlay, !playing);
             nativeMenu.setEnabled(MenuPause, playing);
@@ -3590,6 +3598,10 @@ int main() {
                         showNavigation = !showNavigation;
                     else
                         status = "No navigation data: Build > Build Navigation first";
+                    break;
+                case MenuVSync:
+                    renderer.setVSync(!renderer.vSync());
+                    status = renderer.vSync() ? "VSync on" : "VSync off";
                     break;
                 case MenuPreviewRoute:
                     if (navigationSystem && !navigationStale)

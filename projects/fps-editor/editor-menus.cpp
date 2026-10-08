@@ -41,6 +41,7 @@ std::vector<NativeMenuColumn> editorMenuColumns() {
           {MenuNavigationOverlay, "&Navigation Overlay\tP"},
           {MenuLocalSpace, "&Local Transform Space\tX"},
           {MenuFrameSelected, "&Frame Selected\tF"},
+          {MenuVSync, "&VSync"},
           {0, nullptr},
           {MenuToggleBlueprintHost, "Blueprint Editor: &Window / Beside Viewport"}}},
         {"&Build",

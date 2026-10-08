@@ -351,6 +351,7 @@ struct Renderer::Impl {
     };
     std::vector<RetiredBuffer> retiredBuffers;
     bool resizeRequested = true;
+    bool vSyncEnabled = false;
     std::vector<scene::Entity> scenario;
     struct GpuMesh {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -3170,6 +3171,33 @@ struct Renderer::Impl {
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     }
 
+    // FIFO is the only mode Vulkan guarantees; with VSync off prefer tear-free MAILBOX, then
+    // IMMEDIATE, and fall back to FIFO when the surface offers neither.
+    VkPresentModeKHR choosePresentMode() {
+        VkPresentModeKHR chosen = VK_PRESENT_MODE_FIFO_KHR;
+        if (!vSyncEnabled) {
+            std::uint32_t modeCount = 0;
+            check(vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount,
+                                                            nullptr),
+                  "query present modes");
+            std::vector<VkPresentModeKHR> modes(modeCount);
+            check(vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount,
+                                                            modes.data()),
+                  "read present modes");
+            const auto offered = [&](VkPresentModeKHR mode) {
+                return std::find(modes.begin(), modes.end(), mode) != modes.end();
+            };
+            if (offered(VK_PRESENT_MODE_MAILBOX_KHR))
+                chosen = VK_PRESENT_MODE_MAILBOX_KHR;
+            else if (offered(VK_PRESENT_MODE_IMMEDIATE_KHR))
+                chosen = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        stats.presentMode = chosen == VK_PRESENT_MODE_MAILBOX_KHR     ? "mailbox"
+                            : chosen == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate"
+                                                                      : "fifo";
+        return chosen;
+    }
+
     bool recreateSwapchain() {
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
             return false;
@@ -3283,7 +3311,7 @@ struct Renderer::Impl {
         }
         info.preTransform = capabilities.currentTransform;
         info.compositeAlpha = alpha;
-        info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        info.presentMode = choosePresentMode();
         info.clipped = VK_TRUE;
         check(vkCreateSwapchainKHR(device, &info, nullptr, &swapchain), "create swapchain");
         check(vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr),
@@ -3889,6 +3917,17 @@ bool Renderer::render() {
 
 void Renderer::requestResize() {
     impl->resizeRequested = true;
+}
+
+void Renderer::setVSync(bool enabled) {
+    if (impl->vSyncEnabled == enabled)
+        return;
+    impl->vSyncEnabled = enabled;
+    impl->resizeRequested = true;
+}
+
+bool Renderer::vSync() const {
+    return impl->vSyncEnabled;
 }
 
 void Renderer::setCamera(const core::Camera &camera) {

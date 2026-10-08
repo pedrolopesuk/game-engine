@@ -80,6 +80,7 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add(
         {MenuToggleBlueprintHost, "Toggle Blueprint Editor: Window / Beside Viewport", {}, "View"});
     commands.add({MenuNavigationOverlay, "Navigation Overlay", "P", "View"});
+    commands.add({MenuVSync, "VSync (r.VSync)", {}, "View"});
     commands.add({MenuPreviewRoute, "Preview Navigation Route", {}, "Build"});
     return commands;
 }
