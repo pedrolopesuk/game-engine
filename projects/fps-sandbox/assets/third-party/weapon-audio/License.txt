@@ -13,3 +13,7 @@ dry-fire.wav          "Gun Reload Sound Effects" (clipload2.wav), Brian MacIntos
 impact-*.wav,         Kenney "Impact Sounds" (impactMining, impactWood_light, impactMetal_medium,
 shell-casing-*.wav    impactPlate_light, impactMetal_light pitched up 1.35x), Kenney (kenney.nl)
                       https://kenney.nl/assets/impact-sounds
+*-break-*.wav        Kenney "Impact Sounds" layered mixes (impactGlass_heavy/medium/light,
+                      impactWood_heavy, impactPlank_medium, impactWood_light/medium, impactMining,
+                      impactPunch_heavy) for destructible glass/wood/concrete (ADR 0047)
+                      https://kenney.nl/assets/impact-sounds

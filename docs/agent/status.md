@@ -55,6 +55,33 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## Showcase/physics — Destructible objects (2026-10-08, ADR 0047)
+
+- `DestructibleComponent` has Glass/Wood/Concrete/Metal/Custom presets plus health, fragments,
+  impulse threshold, debris lifetime/fade/collision, mass scale, break impulse, spread,
+  splinter and fractures. It is stored on Blueprints (`.fpsobj` v2, written only when present)
+  and as a per-actor override (scene v13). v12 scenes and v1 Blueprints migrate.
+- `gameplay::Destruction`, ticked by `Player` in the sandbox and editor Play, takes shot
+  damage, radial damage and contact impulses. A break replaces the body with up to 64
+  deterministic plane-sliced box fragments: Dynamic physics bodies that inherit texture and
+  tint and fly outward. Each break adds a material particle burst and a CC0 break sound. Metal
+  dents instead of breaking. Live fragments are capped at 256 (oldest evicted), and debris
+  shrinks away and its bodies are destroyed. `physics::World` gained runtime
+  `addBody`/`removeBody`, `bodyTransform`, a non-blocking debris layer and contact impact
+  reporting.
+- Editor Details has a Destructible section (preset dropdown, every field editable,
+  multi-select mixed values, Blueprint inherit/override). The Blueprint inspector has
+  Add/Edit Destructible.
+- Starter arena: the crates and physics crates are Wood, the low barriers Concrete, and three
+  new glass panes stand in the west lane (scene now has 61 entities; nav rebaked).
+  `CenterCoverCrate` has a disabled override and the centre cover is unchanged.
+- Tests: `gameplay.destruction`. Limits: box fragments (no mesh slicing), the bot world and
+  nav ignore breaks, F restart keeps breaks (Return/Stop restore).
+  **Pending human verification:** in the sandbox and editor Play, shoot the glass panes, a
+  crate and a barrier, and knock a physics crate into glass. Check the shard, plank and chunk
+  look, the dust, the sounds and the fade. Then Stop/Return and confirm everything is
+  restored. In the editor, check the Details preset dropdown and multi-select editing.
+
 ## Showcase/weapon — Hitscan weapon feedback (2026-10-08, ADR 0046)
 
 - `WeaponFeedback` (sandbox and editor Play) adds travelling tracers, a 50 ms muzzle flash,

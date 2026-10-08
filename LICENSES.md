@@ -225,6 +225,7 @@ and redistribution allowed, attribution not required (credited here voluntarily)
 | `weapon-audio/` | `reload-mag-out`, `reload-mag-in`, `reload-bolt` cut from `assaultriflereload1.wav` | SpringySpringo | https://opengameart.org/content/gun-reload-sounds | Reload |
 | `weapon-audio/` | `dry-fire` cut from `clipload2.wav` | Brian MacIntosh (BMacZero) | https://opengameart.org/content/gun-reload-sound-effects | Empty trigger click |
 | `weapon-audio/` | `impact-concrete/wood/metal/target-0N` from Impact Sounds `impactMining`, `impactWood_light`, `impactMetal_medium`, `impactPlate_light`; `shell-casing-0N` from `impactMetal_light` pitched up 1.35x (OGG decoded to WAV) | Kenney (kenney.nl) | https://kenney.nl/assets/impact-sounds (`kenney_impact-sounds.zip`) | Bullet impacts, casings |
+| `weapon-audio/` | `glass-break-0N`, `wood-break-0N`, `concrete-break-0N` (ADR 0047): layered mixes of Impact Sounds `impactGlass_heavy/medium/light`, `impactWood_heavy`, `impactPlank_medium`, `impactWood_light/medium`, `impactMining`, `impactPunch_heavy` (OGG decoded, mixed with offsets, PCM16 mono 44.1 kHz, ~0.2 MB) by `scripts/convert-weapon-audio.py` | Kenney (kenney.nl), CC0 1.0 | https://kenney.nl/assets/impact-sounds (`kenney_impact-sounds.zip`) | Destructible glass/wood/concrete break sounds |
 
 Rejected candidates: OpenGameArt "Gunshot Sounds" by Tabasco is listed as CC0, but its archive
 ships a CC-BY 3.0 notice, so the license is ambiguous. OpenGameArt "Male Body SubD Mesh" (GPL/CC-BY-SA, copyleft) and "Base Human

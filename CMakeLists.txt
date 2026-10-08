@@ -239,7 +239,7 @@ set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
-    gameplay/fps/body-sync.cpp
+    gameplay/fps/body-sync.cpp gameplay/fps/destruction.cpp
     engine/gameplay/gameplay-tags.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
@@ -423,6 +423,12 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.weapon-feedback COMMAND fps_weapon_feedback_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(gameplay.weapon-feedback PROPERTIES TIMEOUT 60)
+    add_executable(fps_destruction_tests tests/unit/destruction-tests.cpp)
+    target_link_libraries(fps_destruction_tests PRIVATE fps_player)
+    fps_target_warnings(fps_destruction_tests)
+    add_test(NAME gameplay.destruction COMMAND fps_destruction_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.destruction PROPERTIES TIMEOUT 60)
     add_test(NAME resources.third-party-assets COMMAND fps_third_party_asset_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(resources.lifecycle PROPERTIES TIMEOUT 30)

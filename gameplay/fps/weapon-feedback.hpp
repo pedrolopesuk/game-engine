@@ -3,6 +3,7 @@
 #include "engine/core/camera.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
+#include "gameplay/fps/sound-cues.hpp"
 
 #include <array>
 #include <cstdint>
@@ -18,7 +19,7 @@ namespace fps::gameplay {
 // requests. Pure presentation: it never touches simulation state, owns no GPU or audio resources,
 // and allocates nothing per frame once its pools are warm. Shared by sandbox and editor Play.
 
-enum class SurfaceKind : std::uint8_t { Concrete, Wood, Metal, Target };
+enum class SurfaceKind : std::uint8_t { Concrete, Wood, Metal, Target, Glass };
 
 // Physics-material surface ids understood by the feedback layer. 0 = unspecified, in which case
 // the entity's name/mesh/texture hint decides (wood/crate, metal/steel/barrel, else concrete).
@@ -26,31 +27,10 @@ inline constexpr std::uint32_t surfaceConcrete = 1;
 inline constexpr std::uint32_t surfaceWood = 2;
 inline constexpr std::uint32_t surfaceMetal = 3;
 inline constexpr std::uint32_t surfaceFlesh = 4;
+inline constexpr std::uint32_t surfaceGlass = 5;
 
 // Damageable targets always read as Target; then an explicit surface id; then the text hint.
 SurfaceKind classifySurface(std::uint32_t surfaceId, std::uint32_t target, std::string_view hint);
-
-enum class SoundCue : std::uint8_t {
-    Shot,
-    DryFire,
-    MagOut,
-    MagIn,
-    Bolt,
-    ImpactConcrete,
-    ImpactWood,
-    ImpactMetal,
-    ImpactTarget,
-    ShellCasing,
-    Count
-};
-
-struct SoundRequest {
-    SoundCue cue = SoundCue::Shot;
-    core::Vec3 position;
-    float gain = 1;
-    float pitch = 1;
-    bool spatial = true;
-};
 
 struct FeedbackView {
     core::Camera camera;     // final camera (after recoil) for this frame

@@ -843,6 +843,102 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     return changed;
 }
 
+// Chaos-style destruction settings (ADR 0047) shared by scene actors, Blueprint components and
+// the read-only inherited view. Picking a Material preset fills every field with its defaults;
+// every field stays editable afterwards and the material keeps driving sounds and particles.
+bool drawDestructibleFields(fps::scene::DestructibleComponent &value, float labelWidth,
+                            bool editable, const fps::editor::DestructibleMixed *mixed = nullptr) {
+    namespace ui = fps::editor::ui;
+    const fps::editor::DestructibleMixed unmixed{};
+    const auto &mix = mixed ? *mixed : unmixed;
+    const auto defaults = fps::scene::destructiblePreset(value.material);
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    ui::propertyLabel("Enabled", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enabled);
+    changed |= ImGui::Checkbox("##destructible-enabled", &value.enabled);
+    ImGui::PopItemFlag();
+    ImGui::SetItemTooltip("Off keeps the settings but the object never breaks in Play.");
+    static constexpr const char *materials[]{"Glass", "Wood", "Concrete", "Metal", "Custom"};
+    int material = static_cast<int>(value.material);
+    ui::propertyLabel("Material Preset", labelWidth);
+    ui::setNextFieldMixed(mix.material);
+    if (ui::combo("##destructible-material", &material, materials, IM_ARRAYSIZE(materials))) {
+        const bool enabled = value.enabled;
+        value =
+            fps::scene::destructiblePreset(static_cast<fps::scene::DestructibleMaterial>(material));
+        value.enabled = enabled;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Fills every field with the material's defaults. Glass: fragile, many "
+                          "sharp shards. Wood: splintered planks. Concrete: tough chunks and "
+                          "dust. Metal: dents and sparks, never fractures.");
+    ui::propertyLabel("Health", labelWidth);
+    ui::setNextFieldMixed(mix.health);
+    changed |= ui::dragFloat("##destructible-health", &value.health, defaults.health, 1, 1, 100000,
+                             "%.0f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
+                             "Damage absorbed before the object breaks (a rifle shot deals its "
+                             "weapon damage).");
+    ui::propertyLabel("Can Fracture", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.fractures);
+    changed |= ImGui::Checkbox("##destructible-fractures", &value.fractures);
+    ImGui::PopItemFlag();
+    ImGui::SetItemTooltip(
+        "Off: reaching zero health only dents (spark burst) and restores health.");
+    ui::propertyLabel("Fragments", labelWidth);
+    ui::setNextFieldMixed(mix.fragmentCount);
+    changed |= ui::dragInt("##destructible-fragments", &value.fragmentCount, defaults.fragmentCount,
+                           .2f, 2, 64, "%d", ImGuiSliderFlags_AlwaysClamp,
+                           "Pieces the bounds are sliced into (2..64).");
+    ui::propertyLabel("Impulse Threshold", labelWidth);
+    ui::setNextFieldMixed(mix.impulseThreshold);
+    changed |= ui::dragFloat(
+        "##destructible-impulse", &value.impulseThreshold, defaults.impulseThreshold, 1, 0, 1000000,
+        "%.0f N s", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
+        "A single contact stronger than this breaks the object (like Chaos strain). 0 = only "
+        "damage breaks it.");
+    ImGui::Dummy({0, 2});
+    ImGui::TextDisabled("Debris");
+    ui::propertyLabel("Lifetime (s)", labelWidth);
+    ui::setNextFieldMixed(mix.debrisLifetime);
+    changed |=
+        ui::dragFloat("##destructible-lifetime", &value.debrisLifetime, defaults.debrisLifetime,
+                      .05f, .1f, 120, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Fade (s)", labelWidth);
+    ui::setNextFieldMixed(mix.debrisFade);
+    changed |= ui::dragFloat("##destructible-fade", &value.debrisFade, defaults.debrisFade, .02f, 0,
+                             10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "Final seconds over which each piece shrinks away.");
+    ui::propertyLabel("Collision", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.debrisCollision);
+    changed |= ImGui::Checkbox("##destructible-collision", &value.debrisCollision);
+    ImGui::PopItemFlag();
+    ImGui::SetItemTooltip("On: pieces block the player and bullets. Off: they only land on the "
+                          "floor and ignore everything else.");
+    ui::propertyLabel("Mass Scale", labelWidth);
+    ui::setNextFieldMixed(mix.massScale);
+    changed |= ui::dragFloat("##destructible-mass", &value.massScale, defaults.massScale, .01f,
+                             .01f, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "Multiplies each piece's mass (material density x volume).");
+    ui::propertyLabel("Break Impulse", labelWidth);
+    ui::setNextFieldMixed(mix.breakImpulse);
+    changed |= ui::dragFloat("##destructible-break-impulse", &value.breakImpulse,
+                             defaults.breakImpulse, .05f, 0, 50, "%.2f m/s",
+                             ImGuiSliderFlags_AlwaysClamp, "Outward launch speed of the pieces.");
+    ui::propertyLabel("Spread", labelWidth);
+    ui::setNextFieldMixed(mix.spread);
+    changed |= ui::dragFloat("##destructible-spread", &value.spread, defaults.spread, .01f, 0, 1,
+                             "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "0 = clean radial burst, 1 = fully random directions and spin.");
+    ui::propertyLabel("Splinter", labelWidth);
+    ui::setNextFieldMixed(mix.splinter);
+    changed |= ui::dragFloat("##destructible-splinter", &value.splinter, defaults.splinter, .01f, 0,
+                             1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "0 = chunky blocks, 1 = long splinters along the longest axis.");
+    ImGui::EndDisabled();
+    return changed;
+}
+
 bool drawSplitter(const char *name, fps::editor::EditorRect rect, ImGuiMouseCursor cursor,
                   const std::function<void(ImVec2)> &drag) {
     // Widen only the grab area (3 px each side of the 5 px seam -> 11 px) so splitters are easy
@@ -4878,6 +4974,62 @@ int main() {
                             }
                         }
                     }
+                    const bool showDestruction =
+                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Destructible") ||
+                        inspectorFilter.PassFilter("Destruction") ||
+                        inspectorFilter.PassFilter("Fracture") ||
+                        inspectorFilter.PassFilter("Debris") ||
+                        inspectorFilter.PassFilter("Glass") || inspectorFilter.PassFilter("Wood") ||
+                        inspectorFilter.PassFilter("Concrete");
+                    if (shared.destructible && showDestruction && ui::section("Destructible")) {
+                        // ADR 0047: plain actors own their settings; Blueprint instances inherit
+                        // the Blueprint's DestructibleComponent unless they override it.
+                        std::optional<fps::scene::DestructibleComponent> inherited;
+                        if (entity->gameObject) {
+                            try {
+                                for (const auto &component :
+                                     fps::scene::loadGameObjectBlueprint(
+                                         renderer.resourceManager(),
+                                         entity->gameObject->blueprintResource)
+                                         .components)
+                                    if (const auto *value =
+                                            std::get_if<fps::scene::DestructibleComponent>(
+                                                &component))
+                                        inherited = *value;
+                            } catch (const std::exception &) {
+                                // The Game Object Instance section reports Blueprint errors.
+                            }
+                        }
+                        bool own = entity->destructible.has_value();
+                        fieldLabel(entity->gameObject ? "Override" : "Destructible");
+                        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.destructible.present);
+                        if (ImGui::Checkbox("##destructible-own", &own)) {
+                            if (own)
+                                entity->destructible =
+                                    inherited.value_or(fps::scene::destructiblePreset(
+                                        fps::scene::DestructibleMaterial::Wood));
+                            else
+                                entity->destructible.reset();
+                            inspectorChanged = true;
+                        }
+                        ImGui::PopItemFlag();
+                        ImGui::SetItemTooltip(
+                            entity->gameObject
+                                ? "Checked: this instance uses its own destruction settings "
+                                  "instead of the Blueprint's."
+                                : "Checked: the actor breaks into physics fragments in Play.");
+                        if (entity->destructible) {
+                            if (drawDestructibleFields(*entity->destructible, labelWidth, true,
+                                                       multi ? &mixed.destructible : nullptr))
+                                inspectorChanged = true;
+                        } else if (inherited) {
+                            auto view = *inherited;
+                            (void)drawDestructibleFields(view, labelWidth, false);
+                            ImGui::TextDisabled("Inherited from the Blueprint.");
+                        } else {
+                            ImGui::TextDisabled("Not destructible.");
+                        }
+                    }
                     if (entity->gameObject && (!multi || shared.gameObject) &&
                         ui::section("Game Object Instance")) {
                         fieldLabel("Blueprint");
@@ -5450,6 +5602,9 @@ int main() {
                                     return "Animation";
                                 else if constexpr (std::is_same_v<T, fps::scene::ScriptComponent>)
                                     return "Script";
+                                else if constexpr (std::is_same_v<
+                                                       T, fps::scene::DestructibleComponent>)
+                                    return "Destructible";
                                 else
                                     return "Audio Emitter";
                             },
@@ -5507,6 +5662,11 @@ int main() {
                                            std::get_if<fps::scene::ColliderComponent>(&component)) {
                                 blueprintChanged |=
                                     drawCollisionFields(*collider, labelWidth, true);
+                            } else if (auto *destructible =
+                                           std::get_if<fps::scene::DestructibleComponent>(
+                                               &component)) {
+                                blueprintChanged |=
+                                    drawDestructibleFields(*destructible, labelWidth, true);
                             } else if (auto *weaponComponent =
                                            std::get_if<fps::scene::WeaponComponent>(&component)) {
                                 auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
@@ -5858,6 +6018,12 @@ int main() {
                         ImGui::Button("Add Script Component")) {
                         blueprintDocument.blueprint.components.emplace_back(
                             fps::scene::ScriptComponent{});
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::DestructibleComponent{}) &&
+                        ImGui::Button("Add Destructible")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::destructiblePreset(fps::scene::DestructibleMaterial::Wood));
                         blueprintChanged = true;
                     }
                     const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
@@ -6627,6 +6793,16 @@ int main() {
                 frame = player->advance(playInput, deltaSeconds);
                 // Runtime copy only: the authored document is never touched, so Stop restores it.
                 fps::gameplay::applyBodyTransforms(runtimeScene, frame.bodies);
+                // ADR 0047: broken destructibles leave the runtime copy; their debris is drawn
+                // below with the other presentation entities.
+                for (const auto brokenId : frame.destruction.broken)
+                    if (runtimeScene.find(brokenId))
+                        (void)runtimeScene.destroy(brokenId);
+                for (const auto &broken : frame.destruction.breaks)
+                    log.info("subsystem=destruction event=" +
+                             std::string(broken.fractured ? "break" : "dent") +
+                             " entity=" + std::to_string(broken.entity) +
+                             " fragments=" + std::to_string(broken.fragments));
                 graphRuntime.advance(deltaSeconds);
                 for (const auto &hit : frame.combat.damageEvents)
                     graphRuntime.hit(hit.target, hit.damage);
@@ -6711,6 +6887,10 @@ int main() {
                     characterEntities.insert(characterEntities.end(), effects.begin(),
                                              effects.end());
                     weaponAudio.play(audio, playFeedback.sounds(), oneShotPlayback);
+                    characterEntities.insert(characterEntities.end(),
+                                             frame.destruction.debris.begin(),
+                                             frame.destruction.debris.end());
+                    weaponAudio.play(audio, frame.destruction.sounds, oneShotPlayback);
                     const auto shake = playFeedback.shake();
                     playCamera->pitch = std::clamp(playCamera->pitch + shake.pitch, -1.5f, 1.5f);
                     playCamera->yaw += shake.yaw;

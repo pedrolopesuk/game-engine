@@ -134,6 +134,8 @@ struct Player::Impl {
     PlayerConfig config;
     physics::World world;
     Combat combat;
+    gameplay::Destruction destruction{std::span<const scene::Entity>{}};
+    float weaponDamage = 0;
     core::FixedStepper stepper;
     core::Camera camera;
     core::Vec3 previous;
@@ -154,7 +156,9 @@ struct Player::Impl {
     Impl(std::span<const scene::Entity> entities, const PlayerConfig &config,
          const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics)
         : config(config),
-          world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed, worldPhysics}) {
+          world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed, worldPhysics}),
+          destruction(entities), weaponDamage(weapon.damage) {
+        destruction.attach(world);
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
             // Combat requires a target; a targetless scene still plays movement with no boards.
@@ -241,6 +245,11 @@ struct Player::Impl {
                                                 static_cast<float>(core::simulationStepSeconds));
                 // Bullets push what they hit (ADR 0046): dynamic bodies only, mass-scaled.
                 applyShotImpulses(world, events);
+                // ADR 0047: shots damage destructibles; impacts and debris advance per tick.
+                if (!destruction.empty()) {
+                    destruction.applyShots(events, weaponDamage);
+                    destruction.step(world, static_cast<float>(core::simulationStepSeconds));
+                }
                 combatEvents.dryFire = combatEvents.dryFire || events.dryFire;
                 combatEvents.shots += events.shots;
                 combatEvents.hits += events.hits;
@@ -259,6 +268,13 @@ struct Player::Impl {
             }
             ++ticks;
         }
+        PlayerFrame::Destruction destroyed;
+        if (!destruction.empty()) {
+            destroyed.broken = destruction.broken();
+            destroyed.debris = destruction.entities(world);
+            destroyed.breaks = destruction.takeBreaks();
+            destroyed.sounds = destruction.takeSounds();
+        }
         const auto state = world.state();
         const auto alpha = static_cast<float>(plan.alpha);
         camera.position = {previous.x + (state.feet.x - previous.x) * alpha,
@@ -273,7 +289,8 @@ struct Player::Impl {
                 plan.droppedSeconds,
                 health,
                 alive,
-                world.dynamicBodyTransforms()};
+                world.dynamicBodyTransforms(),
+                std::move(destroyed)};
     }
 };
 
@@ -289,6 +306,9 @@ Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &conf
 Player::~Player() = default;
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {
     return impl->advance(input, clampedSeconds);
+}
+int Player::applyRadialDamage(core::Vec3 center, float radius, float damage) {
+    return impl->destruction.applyRadialDamage(center, radius, damage);
 }
 
 } // namespace fps::gameplay

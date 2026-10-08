@@ -5,6 +5,7 @@
 #include "engine/physics/world.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
+#include "gameplay/fps/destruction.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -38,6 +39,14 @@ struct PlayerFrame {
     bool alive = true;
     // Latest dynamic/kinematic scene body poses after this advance (see body-sync.hpp).
     std::vector<physics::BodyTransform> bodies;
+    // Runtime destruction (ADR 0047): every entity broken so far (hide these), live debris and
+    // particle render entities, and this advance's break events and sounds.
+    struct Destruction {
+        std::vector<std::uint64_t> broken;
+        std::vector<scene::Entity> debris;
+        std::vector<BreakEvent> breaks;
+        std::vector<SoundRequest> sounds;
+    } destruction;
 };
 
 // Presentation look consumes each mouse count once. Simulation buffers jump/reset press
@@ -56,6 +65,8 @@ class Player {
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
     PlayerFrame advance(const core::InputState &input, double clampedSeconds);
+    // Damages destructibles around `center` (explosions; ADR 0047). Returns how many were hit.
+    int applyRadialDamage(core::Vec3 center, float radius, float damage);
 
   private:
     struct Impl;

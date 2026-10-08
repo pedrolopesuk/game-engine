@@ -19,6 +19,7 @@ dependency "gameobject://gameobjects/arena-crate-wide.fpsobj" "mesh://third-part
 dependency "gameobject://gameobjects/arena-dynamic-cube.fpsobj" "image://third-party/polyhaven/wooden_crate_01/textures/wooden_crate_01_diff_1k.jpg"
 dependency "gameobject://gameobjects/arena-dynamic-cube.fpsobj" "mesh://third-party/polyhaven/wooden_crate_01/wooden_crate_01.gltf"
 dependency "gameobject://gameobjects/arena-floor.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
+dependency "gameobject://gameobjects/arena-glass-pane.fpsobj" "image://materials/white.png"
 dependency "gameobject://gameobjects/arena-platform.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
 dependency "gameobject://gameobjects/arena-wall.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
 dependency "gameobject://gameobjects/signal-emitter.fpsobj" "audio://audio/signal-loop.wav"

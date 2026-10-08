@@ -121,6 +121,105 @@ struct WeaponComponent {
     bool operator==(const WeaponComponent &) const = default;
 };
 
+// Chaos-style destruction settings (ADR 0047). Authored data only: gameplay::Destruction owns the
+// runtime health, fracture and debris. Presets fill every field; Custom keeps edited values.
+enum class DestructibleMaterial : std::uint8_t {
+    Glass = 0,
+    Wood = 1,
+    Concrete = 2,
+    Metal = 3,
+    Custom = 4
+};
+
+struct DestructibleComponent {
+    bool enabled = true;
+    DestructibleMaterial material = DestructibleMaterial::Wood;
+    float health = 120;           // damage points absorbed before breaking (1..100000)
+    int fragmentCount = 10;       // pieces the bounds are sliced into (2..64)
+    float impulseThreshold = 400; // contact impulse (N s) that breaks it; 0 = never (0..1e6)
+    float debrisLifetime = 10;    // seconds a piece lives (0.1..120)
+    float debrisFade = 2;         // final seconds over which a piece shrinks away (0..10)
+    bool debrisCollision = true;  // pieces block the player and bullets; off = floor only
+    float massScale = 1;          // multiplies the material density of every piece (0.01..10)
+    float breakImpulse = 2.5f;    // outward launch speed of pieces in m/s (0..50)
+    float spread = .5f;           // 0 = clean radial burst, 1 = fully random directions
+    float splinter = .8f;         // 0 = chunky blocks, 1 = long splinters along the longest axis
+    bool fractures = true;        // false = dents/sparks only (Metal); the object never breaks
+    bool operator==(const DestructibleComponent &) const = default;
+};
+
+// Material defaults. Glass: fragile, many sharp shards, wide fast spray, short-lived. Wood:
+// medium, elongated planks. Concrete: tough, chunky blocks plus dust. Metal: does not fracture.
+inline DestructibleComponent destructiblePreset(DestructibleMaterial material) {
+    DestructibleComponent preset;
+    preset.material = material;
+    switch (material) {
+    case DestructibleMaterial::Glass:
+        preset.health = 20;
+        preset.fragmentCount = 24;
+        preset.impulseThreshold = 25;
+        preset.debrisLifetime = 4;
+        preset.debrisFade = 1;
+        preset.breakImpulse = 4;
+        preset.spread = .9f;
+        preset.splinter = .2f;
+        break;
+    case DestructibleMaterial::Wood:
+    case DestructibleMaterial::Custom:
+        break; // the default-constructed values are the Wood preset
+    case DestructibleMaterial::Concrete:
+        preset.health = 600;
+        preset.fragmentCount = 8;
+        preset.impulseThreshold = 20000;
+        preset.debrisLifetime = 15;
+        preset.debrisFade = 3;
+        preset.breakImpulse = 1.5f;
+        preset.spread = .3f;
+        preset.splinter = 0;
+        break;
+    case DestructibleMaterial::Metal:
+        preset.health = 5000;
+        preset.fragmentCount = 4;
+        preset.impulseThreshold = 0;
+        preset.debrisLifetime = 20;
+        preset.debrisFade = 3;
+        preset.breakImpulse = 1;
+        preset.spread = .2f;
+        preset.splinter = 0;
+        preset.fractures = false;
+        break;
+    }
+    return preset;
+}
+
+// Null when every field is inside its supported range, otherwise the first offending field.
+inline const char *destructibleError(const DestructibleComponent &value) {
+    const auto inRange = [](float number, float low, float high) {
+        return number >= low && number <= high; // false for NaN
+    };
+    if (static_cast<unsigned>(value.material) > static_cast<unsigned>(DestructibleMaterial::Custom))
+        return "material";
+    if (!inRange(value.health, 1, 100000))
+        return "health";
+    if (value.fragmentCount < 2 || value.fragmentCount > 64)
+        return "fragments";
+    if (!inRange(value.impulseThreshold, 0, 1000000))
+        return "impulse-threshold";
+    if (!inRange(value.debrisLifetime, .1f, 120))
+        return "debris-lifetime";
+    if (!inRange(value.debrisFade, 0, 10))
+        return "debris-fade";
+    if (!inRange(value.massScale, .01f, 10))
+        return "mass-scale";
+    if (!inRange(value.breakImpulse, 0, 50))
+        return "break-impulse";
+    if (!inRange(value.spread, 0, 1))
+        return "spread";
+    if (!inRange(value.splinter, 0, 1))
+        return "splinter";
+    return nullptr;
+}
+
 struct WeaponComponentOverrides {
     std::optional<float> damage;
     std::optional<float> fireInterval;
@@ -145,7 +244,7 @@ struct GameObjectInstance {
 
 using GameObjectComponent =
     std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
-                 AudioEmitterComponent, ScriptComponent>;
+                 AudioEmitterComponent, ScriptComponent, DestructibleComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

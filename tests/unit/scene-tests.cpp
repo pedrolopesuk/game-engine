@@ -324,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..12");
+                "unsupported version 99 for fps-scene; expected 1..13");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -541,9 +541,9 @@ int main() {
             std::ifstream saved(file, std::ios::binary);
             const std::string text{std::istreambuf_iterator<char>(saved),
                                    std::istreambuf_iterator<char>()};
-            require(text.rfind("fps-scene 12\n", 0) == 0 &&
-                        text.find("\neditor 1\nend\n") != std::string::npos,
-                    "scene v12 must write the editor record before end");
+            require(text.rfind("fps-scene 13\n", 0) == 0 &&
+                        text.find("\neditor 1\ndestructible 0\nend\n") != std::string::npos,
+                    "scene v13 must write the editor and destructible records before end");
         }
         const auto reloadedSolid = scene::Scene::load(file);
         require(reloadedSolid.sameContent(solid) && reloadedSolid.find(9)->solidInEditor,

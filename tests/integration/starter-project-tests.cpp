@@ -78,11 +78,11 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
-        require(authored.entities().size() == 58, "starter scene must contain the showcase layout, "
+        require(authored.entities().size() == 61, "starter scene must contain the showcase layout, "
                                                   "targets, props, banner, emitter and bot");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
-        require(authoredSceneBytes.starts_with("fps-scene 12\n"),
-                "the starter scene must be stored in the current v12 format");
+        require(authoredSceneBytes.starts_with("fps-scene 13\n"),
+                "the starter scene must be stored in the current v13 format");
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
@@ -407,7 +407,7 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 58,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 61,
                 "starter project scene must survive project-backed save/reload unchanged");
         const auto copiedSceneBytesBeforeNavigation = fileContents(copiedProject.sceneFile());
         resources::ResourceManager copiedResources(copiedProject.assetRoot());

@@ -38,6 +38,12 @@ std::vector<std::string> WeaponAudio::clipPaths(SoundCue cue) {
         return variations("impact-target", 3);
     case SoundCue::ShellCasing:
         return variations("shell-casing", 3);
+    case SoundCue::GlassBreak:
+        return variations("glass-break", 3);
+    case SoundCue::WoodBreak:
+        return variations("wood-break", 3);
+    case SoundCue::ConcreteBreak:
+        return variations("concrete-break", 3);
     case SoundCue::Count:
         break;
     }
@@ -73,7 +79,11 @@ void WeaponAudio::play(audio::AudioSystem &audio, std::span<const SoundRequest> 
             continue;
         const auto &clip = clips[index][next[index]++ % clips[index].size()];
         // The player's own gun is the loudest, most important voice; casings the least.
+        const bool breaking = request.cue == SoundCue::GlassBreak ||
+                              request.cue == SoundCue::WoodBreak ||
+                              request.cue == SoundCue::ConcreteBreak;
         const int priority = request.cue == SoundCue::Shot          ? 20
+                             : breaking                             ? 10
                              : request.cue == SoundCue::ShellCasing ? -10
                                                                     : 0;
         const auto played = audio.play(clip, {.position = request.position,

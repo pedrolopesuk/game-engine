@@ -612,6 +612,20 @@ void runApplication(const ApplicationOptions &options) {
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
                     if (gameplay::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
                         renderer->setScenario(runtimeEntities);
+                    // ADR 0047: broken destructibles leave the runtime scene (Return restores
+                    // them); their debris is appended with the other presentation entities.
+                    const auto &broken = playerFrame.destruction.broken;
+                    if (std::erase_if(runtimeEntities, [&](const scene::Entity &entity) {
+                            return std::find(broken.begin(), broken.end(), entity.id) !=
+                                   broken.end();
+                        }) > 0)
+                        renderer->setScenario(runtimeEntities);
+                    for (const auto &event : playerFrame.destruction.breaks)
+                        log.info("subsystem=destruction event=" +
+                                 std::string(event.fractured ? "break" : "dent") +
+                                 " entity=" + std::to_string(event.entity) +
+                                 " fragments=" + std::to_string(event.fragments));
+                    weaponAudio.play(audio, playerFrame.destruction.sounds, activeAudio);
                     camera = playerFrame.camera;
                     graphRuntime.advance(frame.clampedSeconds);
                     for (const auto &hit : playerFrame.combat.damageEvents)
@@ -758,6 +772,9 @@ void runApplication(const ApplicationOptions &options) {
                                            paused ? 0.f : static_cast<float>(frame.clampedSeconds));
                     const auto &effects = weaponFeedback.entities();
                     characterScene.insert(characterScene.end(), effects.begin(), effects.end());
+                    characterScene.insert(characterScene.end(),
+                                          playerFrame.destruction.debris.begin(),
+                                          playerFrame.destruction.debris.end());
                     renderer->setScenario(characterScene);
                     weaponAudio.play(audio, weaponFeedback.sounds(), activeAudio);
                     const auto shake = weaponFeedback.shake();

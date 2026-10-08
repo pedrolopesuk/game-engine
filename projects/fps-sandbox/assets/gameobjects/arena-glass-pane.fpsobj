@@ -1,0 +1,29 @@
+fps-game-object 2
+name "Glass Pane"
+component mesh
+mesh ""
+texture "materials/white.png"
+tint 0.55 0.74 0.82 1
+tiling 1
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+endcomponent
+component destructible
+enabled 1
+material 0
+health 20
+fragments 24
+impulse-threshold 25
+debris-lifetime 4
+debris-fade 1
+debris-collision 1
+mass-scale 1
+break-impulse 4
+spread 0.9
+splinter 0.2
+fractures 1
+endcomponent

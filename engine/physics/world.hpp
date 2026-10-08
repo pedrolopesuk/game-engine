@@ -81,6 +81,21 @@ struct BodyTransform {
     core::Vec3 rotation;
 };
 
+// Runtime body creation options (ADR 0047). `debris` bodies collide with static/target geometry
+// only: they rest on the floor but never block the player, other moving bodies or queries.
+struct BodyOptions {
+    core::Vec3 angularVelocity{};
+    bool debris = false;
+};
+
+// Strongest contact a body took since the last takeContactImpacts(): the estimated normal impulse
+// (N s) of a newly started contact, from relative normal speed times the pair's reduced mass.
+struct ContactImpact {
+    std::uint64_t entity = 0;
+    float impulse = 0;
+    core::Vec3 point;
+};
+
 struct DebugLine {
     core::Vec3 from;
     core::Vec3 to;
@@ -134,6 +149,18 @@ class World {
     // Current poses of every dynamic/kinematic scene-built body, in scene entity order. Static
     // bodies are never reported, so callers can write the result back without moving them.
     std::vector<BodyTransform> dynamicBodyTransforms() const;
+    // Pose of one scene-built or runtime body (any motion type); nullopt for unknown ids.
+    std::optional<BodyTransform> bodyTransform(std::uint64_t entity) const;
+    // Runtime body lifetime (ADR 0047): adds a body built exactly like a scene entity's collider
+    // (shape None, id 0 or an id already present are rejected and return false); removeBody
+    // destroys it, its joints and its drag/impact bookkeeping. Both are main-thread only.
+    bool addBody(const scene::Entity &entity, const BodyOptions &options = {});
+    bool removeBody(std::uint64_t entity);
+    std::size_t bodyCount() const;
+    // Opt a body into contact impact reporting; impacts accumulate (strongest per body) until
+    // takeContactImpacts() returns and clears them.
+    bool setImpactReporting(std::uint64_t entity, bool enabled);
+    std::vector<ContactImpact> takeContactImpacts();
     DebugDrawData exportDebugDraw() const;
 
   private:

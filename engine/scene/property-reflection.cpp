@@ -163,6 +163,27 @@ constexpr PropertyFieldDescriptor audioFields[]{
     FIELD(AudioEmitterComponent, priority, "priority", Integer, "Audio", -100.0, 100.0)};
 constexpr PropertyFieldDescriptor scriptFields[]{FIELD(
     ScriptComponent, graphResource, "graph", Resource, "Scripting", std::nullopt, std::nullopt)};
+constexpr EnumValueDescriptor destructibleMaterialValues[]{
+    {"glass", 0}, {"wood", 1}, {"concrete", 2}, {"metal", 3}, {"custom", 4}};
+constexpr PropertyFieldDescriptor destructibleFields[]{
+    FIELD(DestructibleComponent, enabled, "enabled", Boolean, "Destruction", std::nullopt,
+          std::nullopt),
+    ENUM_FIELD(DestructibleComponent, material, "material", "Destruction",
+               destructibleMaterialValues),
+    FIELD(DestructibleComponent, health, "health", Number, "Destruction", 1.0, 100000.0),
+    FIELD(DestructibleComponent, fragmentCount, "fragments", Integer, "Destruction", 2.0, 64.0),
+    FIELD(DestructibleComponent, impulseThreshold, "impulse-threshold", Number, "Destruction", 0.0,
+          1000000.0),
+    FIELD(DestructibleComponent, debrisLifetime, "debris-lifetime", Number, "Debris", 0.1, 120.0),
+    FIELD(DestructibleComponent, debrisFade, "debris-fade", Number, "Debris", 0.0, 10.0),
+    FIELD(DestructibleComponent, debrisCollision, "debris-collision", Boolean, "Debris",
+          std::nullopt, std::nullopt),
+    FIELD(DestructibleComponent, massScale, "mass-scale", Number, "Debris", 0.01, 10.0),
+    FIELD(DestructibleComponent, breakImpulse, "break-impulse", Number, "Debris", 0.0, 50.0),
+    FIELD(DestructibleComponent, spread, "spread", Number, "Debris", 0.0, 1.0),
+    FIELD(DestructibleComponent, splinter, "splinter", Number, "Debris", 0.0, 1.0),
+    FIELD(DestructibleComponent, fractures, "fractures", Boolean, "Destruction", std::nullopt,
+          std::nullopt)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -170,7 +191,8 @@ constexpr PropertyTypeDescriptor types[]{
     {"weapon", "Weapon", weaponFields, std::size(weaponFields)},
     {"animation", "Animation", animationFields, std::size(animationFields)},
     {"audio-emitter", "Audio", audioFields, std::size(audioFields)},
-    {"script", "Scripting", scriptFields, std::size(scriptFields)}};
+    {"script", "Scripting", scriptFields, std::size(scriptFields)},
+    {"destructible", "Destruction", destructibleFields, std::size(destructibleFields)}};
 
 } // namespace
 
@@ -189,6 +211,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "animation";
             else if constexpr (std::is_same_v<T, AudioEmitterComponent>)
                 name = "audio-emitter";
+            else if constexpr (std::is_same_v<T, DestructibleComponent>)
+                name = "destructible";
             else
                 name = "script";
             return propertyType(name);

@@ -13,14 +13,16 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace fps::editor {
 
 struct SharedSections {
-    bool rendering = false;  // every actor is a plain (non-Blueprint) actor
-    bool collision = false;  // every actor owns an editable scene collider (plain actors)
-    bool gameObject = false; // every actor is an instance of the same Blueprint
+    bool rendering = false;    // every actor is a plain (non-Blueprint) actor
+    bool collision = false;    // every actor owns an editable scene collider (plain actors)
+    bool gameObject = false;   // every actor is an instance of the same Blueprint
+    bool destructible = false; // every actor can carry destruction settings (ADR 0047)
 };
 
 inline SharedSections sharedSections(std::span<const scene::Entity *const> entities) {
@@ -32,6 +34,7 @@ inline SharedSections sharedSections(std::span<const scene::Entity *const> entit
                     [](const scene::Entity *entity) { return !entity->gameObject; });
     shared.rendering = allPlain;
     shared.collision = allPlain;
+    shared.destructible = true;
     const auto &first = entities.front()->gameObject;
     shared.gameObject =
         first && std::all_of(entities.begin(), entities.end(), [&](const scene::Entity *entity) {
@@ -77,6 +80,25 @@ struct WeaponMixed {
     bool range = false;
 };
 
+// Destructible fields whose values differ (ADR 0047). `present` differs when only some actors
+// carry their own settings.
+struct DestructibleMixed {
+    bool present = false;
+    bool enabled = false;
+    bool material = false;
+    bool health = false;
+    bool fragmentCount = false;
+    bool impulseThreshold = false;
+    bool debrisLifetime = false;
+    bool debrisFade = false;
+    bool debrisCollision = false;
+    bool massScale = false;
+    bool breakImpulse = false;
+    bool spread = false;
+    bool splinter = false;
+    bool fractures = false;
+};
+
 struct EntityMixed {
     std::array<bool, 3> position{};
     std::array<bool, 3> rotation{};
@@ -87,6 +109,7 @@ struct EntityMixed {
     bool solidInEditor = false;
     ColliderMixed collider;
     WeaponMixed weapon;
+    DestructibleMixed destructible;
 };
 
 namespace detail {
@@ -160,6 +183,29 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
     mixed.weapon.reserve = weapon(&Weapon::reserve);
     mixed.weapon.reloadSeconds = weapon(&Weapon::reloadSeconds);
     mixed.weapon.range = weapon(&Weapon::range);
+    auto &destructible = mixed.destructible;
+    destructible.present =
+        mixedValue(entities, [](const scene::Entity &e) { return e.destructible.has_value(); });
+    const auto field = [&](auto member) {
+        return mixedValue(entities, [&](const scene::Entity &e) {
+            using Value = std::decay_t<decltype(scene::DestructibleComponent{}.*member)>;
+            return e.destructible ? std::optional<Value>((*e.destructible).*member) : std::nullopt;
+        });
+    };
+    using Destructible = scene::DestructibleComponent;
+    destructible.enabled = field(&Destructible::enabled);
+    destructible.material = field(&Destructible::material);
+    destructible.health = field(&Destructible::health);
+    destructible.fragmentCount = field(&Destructible::fragmentCount);
+    destructible.impulseThreshold = field(&Destructible::impulseThreshold);
+    destructible.debrisLifetime = field(&Destructible::debrisLifetime);
+    destructible.debrisFade = field(&Destructible::debrisFade);
+    destructible.debrisCollision = field(&Destructible::debrisCollision);
+    destructible.massScale = field(&Destructible::massScale);
+    destructible.breakImpulse = field(&Destructible::breakImpulse);
+    destructible.spread = field(&Destructible::spread);
+    destructible.splinter = field(&Destructible::splinter);
+    destructible.fractures = field(&Destructible::fractures);
     return mixed;
 }
 
@@ -229,6 +275,30 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
     copyIfEdited(from.angularDamping, to.angularDamping, collider.angularDamping);
     copyIfEdited(from.enableGravity, to.enableGravity, collider.enableGravity);
     copyIfEdited(from.dragCoefficient, to.dragCoefficient, collider.dragCoefficient);
+    // Destruction settings (ADR 0047): adding/removing the actor's own settings copies as a
+    // whole; otherwise only the edited fields are copied, seeding actors that had none.
+    if (before.destructible.has_value() != after.destructible.has_value()) {
+        target.destructible = after.destructible;
+    } else if (before.destructible && after.destructible &&
+               !(*before.destructible == *after.destructible)) {
+        auto value = target.destructible.value_or(*before.destructible);
+        const auto &old = *before.destructible;
+        const auto &edited = *after.destructible;
+        copyIfEdited(old.enabled, edited.enabled, value.enabled);
+        copyIfEdited(old.material, edited.material, value.material);
+        copyIfEdited(old.health, edited.health, value.health);
+        copyIfEdited(old.fragmentCount, edited.fragmentCount, value.fragmentCount);
+        copyIfEdited(old.impulseThreshold, edited.impulseThreshold, value.impulseThreshold);
+        copyIfEdited(old.debrisLifetime, edited.debrisLifetime, value.debrisLifetime);
+        copyIfEdited(old.debrisFade, edited.debrisFade, value.debrisFade);
+        copyIfEdited(old.debrisCollision, edited.debrisCollision, value.debrisCollision);
+        copyIfEdited(old.massScale, edited.massScale, value.massScale);
+        copyIfEdited(old.breakImpulse, edited.breakImpulse, value.breakImpulse);
+        copyIfEdited(old.spread, edited.spread, value.spread);
+        copyIfEdited(old.splinter, edited.splinter, value.splinter);
+        copyIfEdited(old.fractures, edited.fractures, value.fractures);
+        target.destructible = value;
+    }
     // Blueprint instance overrides (only between instances of the same Blueprint).
     if (target.gameObject && before.gameObject && after.gameObject &&
         target.gameObject->blueprintResource == after.gameObject->blueprintResource) {

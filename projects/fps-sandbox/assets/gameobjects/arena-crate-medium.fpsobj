@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 2
 name "Military Crate"
 component mesh
 mesh "third-party/polyhaven/wooden_military_crate/wooden_military_crate.gltf"
@@ -11,4 +11,19 @@ shape 1
 motion 0
 collision 1
 query 1
+endcomponent
+component destructible
+enabled 1
+material 1
+health 120
+fragments 10
+impulse-threshold 400
+debris-lifetime 10
+debris-fade 2
+debris-collision 1
+mass-scale 1
+break-impulse 2.5
+spread 0.5
+splinter 0.8
+fractures 1
 endcomponent

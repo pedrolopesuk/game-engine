@@ -4,11 +4,15 @@
 #include "engine/scene/game-object-components.hpp"
 #include "engine/scene/scene.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 namespace fps::scene {
+
+// .fpsobj version 2 adds the destructible component (ADR 0047); version 1 still loads.
+inline constexpr std::uint32_t gameObjectFormatVersion = 2;
 
 struct GameObjectBlueprint {
     std::string displayName;

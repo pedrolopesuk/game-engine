@@ -14,6 +14,7 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -31,6 +32,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -90,6 +92,8 @@ constexpr JPH::ObjectLayer characterQueryLayer = 1;
 constexpr JPH::ObjectLayer targetLayer = 2;
 // Dynamic/kinematic scene bodies: collide with everything, including each other.
 constexpr JPH::ObjectLayer movingLayer = 3;
+// Non-blocking debris (ADR 0047): rests on static/target geometry only.
+constexpr JPH::ObjectLayer debrisLayer = 4;
 
 struct BodyMetadata {
     JPH::BodyID id;
@@ -147,15 +151,19 @@ class LayerPairs final : public JPH::ObjectLayerPairFilter {
         const auto solid = [](JPH::ObjectLayer layer) {
             return layer == staticLayer || layer == targetLayer || layer == movingLayer;
         };
+        const auto ground = [](JPH::ObjectLayer layer) {
+            return layer == staticLayer || layer == targetLayer;
+        };
         return (a == characterQueryLayer && solid(b)) || (b == characterQueryLayer && solid(a)) ||
-               (a == movingLayer && solid(b)) || (b == movingLayer && solid(a));
+               (a == movingLayer && solid(b)) || (b == movingLayer && solid(a)) ||
+               (a == debrisLayer && ground(b)) || (b == debrisLayer && ground(a));
     }
 };
 
 class BroadPairs final : public JPH::ObjectVsBroadPhaseLayerFilter {
   public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer) const override {
-        return layer == characterQueryLayer || layer == movingLayer;
+        return layer == characterQueryLayer || layer == movingLayer || layer == debrisLayer;
     }
 };
 
@@ -191,10 +199,188 @@ struct World::Impl {
     };
     std::vector<DragBody> dragBodies;
     CharacterSettings tuning;
+    static constexpr JPH::uint maxBodies = 1024;
+
+    // Strongest new-contact impulse per reporting body since the last take (ADR 0047).
+    struct Impact {
+        JPH::BodyID id;
+        float impulse = 0;
+        core::Vec3 point;
+    };
+    class ImpactListener final : public JPH::ContactListener {
+      public:
+        explicit ImpactListener(Impl &owner) : owner(owner) {}
+        void OnContactAdded(const JPH::Body &first, const JPH::Body &second,
+                            const JPH::ContactManifold &manifold, JPH::ContactSettings &) override {
+            const bool firstReports = owner.reporting.contains(first.GetID().GetIndex());
+            const bool secondReports = owner.reporting.contains(second.GetID().GetIndex());
+            if (!firstReports && !secondReports)
+                return;
+            const auto inverseMass = [](const JPH::Body &body) {
+                return body.IsDynamic() ? body.GetMotionProperties()->GetInverseMass() : 0.f;
+            };
+            const float inverse = inverseMass(first) + inverseMass(second);
+            if (inverse <= 0)
+                return;
+            const float closing = std::abs((second.GetLinearVelocity() - first.GetLinearVelocity())
+                                               .Dot(manifold.mWorldSpaceNormal));
+            const float impulse = closing / inverse;
+            const auto point = manifold.mRelativeContactPointsOn1.empty()
+                                   ? manifold.mBaseOffset
+                                   : manifold.GetWorldSpaceContactPointOn1(0);
+            if (firstReports)
+                owner.recordImpact(first.GetID(), impulse, value(JPH::Vec3(point)));
+            if (secondReports)
+                owner.recordImpact(second.GetID(), impulse, value(JPH::Vec3(point)));
+        }
+
+      private:
+        Impl &owner;
+    };
+    std::unordered_set<JPH::uint32> reporting;
+    std::vector<Impact> impacts;
+    ImpactListener impactListener{*this};
+
+    void recordImpact(JPH::BodyID id, float impulse, core::Vec3 point) {
+        if (!std::isfinite(impulse) || !finite(point))
+            return;
+        for (auto &impact : impacts)
+            if (impact.id == id) {
+                if (impulse > impact.impulse)
+                    impact = {id, impulse, point};
+                return;
+            }
+        impacts.push_back({id, impulse, point});
+    }
+
+    static JPH::Quat quaternion(core::Vec3 radians) {
+        const JPH::Quat x = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), radians.x);
+        const JPH::Quat y = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), radians.y);
+        const JPH::Quat z = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), radians.z);
+        return z * y * x; // Matches core::modelMatrix order (X then Y then Z).
+    }
+
+    static JPH::RefConst<JPH::Shape> shapeFor(const scene::Entity &entity) {
+        // Editors produce thin (planes), zero and negative scales; Jolt asserts on degenerate
+        // extents and on a convex radius larger than the thinnest box half extent.
+        static constexpr float minimumHalfExtent = .001f;
+        const auto half = [](float scale) {
+            return std::max(std::abs(scale) * .5f, minimumHalfExtent);
+        };
+        const auto &s = entity.transform.scale;
+        switch (entity.collider.shape) {
+        case scene::ColliderShape::Box: {
+            const JPH::Vec3 extents(half(s.x), half(s.y), half(s.z));
+            const float convexRadius =
+                std::min(JPH::cDefaultConvexRadius, extents.ReduceMin() * .5f);
+            return new JPH::BoxShape(extents, convexRadius);
+        }
+        case scene::ColliderShape::Sphere:
+            return new JPH::SphereShape(half(s.x));
+        case scene::ColliderShape::Capsule: {
+            const float radius = std::min(half(s.x), half(s.z));
+            const float halfHeight = half(s.y) - radius;
+            if (halfHeight <= minimumHalfExtent)
+                return new JPH::SphereShape(radius);
+            return new JPH::CapsuleShape(halfHeight, radius);
+        }
+        case scene::ColliderShape::None:
+            return nullptr;
+        }
+        return nullptr;
+    }
+
+    // Builds one entity's collider body; false (nothing created) for shape None.
+    bool createBody(const scene::Entity &entity, const BodyOptions &options) {
+        auto &interface = system.GetBodyInterface();
+        const auto shape = shapeFor(entity);
+        if (!shape)
+            return false;
+        // A dynamic collider with physics collision disabled would be a sensor falling
+        // forever; it is held kinematic so query-only entities never move by themselves.
+        const auto motion = entity.collider.motion == scene::ColliderMotion::Dynamic
+                                ? (entity.collider.collisionEnabled ? JPH::EMotionType::Dynamic
+                                                                    : JPH::EMotionType::Kinematic)
+                            : entity.collider.motion == scene::ColliderMotion::Kinematic
+                                ? JPH::EMotionType::Kinematic
+                                : JPH::EMotionType::Static;
+        const JPH::ObjectLayer layer = motion != JPH::EMotionType::Static
+                                           ? (options.debris ? debrisLayer : movingLayer)
+                                       : entity.collider.target != 0 ? targetLayer
+                                                                     : staticLayer;
+        JPH::BodyCreationSettings body(shape,
+                                       JPH::RVec3(entity.transform.position.x,
+                                                  entity.transform.position.y,
+                                                  entity.transform.position.z),
+                                       quaternion(entity.transform.rotation), motion, layer);
+        body.mUserData = entity.collider.target;
+        body.mIsSensor = !entity.collider.collisionEnabled;
+        body.mFriction = entity.collider.friction;
+        body.mRestitution = entity.collider.restitution;
+        if (motion == JPH::EMotionType::Dynamic) {
+            // ADR 0038: explicit mass keeps the shape's inertia distribution; 0 = automatic
+            // from shape volume at Jolt's default density (1000 kg/m^3).
+            if (entity.collider.massKg > 0) {
+                body.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                body.mMassPropertiesOverride.mMass = entity.collider.massKg;
+            }
+            body.mLinearDamping = entity.collider.linearDamping;
+            body.mAngularDamping = entity.collider.angularDamping;
+            body.mGravityFactor = entity.collider.enableGravity ? 1.f : 0.f;
+            // ADR 0039: the authored launch velocity applies once, when Play builds the body.
+            const auto &v = entity.collider.initialVelocity;
+            body.mLinearVelocity = JPH::Vec3(v.x, v.y, v.z);
+            const auto &w = options.angularVelocity;
+            body.mAngularVelocity = JPH::Vec3(w.x, w.y, w.z);
+        }
+        const auto id = interface.CreateAndAddBody(body, motion == JPH::EMotionType::Dynamic
+                                                             ? JPH::EActivation::Activate
+                                                             : JPH::EActivation::DontActivate);
+        if (id.IsInvalid()) {
+            throw std::runtime_error("physics failed to create scene collision body");
+        }
+        if (motion == JPH::EMotionType::Dynamic && entity.collider.dragCoefficient > 0 &&
+            tuning.world.airDensity > 0) {
+            // F = 0.5 * rho * Cd * A * |v|^2; the constant part is cached per body.
+            const float factor = .5f * tuning.world.airDensity * entity.collider.dragCoefficient *
+                                 dragReferenceArea(entity);
+            if (factor > 0)
+                dragBodies.push_back({id, factor});
+        }
+        bodies.push_back(id);
+        bodyMetadata.push_back({id, entity.id, entity.collider.target, entity.collider.layer,
+                                entity.collider.mask, entity.collider.surfaceId,
+                                entity.collider.friction, entity.collider.restitution,
+                                entity.collider.queryEnabled && !options.debris});
+        debugShapes.push_back({entity.collider.shape, entity.transform.position,
+                               entity.transform.scale, entity.transform.rotation,
+                               entity.collider.layer, entity.id});
+        return true;
+    }
+
+    void destroyBody(JPH::BodyID id) {
+        for (auto constraint = constraints.begin(); constraint != constraints.end();) {
+            if ((*constraint)->GetBody1()->GetID() == id ||
+                (*constraint)->GetBody2()->GetID() == id) {
+                system.RemoveConstraint(constraint->GetPtr());
+                constraint = constraints.erase(constraint);
+            } else
+                ++constraint;
+        }
+        auto &interface = system.GetBodyInterface();
+        interface.RemoveBody(id);
+        interface.DestroyBody(id);
+        std::erase(bodies, id);
+        std::erase_if(dragBodies, [&](const DragBody &drag) { return drag.id == id; });
+        std::erase_if(impacts, [&](const Impact &impact) { return impact.id == id; });
+        reporting.erase(id.GetIndex());
+    }
 
     explicit Impl(std::span<const scene::Entity> entities, const CharacterSettings &settings)
         : tuning(settings) {
-        system.Init(64, 0, 128, 128, broadLayers, broadPairs, layerPairs);
+        // Room for the scene plus pooled runtime debris (ADR 0047).
+        system.Init(maxBodies, 0, 4096, 4096, broadLayers, broadPairs, layerPairs);
+        system.SetContactListener(&impactListener);
         // ADR 0039: scene bodies fall with the World Settings gravity; the character integrates
         // its own tuned gravity in step().
         system.SetGravity({0, settings.world.gravity, 0});
@@ -207,112 +393,14 @@ struct World::Impl {
                                         const JPH::Body &b, const JPH::SubShapeID &) {
             return std::max(a.GetRestitution(), b.GetRestitution());
         });
-        auto &interface = system.GetBodyInterface();
         bodies.reserve(entities.size());
-        const auto quaternion = [](core::Vec3 radians) {
-            const JPH::Quat x = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), radians.x);
-            const JPH::Quat y = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), radians.y);
-            const JPH::Quat z = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), radians.z);
-            return z * y * x; // Matches core::modelMatrix order (X then Y then Z).
-        };
-        const auto shapeFor = [](const scene::Entity &entity) -> JPH::RefConst<JPH::Shape> {
-            // Editors produce thin (planes), zero and negative scales; Jolt asserts on degenerate
-            // extents and on a convex radius larger than the thinnest box half extent.
-            static constexpr float minimumHalfExtent = .001f;
-            const auto half = [](float scale) {
-                return std::max(std::abs(scale) * .5f, minimumHalfExtent);
-            };
-            const auto &s = entity.transform.scale;
-            switch (entity.collider.shape) {
-            case scene::ColliderShape::Box: {
-                const JPH::Vec3 extents(half(s.x), half(s.y), half(s.z));
-                const float convexRadius =
-                    std::min(JPH::cDefaultConvexRadius, extents.ReduceMin() * .5f);
-                return new JPH::BoxShape(extents, convexRadius);
-            }
-            case scene::ColliderShape::Sphere:
-                return new JPH::SphereShape(half(s.x));
-            case scene::ColliderShape::Capsule: {
-                const float radius = std::min(half(s.x), half(s.z));
-                const float halfHeight = half(s.y) - radius;
-                if (halfHeight <= minimumHalfExtent)
-                    return new JPH::SphereShape(radius);
-                return new JPH::CapsuleShape(halfHeight, radius);
-            }
-            case scene::ColliderShape::None:
-                return nullptr;
-            }
-            return nullptr;
-        };
-        for (const auto &entity : entities) {
-            const auto shape = shapeFor(entity);
-            if (!shape) {
-                continue;
-            }
-            // A dynamic collider with physics collision disabled would be a sensor falling
-            // forever; it is held kinematic so query-only entities never move by themselves.
-            const auto motion =
-                entity.collider.motion == scene::ColliderMotion::Dynamic
-                    ? (entity.collider.collisionEnabled ? JPH::EMotionType::Dynamic
-                                                        : JPH::EMotionType::Kinematic)
-                : entity.collider.motion == scene::ColliderMotion::Kinematic
-                    ? JPH::EMotionType::Kinematic
-                    : JPH::EMotionType::Static;
-            const JPH::ObjectLayer layer = motion != JPH::EMotionType::Static ? movingLayer
-                                           : entity.collider.target != 0      ? targetLayer
-                                                                              : staticLayer;
-            JPH::BodyCreationSettings body(shape,
-                                           JPH::RVec3(entity.transform.position.x,
-                                                      entity.transform.position.y,
-                                                      entity.transform.position.z),
-                                           quaternion(entity.transform.rotation), motion, layer);
-            body.mUserData = entity.collider.target;
-            body.mIsSensor = !entity.collider.collisionEnabled;
-            body.mFriction = entity.collider.friction;
-            body.mRestitution = entity.collider.restitution;
-            if (motion == JPH::EMotionType::Dynamic) {
-                // ADR 0038: explicit mass keeps the shape's inertia distribution; 0 = automatic
-                // from shape volume at Jolt's default density (1000 kg/m^3).
-                if (entity.collider.massKg > 0) {
-                    body.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-                    body.mMassPropertiesOverride.mMass = entity.collider.massKg;
-                }
-                body.mLinearDamping = entity.collider.linearDamping;
-                body.mAngularDamping = entity.collider.angularDamping;
-                body.mGravityFactor = entity.collider.enableGravity ? 1.f : 0.f;
-                // ADR 0039: the authored launch velocity applies once, when Play builds the body.
-                const auto &v = entity.collider.initialVelocity;
-                body.mLinearVelocity = JPH::Vec3(v.x, v.y, v.z);
-            }
-            const auto id = interface.CreateAndAddBody(body, motion == JPH::EMotionType::Dynamic
-                                                                 ? JPH::EActivation::Activate
-                                                                 : JPH::EActivation::DontActivate);
-            if (id.IsInvalid()) {
-                throw std::runtime_error("physics failed to create scene collision body");
-            }
-            if (motion == JPH::EMotionType::Dynamic && entity.collider.dragCoefficient > 0 &&
-                settings.world.airDensity > 0) {
-                // F = 0.5 * rho * Cd * A * |v|^2; the constant part is cached per body.
-                const float factor = .5f * settings.world.airDensity *
-                                     entity.collider.dragCoefficient * dragReferenceArea(entity);
-                if (factor > 0)
-                    dragBodies.push_back({id, factor});
-            }
-            bodies.push_back(id);
-            bodyMetadata.push_back({id, entity.id, entity.collider.target, entity.collider.layer,
-                                    entity.collider.mask, entity.collider.surfaceId,
-                                    entity.collider.friction, entity.collider.restitution,
-                                    entity.collider.queryEnabled});
-            debugShapes.push_back({entity.collider.shape, entity.transform.position,
-                                   entity.transform.scale, entity.transform.rotation,
-                                   entity.collider.layer, entity.id});
-        }
+        for (const auto &entity : entities)
+            (void)createBody(entity, {});
         system.OptimizeBroadPhase();
         initializeCharacter(tuning);
     }
-
     explicit Impl(const CharacterSettings &settings) : tuning(settings) {
-        system.Init(64, 0, 128, 128, broadLayers, broadPairs, layerPairs);
+        system.Init(maxBodies, 0, 4096, 4096, broadLayers, broadPairs, layerPairs);
         system.SetGravity({0, -settings.gravity, 0});
         auto &interface = system.GetBodyInterface();
         bodies.reserve(scene::arenaBoxes.size() + scene::arenaTargets.size());
@@ -741,6 +829,79 @@ std::vector<BodyTransform> World::dynamicBodyTransforms() const {
                               value(body.GetRotation().GetEulerAngles())});
     }
     return transforms;
+}
+
+std::optional<BodyTransform> World::bodyTransform(std::uint64_t entity) const {
+    for (const auto &metadata : impl->bodyMetadata)
+        if (metadata.entity == entity && entity != 0) {
+            JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), metadata.id);
+            if (!lock.Succeeded())
+                return std::nullopt;
+            return BodyTransform{entity, value(lock.GetBody().GetPosition()),
+                                 value(lock.GetBody().GetRotation().GetEulerAngles())};
+        }
+    return std::nullopt;
+}
+
+bool World::addBody(const scene::Entity &entity, const BodyOptions &options) {
+    if (entity.id == 0 || !finite(entity.transform.position) || !finite(entity.transform.scale) ||
+        !finite(entity.transform.rotation) || !finite(options.angularVelocity) ||
+        !finite(entity.collider.initialVelocity))
+        return false;
+    if (std::any_of(impl->bodyMetadata.begin(), impl->bodyMetadata.end(),
+                    [&](const BodyMetadata &body) { return body.entity == entity.id; }))
+        return false;
+    if (impl->bodies.size() >= Impl::maxBodies)
+        return false;
+    return impl->createBody(entity, options);
+}
+
+bool World::removeBody(std::uint64_t entity) {
+    if (entity == 0)
+        return false;
+    const auto found =
+        std::find_if(impl->bodyMetadata.begin(), impl->bodyMetadata.end(),
+                     [&](const BodyMetadata &body) { return body.entity == entity; });
+    if (found == impl->bodyMetadata.end())
+        return false;
+    const auto id = found->id;
+    impl->bodyMetadata.erase(found);
+    std::erase_if(impl->debugShapes,
+                  [&](const DebugShape &shape) { return shape.entity == entity; });
+    impl->destroyBody(id);
+    return true;
+}
+
+std::size_t World::bodyCount() const {
+    return impl->bodies.size();
+}
+
+bool World::setImpactReporting(std::uint64_t entity, bool enabled) {
+    for (const auto &metadata : impl->bodyMetadata)
+        if (metadata.entity == entity && entity != 0) {
+            if (enabled)
+                impl->reporting.insert(metadata.id.GetIndex());
+            else
+                impl->reporting.erase(metadata.id.GetIndex());
+            return true;
+        }
+    return false;
+}
+
+std::vector<ContactImpact> World::takeContactImpacts() {
+    std::vector<ContactImpact> result;
+    result.reserve(impl->impacts.size());
+    for (const auto &impact : impl->impacts) {
+        const auto *metadata = metadataFor(impl->bodyMetadata, impact.id);
+        if (metadata && metadata->entity != 0)
+            result.push_back({metadata->entity, impact.impulse, impact.point});
+    }
+    impl->impacts.clear();
+    std::sort(result.begin(), result.end(),
+              [](const ContactImpact &left, const ContactImpact &right) {
+                  return left.entity < right.entity;
+              });
+    return result;
 }
 
 DebugDrawData World::exportDebugDraw() const {

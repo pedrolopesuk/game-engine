@@ -118,6 +118,8 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return AudioEmitterComponent{};
     if (name == "script")
         return ScriptComponent{};
+    if (name == "destructible")
+        return DestructibleComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -209,7 +211,7 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
-             audioEmitterCount = 0, scriptCount = 0;
+             audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -324,6 +326,11 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (!validResourcePath(value.graphResource, ".fpsgraph") ||
                         value.graphResource.empty())
                         add("script.graph", "script graph must be a project-relative .fpsgraph");
+                } else if constexpr (std::is_same_v<T, DestructibleComponent>) {
+                    ++destructibleCount;
+                    if (const char *field = destructibleError(value))
+                        add(std::string("destructible.") + field,
+                            "destructible value is outside its supported range");
                 }
             },
             component);
@@ -364,6 +371,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.audio-emitter", "only one AudioEmitterComponent is currently supported");
     if (scriptCount > 1)
         add("component.script", "only one ScriptComponent is currently supported");
+    if (destructibleCount > 1)
+        add("component.destructible", "only one DestructibleComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -384,7 +393,14 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
     std::ostringstream text;
     text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
-    text << "fps-game-object 1\nname " << std::quoted(blueprint.displayName) << '\n';
+    // ADR 0047: version 2 adds the destructible component. A Blueprint without one is still
+    // written as version 1 so existing assets keep their exact bytes and older readers.
+    const bool destructible =
+        std::any_of(blueprint.components.begin(), blueprint.components.end(), [](const auto &item) {
+            return std::holds_alternative<DestructibleComponent>(item);
+        });
+    text << "fps-game-object " << (destructible ? gameObjectFormatVersion : 1) << "\nname "
+         << std::quoted(blueprint.displayName) << '\n';
     for (const auto &component : blueprint.components)
         writeReflectedFields(text, component);
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -432,16 +448,26 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
         throw std::runtime_error("game-object resource '" + source.info.id.value +
                                  "': " + source.info.diagnostic.describe());
     try {
-        const auto migrated =
-            migrateVersionedDocument(source.data->contents, "fps-game-object", 1, {});
+        // v1 -> v2 adds no records, so the body is unchanged; v1 must not use v2 components.
+        static const std::vector<DocumentMigration> migrations{
+            {1, [](std::string_view body) { return std::string(body); }}};
+        std::uint32_t sourceVersion = 0;
+        {
+            std::istringstream header(
+                source.data->contents.substr(0, source.data->contents.find('\n')));
+            std::string signature;
+            header >> signature >> sourceVersion;
+        }
+        const auto migrated = migrateVersionedDocument(source.data->contents, "fps-game-object",
+                                                       gameObjectFormatVersion, migrations);
         std::istringstream input(migrated);
         const auto header = line(input, "header");
         std::istringstream headerInput(header);
         std::string signature;
         unsigned version = 0;
         if (!(headerInput >> signature >> version) || signature != "fps-game-object" ||
-            version != 1)
-            fail("version migration did not produce fps-game-object version 1");
+            version != gameObjectFormatVersion)
+            fail("version migration did not produce the current fps-game-object version");
         expectEnd(headerInput, "header");
         GameObjectBlueprint result;
         result.displayName = readQuotedLine(input, "name");
@@ -453,6 +479,8 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             if (!(componentHeader >> keyword >> type) || keyword != "component")
                 fail("expected component record");
             expectEnd(componentHeader, "component header");
+            if (type == "destructible" && sourceVersion < 2)
+                fail("the destructible component requires fps-game-object version 2");
             result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
@@ -597,6 +625,10 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.dragCoefficient = collider->dragCoefficient;
             resolvedEntity.collider.initialVelocity = {
                 collider->initialVelocityX, collider->initialVelocityY, collider->initialVelocityZ};
+        } else if (const auto *destructible = std::get_if<DestructibleComponent>(&component)) {
+            // A scene instance's own destructible record overrides the Blueprint's (ADR 0047).
+            if (!instance.destructible)
+                resolvedEntity.destructible = *destructible;
         }
     }
     return {std::move(resolvedEntity), std::move(composition)};

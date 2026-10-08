@@ -122,10 +122,14 @@ SurfaceKind classifySurface(std::uint32_t surfaceId, std::uint32_t target, std::
         return SurfaceKind::Wood;
     if (surfaceId == surfaceMetal)
         return SurfaceKind::Metal;
+    if (surfaceId == surfaceGlass)
+        return SurfaceKind::Glass;
     const auto text = lowered(hint);
     const auto has = [&](const char *word) { return text.find(word) != std::string::npos; };
     if (has("target") || has("bot"))
         return SurfaceKind::Target;
+    if (has("glass") || has("window"))
+        return SurfaceKind::Glass;
     if (has("wood") || has("crate") || has("plank"))
         return SurfaceKind::Wood;
     if (has("metal") || has("steel") || has("barrel") || has("iron"))
@@ -162,8 +166,32 @@ void WeaponFeedback::setScene(std::span<const scene::Entity> entities) {
         if (entity.gameObject)
             hint += ' ' + entity.gameObject->blueprintResource;
         const auto target = entity.collider.target != 0 ? entity.collider.target : entity.target;
-        surfaces[entity.id] = {classifySurface(entity.collider.surfaceId, target, hint),
-                               entity.collider.motion != scene::ColliderMotion::Static};
+        auto kind = classifySurface(entity.collider.surfaceId, target, hint);
+        // Destructibles read as their material and get no bullet holes: once broken, a hole
+        // would float where the object used to be (ADR 0047).
+        const bool breakable =
+            entity.destructible && entity.destructible->enabled && entity.destructible->fractures;
+        if (entity.destructible && entity.destructible->enabled && target == 0 &&
+            entity.collider.surfaceId == 0) {
+            switch (entity.destructible->material) {
+            case scene::DestructibleMaterial::Glass:
+                kind = SurfaceKind::Glass;
+                break;
+            case scene::DestructibleMaterial::Wood:
+                kind = SurfaceKind::Wood;
+                break;
+            case scene::DestructibleMaterial::Concrete:
+                kind = SurfaceKind::Concrete;
+                break;
+            case scene::DestructibleMaterial::Metal:
+                kind = SurfaceKind::Metal;
+                break;
+            case scene::DestructibleMaterial::Custom:
+                break;
+            }
+        }
+        surfaces[entity.id] = {kind, entity.collider.motion != scene::ColliderMotion::Static ||
+                                         breakable};
     }
 }
 
@@ -227,6 +255,18 @@ void WeaponFeedback::spawnImpact(const CombatEvents::Shot &shot, SurfaceKind kin
             const float shade = random(.75f, 1.1f);
             p.tint = {.55f * shade, .38f * shade, .2f * shade, 1};
             p.lifetime = random(.35f, .7f);
+            emitParticle(p);
+        }
+        break;
+    case SurfaceKind::Glass:
+        for (int i = 0; i < 8; ++i) {
+            // Thin bright slivers that glint and fall fast.
+            Particle p;
+            p.position = origin;
+            p.velocity = scaled(spray(.9f), random(2.5f, 6));
+            p.size = {random(.01f, .02f), random(.002f, .004f), random(.015f, .03f)};
+            p.tint = {.75f, .88f, .95f, 1};
+            p.lifetime = random(.3f, .6f);
             emitParticle(p);
         }
         break;
@@ -373,9 +413,13 @@ void WeaponFeedback::advance(const FeedbackView &view, float seconds) {
         const SoundCue impactCue = kind == SurfaceKind::Wood     ? SoundCue::ImpactWood
                                    : kind == SurfaceKind::Metal  ? SoundCue::ImpactMetal
                                    : kind == SurfaceKind::Target ? SoundCue::ImpactTarget
+                                   : kind == SurfaceKind::Glass  ? SoundCue::GlassBreak
                                                                  : SoundCue::ImpactConcrete;
-        // Impacts arrive a hair after the shot like the real crack-then-thud.
-        pending.push_back({{impactCue, shot.end, random(.7f, .9f), random(.92f, 1.08f), true},
+        // Impacts arrive a hair after the shot like the real crack-then-thud. A glass hit is a
+        // quiet, bright tick of the shatter set.
+        const bool glass = kind == SurfaceKind::Glass;
+        pending.push_back({{impactCue, shot.end, glass ? random(.25f, .35f) : random(.7f, .9f),
+                            glass ? random(1.4f, 1.6f) : random(.92f, 1.08f), true},
                            std::min(.12f, distance / 340.f)});
     }
     if (view.combat.dryFire)

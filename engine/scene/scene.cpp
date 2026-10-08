@@ -133,6 +133,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "gameobject \"\"\nweapon-overrides 0\n";
             if (fromVersion == 10)
                 output << "editor 0\n"; // Not solid in editor (ADR 0041).
+            if (fromVersion == 12)
+                output << "destructible 0\n"; // No instance destruction override (ADR 0047).
             meshLine.clear();
         }
         output << line << '\n';
@@ -140,6 +142,38 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     if (input.bad())
         fail("scene migration could not read document body");
     return output.str();
+}
+
+// `destructible 0` or `destructible 1 <enabled> <material> <health> <fragments> <impulse>
+// <lifetime> <fade> <collision> <mass-scale> <break-impulse> <spread> <splinter> <fractures>`.
+std::optional<DestructibleComponent> parseDestructible(const std::string &line) {
+    std::istringstream input(line);
+    std::string keyword;
+    int present = 0;
+    if (!(input >> keyword >> present) || keyword != "destructible" ||
+        (present != 0 && present != 1))
+        fail("malformed destructible line: expected 'destructible 0' or 'destructible 1 ...'");
+    if (present == 0) {
+        if (!(input >> std::ws).eof())
+            fail("unexpected trailing data in destructible line");
+        return std::nullopt;
+    }
+    DestructibleComponent value;
+    int enabled = 0, material = 0, collision = 0, fractures = 0;
+    if (!(input >> enabled >> material >> value.health >> value.fragmentCount >>
+          value.impulseThreshold >> value.debrisLifetime >> value.debrisFade >> collision >>
+          value.massScale >> value.breakImpulse >> value.spread >> value.splinter >> fractures) ||
+        !(input >> std::ws).eof() || (enabled != 0 && enabled != 1) ||
+        (collision != 0 && collision != 1) || (fractures != 0 && fractures != 1) || material < 0 ||
+        material > static_cast<int>(DestructibleMaterial::Custom))
+        fail("malformed destructible line");
+    value.enabled = enabled == 1;
+    value.material = static_cast<DestructibleMaterial>(material);
+    value.debrisCollision = collision == 1;
+    value.fractures = fractures == 1;
+    if (const char *field = destructibleError(value))
+        fail(std::string("destructible ") + field + " is out of range");
+    return value;
 }
 
 void requireWorldRange(float value, float minimum, float maximum, const char *field) {
@@ -307,8 +341,8 @@ bool Scene::sameContent(const Scene &other) const {
         if (a.id != b.id || a.name != b.name || a.mesh != b.mesh || a.tiling != b.tiling ||
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
             a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
-            a.solidInEditor != b.solidInEditor || a.collider.shape != b.collider.shape ||
-            a.collider.motion != b.collider.motion ||
+            a.solidInEditor != b.solidInEditor || a.destructible != b.destructible ||
+            a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
             a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
@@ -573,6 +607,17 @@ void Scene::save(const std::filesystem::path &path) const {
         }
         text << '\n';
         text << "editor " << (entity.solidInEditor ? 1 : 0) << '\n';
+        text << "destructible " << (entity.destructible ? 1 : 0);
+        if (const auto &d = entity.destructible) {
+            if (const char *field = destructibleError(*d))
+                fail(std::string("entity destructible ") + field + " is out of range");
+            text << ' ' << (d->enabled ? 1 : 0) << ' ' << static_cast<int>(d->material) << ' '
+                 << d->health << ' ' << d->fragmentCount << ' ' << d->impulseThreshold << ' '
+                 << d->debrisLifetime << ' ' << d->debrisFade << ' ' << (d->debrisCollision ? 1 : 0)
+                 << ' ' << d->massScale << ' ' << d->breakImpulse << ' ' << d->spread << ' '
+                 << d->splinter << ' ' << (d->fractures ? 1 : 0);
+        }
+        text << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -722,6 +767,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string editorLine;
         if (!std::getline(file, editorLine))
             fail("entity editor block is truncated");
+        std::string destructibleLine;
+        if (!std::getline(file, destructibleLine))
+            fail("entity destructible block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -889,6 +937,7 @@ Scene Scene::load(const std::filesystem::path &path) {
             (solid != 0 && solid != 1) || !(editorStream >> std::ws).eof())
             fail("malformed editor line: expected 'editor 0' or 'editor 1'");
         instance->solidInEditor = solid == 1;
+        instance->destructible = parseDestructible(destructibleLine);
         lastId = id;
         scene.nextId = id + 1;
     }

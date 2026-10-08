@@ -34,6 +34,9 @@ struct Entity {
     // Editor-only placement blocker (ADR 0041): gizmo moves stop at this entity's bounds. Never
     // read by Play, physics or the sandbox.
     bool solidInEditor = false;
+    // Destruction settings (ADR 0047). Empty = inherit the Blueprint's DestructibleComponent, or
+    // not destructible for plain actors; a value overrides the Blueprint for this instance.
+    std::optional<DestructibleComponent> destructible;
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
@@ -100,8 +103,9 @@ class Scene {
     // drag coefficient and initial velocity, an optional `world-physics` record holds gravity and
     // air density, and meshAsset may name a built-in shape ("builtin:sphere"). v11: each entity
     // block ends with an `editor <solid>` record (ADR 0041). v12 adds optional `world-light` and
-    // FXAA's trailing world-post field; v1-v11 migrate with modern lighting defaults.
-    static constexpr std::uint32_t formatVersion = 12;
+    // FXAA's trailing world-post field; v1-v11 migrate with modern lighting defaults. v13 ends
+    // each entity block with a `destructible` record (ADR 0047); v12 migrates to `destructible 0`.
+    static constexpr std::uint32_t formatVersion = 13;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();
