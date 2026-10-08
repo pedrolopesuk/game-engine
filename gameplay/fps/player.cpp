@@ -249,6 +249,8 @@ struct Player::Impl {
                 combatEvents.damageEvents.insert(combatEvents.damageEvents.end(),
                                                  events.damageEvents.begin(),
                                                  events.damageEvents.end());
+                combatEvents.shotEnds.insert(combatEvents.shotEnds.end(), events.shotEnds.begin(),
+                                             events.shotEnds.end());
                 jump = false; // airborne attempts are consumed too; held Space cannot auto-jump.
                 reload = false;
             }

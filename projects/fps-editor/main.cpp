@@ -14,6 +14,7 @@
 #include "engine/script/script.hpp"
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
+#include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -2100,6 +2101,9 @@ int main() {
         bool playing = false;
         std::unique_ptr<fps::core::Camera> playCamera;
         std::unique_ptr<fps::gameplay::Player> player;
+        // Play-mode body + rifle presentation shared with the sandbox (ADR 0044).
+        std::unique_ptr<fps::gameplay::CharacterPresentation> playCharacter;
+        std::vector<fps::scene::Entity> characterEntities;
         std::unique_ptr<fps::gameplay::Bot> bot;
         std::unique_ptr<fps::navigation::NavigationSystem> runtimeNavigation;
         std::uint64_t botEntityId = 0;
@@ -2851,6 +2855,12 @@ int main() {
                 runtimeScene = fps::scene::Scene{};
                 playCamera.reset();
                 player.reset();
+                if (playCharacter) {
+                    renderer.setAnimatedMesh(fps::gameplay::characterBodyId,
+                                             "third-party/quaternius-ual/mannequin.glb", {});
+                    playCharacter.reset();
+                }
+                characterEntities.clear();
                 bot.reset();
                 graphRuntime.stop();
                 runtimeNavigation.reset();
@@ -3147,6 +3157,13 @@ int main() {
                     for (const auto &started : candidateEmitterPlayback)
                         emitterPlayback.emplace(started.first, started.second);
                     player = std::move(candidatePlayer);
+                    std::string characterDiagnostic;
+                    if (auto characterAssets = fps::gameplay::loadDefaultCharacter(
+                            renderer.resourceManager(), characterDiagnostic))
+                        playCharacter = std::make_unique<fps::gameplay::CharacterPresentation>(
+                            std::move(*characterAssets));
+                    else
+                        std::cout << "editor: " << characterDiagnostic << '\n' << std::flush;
                     bot = std::move(candidateBot);
                     runtimeNavigation = std::move(candidateNavigation);
                     botEntityId = candidateBotId;
@@ -6580,6 +6597,23 @@ int main() {
                     renderer.setAnimatedMesh(actor.id, actor.mesh, vertices);
                 }
                 *playCamera = frame.camera;
+                if (playCharacter) {
+                    fps::gameplay::CharacterView view;
+                    view.camera = frame.camera;
+                    view.feet = frame.state.feet;
+                    view.velocity = frame.state.velocity;
+                    view.grounded = frame.state.grounded;
+                    view.weapon = frame.weapon;
+                    view.combat = frame.combat;
+                    view.reloadSeconds = weapon.reloadSeconds;
+                    const auto characterFrame = playCharacter->advance(view, deltaSeconds);
+                    characterEntities.clear();
+                    fps::gameplay::appendCharacterEntities(characterEntities, characterFrame);
+                    renderer.setAnimatedMesh(fps::gameplay::characterBodyId,
+                                             characterFrame.body.meshAsset,
+                                             characterFrame.bodyVertices);
+                    *playCamera = characterFrame.camera;
+                }
                 if (frame.combat.hits > 0) {
                     hitMarker = .12f;
                 }
@@ -6634,7 +6668,10 @@ int main() {
             // Submit after editing/simulation so the scene, outline and camera agree this frame.
             renderer.setCamera(playing ? *playCamera : camera);
             if (playing) {
-                renderer.setScenario(runtimeScene.worldEntities());
+                auto playEntities = runtimeScene.worldEntities();
+                playEntities.insert(playEntities.end(), characterEntities.begin(),
+                                    characterEntities.end());
+                renderer.setScenario(playEntities);
             } else {
                 auto authoredRenderEntities = scene.worldEntities();
                 for (auto &entity : authoredRenderEntities) {

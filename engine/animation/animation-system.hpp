@@ -104,6 +104,9 @@ void saveGraph(const std::filesystem::path &path, const AnimationGraph &graph);
 AnimationGraph loadGraph(const std::filesystem::path &path);
 Pose samplePose(const resources::Mesh &mesh, const resources::AnimationClip &clip, float time);
 Pose blendPoses(const Pose &a, const Pose &b, float weight);
+// Joint transforms in skinned-mesh space (the space deformPose vertices are in) for attaching
+// props such as a weapon to a hand. Same parent-order validation as poseSkinMatrices.
+std::vector<core::Mat4> poseJointMatrices(const resources::Mesh &mesh, const Pose &pose);
 std::vector<core::Mat4> poseSkinMatrices(const resources::Mesh &mesh, const Pose &pose);
 std::vector<resources::MeshVertex> deformPose(const resources::Mesh &mesh, const Pose &pose);
 

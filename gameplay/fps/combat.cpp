@@ -199,8 +199,13 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
             ++events.shots;
             const auto hit = world.raycast(origin, forward, config.range, physics::QueryFilter{});
             if (!hit) {
+                events.shotEnds.push_back(
+                    {{origin.x + forward.x * config.range, origin.y + forward.y * config.range,
+                      origin.z + forward.z * config.range},
+                     false});
                 continue;
             }
+            events.shotEnds.push_back({hit->point, true});
             events.lastHitDistance = hit->distance;
             if (hit->target == 0) {
                 continue;
