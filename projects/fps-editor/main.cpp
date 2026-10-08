@@ -2663,8 +2663,24 @@ int main() {
         bool running = true;
         std::vector<fps::renderer::UiVertex> uiVertices;
         std::vector<std::uint32_t> uiIndices;
+        // FPS_ENGINE_PROFILE=1 logs the average CPU split of the frame every two seconds:
+        // input/sim prologue, editor UI build, Play tick + scene sync, and renderer submit.
+        const bool profileFrames = SDL_getenv("FPS_ENGINE_PROFILE") != nullptr;
+        std::array<double, 4> profileTotals{};
+        std::uint64_t profileFramesCounted = 0;
+        std::uint64_t profileWindowStart = SDL_GetPerformanceCounter();
+        std::uint64_t profileMark = 0;
+        const auto profileLap = [&](std::size_t section) {
+            if (!profileFrames)
+                return;
+            const auto mark = SDL_GetPerformanceCounter();
+            profileTotals[section] += static_cast<double>(mark - profileMark) * 1000.0 /
+                                      static_cast<double>(SDL_GetPerformanceFrequency());
+            profileMark = mark;
+        };
         while (running) {
             const std::uint64_t now = SDL_GetPerformanceCounter();
+            profileMark = now;
             const auto frequency = static_cast<double>(SDL_GetPerformanceFrequency());
             io.DeltaTime =
                 std::max(static_cast<float>(static_cast<double>(now - lastTick) / frequency),
@@ -3324,6 +3340,7 @@ int main() {
                                      static_cast<std::uint32_t>(viewportWidth * pixelScale),
                                      static_cast<std::uint32_t>(viewportHeight * pixelScale));
 
+            profileLap(0);
             ImGui::NewFrame();
             syncSelection();
             documentHost.upsert({"scene", scenePath.filename().string() + (sceneDirty ? " *" : ""),
@@ -6590,6 +6607,7 @@ int main() {
             convertDrawData(*ImGui::GetDrawData(), io.DisplaySize.x, io.DisplaySize.y, uiVertices,
                             uiIndices);
             renderer.drawUi(uiVertices, uiIndices);
+            profileLap(1);
 
             if (playing && !paused) {
                 // Always advance the running game so cadence/reload/auto-reload and pending press
@@ -6783,7 +6801,25 @@ int main() {
             } catch (const std::exception &error) {
                 status = std::string("World post-process ignored: ") + error.what();
             }
+            profileLap(2);
             const bool presented = running && renderer.render();
+            profileLap(3);
+            if (profileFrames) {
+                ++profileFramesCounted;
+                const auto elapsed = static_cast<double>(profileMark - profileWindowStart) /
+                                     static_cast<double>(SDL_GetPerformanceFrequency());
+                if (elapsed >= 2.0) {
+                    const auto frames = static_cast<double>(profileFramesCounted);
+                    std::cerr << "profile fps=" << frames / elapsed
+                              << " prologue=" << profileTotals[0] / frames
+                              << " ui=" << profileTotals[1] / frames
+                              << " tick=" << profileTotals[2] / frames
+                              << " render=" << profileTotals[3] / frames << " ms\n";
+                    profileTotals = {};
+                    profileFramesCounted = 0;
+                    profileWindowStart = profileMark;
+                }
+            }
             if (running && !presented) {
                 window.idle();
             }
