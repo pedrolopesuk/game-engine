@@ -19,10 +19,12 @@
 namespace fps::editor {
 
 struct SharedSections {
-    bool rendering = false;    // every actor is a plain (non-Blueprint) actor
-    bool collision = false;    // every actor owns an editable scene collider (plain actors)
-    bool gameObject = false;   // every actor is an instance of the same Blueprint
-    bool destructible = false; // every actor can carry destruction settings (ADR 0047)
+    bool rendering = false;        // every actor is a plain (non-Blueprint) actor
+    bool collision = false;        // every actor owns an editable scene collider (plain actors)
+    bool gameObject = false;       // every actor is an instance of the same Blueprint
+    bool destructible = false;     // every actor can carry destruction settings (ADR 0047)
+    bool explosive = false;        // every actor can carry explosion settings (ADR 0048)
+    bool physicalMaterial = false; // every actor can name a physical material (ADR 0048)
 };
 
 inline SharedSections sharedSections(std::span<const scene::Entity *const> entities) {
@@ -35,6 +37,8 @@ inline SharedSections sharedSections(std::span<const scene::Entity *const> entit
     shared.rendering = allPlain;
     shared.collision = allPlain;
     shared.destructible = true;
+    shared.explosive = true;
+    shared.physicalMaterial = true;
     const auto &first = entities.front()->gameObject;
     shared.gameObject =
         first && std::all_of(entities.begin(), entities.end(), [&](const scene::Entity *entity) {
@@ -62,7 +66,7 @@ struct ColliderMixed {
     std::uint32_t maskBits = 0; // response bits that differ
     bool friction = false;
     bool restitution = false;
-    bool surfaceId = false;
+    bool physicalMaterial = false;
     bool massKg = false;
     bool linearDamping = false;
     bool angularDamping = false;
@@ -80,23 +84,29 @@ struct WeaponMixed {
     bool range = false;
 };
 
-// Destructible fields whose values differ (ADR 0047). `present` differs when only some actors
-// carry their own settings.
+// Destructible fields whose values differ (ADR 0047/0048). `present` differs when only some
+// actors carry their own settings.
 struct DestructibleMixed {
     bool present = false;
     bool enabled = false;
-    bool material = false;
-    bool health = false;
-    bool fragmentCount = false;
-    bool impulseThreshold = false;
-    bool debrisLifetime = false;
-    bool debrisFade = false;
-    bool debrisCollision = false;
-    bool massScale = false;
-    bool breakImpulse = false;
-    bool spread = false;
-    bool splinter = false;
-    bool fractures = false;
+    bool preset = false;
+    bool healthScale = false;
+    bool anchor = false;
+    bool cellSize = false;
+};
+
+// Explosive fields whose values differ (ADR 0048).
+struct ExplosiveMixed {
+    bool present = false;
+    bool enabled = false;
+    bool radius = false;
+    bool damage = false;
+    bool falloff = false;
+    bool impulse = false;
+    bool delay = false;
+    bool effect = false;
+    bool sound = false;
+    bool shake = false;
 };
 
 struct EntityMixed {
@@ -110,6 +120,7 @@ struct EntityMixed {
     ColliderMixed collider;
     WeaponMixed weapon;
     DestructibleMixed destructible;
+    ExplosiveMixed explosive;
 };
 
 namespace detail {
@@ -160,8 +171,8 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
         mixedValue(entities, [](const scene::Entity &e) { return e.collider.friction; });
     collider.restitution =
         mixedValue(entities, [](const scene::Entity &e) { return e.collider.restitution; });
-    collider.surfaceId =
-        mixedValue(entities, [](const scene::Entity &e) { return e.collider.surfaceId; });
+    collider.physicalMaterial =
+        mixedValue(entities, [](const scene::Entity &e) { return e.collider.physicalMaterial; });
     collider.massKg =
         mixedValue(entities, [](const scene::Entity &e) { return e.collider.massKg; });
     collider.linearDamping =
@@ -194,18 +205,29 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
     };
     using Destructible = scene::DestructibleComponent;
     destructible.enabled = field(&Destructible::enabled);
-    destructible.material = field(&Destructible::material);
-    destructible.health = field(&Destructible::health);
-    destructible.fragmentCount = field(&Destructible::fragmentCount);
-    destructible.impulseThreshold = field(&Destructible::impulseThreshold);
-    destructible.debrisLifetime = field(&Destructible::debrisLifetime);
-    destructible.debrisFade = field(&Destructible::debrisFade);
-    destructible.debrisCollision = field(&Destructible::debrisCollision);
-    destructible.massScale = field(&Destructible::massScale);
-    destructible.breakImpulse = field(&Destructible::breakImpulse);
-    destructible.spread = field(&Destructible::spread);
-    destructible.splinter = field(&Destructible::splinter);
-    destructible.fractures = field(&Destructible::fractures);
+    destructible.preset = field(&Destructible::preset);
+    destructible.healthScale = field(&Destructible::healthScale);
+    destructible.anchor = field(&Destructible::anchor);
+    destructible.cellSize = field(&Destructible::cellSize);
+    auto &explosive = mixed.explosive;
+    explosive.present =
+        mixedValue(entities, [](const scene::Entity &e) { return e.explosive.has_value(); });
+    const auto blast = [&](auto member) {
+        return mixedValue(entities, [&](const scene::Entity &e) {
+            using Value = std::decay_t<decltype(scene::ExplosiveComponent{}.*member)>;
+            return e.explosive ? std::optional<Value>((*e.explosive).*member) : std::nullopt;
+        });
+    };
+    using Explosive = scene::ExplosiveComponent;
+    explosive.enabled = blast(&Explosive::enabled);
+    explosive.radius = blast(&Explosive::radius);
+    explosive.damage = blast(&Explosive::damage);
+    explosive.falloff = blast(&Explosive::falloff);
+    explosive.impulse = blast(&Explosive::impulse);
+    explosive.delay = blast(&Explosive::delay);
+    explosive.effect = blast(&Explosive::effect);
+    explosive.sound = blast(&Explosive::sound);
+    explosive.shake = blast(&Explosive::shake);
     return mixed;
 }
 
@@ -265,7 +287,7 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
     copyIfEdited(from.target, to.target, collider.target);
     copyIfEdited(from.friction, to.friction, collider.friction);
     copyIfEdited(from.restitution, to.restitution, collider.restitution);
-    copyIfEdited(from.surfaceId, to.surfaceId, collider.surfaceId);
+    copyIfEdited(from.physicalMaterial, to.physicalMaterial, collider.physicalMaterial);
     copyIfEdited(from.layer, to.layer, collider.layer);
     // Response channels: only the toggled bits.
     const auto changedBits = from.mask ^ to.mask;
@@ -285,19 +307,29 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
         const auto &old = *before.destructible;
         const auto &edited = *after.destructible;
         copyIfEdited(old.enabled, edited.enabled, value.enabled);
-        copyIfEdited(old.material, edited.material, value.material);
-        copyIfEdited(old.health, edited.health, value.health);
-        copyIfEdited(old.fragmentCount, edited.fragmentCount, value.fragmentCount);
-        copyIfEdited(old.impulseThreshold, edited.impulseThreshold, value.impulseThreshold);
-        copyIfEdited(old.debrisLifetime, edited.debrisLifetime, value.debrisLifetime);
-        copyIfEdited(old.debrisFade, edited.debrisFade, value.debrisFade);
-        copyIfEdited(old.debrisCollision, edited.debrisCollision, value.debrisCollision);
-        copyIfEdited(old.massScale, edited.massScale, value.massScale);
-        copyIfEdited(old.breakImpulse, edited.breakImpulse, value.breakImpulse);
-        copyIfEdited(old.spread, edited.spread, value.spread);
-        copyIfEdited(old.splinter, edited.splinter, value.splinter);
-        copyIfEdited(old.fractures, edited.fractures, value.fractures);
+        copyIfEdited(old.preset, edited.preset, value.preset);
+        copyIfEdited(old.healthScale, edited.healthScale, value.healthScale);
+        copyIfEdited(old.anchor, edited.anchor, value.anchor);
+        copyIfEdited(old.cellSize, edited.cellSize, value.cellSize);
         target.destructible = value;
+    }
+    // Explosion settings (ADR 0048) follow the same whole-or-edited-fields rule.
+    if (before.explosive.has_value() != after.explosive.has_value()) {
+        target.explosive = after.explosive;
+    } else if (before.explosive && after.explosive && !(*before.explosive == *after.explosive)) {
+        auto value = target.explosive.value_or(*before.explosive);
+        const auto &old = *before.explosive;
+        const auto &edited = *after.explosive;
+        copyIfEdited(old.enabled, edited.enabled, value.enabled);
+        copyIfEdited(old.radius, edited.radius, value.radius);
+        copyIfEdited(old.damage, edited.damage, value.damage);
+        copyIfEdited(old.falloff, edited.falloff, value.falloff);
+        copyIfEdited(old.impulse, edited.impulse, value.impulse);
+        copyIfEdited(old.delay, edited.delay, value.delay);
+        copyIfEdited(old.effect, edited.effect, value.effect);
+        copyIfEdited(old.sound, edited.sound, value.sound);
+        copyIfEdited(old.shake, edited.shake, value.shake);
+        target.explosive = value;
     }
     // Blueprint instance overrides (only between instances of the same Blueprint).
     if (target.gameObject && before.gameObject && after.gameObject &&

@@ -18,8 +18,9 @@
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
+#include "gameplay/fps/gameplay-content.hpp"
 #include "gameplay/fps/player.hpp"
-#include "gameplay/fps/weapon-audio.hpp"
+#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 
@@ -305,7 +306,8 @@ void runApplication(const ApplicationOptions &options) {
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
         gameplay::WeaponFeedback weaponFeedback;
-        gameplay::WeaponAudio weaponAudio;
+        gameplay::SoundCuePlayer cuePlayer;
+        std::shared_ptr<const gameplay::GameplayContent> gameplayContent;
         animation::AnimationSystem animationSystem;
         gameplay::GameplayGraphRuntime graphRuntime;
         std::size_t scriptLogCursor = 0;
@@ -409,8 +411,18 @@ void runApplication(const ApplicationOptions &options) {
             else
                 log.info("subsystem=audio event=firing-resource-unavailable detail=" +
                          firing.info.diagnostic.describe());
-            for (const auto &missing : weaponAudio.load(renderer->resourceManager()))
-                log.info("subsystem=audio event=weapon-clip-unavailable detail=" + missing);
+            // ADR 0048: physical materials, effects, sound cues and destruction presets.
+            {
+                std::vector<std::string> contentDiagnostics;
+                const std::array<scene::WeaponComponent, 1> weapons{starterWeapon};
+                gameplayContent = gameplay::loadGameplayContent(
+                    renderer->resourceManager(), runtimeEntities, weapons, contentDiagnostics);
+                for (const auto &diagnostic : contentDiagnostics)
+                    log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
+                for (const auto &missing :
+                     cuePlayer.load(renderer->resourceManager(), gameplayContent))
+                    log.info("subsystem=audio event=cue-clip-unavailable detail=" + missing);
+            }
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
             // The level's World Settings drive the final image exactly as in the editor.
@@ -492,9 +504,9 @@ void runApplication(const ApplicationOptions &options) {
                 const auto &startAction = gameInput.action(InputAction::Jump);
                 if (!started && startAction.pressed) {
                     playStartEntities = runtimeEntities;
-                    player = std::make_unique<gameplay::Player>(runtimeEntities, playerTuning,
-                                                                starterWeapon,
-                                                                authoredScene.world().physics);
+                    player = std::make_unique<gameplay::Player>(
+                        runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
+                        gameplayContent);
                     std::string characterDiagnostic;
                     if (auto assets = gameplay::loadDefaultCharacter(renderer->resourceManager(),
                                                                      characterDiagnostic)) {
@@ -523,7 +535,8 @@ void runApplication(const ApplicationOptions &options) {
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
                     graphRuntime.start(renderer->resourceManager(), runtimeEntities);
-                    weaponFeedback.reset();
+                    weaponFeedback = gameplay::WeaponFeedback(gameplayContent);
+                    weaponFeedback.setWeapon(starterWeapon);
                     weaponFeedback.setScene(runtimeEntities);
                     scriptLogCursor = 0;
                     scriptDiagnosticCursor = 0;
@@ -612,20 +625,27 @@ void runApplication(const ApplicationOptions &options) {
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
                     if (gameplay::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
                         renderer->setScenario(runtimeEntities);
-                    // ADR 0047: broken destructibles leave the runtime scene (Return restores
-                    // them); their debris is appended with the other presentation entities.
-                    const auto &broken = playerFrame.destruction.broken;
+                    // ADR 0047/0048: replaced destructibles leave the runtime scene (Return
+                    // restores them); damaged copies, cell runs and debris are appended with the
+                    // other presentation entities.
+                    const auto &hidden = playerFrame.destruction.hidden;
                     if (std::erase_if(runtimeEntities, [&](const scene::Entity &entity) {
-                            return std::find(broken.begin(), broken.end(), entity.id) !=
-                                   broken.end();
+                            return std::find(hidden.begin(), hidden.end(), entity.id) !=
+                                   hidden.end();
                         }) > 0)
                         renderer->setScenario(runtimeEntities);
-                    for (const auto &event : playerFrame.destruction.breaks)
+                    for (const auto &event : playerFrame.destruction.events)
                         log.info("subsystem=destruction event=" +
-                                 std::string(event.fractured ? "break" : "dent") +
+                                 std::string(gameplay::destructionEventName(event.kind)) +
                                  " entity=" + std::to_string(event.entity) +
-                                 " fragments=" + std::to_string(event.fragments));
-                    weaponAudio.play(audio, playerFrame.destruction.sounds, activeAudio);
+                                 " fragments=" + std::to_string(event.fragments) +
+                                 " cells=" + std::to_string(event.cells));
+                    for (const auto &effect : playerFrame.destruction.effects)
+                        weaponFeedback.spawn(effect);
+                    for (const auto &explosion : playerFrame.destruction.explosions)
+                        weaponFeedback.addShake(explosion.position, explosion.shake,
+                                                explosion.radius);
+                    cuePlayer.play(audio, playerFrame.destruction.sounds, activeAudio);
                     camera = playerFrame.camera;
                     graphRuntime.advance(frame.clampedSeconds);
                     for (const auto &hit : playerFrame.combat.damageEvents)
@@ -640,7 +660,7 @@ void runApplication(const ApplicationOptions &options) {
                                  scriptDiagnostics[scriptDiagnosticCursor]);
                     // Legacy single clip only when the CC0 weapon set is missing.
                     if (playerFrame.combat.shots > 0 && firingClip &&
-                        !weaponAudio.loaded(gameplay::SoundCue::Shot)) {
+                        !cuePlayer.loaded(gameplayContent->cueHandle(starterWeapon.fireSound))) {
                         for (int shot = 0; shot < playerFrame.combat.shots; ++shot) {
                             const auto played = audio.playOneShot(firingClip, camera.position, .9f);
                             if (played)
@@ -776,7 +796,7 @@ void runApplication(const ApplicationOptions &options) {
                                           playerFrame.destruction.debris.begin(),
                                           playerFrame.destruction.debris.end());
                     renderer->setScenario(characterScene);
-                    weaponAudio.play(audio, weaponFeedback.sounds(), activeAudio);
+                    cuePlayer.play(audio, weaponFeedback.sounds(), activeAudio);
                     const auto shake = weaponFeedback.shake();
                     camera.pitch = std::clamp(camera.pitch + shake.pitch, -1.5f, 1.5f);
                     camera.yaw += shake.yaw;
