@@ -320,6 +320,17 @@ void runApplication(const ApplicationOptions &options) {
         if (options.render) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
             renderer->setAssetRoot(project.assets);
+            {
+                // ADR 0051: the local light shadow budget comes from project.fpssettings.
+                std::vector<std::string> settingsDiagnostics;
+                const auto lighting =
+                    gameplay::loadProjectSettings(renderer->resourceManager(), settingsDiagnostics);
+                for (const auto &diagnostic : settingsDiagnostics)
+                    log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
+                renderer->setShadowSettings({static_cast<std::uint32_t>(lighting.maxShadowedLights),
+                                             static_cast<std::uint32_t>(lighting.shadowResolution),
+                                             static_cast<std::uint32_t>(lighting.shadowLayers)});
+            }
             runtimeEntities = resolveScene(renderer->resourceManager(), authoredScene);
             auto sceneRelative = project.scene.lexically_relative(project.assets.parent_path());
             sceneRelative.replace_extension(".fpsnav");

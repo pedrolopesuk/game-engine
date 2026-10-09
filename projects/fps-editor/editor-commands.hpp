@@ -58,6 +58,9 @@ enum MenuCommand : int {
     MenuCreateSpotLight,
     MenuCreateSoundEmitter,
     MenuShowIcons,
+    // Create > Light > Sky Light and Build > Map Check (ADR 0051).
+    MenuCreateSkyLight,
+    MenuMapCheck,
 };
 
 struct EditorCommand {

@@ -970,25 +970,33 @@ bool drawExplosiveFields(fps::scene::ExplosiveComponent &value, float labelWidth
 // Light settings (ADR 0050) shared by scene actors, Blueprint components and the read-only
 // inherited view. Alt+click on a number resets it to the LightComponent default.
 bool drawLightFields(fps::scene::LightComponent &value, float labelWidth, bool editable,
-                     const fps::editor::LightMixed *mixed = nullptr) {
+                     const fps::editor::LightMixed *mixed = nullptr,
+                     const std::string *warning = nullptr) {
     namespace ui = fps::editor::ui;
     const fps::editor::LightMixed unmixed{};
     const auto &mix = mixed ? *mixed : unmixed;
     const auto defaults = fps::editor::defaultLight(value.type);
     bool changed = false;
     ImGui::BeginDisabled(!editable);
-    static constexpr const char *types[]{"Directional (Sun)", "Point", "Spot"};
+    static constexpr const char *types[]{"Directional (Sun)", "Point", "Spot", "Sky Light"};
     int type = static_cast<int>(value.type);
     ui::propertyLabel("Type", labelWidth);
     ui::setNextFieldMixed(mix.type);
     if (ui::combo("##light-type", &type, types, IM_ARRAYSIZE(types))) {
         value.type = static_cast<fps::scene::LightType>(type);
-        if (value.type == fps::scene::LightType::Directional)
+        if (value.type == fps::scene::LightType::Directional ||
+            value.type == fps::scene::LightType::Sky)
             value.intensity = std::min(value.intensity, 16.f);
         changed = true;
     }
-    ImGui::SetItemTooltip("Directional drives the level sun (and its shadows). Point and Spot "
-                          "are local lights; all of them aim down the actor's local -Y axis.");
+    ImGui::SetItemTooltip("Directional lights light the level like the sun (up to four; one is "
+                          "the primary sun). Point and Spot are local lights; Sky Light replaces "
+                          "the World Settings ambient. Lights aim down the actor's local -Y axis.");
+    if (warning && !warning->empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::warning));
+        ImGui::TextWrapped("%s", warning->c_str());
+        ImGui::PopStyleColor();
+    }
     ui::propertyLabel("Enabled", labelWidth);
     ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enabled);
     changed |= ImGui::Checkbox("##light-enabled", &value.enabled);
@@ -1007,20 +1015,59 @@ bool drawLightFields(fps::scene::LightComponent &value, float labelWidth, bool e
         ImGui::TextDisabled("%s  (mixed)", fps::editor::mixedValueText);
     }
     const bool directional = value.type == fps::scene::LightType::Directional;
-    ui::propertyLabel("Intensity", labelWidth);
+    const bool sky = value.type == fps::scene::LightType::Sky;
+    if (sky) {
+        static constexpr const char *sources[]{"Captured Scene Sky", "Specified Colour"};
+        int source = static_cast<int>(value.skySource);
+        ui::propertyLabel("Source", labelWidth);
+        ui::setNextFieldMixed(mix.skySource);
+        if (ui::combo("##sky-source", &source, sources, IM_ARRAYSIZE(sources))) {
+            value.skySource = static_cast<fps::scene::SkyLightSource>(source);
+            changed = true;
+        }
+        ImGui::SetItemTooltip("Captured Scene Sky: the World Settings sky gradient, tinted by "
+                              "Light Colour. Specified Colour: Light Colour itself.");
+    }
+    ui::propertyLabel(sky ? "Intensity Scale" : "Intensity", labelWidth);
     ui::setNextFieldMixed(mix.intensity);
-    changed |= ui::dragFloat("##light-intensity", &value.intensity, defaults.intensity,
-                             directional ? .01f : .1f, 0, directional ? 16.f : 100000.f, "%.2f",
-                             ImGuiSliderFlags_AlwaysClamp,
-                             directional ? "Sun intensity (World Settings sun units, 0..16)."
-                                         : "Radiance at 1 m; falls off with the inverse square "
-                                           "of distance and reaches zero at the radius.");
-    if (directional) {
+    changed |= ui::dragFloat(
+        "##light-intensity", &value.intensity, defaults.intensity, directional || sky ? .01f : .1f,
+        0, directional || sky ? 16.f : 100000.f, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+        sky           ? "Scales the sky's ambient light (0..16)."
+        : directional ? "Sun intensity (World Settings sun units, 0..16)."
+                      : "Radiance at 1 m; falls off with the inverse square "
+                        "of distance and reaches zero at the radius.");
+    if (sky) {
+        ui::propertyLabel("Lower Hemisphere", labelWidth);
+        if (ImGui::ColorEdit3("##sky-lower", value.lowerColor.data(),
+                              ImGuiColorEditFlags_NoInputs)) {
+            value.lowerColor[3] = 1;
+            changed = true;
+        }
+        if (ImGui::IsItemClicked() && ImGui::GetIO().KeyAlt) {
+            value.lowerColor = defaults.lowerColor;
+            changed = true;
+        }
+        if (mix.lowerColor) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s  (mixed)", fps::editor::mixedValueText);
+        }
+        ImGui::TextDisabled("While a Sky Light exists it replaces the World Settings ambient; "
+                            "World Settings is the fallback without one.");
+    } else if (directional) {
         ui::propertyLabel("Cast Shadows", labelWidth);
         ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.castShadows);
         changed |= ImGui::Checkbox("##light-shadows", &value.castShadows);
         ImGui::PopItemFlag();
-        ImGui::TextDisabled("Replaces the World Settings sun; the first enabled one wins.");
+        ui::propertyLabel("Atmosphere Sun", labelWidth);
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.atmosphereSun);
+        changed |= ImGui::Checkbox("##light-atmosphere-sun", &value.atmosphereSun);
+        ImGui::PopItemFlag();
+        ImGui::SetItemTooltip("Marks the primary sun: it replaces the World Settings sun and is "
+                              "the only directional light that casts shadows. Without a marked "
+                              "light the first directional light is the sun.");
+        ImGui::TextDisabled("Up to 4 directional lights light the level; the primary sun casts "
+                            "the shadows.");
     } else {
         ui::propertyLabel("Attenuation Radius", labelWidth);
         ui::setNextFieldMixed(mix.radius);
@@ -1046,8 +1093,31 @@ bool drawLightFields(fps::scene::LightComponent &value, float labelWidth, bool e
                                  ImGuiSliderFlags_AlwaysClamp, "Half angle where light reaches 0.");
         value.outerConeDegrees = std::max(value.outerConeDegrees, value.innerConeDegrees);
     }
-    if (!directional)
-        ImGui::TextDisabled("Local lights cast no shadows yet (ADR 0050).");
+    if (!directional && !sky) {
+        ui::propertyLabel("Cast Shadows", labelWidth);
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.castShadows);
+        changed |= ImGui::Checkbox("##light-local-shadows", &value.castShadows);
+        ImGui::PopItemFlag();
+        ImGui::SetItemTooltip(value.type == fps::scene::LightType::Spot
+                                  ? "Spot: one perspective shadow map. The most important "
+                                    "shadowed lights within the project budget get a slot."
+                                  : "Point: six cube-face shadow maps (6 layers of the project "
+                                    "budget). Lights beyond the budget are lit without shadows.");
+        if (value.castShadows) {
+            ui::propertyLabel("Shadow Bias", labelWidth);
+            ui::setNextFieldMixed(mix.shadowBias);
+            changed |= ui::dragFloat("##light-shadow-bias", &value.shadowBias, defaults.shadowBias,
+                                     .005f, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                                     "Depth offset in shadow texels; raise it to remove acne.");
+            ui::propertyLabel("Shadow Slope Bias", labelWidth);
+            ui::setNextFieldMixed(mix.shadowSlopeBias);
+            changed |= ui::dragFloat("##light-shadow-slope", &value.shadowSlopeBias,
+                                     defaults.shadowSlopeBias, .005f, 0, 1, "%.2f",
+                                     ImGuiSliderFlags_AlwaysClamp,
+                                     "Extra offset on grazing surfaces; raise it for stripes on "
+                                     "surfaces facing away from the light.");
+        }
+    }
     ImGui::EndDisabled();
     return changed;
 }
@@ -1134,10 +1204,20 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
                 glyph = IM_COL32(channel(color[0]), channel(color[1]), channel(color[2]),
                                  entity.light->enabled ? 255 : 120);
             }
+        // Occluded icons (behind scene geometry) are faded and not clickable (ADR 0051).
+        const auto faded = [&](ImU32 color) {
+            if (!icon.occluded)
+                return color;
+            const auto alpha = static_cast<ImU32>(((color >> IM_COL32_A_SHIFT) & 0xFF) * .28f);
+            return (color & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
+        };
+        glyph = faded(glyph);
+        const bool lit = hovered && !icon.occluded;
         draw->AddCircleFilled(c, r,
-                              hovered ? IM_COL32(40, 44, 54, 235) : IM_COL32(22, 24, 30, 205));
-        draw->AddCircle(c, r, selected ? IM_COL32(255, 170, 40, 255) : IM_COL32(120, 125, 140, 200),
-                        0, selected ? 2.5f : 1.f);
+                              faded(lit ? IM_COL32(40, 44, 54, 235) : IM_COL32(22, 24, 30, 205)));
+        draw->AddCircle(
+            c, r, faded(selected ? IM_COL32(255, 170, 40, 255) : IM_COL32(120, 125, 140, 200)), 0,
+            selected ? 2.5f : 1.f);
         const float s = r * .55f;
         switch (icon.kind) {
         case fps::editor::ViewportIconKind::PointLight:
@@ -1158,6 +1238,17 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
                 draw->AddLine({c.x + direction.x * s * .65f, c.y + direction.y * s * .65f},
                               {c.x + direction.x * s, c.y + direction.y * s}, glyph, 1.6f);
             }
+            break;
+        case fps::editor::ViewportIconKind::SkyLight:
+            // A dome over the horizon line with a few rays: the sky hemisphere.
+            draw->PathArcTo({c.x, c.y + s * .35f}, s * .75f, 3.14159265f, 6.2831853f, 14);
+            draw->PathStroke(glyph, 0, 2.f);
+            draw->AddLine({c.x - s * .95f, c.y + s * .35f}, {c.x + s * .95f, c.y + s * .35f}, glyph,
+                          1.6f);
+            draw->AddCircleFilled({c.x, c.y - s * .1f}, s * .2f, glyph);
+            for (const float dx : {-.45f, .45f})
+                draw->AddLine({c.x + dx * s, c.y - s * .15f}, {c.x + dx * s * 1.3f, c.y - s * .4f},
+                              glyph, 1.4f);
             break;
         case fps::editor::ViewportIconKind::AudioEmitter:
             draw->AddRectFilled({c.x - s * .8f, c.y - s * .3f}, {c.x - s * .35f, c.y + s * .3f},
@@ -2687,6 +2778,9 @@ int main() {
         std::array<char, 256> consoleInput{};
         std::deque<std::string> consoleLines{"Type help for editor commands."};
         std::deque<std::string> outputLines{"Editor ready"};
+        // ADR 0051: lighting warnings already reported, and the per-actor Details warning text.
+        std::vector<std::string> lastLightingWarnings;
+        std::unordered_map<std::uint64_t, std::string> lightActorWarnings;
         std::string previousOutputStatus = "Ready";
         bool paused = false;
         bool rightSplitterWasActive = false;
@@ -2741,6 +2835,17 @@ int main() {
                      std::to_string(scene.entities().size()));
             log.flush();
         };
+        // ADR 0051: the Point/Spot shadow budget comes from project.fpssettings (Lighting).
+        const auto applyProjectLightingSettings = [&] {
+            std::vector<std::string> settingsDiagnostics;
+            const auto lighting =
+                fps::gameplay::loadProjectSettings(renderer.resourceManager(), settingsDiagnostics);
+            for (const auto &diagnostic : settingsDiagnostics)
+                log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
+            renderer.setShadowSettings({static_cast<std::uint32_t>(lighting.maxShadowedLights),
+                                        static_cast<std::uint32_t>(lighting.shadowResolution),
+                                        static_cast<std::uint32_t>(lighting.shadowLayers)});
+        };
         const auto openProjectAt = [&](const std::filesystem::path &path) {
             auto candidate = fps::editor::ProjectDocument::load(path);
             auto loaded = fps::scene::Scene::load(candidate.sceneFile());
@@ -2750,6 +2855,7 @@ int main() {
             candidateCollections->load();
             // Validate both roots before switching the active document/project state.
             renderer.setAssetRoot(candidateAssets);
+            applyProjectLightingSettings();
             assetBrowser.setProjectRoot(candidateAssets);
             assets = candidateAssets;
             scenePath = candidate.sceneFile();
@@ -3168,6 +3274,9 @@ int main() {
         // input/sim prologue, editor UI build, Play tick + scene sync, and renderer submit.
         const bool profileFrames = SDL_getenv("FPS_ENGINE_PROFILE") != nullptr;
         std::array<double, 4> profileTotals{};
+        double profileLightingMs = 0; // renderer light gather/cluster/upload CPU time (ADR 0051)
+        double profileShadowMs = 0;   // CPU time recording local light shadow passes
+        double profileShadowDraws = 0;
         std::uint64_t profileFramesCounted = 0;
         std::uint64_t profileWindowStart = SDL_GetPerformanceCounter();
         std::uint64_t profileMark = 0;
@@ -3549,6 +3658,62 @@ int main() {
                          std::to_string(selected));
                 log.flush();
             };
+            // ADR 0051 lighting warnings: ambiguous directional/sky setups and shadow-budget
+            // fallbacks. Output Log lines are added when the set changes; Build > Map Check lists
+            // them all on demand.
+            const auto collectLightingWarnings = [&](std::span<const fps::scene::Entity> entities) {
+                auto messages = fps::scene::lightingDiagnostics(entities);
+                const auto stats = renderer.statistics();
+                if (stats.shadowFallbacks > 0) {
+                    const auto budget = renderer.shadowSettings();
+                    messages.push_back(
+                        std::to_string(stats.shadowFallbacks) +
+                        " shadow-casting local light(s) lit without shadows: budget is " +
+                        std::to_string(budget.maxShadowedLights) + " lights / " +
+                        std::to_string(budget.layers) +
+                        " layers (Project Settings > Lighting; a Point light needs 6 layers)");
+                }
+                return messages;
+            };
+            const auto appendOutput = [&](const std::string &line) {
+                outputLines.push_back(line);
+                while (outputLines.size() > 100)
+                    outputLines.pop_front();
+            };
+            const auto reportLightingWarnings = [&](std::span<const fps::scene::Entity> entities) {
+                auto messages = collectLightingWarnings(entities);
+                if (messages == lastLightingWarnings)
+                    return;
+                for (const auto &message : messages)
+                    if (std::find(lastLightingWarnings.begin(), lastLightingWarnings.end(),
+                                  message) == lastLightingWarnings.end()) {
+                        appendOutput("Warning: " + message);
+                        log.info("subsystem=editor event=lighting-warning detail=" +
+                                 std::string(message));
+                        log.flush();
+                    }
+                if (messages.empty())
+                    appendOutput("Lighting warnings cleared");
+                lastLightingWarnings = std::move(messages);
+            };
+            const auto runMapCheck = [&] {
+                const auto entities = cachedResolvedEntities();
+                const auto messages = collectLightingWarnings(entities);
+                appendOutput("Map Check: " + std::to_string(messages.size()) +
+                             (messages.size() == 1 ? " lighting warning" : " lighting warnings"));
+                for (const auto &message : messages) {
+                    appendOutput("Warning: " + message);
+                    log.info("subsystem=editor event=map-check-warning detail=" + message);
+                }
+                log.info("subsystem=editor event=map-check warnings=" +
+                         std::to_string(messages.size()));
+                log.flush();
+                status = messages.empty() ? "Map Check: no problems found"
+                                          : "Map Check: " + messages.front();
+                layoutSettings.bottomTab = 1; // Output Log
+                layoutSettings.dockExpanded = true;
+                saveEditorLayout(layoutPath, layoutSettings);
+            };
             const auto instantiateBlueprint = [&](const std::filesystem::path &path) {
                 try {
                     const auto definition =
@@ -3714,6 +3879,11 @@ int main() {
                     for (const auto &missing :
                          cuePlayer.load(renderer.resourceManager(), candidateContent))
                         log.info("subsystem=audio event=cue-clip-unavailable detail=" + missing);
+                    // Project settings were re-read for this Play: apply the shadow budget.
+                    renderer.setShadowSettings(
+                        {static_cast<std::uint32_t>(candidateContent->settings().maxShadowedLights),
+                         static_cast<std::uint32_t>(candidateContent->settings().shadowResolution),
+                         static_cast<std::uint32_t>(candidateContent->settings().shadowLayers)});
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
                         candidateScene.world().physics, candidateContent);
@@ -4036,8 +4206,9 @@ int main() {
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
             nativeMenu.setChecked(MenuShowIcons, showIcons);
-            for (const int create : {MenuCreateDirectionalLight, MenuCreatePointLight,
-                                     MenuCreateSpotLight, MenuCreateSoundEmitter})
+            for (const int create :
+                 {MenuCreateDirectionalLight, MenuCreatePointLight, MenuCreateSpotLight,
+                  MenuCreateSkyLight, MenuCreateSoundEmitter})
                 nativeMenu.setEnabled(create, !playing);
             nativeMenu.setChecked(MenuNavigationOverlay, showNavigation && navigationSystem);
             nativeMenu.setEnabled(MenuNavigationOverlay, navigationSystem != nullptr);
@@ -4129,11 +4300,16 @@ int main() {
                 case MenuCreateDirectionalLight:
                 case MenuCreatePointLight:
                 case MenuCreateSpotLight:
+                case MenuCreateSkyLight:
                     if (editable)
                         addLight(command == MenuCreateDirectionalLight
                                      ? fps::scene::LightType::Directional
                                  : command == MenuCreatePointLight ? fps::scene::LightType::Point
+                                 : command == MenuCreateSkyLight   ? fps::scene::LightType::Sky
                                                                    : fps::scene::LightType::Spot);
+                    break;
+                case MenuMapCheck:
+                    runMapCheck();
                     break;
                 case MenuCreateSoundEmitter:
                     if (editable)
@@ -4784,6 +4960,8 @@ int main() {
                                 addLight(fps::scene::LightType::Point);
                             if (ImGui::MenuItem("Spot Light"))
                                 addLight(fps::scene::LightType::Spot);
+                            if (ImGui::MenuItem("Sky Light"))
+                                addLight(fps::scene::LightType::Sky);
                             ImGui::EndMenu();
                         }
                         if (ImGui::BeginMenu("Audio")) {
@@ -5775,12 +5953,19 @@ int main() {
                                                     "instead of the Blueprint's."
                                                   : "Checked: this actor emits light.");
                         if (entity->light) {
+                            const auto warning = lightActorWarnings.find(entity->id);
                             if (drawLightFields(*entity->light, labelWidth, true,
-                                                multi ? &mixed.light : nullptr))
+                                                multi ? &mixed.light : nullptr,
+                                                warning == lightActorWarnings.end()
+                                                    ? nullptr
+                                                    : &warning->second))
                                 inspectorChanged = true;
                         } else if (inheritedLight) {
                             auto view = *inheritedLight;
-                            (void)drawLightFields(view, labelWidth, false);
+                            const auto warning = lightActorWarnings.find(entity->id);
+                            (void)drawLightFields(
+                                view, labelWidth, false, nullptr,
+                                warning == lightActorWarnings.end() ? nullptr : &warning->second);
                             ImGui::TextDisabled("Inherited from the Blueprint.");
                             if (ImGui::SmallButton("Edit Blueprint##inherited-light"))
                                 editBlueprint(
@@ -7854,12 +8039,22 @@ int main() {
                 playEntities.insert(playEntities.end(), characterEntities.begin(),
                                     characterEntities.end());
                 renderer.setScenario(playEntities);
+                reportLightingWarnings(playEntities);
             } else {
                 // Resolving re-reads and validates the Blueprint; doing that for every instance
                 // every frame cost ~15 ms on the starter level, so Blueprint-derived fields are
                 // cached. Failed instances keep no mesh so they stay selectable in the Outliner.
                 const auto authoredRenderEntities = cachedResolvedEntities();
                 renderer.setScenario(authoredRenderEntities);
+                reportLightingWarnings(authoredRenderEntities);
+                // Details-panel warnings for the light actors (next frame).
+                lightActorWarnings.clear();
+                const auto setup = fps::scene::gatherLightingSetup(authoredRenderEntities);
+                for (const auto &entity : authoredRenderEntities)
+                    if (entity.light)
+                        if (auto warning = fps::scene::lightWarning(entity, setup);
+                            !warning.empty())
+                            lightActorWarnings.emplace(entity.id, std::move(warning));
             }
             syncSelection();
             if (playing)
@@ -7877,6 +8072,12 @@ int main() {
             const bool presented = running && renderer.render();
             profileLap(3);
             if (profileFrames) {
+                const auto stats = renderer.statistics();
+                profileLightingMs += stats.lightingCpuMilliseconds;
+                profileShadowMs += stats.localShadowPassMilliseconds;
+                profileShadowDraws += stats.localShadowDrawCalls;
+            }
+            if (profileFrames) {
                 ++profileFramesCounted;
                 const auto elapsed = static_cast<double>(profileMark - profileWindowStart) /
                                      static_cast<double>(SDL_GetPerformanceFrequency());
@@ -7886,7 +8087,11 @@ int main() {
                               << " prologue=" << profileTotals[0] / frames
                               << " ui=" << profileTotals[1] / frames
                               << " tick=" << profileTotals[2] / frames
-                              << " render=" << profileTotals[3] / frames << " ms\n";
+                              << " render=" << profileTotals[3] / frames
+                              << " lighting-cpu=" << profileLightingMs / frames
+                              << " local-shadow-cpu=" << profileShadowMs / frames
+                              << " local-shadow-draws=" << profileShadowDraws / frames << " ms\n";
+                    profileLightingMs = profileShadowMs = profileShadowDraws = 0;
                     profileTotals = {};
                     profileFramesCounted = 0;
                     profileWindowStart = profileMark;

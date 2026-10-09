@@ -65,6 +65,7 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuCreateDirectionalLight, "Light: Directional (Sun)", {}, "Create"});
     commands.add({MenuCreatePointLight, "Light: Point", {}, "Create"});
     commands.add({MenuCreateSpotLight, "Light: Spot", {}, "Create"});
+    commands.add({MenuCreateSkyLight, "Light: Sky Light", {}, "Create"});
     commands.add({MenuCreateSoundEmitter, "Audio: Sound Emitter", {}, "Create"});
     commands.add({MenuContentDrawer, "Content Drawer", "Ctrl+Space", "View"});
     commands.add({MenuBottomDock, "Toggle Bottom Dock", {}, "View"});
@@ -82,6 +83,7 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuAssetShowReferences, "Show References for Selected Asset", {}, "Assets"});
     commands.add({MenuAssetRenameMove, "Rename or Move Selected Asset", {}, "Assets"});
     commands.add({MenuBuildNavigation, "Build Navigation", {}, "Build"});
+    commands.add({MenuMapCheck, "Map Check", {}, "Build"});
     commands.add(
         {MenuToggleBlueprintHost, "Toggle Blueprint Editor: Window / Beside Viewport", {}, "View"});
     commands.add({MenuNavigationOverlay, "Navigation Overlay", "P", "View"});

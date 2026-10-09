@@ -25,6 +25,7 @@ enum class ViewportIconKind : std::uint8_t {
     DirectionalLight,
     PointLight,
     SpotLight,
+    SkyLight,
 };
 
 // Icon for a resolved (Blueprint-applied) entity, or nullopt when its mesh already shows it.
@@ -38,6 +39,8 @@ inline std::optional<ViewportIconKind> iconKind(const scene::Entity &resolved) {
             return ViewportIconKind::SpotLight;
         case scene::LightType::Point:
             return ViewportIconKind::PointLight;
+        case scene::LightType::Sky:
+            return ViewportIconKind::SkyLight;
         }
     }
     if (resolved.audio)
@@ -53,15 +56,65 @@ struct ViewportIcon {
     Point centre;
     float depth = 0; // view-space distance along the camera forward axis
     float half = 0;  // half the icon's side in pixels
+    // Hidden behind scene geometry (ADR 0051): drawn faded and not clickable, like an Unreal
+    // billboard failing the depth test.
+    bool occluded = false;
 };
 
 inline constexpr float viewportIconHalfSize = 14;
 
+// True when `box` hides points behind it: an opaque, non-effect mesh actor.
+inline bool occludesIcons(const scene::Entity &box) {
+    return box.mesh && box.tint[3] >= 0.99f && box.tint[3] <= 1.5f;
+}
+
+// Whether the segment from `eye` to `target` is blocked by the bounding box of a mesh actor
+// (the same oriented unit boxes mesh picking uses, so what you cannot click you also cannot see
+// through). The CPU ray test is robust where a GPU depth readback would lag a frame and need a
+// per-icon sync: it works with any camera, in the editor viewport, and is unit tested.
+// `ignoreId` is the icon's own actor. A box that contains the icon (a light inside its own
+// fixture) or the eye (camera inside a room slab) never occludes. `margin` metres in front of
+// the target are ignored so a light resting on a surface stays visible.
+inline bool iconOccluded(core::Vec3 eye, core::Vec3 target,
+                         std::span<const scene::Entity> occluders, std::uint64_t ignoreId,
+                         float margin = 0.05f) {
+    const auto toTarget = subtract(target, eye);
+    const float distance = std::sqrt(dot(toTarget, toTarget));
+    if (!(distance > margin))
+        return false;
+    const Ray ray{eye, scale(toTarget, 1.0f / distance)};
+    const auto inside = [](const scene::Transform &transform, core::Vec3 point) {
+        const auto rotation = core::modelMatrix({}, {1, 1, 1}, transform.rotation);
+        const auto offset = subtract(point, transform.position);
+        const core::Vec3 local{rotation.at(0, 0) * offset.x + rotation.at(1, 0) * offset.y +
+                                   rotation.at(2, 0) * offset.z,
+                               rotation.at(0, 1) * offset.x + rotation.at(1, 1) * offset.y +
+                                   rotation.at(2, 1) * offset.z,
+                               rotation.at(0, 2) * offset.x + rotation.at(1, 2) * offset.y +
+                                   rotation.at(2, 2) * offset.z};
+        return std::abs(local.x) <= std::abs(transform.scale.x) * .5f &&
+               std::abs(local.y) <= std::abs(transform.scale.y) * .5f &&
+               std::abs(local.z) <= std::abs(transform.scale.z) * .5f;
+    };
+    for (const auto &box : occluders) {
+        if (box.id == ignoreId || !occludesIcons(box))
+            continue;
+        if (inside(box.transform, eye) || inside(box.transform, target))
+            continue;
+        if (const auto hit = intersectBox(ray, box.transform, 0);
+            hit && hit->distance > 0 && hit->distance < distance - margin)
+            return true;
+    }
+    return false;
+}
+
 // Projects every resolved entity that needs an icon into the viewport. Icons behind the camera
-// or outside the viewport are dropped; the result is ordered far to near (draw order).
+// or outside the viewport are dropped; the result is ordered far to near (draw order). With
+// `depthTest` (the default) icons hidden behind mesh actors of `resolved` are flagged occluded.
 inline std::vector<ViewportIcon> layoutIcons(std::span<const scene::Entity> resolved,
                                              const core::Camera &camera, Viewport viewport,
-                                             float half = viewportIconHalfSize) {
+                                             float half = viewportIconHalfSize,
+                                             bool depthTest = true) {
     std::vector<ViewportIcon> icons;
     const auto ahead = forward(camera);
     for (const auto &entity : resolved) {
@@ -76,18 +129,21 @@ inline std::vector<ViewportIcon> layoutIcons(std::span<const scene::Entity> reso
             point->x > viewport.x + viewport.width + half ||
             point->y > viewport.y + viewport.height + half)
             continue;
-        icons.push_back({entity.id, *kind, *point, depth, half});
+        const bool hidden = depthTest && iconOccluded(camera.position, entity.transform.position,
+                                                      resolved, entity.id);
+        icons.push_back({entity.id, *kind, *point, depth, half, hidden});
     }
     std::stable_sort(icons.begin(), icons.end(),
                      [](const auto &left, const auto &right) { return left.depth > right.depth; });
     return icons;
 }
 
-// The nearest icon whose square contains `pointer`, or nullopt.
+// The nearest visible icon whose square contains `pointer`, or nullopt. Occluded icons are not
+// clickable: the click falls through to whatever is in front of them.
 inline std::optional<std::uint64_t> pickIcon(std::span<const ViewportIcon> icons, Point pointer) {
     const ViewportIcon *best = nullptr;
     for (const auto &icon : icons) {
-        if (std::abs(pointer.x - icon.centre.x) > icon.half ||
+        if (icon.occluded || std::abs(pointer.x - icon.centre.x) > icon.half ||
             std::abs(pointer.y - icon.centre.y) > icon.half)
             continue;
         if (!best || icon.depth < best->depth)

@@ -125,6 +125,11 @@ struct LightMixed {
     bool innerCone = false;
     bool outerCone = false;
     bool castShadows = false;
+    bool shadowBias = false;
+    bool shadowSlopeBias = false;
+    bool atmosphereSun = false;
+    bool skySource = false;
+    bool lowerColor = false;
 };
 
 // Sound emitter fields whose values differ (ADR 0050).
@@ -280,6 +285,11 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
     light.innerCone = lamp(&Light::innerConeDegrees);
     light.outerCone = lamp(&Light::outerConeDegrees);
     light.castShadows = lamp(&Light::castShadows);
+    light.shadowBias = lamp(&Light::shadowBias);
+    light.shadowSlopeBias = lamp(&Light::shadowSlopeBias);
+    light.atmosphereSun = lamp(&Light::atmosphereSun);
+    light.skySource = lamp(&Light::skySource);
+    light.lowerColor = lamp(&Light::lowerColor);
     auto &audio = mixed.audio;
     audio.present =
         mixedValue(entities, [](const scene::Entity &e) { return e.audio.has_value(); });
@@ -468,10 +478,15 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
         copyIfEdited(old.innerConeDegrees, edited.innerConeDegrees, value.innerConeDegrees);
         copyIfEdited(old.outerConeDegrees, edited.outerConeDegrees, value.outerConeDegrees);
         copyIfEdited(old.castShadows, edited.castShadows, value.castShadows);
+        copyIfEdited(old.shadowBias, edited.shadowBias, value.shadowBias);
+        copyIfEdited(old.shadowSlopeBias, edited.shadowSlopeBias, value.shadowSlopeBias);
+        copyIfEdited(old.atmosphereSun, edited.atmosphereSun, value.atmosphereSun);
+        copyIfEdited(old.skySource, edited.skySource, value.skySource);
+        copyIfEdited(old.lowerColor, edited.lowerColor, value.lowerColor);
         // Keep each target valid: a cone edit may cross another actor's other cone angle, and a
-        // Directional light caps its intensity.
+        // Directional or Sky light caps its intensity.
         value.outerConeDegrees = std::max(value.outerConeDegrees, value.innerConeDegrees);
-        if (value.type == scene::LightType::Directional)
+        if (value.type == scene::LightType::Directional || value.type == scene::LightType::Sky)
             value.intensity = std::min(value.intensity, 16.f);
         target.light = value;
     }

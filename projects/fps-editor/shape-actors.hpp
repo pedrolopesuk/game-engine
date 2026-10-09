@@ -68,6 +68,17 @@ inline scene::LightComponent defaultLight(scene::LightType type) {
     } else if (type == scene::LightType::Spot) {
         light.intensity = 30;
         light.radius = 10;
+        light.castShadows = true; // Unreal's default for new local lights (ADR 0051)
+    } else if (type == scene::LightType::Point) {
+        light.castShadows = true;
+    } else {
+        // Sky Light (ADR 0051): the World Settings sky gradient as ambient, scale 1. It replaces
+        // the World Settings hemispheric ambient while it exists.
+        light.intensity = 1;
+        light.skySource = scene::SkyLightSource::CapturedScene;
+        light.color = {1, 1, 1, 1};
+        const scene::WorldLighting world;
+        light.lowerColor = {world.groundAmbient.x, world.groundAmbient.y, world.groundAmbient.z, 1};
     }
     return light;
 }
@@ -78,6 +89,8 @@ inline const char *lightActorName(scene::LightType type) {
         return "DirectionalLight";
     case scene::LightType::Spot:
         return "SpotLight";
+    case scene::LightType::Sky:
+        return "SkyLight";
     case scene::LightType::Point:
         break;
     }
