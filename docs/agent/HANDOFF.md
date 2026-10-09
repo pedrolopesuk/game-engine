@@ -23,8 +23,8 @@ scripts\build.cmd windows-release --gpu-tests   :: renderer/GPU work
 git diff --check
 ```
 
-Run the format check before the final builds. Last green run on `main` (`c20c75a`): Debug 42/42,
-Release 42/42, GPU 44/44.
+Run the format check before the final builds. Last green run on `main`: Debug 43/43,
+Release 43/43, GPU 45/45.
 
 ## How to run
 
@@ -52,15 +52,14 @@ Release 42/42, GPU 44/44.
 | Hitscan feedback: tracers, flash, sparks, decals, impulses, CC0 weapon audio | done | 0046 |
 | Destructible objects (Glass/Wood/Concrete/Metal presets) | done | 0047 |
 | VSync toggle (`r.VSync`), frame profiler, Debug hot-module optimisation | done | — |
+| Data-driven content: Physical Materials (`.fpsphysmat`), effects (`.fpsfx`), sound cues (`.fpscue`), destruction presets (`.fpsdestruct`), project settings; BF-style destruction (damage types, stages, cell holes, structural collapse, explosives); schema-driven asset editors; `.fpsobj` v3, scene v14 | done | 0048 |
 
-## In flight (not on `main` yet)
+Nothing in flight. Last full gate on merged `main`: Debug 43/43, Release 43/43, GPU 45/45.
+Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.
 
-Branch `worktree-agent-a4d13b7e0c7649255` (worktree under `.claude/worktrees/`): **de-hardcode pass**
-- Physical Material assets (`.fpsphysmat`) replacing name-based surface guessing.
-- Effect assets (`.fpsfx`, Niagara-lite) + sound cue assets; pool sizes in project settings.
-- Battlefield-style destruction: damage types × material multipliers, stages, local wall holes,
-  structural collapse, explosive barrels/chain reactions, debris budget; editor asset forms.
-When it lands: run the full gate, merge to `main`, delete the worktree and branch.
+Destruction/content limits (ADR 0048): no recorded explosion sound (pitched CC0 clips); cell walls
+must be boxes; bot physics/nav ignore runtime destruction; explosions don't damage player/targets;
+asset editors have no live preview.
 
 ## Known issues / next priorities
 
