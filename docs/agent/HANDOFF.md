@@ -79,4 +79,4 @@ When it lands: run the full gate, merge to `main`, delete the worktree and branc
 7. Bot is a green box; bot shots have no tracers/sounds.
 8. Time-of-day sun (Unreal SunSky-style) requested as a future feature.
 
-Open GitHub issues track the long-term roadmap (#1–#93); showcase follow-ups are filed there too.
+Open GitHub issues track the long-term roadmap; showcase follow-ups: #94 (character/weapon assets), #95 (collision channels), #96 (visual-test script), #97 (renderer gaps), #98 (destruction follow-ups), #99 (time of day).
