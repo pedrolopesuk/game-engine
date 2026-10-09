@@ -17,6 +17,7 @@ constexpr std::uint64_t tracerSlot = 0;
 constexpr std::uint64_t flashSlot = 0x1000;
 constexpr std::uint64_t particleSlot = 0x2000;
 constexpr std::uint64_t decalSlot = 0x4000;
+constexpr std::uint64_t lightSlot = 0x6000;
 
 core::Vec3 add(core::Vec3 a, core::Vec3 b) {
     return {a.x + b.x, a.y + b.y, a.z + b.z};
@@ -106,6 +107,7 @@ void setEntity(scene::Entity &entity, std::uint64_t id, const std::string &mesh,
     entity.gameObject.reset();
     entity.destructible.reset();
     entity.explosive.reset();
+    entity.light.reset();
     entity.collider.shape = scene::ColliderShape::None;
     entity.collider.collisionEnabled = false;
     entity.collider.queryEnabled = false;
@@ -123,14 +125,16 @@ EffectSystem::EffectSystem(std::shared_ptr<const GameplayContent> content, std::
     maxParticles = static_cast<std::size_t>(settings.maxParticles);
     maxDecals = static_cast<std::size_t>(settings.maxDecals);
     maxSounds = static_cast<std::size_t>(settings.maxPendingSounds);
+    maxLights = static_cast<std::size_t>(settings.maxEffectLights);
     tracers.reserve(maxTracers);
     flashes.reserve(maxFlashes);
     particles.reserve(maxParticles);
     decals.reserve(maxDecals);
+    lights.reserve(maxLights);
     pendingEmitters.reserve(maxParticles);
     soundQueue.reserve(maxSounds);
     frameSounds.reserve(maxSounds);
-    output.reserve(maxTracers + maxFlashes + maxParticles + maxDecals);
+    output.reserve(maxTracers + maxFlashes + maxParticles + maxDecals + maxLights);
 }
 
 float EffectSystem::random01() {
@@ -153,6 +157,7 @@ void EffectSystem::reset() {
     flashes.clear();
     particles.clear();
     decals.clear();
+    lights.clear();
     pendingEmitters.clear();
     soundQueue.clear();
     frameSounds.clear();
@@ -183,6 +188,19 @@ void EffectSystem::spawn(const EffectSpawn &request) {
             continue;
         }
         emit(request, emitter, scale, roll);
+    }
+    if (effect->lightIntensity > 0 && maxLights > 0) {
+        if (lights.size() >= maxLights)
+            lights.erase(lights.begin()); // the oldest light makes room
+        Light light;
+        light.position = add(request.position, scaled(normalized(request.direction, {0, 0, -1}),
+                                                      effect->lightOffset * scale));
+        light.color = effect->lightColor;
+        light.color[3] = 1;
+        light.intensity = effect->lightIntensity * request.gain;
+        light.radius = effect->lightRadius * scale;
+        light.lifetime = std::max(.001f, effect->lightLifetime);
+        lights.push_back(light);
     }
     if (const auto cue = library->effectSound(request.effect))
         playSound(cue, request.position, sample(effect->soundDelay),
@@ -352,6 +370,9 @@ void EffectSystem::advance(float seconds) {
     if (std::erase_if(decals,
                       [](const Decal &d) { return d.lifetime > 0 && d.age >= d.lifetime; }) > 0)
         nextDecal = decals.size() % std::max<std::size_t>(1, maxDecals);
+    for (auto &light : lights)
+        light.age += seconds;
+    std::erase_if(lights, [](const Light &l) { return l.age >= l.lifetime; });
     // Delayed emitters and sounds.
     for (auto &pending : pendingEmitters)
         pending.delay -= seconds;
@@ -418,6 +439,20 @@ const std::vector<scene::Entity> &EffectSystem::entities() {
         setEntity(next(), effectBaseId + decalSlot + i, d.emitter->mesh, d.position, d.size,
                   orient(d.normal, 1, d.roll), tintAt(*d.emitter, 0, {d.shade, d.shade, d.shade}));
     }
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        const auto &l = lights[i];
+        const float remaining = 1 - std::clamp(l.age / l.lifetime, 0.f, 1.f);
+        auto &entity = next();
+        setEntity(entity, effectBaseId + lightSlot + i, {}, l.position, {1, 1, 1}, {},
+                  {1, 1, 1, 1});
+        entity.mesh = false;
+        scene::LightComponent light;
+        light.type = scene::LightType::Point;
+        light.color = l.color;
+        light.intensity = l.intensity * remaining * remaining;
+        light.radius = std::clamp(l.radius, .1f, 1000.f);
+        entity.light = light;
+    }
     output.resize(count);
     return output;
 }
@@ -437,6 +472,9 @@ std::size_t EffectSystem::activeParticles() const {
 }
 std::size_t EffectSystem::activeDecals() const {
     return decals.size();
+}
+std::size_t EffectSystem::activeLights() const {
+    return lights.size();
 }
 std::size_t EffectSystem::pendingSounds() const {
     return soundQueue.size();

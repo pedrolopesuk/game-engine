@@ -175,7 +175,8 @@ struct SoundCueAsset {
 // ---------------------------------------------------------------------------------------------
 // Effect (Niagara-lite)
 
-inline constexpr std::uint32_t effectFormatVersion = 1;
+// v2 (ADR 0050) adds the optional transient light (light-* fields); v1 migrates unchanged.
+inline constexpr std::uint32_t effectFormatVersion = 2;
 
 // Tracer: a streak flying from the spawn point to the request's end point.
 // Flash: a mesh attached at the spawn point along the forward axis (muzzle flash parts).
@@ -273,6 +274,14 @@ struct EffectAsset {
     // Sampled once per spawn and applied to every emitter's size and offset (and shared roll),
     // so multi-part effects such as a muzzle flash stay coherent.
     FloatRange scaleJitter{1, 1};
+    // Transient point light (ADR 0050), e.g. a muzzle flash or explosion lighting the scene.
+    // lightIntensity 0 = no light. It sits `lightOffset` metres along the spawn direction and
+    // fades out quadratically over `lightLifetime` seconds.
+    float lightIntensity = 0;
+    Color lightColor{1, .8f, .55f, 1};
+    float lightRadius = 4;
+    float lightLifetime = .06f;
+    float lightOffset = 0;
     std::vector<EmitterAsset> emitters;
 
     template <typename V> void visit(V &v) {
@@ -286,6 +295,21 @@ struct EffectAsset {
                  .tooltip = "Per-spawn size multiplier shared by every emitter.",
                  .minimum = .01f,
                  .maximum = 10});
+        v.field("light-intensity", lightIntensity,
+                {.label = "Light Intensity",
+                 .tooltip = "Transient point light at spawn (0 = none).",
+                 .minimum = 0,
+                 .maximum = 100000,
+                 .category = "Light"});
+        v.field("light-color", lightColor,
+                {.label = "Light Colour", .minimum = 0, .maximum = 1, .category = "Light"});
+        v.field("light-radius", lightRadius,
+                {.label = "Light Radius (m)", .minimum = .1f, .maximum = 100, .category = "Light"});
+        v.field(
+            "light-lifetime", lightLifetime,
+            {.label = "Light Lifetime (s)", .minimum = .001f, .maximum = 10, .category = "Light"});
+        v.field("light-offset", lightOffset,
+                {.label = "Light Offset (m)", .minimum = -5, .maximum = 5, .category = "Light"});
     }
     bool operator==(const EffectAsset &) const = default;
 };
@@ -435,6 +459,7 @@ struct ProjectSettingsAsset {
     int maxDecals = 64;
     int debrisBudget = 256;    // live destruction fragments in the whole level
     int maxPendingSounds = 64; // delayed cue queue (casings, impacts)
+    int maxEffectLights = 8;   // transient effect lights alive at once (ADR 0050)
 
     template <typename V> void visit(V &v) {
         v.field("default-physical-material", defaultPhysicalMaterial,
@@ -447,6 +472,12 @@ struct ProjectSettingsAsset {
                 {.label = "Max Particles", .minimum = 0, .maximum = 4096, .category = "FX Pools"});
         v.field("max-decals", maxDecals,
                 {.label = "Max Decals", .minimum = 0, .maximum = 1024, .category = "FX Pools"});
+        v.field("max-effect-lights", maxEffectLights,
+                {.label = "Max Effect Lights",
+                 .tooltip = "Transient effect lights (muzzle flash, explosions) alive at once.",
+                 .minimum = 0,
+                 .maximum = 64,
+                 .category = "FX Pools"});
         v.field(
             "debris-budget", debrisBudget,
             {.label = "Debris Budget", .minimum = 0, .maximum = 900, .category = "Destruction"});

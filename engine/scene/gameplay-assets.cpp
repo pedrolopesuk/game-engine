@@ -24,8 +24,8 @@ std::string_view trim(std::string_view value) {
 // and `#` comments are skipped. `onRecord` returns false for unknown keys.
 template <typename OnRecord>
 void readDocument(std::string_view text, std::string_view signature, std::uint32_t version,
-                  OnRecord &&onRecord) {
-    const auto migrated = migrateVersionedDocument(text, signature, version, {});
+                  OnRecord &&onRecord, const std::vector<DocumentMigration> &migrations = {}) {
+    const auto migrated = migrateVersionedDocument(text, signature, version, migrations);
     std::istringstream input(migrated);
     input.imbue(std::locale::classic());
     std::string line;
@@ -217,7 +217,9 @@ EffectAsset parseEffect(std::string_view text) {
                      if (open)
                          return schema::readRecord(*open, key, rest, emitterSeen);
                      return schema::readRecord(asset, key, rest, seen);
-                 });
+                 },
+                 // v1 -> v2 (ADR 0050): light fields are optional and default to "no light".
+                 {{1, [](std::string_view body) { return std::string(body); }}});
     if (open)
         assetFail("fps-effect: emitter block is missing endemitter");
     const auto errors = validate(asset);

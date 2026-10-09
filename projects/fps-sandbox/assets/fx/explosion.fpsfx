@@ -1,9 +1,14 @@
-fps-effect 1
+fps-effect 2
 name "Barrel Explosion"
 sound ""
 sound-delay 0 0
 sound-volume 1
 scale-jitter 1 1
+light-intensity 60
+light-color 1 0.6 0.25 1
+light-radius 12
+light-lifetime 0.45
+light-offset 0
 emitter
   type burst
   mesh "builtin:sphere"

@@ -123,6 +123,8 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return DestructibleComponent{};
     if (name == "explosive")
         return ExplosiveComponent{};
+    if (name == "light")
+        return LightComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -274,7 +276,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
-             audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0, explosiveCount = 0;
+             audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0, explosiveCount = 0,
+             lightCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -415,6 +418,11 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (const char *field = explosiveError(value))
                         add(std::string("explosive.") + field,
                             "explosive value is outside its supported range");
+                } else if constexpr (std::is_same_v<T, LightComponent>) {
+                    ++lightCount;
+                    if (const char *field = lightError(value))
+                        add(std::string("light.") + field,
+                            "light value is outside its supported range");
                 }
             },
             component);
@@ -459,6 +467,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.destructible", "only one DestructibleComponent is currently supported");
     if (explosiveCount > 1)
         add("component.explosive", "only one ExplosiveComponent is currently supported");
+    if (lightCount > 1)
+        add("component.light", "only one LightComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -530,9 +540,11 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
     try {
         // v1 -> v2 adds no records, so the body is unchanged; v1 must not use v2 components.
         // v2 -> v3 retires numeric surfaces and inline destruction tuning (ADR 0048).
+        // v3 -> v4 adds the light component (ADR 0050) without changing existing records.
         static const std::vector<DocumentMigration> migrations{
             {1, [](std::string_view body) { return std::string(body); }},
-            {2, [](std::string_view body) { return migrateBlueprintV2(body); }}};
+            {2, [](std::string_view body) { return migrateBlueprintV2(body); }},
+            {3, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -565,6 +577,8 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
                 fail("the destructible component requires fps-game-object version 2");
             if (type == "explosive" && sourceVersion < 3)
                 fail("the explosive component requires fps-game-object version 3");
+            if (type == "light" && sourceVersion < 4)
+                fail("the light component requires fps-game-object version 4");
             result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
@@ -723,6 +737,14 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             // Scene-level explosive records override the Blueprint's the same way (ADR 0048).
             if (!instance.explosive)
                 resolvedEntity.explosive = *explosive;
+        } else if (const auto *emitter = std::get_if<AudioEmitterComponent>(&component)) {
+            // Scene-level audio records override the Blueprint's emitter (ADR 0050).
+            if (!instance.audio)
+                resolvedEntity.audio = *emitter;
+        } else if (const auto *light = std::get_if<LightComponent>(&component)) {
+            // A scene instance's own light record overrides the Blueprint's (ADR 0050).
+            if (!instance.light)
+                resolvedEntity.light = *light;
         }
     }
     // A scene instance may override the Blueprint's physical material (ADR 0048); the ADR 0049

@@ -15,7 +15,8 @@ namespace fps::scene {
 // component fields by name, replaces collider surface ids with physical-material references,
 // turns destructible tuning into a preset reference and adds the explosive component and the
 // weapon effect/sound references. Versions 1 and 2 migrate on load.
-inline constexpr std::uint32_t gameObjectFormatVersion = 3;
+// v4 (ADR 0050) adds the `light` component; v3 documents migrate unchanged.
+inline constexpr std::uint32_t gameObjectFormatVersion = 4;
 
 struct GameObjectBlueprint {
     std::string displayName;

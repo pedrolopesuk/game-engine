@@ -39,6 +39,12 @@ struct Entity {
     std::optional<DestructibleComponent> destructible;
     // Explosion settings (ADR 0048), with the same inherit/override rule as `destructible`.
     std::optional<ExplosiveComponent> explosive;
+    // Light source (ADR 0050), with the same inherit/override rule as `destructible`. Plain
+    // actors created from Create > Light carry their light here.
+    std::optional<LightComponent> light;
+    // Sound emitter (ADR 0050), same inherit/override rule. Create > Audio > Sound Emitter makes
+    // a plain actor carrying one; an empty clip is silent.
+    std::optional<AudioEmitterComponent> audio;
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
@@ -112,7 +118,9 @@ class Scene {
     // record; v13 surfaces and destructible materials migrate to the legacy asset paths.
     // v15 (ADR 0049) ends each entity block with a `collider-overrides` record holding the
     // per-field Collider overrides of a Blueprint instance; v14 migrates to `collider-overrides 0`.
-    static constexpr std::uint32_t formatVersion = 15;
+    // v16 (ADR 0050) ends each entity block with `light` and `audio` records (`light 0` /
+    // `audio 0` = none, inherit the Blueprint's component); v15 migrates to both `0` records.
+    static constexpr std::uint32_t formatVersion = 16;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

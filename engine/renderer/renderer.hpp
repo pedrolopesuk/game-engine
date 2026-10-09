@@ -50,6 +50,10 @@ struct RendererStats {
     bool hdrSceneColor = false;
     // Present mode of the live swapchain: "fifo" (VSync), "mailbox" or "immediate".
     std::string presentMode;
+    // ADR 0050: enabled Point/Spot lights in the scenario last frame, and how many of them the
+    // per-frame selection kept for shading (at most renderer::maxVisibleLights).
+    std::uint32_t localLightCandidates = 0;
+    std::uint32_t visibleLights = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -142,6 +146,8 @@ class Renderer {
     void setPostProcess(const PostProcessSettings &settings);
     PostProcessSettings postProcess() const;
     // Per-scene directional sun, ambient hemispheres, sky gradient and shadow-casting policy.
+    // A Directional Light actor in the scenario replaces the sun part (ADR 0050); Point and Spot
+    // light actors in the scenario are shaded as local lights.
     void setWorldLighting(const scene::WorldLighting &settings);
     // Explicit one-pixel HDR scene readback for GPU diagnostics and renderer acceptance tests.
     // Coordinates are normalized within the rendered image; call readScenePixel after a frame.

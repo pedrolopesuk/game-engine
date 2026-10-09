@@ -87,6 +87,31 @@ struct AudioEmitterComponent {
     bool operator==(const AudioEmitterComponent &) const = default;
 };
 
+// Null when a scene-level emitter (ADR 0050 Sound Emitter actor or instance override) is inside
+// its supported ranges, otherwise the first offending field. Unlike the Blueprint component, an
+// empty clip is allowed and means "silent" so a freshly created emitter is valid.
+inline const char *audioEmitterError(const AudioEmitterComponent &value) {
+    const auto inRange = [](float number, float low, float high) {
+        return std::isfinite(number) && number >= low && number <= high;
+    };
+    if (!validAssetReference(value.audioResource, ".wav"))
+        return "audio";
+    if (!inRange(value.gain, 0, 4))
+        return "gain";
+    if (!inRange(value.minimumDistance, .01f, 10000) ||
+        !inRange(value.maximumDistance, .01f, 10000) ||
+        value.maximumDistance <= value.minimumDistance)
+        return "distance";
+    if (static_cast<unsigned>(value.bus) > static_cast<unsigned>(AudioEmitterBus::Ambient))
+        return "bus";
+    if (static_cast<unsigned>(value.attenuationCurve) >
+        static_cast<unsigned>(AudioAttenuationCurve::Linear))
+        return "attenuation-curve";
+    if (value.priority < -1000 || value.priority > 1000)
+        return "priority";
+    return nullptr;
+}
+
 struct ColliderComponent {
     ColliderShape shape = ColliderShape::Box;
     ColliderMotion motion = ColliderMotion::Static;
@@ -204,6 +229,51 @@ inline const char *explosiveError(const ExplosiveComponent &value) {
         return "sound";
     if (!inRange(value.shake, 0, 4))
         return "shake";
+    return nullptr;
+}
+
+// Light source (ADR 0050). Authored data only: the renderer gathers enabled lights from the
+// scenario each frame. Lights shine along the actor's local -Y axis, so an unrotated Spot or
+// Directional light points straight down; rotate the actor to aim it.
+// Directional: drives the scene sun (direction, colour, intensity in World Settings sun units,
+// shadows) instead of World Settings; only the first enabled one in the level is used.
+// Point/Spot: forward-lit local lights, inverse-square falloff (clamped inside sourceRadius)
+// smoothly windowed to zero at `radius`. Local-light shadows are not supported yet.
+enum class LightType : std::uint8_t { Directional = 0, Point = 1, Spot = 2 };
+
+struct LightComponent {
+    LightType type = LightType::Point;
+    bool enabled = true;
+    std::array<float, 4> color{1, 1, 1, 1}; // linear RGB 0..1; alpha is unused (keep 1)
+    float intensity = 8;                    // Directional 0..16; Point/Spot 0..100000
+    float radius = 8;                       // attenuation radius in metres (0.1..1000)
+    float sourceRadius = 0;                 // emitter size in metres (0..10)
+    float innerConeDegrees = 20;            // Spot: full-intensity half angle (0..89)
+    float outerConeDegrees = 35;            // Spot: zero-intensity half angle (1..89, >= inner)
+    bool castShadows = false;               // Directional only (the scene sun shadow map)
+    bool operator==(const LightComponent &) const = default;
+};
+
+// Null when every field is inside its supported range, otherwise the first offending field.
+inline const char *lightError(const LightComponent &value) {
+    const auto inRange = [](float number, float low, float high) {
+        return std::isfinite(number) && number >= low && number <= high;
+    };
+    if (static_cast<unsigned>(value.type) > static_cast<unsigned>(LightType::Spot))
+        return "type";
+    for (const float channel : value.color)
+        if (!inRange(channel, 0, 1))
+            return "color";
+    if (!inRange(value.intensity, 0, value.type == LightType::Directional ? 16.f : 100000.f))
+        return "intensity";
+    if (!inRange(value.radius, .1f, 1000))
+        return "radius";
+    if (!inRange(value.sourceRadius, 0, 10))
+        return "source-radius";
+    if (!inRange(value.innerConeDegrees, 0, 89))
+        return "inner-cone";
+    if (!inRange(value.outerConeDegrees, 1, 89) || value.outerConeDegrees < value.innerConeDegrees)
+        return "outer-cone";
     return nullptr;
 }
 
@@ -372,9 +442,9 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
-using GameObjectComponent =
-    std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
-                 AudioEmitterComponent, ScriptComponent, DestructibleComponent, ExplosiveComponent>;
+using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent,
+                                         AnimationComponent, AudioEmitterComponent, ScriptComponent,
+                                         DestructibleComponent, ExplosiveComponent, LightComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

@@ -1,9 +1,14 @@
-fps-effect 1
+fps-effect 2
 name "Rifle Muzzle Flash"
 sound ""
 sound-delay 0 0
 sound-volume 1
 scale-jitter 0.85 1.25
+light-intensity 6
+light-color 1 0.72 0.4 1
+light-radius 5
+light-lifetime 0.06
+light-offset 0.12
 emitter
   type flash
   mesh "builtin:sphere"

@@ -23,6 +23,10 @@ layout(set = 1, binding = 0, std140) uniform Lighting {
     vec4 cameraUp;
     vec4 cameraParameters;
     vec4 viewportOrigin;
+    // ADR 0050 local lights: x = count. Per light, 4 vec4s: position + radius, linear colour +
+    // intensity, travel direction + spot flag, cos(inner), cos(outer), source radius.
+    vec4 localLightInfo;
+    vec4 localLights[256];
 } lighting;
 layout(set = 1, binding = 1) uniform sampler2D shadowMap;
 layout(location = 0) out vec4 color;
@@ -47,6 +51,15 @@ float shadowVisibility(vec3 normal, vec3 lightDirection) {
         }
     }
     return visible * (1.0 / 25.0);
+}
+
+// Inverse-square falloff clamped inside the source radius (min 5 cm), smoothly windowed to zero
+// at the attenuation radius; mirrored on the CPU by renderer::localLightAttenuation.
+float localAttenuation(float distanceToLight, float radius, float sourceRadius) {
+    float core = max(sourceRadius, 0.05);
+    float ratio = distanceToLight / radius;
+    float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+    return window * window / max(distanceToLight * distanceToLight, core * core);
 }
 
 void main() {
@@ -88,5 +101,31 @@ void main() {
     vec3 f0 = mix(vec3(0.04), base, metallic);
     vec3 specular = f0 * pow(max(dot(normal, halfVector), 0.0), exponent) *
                     lighting.sunColorShadow.rgb * lighting.sunDirectionIntensity.w * noL * visibility;
+    int localCount = min(int(lighting.localLightInfo.x), 64);
+    vec3 localDiffuse = vec3(0.0);
+    vec3 localSpecular = vec3(0.0);
+    for (int index = 0; index < localCount; ++index) {
+        vec4 positionRadius = lighting.localLights[index * 4];
+        vec4 colorIntensity = lighting.localLights[index * 4 + 1];
+        vec4 directionSpot = lighting.localLights[index * 4 + 2];
+        vec4 parameters = lighting.localLights[index * 4 + 3];
+        vec3 toLight = positionRadius.xyz - worldPosition;
+        float distanceToLight = length(toLight);
+        if (distanceToLight >= positionRadius.w || distanceToLight <= 0.0)
+            continue;
+        vec3 l = toLight / distanceToLight;
+        float lightNoL = max(dot(normal, l), 0.0);
+        if (lightNoL <= 0.0)
+            continue;
+        float attenuation = localAttenuation(distanceToLight, positionRadius.w, parameters.z);
+        if (directionSpot.w > 0.5)
+            attenuation *= smoothstep(parameters.y, parameters.x, dot(-l, directionSpot.xyz));
+        vec3 radiance = colorIntensity.rgb * colorIntensity.w * attenuation * lightNoL;
+        localDiffuse += radiance;
+        vec3 localHalf = normalize(l + viewDirection);
+        localSpecular += radiance * pow(max(dot(normal, localHalf), 0.0), exponent);
+    }
+    diffuse += base * localDiffuse * (1.0 - metallic);
+    specular += f0 * localSpecular;
     color = vec4(diffuse + specular, albedo.a);
 }

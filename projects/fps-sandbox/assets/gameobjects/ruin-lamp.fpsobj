@@ -1,0 +1,13 @@
+fps-game-object 4
+name "Ruin Lamp"
+component light
+type 1
+enabled 1
+color 1 0.62 0.32 1
+intensity 10
+radius 7
+source-radius 0.1
+inner-cone 20
+outer-cone 35
+cast-shadows 0
+endcomponent

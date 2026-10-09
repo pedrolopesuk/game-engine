@@ -348,6 +348,16 @@ void runApplication(const ApplicationOptions &options) {
                 log.info("subsystem=navigation event=runtime-baked-for-bot");
             }
             for (const auto &entity : runtimeEntities) {
+                // Resolved emitters: Blueprint components or Sound Emitter actors (ADR 0050).
+                if (entity.audio && !entity.audio->audioResource.empty()) {
+                    const auto clip =
+                        renderer->resourceManager().loadAudio(entity.audio->audioResource);
+                    if (!clip)
+                        throw std::runtime_error("AudioEmitterComponent failed to load: " +
+                                                 clip.info.diagnostic.describe());
+                    audioEmitters.push_back(
+                        {entity.id, entity.transform.position, *entity.audio, clip.data});
+                }
                 if (!entity.gameObject)
                     continue;
                 if (entity.gameObject->blueprintResource == "gameobjects/starter-bot.fpsobj")
@@ -356,14 +366,11 @@ void runApplication(const ApplicationOptions &options) {
                     scene::resolveGameObjectInstance(renderer->resourceManager(), entity);
                 const scene::MeshComponent *meshComponent = nullptr;
                 const scene::AnimationComponent *animationComponent = nullptr;
-                const scene::AudioEmitterComponent *audioEmitter = nullptr;
                 for (const auto &component : composition.composition.components) {
                     if (const auto *mesh = std::get_if<scene::MeshComponent>(&component))
                         meshComponent = mesh;
                     if (const auto *animation = std::get_if<scene::AnimationComponent>(&component))
                         animationComponent = animation;
-                    if (const auto *emitter = std::get_if<scene::AudioEmitterComponent>(&component))
-                        audioEmitter = emitter;
                 }
                 if (animationComponent && meshComponent) {
                     const auto mesh =
@@ -386,15 +393,6 @@ void runApplication(const ApplicationOptions &options) {
                           animationComponent->loop},
                          mesh.data,
                          std::move(graph)});
-                }
-                if (audioEmitter) {
-                    const auto clip =
-                        renderer->resourceManager().loadAudio(audioEmitter->audioResource);
-                    if (!clip)
-                        throw std::runtime_error("AudioEmitterComponent failed to load: " +
-                                                 clip.info.diagnostic.describe());
-                    audioEmitters.push_back(
-                        {entity.id, entity.transform.position, *audioEmitter, clip.data});
                 }
             }
             playerTuning = gameplay::loadPlayerConfig(project.assets);

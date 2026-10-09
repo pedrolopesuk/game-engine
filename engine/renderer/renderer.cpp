@@ -12,6 +12,7 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/arena.hpp"
 #include "engine/scene/builtin-shapes.hpp"
+#include "engine/scene/scene-lights.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -268,6 +269,7 @@ struct Renderer::Impl {
     bool swapchainSrgb = true;
     PostProcessSettings post;
     scene::WorldLighting worldLighting;
+    std::vector<LocalLight> localLightScratch;
     VkBuffer pixelReadbackBuffer = VK_NULL_HANDLE;
     VkDeviceMemory pixelReadbackMemory = VK_NULL_HANDLE;
     bool pixelReadbackRequested = false;
@@ -310,8 +312,12 @@ struct Renderer::Impl {
         std::array<float, 4> cameraUp{};
         std::array<float, 4> cameraParameters{};
         std::array<float, 4> viewportOrigin{};
+        // ADR 0050: x = local light count; 4 vec4s per light (see scene.frag).
+        std::array<float, 4> localLightInfo{};
+        std::array<std::array<float, 4>, maxVisibleLights * 4> localLights{};
     };
-    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 && sizeof(FrameLighting) == 320);
+    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 &&
+                  sizeof(FrameLighting) == 336 + maxVisibleLights * 64);
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
@@ -2574,17 +2580,54 @@ struct Renderer::Impl {
         return *bounds;
     }
 
+    // World Settings sun, or the scenario's Directional Light actor when it has one (ADR 0050).
+    scene::WorldLighting activeLighting() const {
+        if (!useScenario)
+            return worldLighting;
+        return scene::effectiveWorldLighting(worldLighting, scenario);
+    }
+
+    // Gathers enabled Point/Spot lights from the scenario and keeps the most important ones.
+    std::vector<LocalLight> visibleLocalLights(core::Vec3 forward) {
+        localLightScratch.clear();
+        stats.localLightCandidates = 0;
+        if (!useScenario)
+            return {};
+        for (const auto &entity : scenario) {
+            if (!entity.light || !entity.light->enabled ||
+                entity.light->type == scene::LightType::Directional ||
+                scene::lightError(*entity.light))
+                continue;
+            const auto &light = *entity.light;
+            constexpr float degrees = 3.14159265f / 180.0f;
+            LocalLight local;
+            local.position = entity.transform.position;
+            local.direction = scene::lightForward(entity.transform);
+            local.color = {light.color[0], light.color[1], light.color[2]};
+            local.intensity = light.intensity;
+            local.radius = light.radius;
+            local.sourceRadius = light.sourceRadius;
+            local.spot = light.type == scene::LightType::Spot;
+            local.cosOuter = std::cos(light.outerConeDegrees * degrees);
+            local.cosInner =
+                std::max(std::cos(light.innerConeDegrees * degrees), local.cosOuter + 1e-4f);
+            localLightScratch.push_back(local);
+        }
+        stats.localLightCandidates = static_cast<std::uint32_t>(localLightScratch.size());
+        return selectLights(localLightScratch, camera.position, forward);
+    }
+
     void updateFrameLighting(std::size_t slot) {
+        const auto lit = activeLighting();
         scene::WorldSettings world;
-        world.lighting = worldLighting;
+        world.lighting = lit;
         scene::validateWorldSettings(world);
-        const float directionLength =
-            std::sqrt(worldLighting.sunDirection.x * worldLighting.sunDirection.x +
-                      worldLighting.sunDirection.y * worldLighting.sunDirection.y +
-                      worldLighting.sunDirection.z * worldLighting.sunDirection.z);
-        const core::Vec3 direction{worldLighting.sunDirection.x / directionLength,
-                                   worldLighting.sunDirection.y / directionLength,
-                                   worldLighting.sunDirection.z / directionLength};
+        const float directionLength = std::sqrt(lit.sunDirection.x * lit.sunDirection.x +
+                                                lit.sunDirection.y * lit.sunDirection.y +
+                                                lit.sunDirection.z * lit.sunDirection.z);
+        const core::Vec3 direction{lit.sunDirection.x / directionLength,
+                                   lit.sunDirection.y / directionLength,
+                                   lit.sunDirection.z / directionLength};
         const auto scissor = sceneScissor();
         const float aspect =
             static_cast<float>(scissor.extent.width) / static_cast<float>(scissor.extent.height);
@@ -2598,19 +2641,14 @@ struct Renderer::Impl {
         const float radius =
             std::max(std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z), 0.01f);
         const float worldTexel = 2.0f * radius / static_cast<float>(shadowMapResolution);
-        data.sunDirectionIntensity = {direction.x, direction.y, direction.z,
-                                      worldLighting.sunIntensity};
-        data.sunColorShadow = {worldLighting.sunColor.x, worldLighting.sunColor.y,
-                               worldLighting.sunColor.z, worldLighting.castShadows ? 1.0f : 0.0f};
-        data.skyAmbient = {worldLighting.skyAmbient.x, worldLighting.skyAmbient.y,
-                           worldLighting.skyAmbient.z, 0};
-        data.groundAmbient = {worldLighting.groundAmbient.x, worldLighting.groundAmbient.y,
-                              worldLighting.groundAmbient.z, 0};
+        data.sunDirectionIntensity = {direction.x, direction.y, direction.z, lit.sunIntensity};
+        data.sunColorShadow = {lit.sunColor.x, lit.sunColor.y, lit.sunColor.z,
+                               lit.castShadows ? 1.0f : 0.0f};
+        data.skyAmbient = {lit.skyAmbient.x, lit.skyAmbient.y, lit.skyAmbient.z, 0};
+        data.groundAmbient = {lit.groundAmbient.x, lit.groundAmbient.y, lit.groundAmbient.z, 0};
         data.shadowParameters = {worldTexel * 1.5f, 0, 0, 0};
-        data.horizonColor = {worldLighting.horizonColor.x, worldLighting.horizonColor.y,
-                             worldLighting.horizonColor.z, 0};
-        data.zenithColor = {worldLighting.zenithColor.x, worldLighting.zenithColor.y,
-                            worldLighting.zenithColor.z, 0};
+        data.horizonColor = {lit.horizonColor.x, lit.horizonColor.y, lit.horizonColor.z, 0};
+        data.zenithColor = {lit.zenithColor.x, lit.zenithColor.y, lit.zenithColor.z, 0};
         const float cosPitch = std::cos(camera.pitch);
         const core::Vec3 forward{-std::sin(camera.yaw) * cosPitch, std::sin(camera.pitch),
                                  -std::cos(camera.yaw) * cosPitch};
@@ -2625,6 +2663,20 @@ struct Renderer::Impl {
                                  static_cast<float>(scissor.extent.height)};
         data.viewportOrigin = {static_cast<float>(scissor.offset.x),
                                static_cast<float>(scissor.offset.y), 0, 0};
+        const auto locals = visibleLocalLights(forward);
+        stats.visibleLights = static_cast<std::uint32_t>(locals.size());
+        data.localLightInfo = {static_cast<float>(locals.size()), 0, 0, 0};
+        for (std::size_t index = 0; index < locals.size(); ++index) {
+            const auto &light = locals[index];
+            data.localLights[index * 4] = {light.position.x, light.position.y, light.position.z,
+                                           light.radius};
+            data.localLights[index * 4 + 1] = {light.color.x, light.color.y, light.color.z,
+                                               light.intensity};
+            data.localLights[index * 4 + 2] = {light.direction.x, light.direction.y,
+                                               light.direction.z, light.spot ? 1.0f : 0.0f};
+            data.localLights[index * 4 + 3] = {light.cosInner, light.cosOuter, light.sourceRadius,
+                                               0};
+        }
         void *mapped = nullptr;
         check(vkMapMemory(device, lightingMemory[slot], 0, sizeof(data), 0, &mapped),
               "map frame lighting buffer");
@@ -2682,7 +2734,7 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
             ++draws;
         };
-        if (worldLighting.castShadows) {
+        if (activeLighting().castShadows) {
             if (useScenario) {
                 for (const auto &entity : scenario) {
                     if (!entity.mesh)

@@ -449,6 +449,12 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.content-assets COMMAND fps_gameplay_content_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(gameplay.content-assets PROPERTIES TIMEOUT 60)
+    add_executable(fps_light_tests tests/unit/light-tests.cpp)
+    target_link_libraries(fps_light_tests PRIVATE fps_character fps_frame_graph)
+    fps_target_warnings(fps_light_tests)
+    add_test(NAME rendering.lights COMMAND fps_light_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(rendering.lights PROPERTIES TIMEOUT 30)
     add_executable(fps_destruction_tests tests/unit/destruction-tests.cpp)
     target_link_libraries(fps_destruction_tests PRIVATE fps_player)
     fps_target_warnings(fps_destruction_tests)

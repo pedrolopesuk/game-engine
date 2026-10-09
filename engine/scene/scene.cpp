@@ -182,6 +182,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
             }
             if (fromVersion == 14)
                 output << "collider-overrides 0\n"; // Inherit every collider field (ADR 0049).
+            if (fromVersion == 15)
+                output << "light 0\naudio 0\n"; // Inherit the Blueprint's (ADR 0050).
             meshLine.clear();
         }
         output << line << '\n';
@@ -275,6 +277,65 @@ std::optional<ExplosiveComponent> parseExplosive(const std::string &line) {
     value.enabled = enabled == 1;
     if (const char *field = explosiveError(value))
         fail(std::string("explosive ") + field + " is out of range");
+    return value;
+}
+
+// `light 0` or `light 1 <type> <enabled> <r> <g> <b> <intensity> <radius> <source-radius>
+// <inner-cone> <outer-cone> <cast-shadows>` (ADR 0050).
+std::optional<LightComponent> parseLight(const std::string &line) {
+    std::istringstream input(line);
+    input.imbue(std::locale::classic());
+    std::string keyword;
+    int present = 0;
+    if (!(input >> keyword >> present) || keyword != "light" || (present != 0 && present != 1))
+        fail("malformed light line: expected 'light 0' or 'light 1 ...'");
+    if (present == 0) {
+        if (!(input >> std::ws).eof())
+            fail("unexpected trailing data in light line");
+        return std::nullopt;
+    }
+    LightComponent value;
+    int type = 0, enabled = 0, shadows = 0;
+    if (!(input >> type >> enabled >> value.color[0] >> value.color[1] >> value.color[2] >>
+          value.intensity >> value.radius >> value.sourceRadius >> value.innerConeDegrees >>
+          value.outerConeDegrees >> shadows) ||
+        !(input >> std::ws).eof() || type < 0 || type > static_cast<int>(LightType::Spot) ||
+        (enabled != 0 && enabled != 1) || (shadows != 0 && shadows != 1))
+        fail("malformed light line");
+    value.type = static_cast<LightType>(type);
+    value.enabled = enabled == 1;
+    value.castShadows = shadows == 1;
+    value.color[3] = 1;
+    if (const char *field = lightError(value))
+        fail(std::string("light ") + field + " is out of range");
+    return value;
+}
+
+// `audio 0` or `audio 1 "<wav>" <gain> <loop> <min> <max> <bus> <curve> <priority>` (ADR 0050).
+std::optional<AudioEmitterComponent> parseAudio(const std::string &line) {
+    std::istringstream input(line);
+    input.imbue(std::locale::classic());
+    std::string keyword;
+    int present = 0;
+    if (!(input >> keyword >> present) || keyword != "audio" || (present != 0 && present != 1))
+        fail("malformed audio line: expected 'audio 0' or 'audio 1 ...'");
+    if (present == 0) {
+        if (!(input >> std::ws).eof())
+            fail("unexpected trailing data in audio line");
+        return std::nullopt;
+    }
+    AudioEmitterComponent value;
+    int loop = 0, bus = 0, curve = 0;
+    if (!(input >> std::quoted(value.audioResource) >> value.gain >> loop >>
+          value.minimumDistance >> value.maximumDistance >> bus >> curve >> value.priority) ||
+        !(input >> std::ws).eof() || (loop != 0 && loop != 1) || bus < 0 || bus > 1 || curve < 0 ||
+        curve > 1)
+        fail("malformed audio line");
+    value.loop = loop == 1;
+    value.bus = static_cast<AudioEmitterBus>(bus);
+    value.attenuationCurve = static_cast<AudioAttenuationCurve>(curve);
+    if (const char *field = audioEmitterError(value))
+        fail(std::string("audio ") + field + " is out of range");
     return value;
 }
 
@@ -455,7 +516,7 @@ bool Scene::sameContent(const Scene &other) const {
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
             a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
             a.solidInEditor != b.solidInEditor || a.destructible != b.destructible ||
-            a.explosive != b.explosive ||
+            a.explosive != b.explosive || a.light != b.light || a.audio != b.audio ||
             a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
@@ -760,6 +821,26 @@ void Scene::save(const std::filesystem::path &path) const {
                  << ' ' << c.initialVelocityZ;
         }
         text << '\n';
+        text << "light " << (entity.light ? 1 : 0);
+        if (const auto &l = entity.light) {
+            if (const char *field = lightError(*l))
+                fail(std::string("entity light ") + field + " is out of range");
+            text << ' ' << static_cast<int>(l->type) << ' ' << (l->enabled ? 1 : 0) << ' '
+                 << l->color[0] << ' ' << l->color[1] << ' ' << l->color[2] << ' ' << l->intensity
+                 << ' ' << l->radius << ' ' << l->sourceRadius << ' ' << l->innerConeDegrees << ' '
+                 << l->outerConeDegrees << ' ' << (l->castShadows ? 1 : 0);
+        }
+        text << '\n';
+        text << "audio " << (entity.audio ? 1 : 0);
+        if (const auto &a = entity.audio) {
+            if (const char *field = audioEmitterError(*a))
+                fail(std::string("entity audio ") + field + " is out of range");
+            text << ' ' << std::quoted(a->audioResource) << ' ' << a->gain << ' '
+                 << (a->loop ? 1 : 0) << ' ' << a->minimumDistance << ' ' << a->maximumDistance
+                 << ' ' << static_cast<int>(a->bus) << ' ' << static_cast<int>(a->attenuationCurve)
+                 << ' ' << a->priority;
+        }
+        text << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -918,6 +999,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string colliderOverridesLine;
         if (!std::getline(file, colliderOverridesLine))
             fail("entity collider-overrides block is truncated");
+        std::string lightLine, audioLine;
+        if (!std::getline(file, lightLine) || !std::getline(file, audioLine))
+            fail("entity light/audio block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -1092,6 +1176,8 @@ Scene Scene::load(const std::filesystem::path &path) {
                 fail("collider overrides require a game-object resource");
             instance->gameObject->overrides.collider = colliderOverrides;
         }
+        instance->light = parseLight(lightLine);
+        instance->audio = parseAudio(audioLine);
         lastId = id;
         scene.nextId = id + 1;
     }

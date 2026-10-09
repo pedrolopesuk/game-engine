@@ -203,6 +203,18 @@ constexpr PropertyFieldDescriptor explosiveFields[]{
     FIELD(ExplosiveComponent, effect, "effect", Resource, "Explosive", std::nullopt, std::nullopt),
     FIELD(ExplosiveComponent, sound, "sound", Resource, "Explosive", std::nullopt, std::nullopt),
     FIELD(ExplosiveComponent, shake, "shake", Number, "Explosive", 0.0, 4.0)};
+constexpr EnumValueDescriptor lightTypeValues[]{{"directional", 0}, {"point", 1}, {"spot", 2}};
+constexpr PropertyFieldDescriptor lightFields[]{
+    ENUM_FIELD(LightComponent, type, "type", "Light", lightTypeValues),
+    FIELD(LightComponent, enabled, "enabled", Boolean, "Light", std::nullopt, std::nullopt),
+    FIELD(LightComponent, color, "color", Number, "Light", 0.0, 1.0),
+    FIELD(LightComponent, intensity, "intensity", Number, "Light", 0.0, 100000.0),
+    FIELD(LightComponent, radius, "radius", Number, "Light", 0.1, 1000.0),
+    FIELD(LightComponent, sourceRadius, "source-radius", Number, "Light", 0.0, 10.0),
+    FIELD(LightComponent, innerConeDegrees, "inner-cone", Number, "Light", 0.0, 89.0),
+    FIELD(LightComponent, outerConeDegrees, "outer-cone", Number, "Light", 1.0, 89.0),
+    FIELD(LightComponent, castShadows, "cast-shadows", Boolean, "Light", std::nullopt,
+          std::nullopt)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -212,7 +224,8 @@ constexpr PropertyTypeDescriptor types[]{
     {"audio-emitter", "Audio", audioFields, std::size(audioFields)},
     {"script", "Scripting", scriptFields, std::size(scriptFields)},
     {"destructible", "Destruction", destructibleFields, std::size(destructibleFields)},
-    {"explosive", "Explosive", explosiveFields, std::size(explosiveFields)}};
+    {"explosive", "Explosive", explosiveFields, std::size(explosiveFields)},
+    {"light", "Light", lightFields, std::size(lightFields)}};
 
 } // namespace
 
@@ -235,6 +248,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "destructible";
             else if constexpr (std::is_same_v<T, ExplosiveComponent>)
                 name = "explosive";
+            else if constexpr (std::is_same_v<T, LightComponent>)
+                name = "light";
             else
                 name = "script";
             return propertyType(name);

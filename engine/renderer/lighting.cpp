@@ -113,6 +113,51 @@ core::Mat4 lightViewProjection(core::Vec3 direction, const Bounds &bounds,
     return core::multiply(projection, view);
 }
 
+std::vector<LocalLight> selectLights(std::span<const LocalLight> lights, core::Vec3 viewer,
+                                     core::Vec3 viewForward, std::size_t limit) {
+    std::vector<std::pair<float, std::size_t>> ranked;
+    ranked.reserve(lights.size());
+    for (std::size_t index = 0; index < lights.size(); ++index) {
+        const auto &light = lights[index];
+        if (!finite(light.position) || !finite(light.color) || !std::isfinite(light.intensity) ||
+            !std::isfinite(light.radius) || light.intensity <= 0 || light.radius <= 0 ||
+            light.color.x + light.color.y + light.color.z <= 0)
+            continue;
+        const auto offset = subtract(light.position, viewer);
+        if (dot(offset, viewForward) < -light.radius)
+            continue; // the whole influence sphere is behind the viewer
+        const float gap = std::max(std::sqrt(dot(offset, offset)) - light.radius, 0.0f);
+        ranked.emplace_back(light.intensity * light.radius * light.radius / (1.0f + gap * gap),
+                            index);
+    }
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const auto &left, const auto &right) { return left.first > right.first; });
+    if (ranked.size() > limit)
+        ranked.resize(limit);
+    std::vector<LocalLight> result;
+    result.reserve(ranked.size());
+    for (const auto &[importance, index] : ranked)
+        result.push_back(lights[index]);
+    return result;
+}
+
+float localLightAttenuation(float distance, float radius, float sourceRadius) {
+    if (!(radius > 0) || !(distance >= 0) || distance >= radius)
+        return 0;
+    const float core = std::max(sourceRadius, 0.05f);
+    const float ratio = distance / radius;
+    const float ratio4 = ratio * ratio * ratio * ratio;
+    const float window = std::clamp(1.0f - ratio4, 0.0f, 1.0f);
+    return window * window / std::max(distance * distance, core * core);
+}
+
+float spotConeFactor(float cosAngle, float cosInner, float cosOuter) {
+    if (cosInner <= cosOuter)
+        return cosAngle >= cosOuter ? 1.0f : 0.0f;
+    const float t = std::clamp((cosAngle - cosOuter) / (cosInner - cosOuter), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 core::Vec3 transformPoint(const core::Mat4 &matrix, core::Vec3 point) {
     const float x = matrix.at(0, 0) * point.x + matrix.at(0, 1) * point.y +
                     matrix.at(0, 2) * point.z + matrix.at(0, 3);

@@ -46,6 +46,7 @@ class EffectSystem {
     std::size_t activeFlashes() const;
     std::size_t activeParticles() const;
     std::size_t activeDecals() const;
+    std::size_t activeLights() const;
     std::size_t pendingSounds() const;
     core::Vec3 tracerHead(std::size_t index) const;
     // Remaining lifetime (s) of each live particle, in pool order (tests).
@@ -76,6 +77,12 @@ class EffectSystem {
         core::Vec3 position, normal, size;
         float roll = 0, age = 0, lifetime = 0, shade = 1;
     };
+    // Transient point light (ADR 0050) rendered as a mesh-less entity carrying a LightComponent.
+    struct Light {
+        core::Vec3 position;
+        std::array<float, 4> color{1, 1, 1, 1};
+        float intensity = 0, radius = 1, age = 0, lifetime = .05f;
+    };
     struct PendingEmitter {
         EffectSpawn request;
         const scene::EmitterAsset *emitter = nullptr;
@@ -94,11 +101,12 @@ class EffectSystem {
 
     std::shared_ptr<const GameplayContent> library;
     std::uint32_t state;
-    std::size_t maxTracers, maxFlashes, maxParticles, maxDecals, maxSounds;
+    std::size_t maxTracers, maxFlashes, maxParticles, maxDecals, maxSounds, maxLights;
     std::vector<Tracer> tracers;
     std::vector<Flash> flashes;
     std::vector<Particle> particles;
     std::vector<Decal> decals;
+    std::vector<Light> lights;
     std::vector<PendingEmitter> pendingEmitters;
     std::vector<PendingSound> soundQueue;
     std::vector<SoundRequest> frameSounds;
