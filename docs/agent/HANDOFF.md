@@ -53,6 +53,7 @@ Release 43/43, GPU 45/45.
 | Destructible objects (Glass/Wood/Concrete/Metal presets) | done | 0047 |
 | VSync toggle (`r.VSync`), frame profiler, Debug hot-module optimisation | done | — |
 | Data-driven content: Physical Materials (`.fpsphysmat`), effects (`.fpsfx`), sound cues (`.fpscue`), destruction presets (`.fpsdestruct`), project settings; BF-style destruction (damage types, stages, cell holes, structural collapse, explosives); schema-driven asset editors; `.fpsobj` v3, scene v14 | done | 0048 |
+| Blueprint instance Collider overrides (per-field, reset to Blueprint, multi-edit), Edit Blueprint from Details, Play banner in Blueprint editor; scene v15 | done | 0049 |
 
 Nothing in flight. Last full gate on merged `main`: Debug 43/43, Release 43/43, GPU 45/45.
 Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.

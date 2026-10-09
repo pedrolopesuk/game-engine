@@ -615,7 +615,7 @@ void sceneRoundTripAndMigration() {
     const auto path = root.path / "level.fps";
     document.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 14\n", 0) == 0, "scenes save as version 14");
+    require(text.rfind("fps-scene 15\n", 0) == 0, "scenes save as version 15");
     require(text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
                     std::string::npos &&
                 text.find("destructible 1 1 \"destruction/explosive-barrel.fpsdestruct\" 1.5 2 "
@@ -736,6 +736,140 @@ void blueprintRoundTripAndMigration() {
             "instance overrides win");
 }
 
+// ADR 0049: per-field Collider overrides on Blueprint instances persist in scene v15, resolve over
+// the Blueprint (later Blueprint edits still reach inherited fields) and drive physics.
+void colliderInstanceOverrides() {
+    TemporaryRoot root;
+    resources::ResourceManager resources(root.path);
+    scene::ColliderComponent collider;
+    collider.physicalMaterial = "physics/materials/metal.fpsphysmat";
+    scene::saveGameObjectBlueprint(root.path / "crate.fpsobj", {"Crate", {collider}});
+    scene::Scene level;
+    const auto inherited = level.create("Inherited", {{0, 1, 0}}, false, {1, 1, 1, 1}, 1, 0,
+                                        scene::disabledCollider());
+    level.setGameObjectInstance(inherited, "crate.fpsobj");
+    const auto overridden = level.create("Overridden", {{4, 1, 0}}, false, {1, 1, 1, 1}, 1, 0,
+                                         scene::disabledCollider());
+    scene::ColliderComponent values;
+    values.motion = scene::ColliderMotion::Dynamic;
+    values.massKg = 5;
+    values.friction = 1.5f;
+    values.mask = 3;
+    values.physicalMaterial = "physics/materials/wood.fpsphysmat";
+    scene::GameObjectOverrides overrides;
+    const std::uint32_t fields = scene::ColliderFieldMotion | scene::ColliderFieldMass |
+                                 scene::ColliderFieldFriction | scene::ColliderFieldResponses |
+                                 scene::ColliderFieldPhysicalMaterial;
+    overrides.collider.set(fields, values);
+    level.setGameObjectInstance(overridden, "crate.fpsobj", overrides);
+
+    // Scene v15 round trip.
+    const auto path = root.path / "level.fps";
+    level.save(path);
+    const auto text = read(path);
+    require(text.rfind("fps-scene 15\n", 0) == 0 &&
+                text.find("collider-overrides 0\nend\n") != std::string::npos &&
+                text.find("collider-overrides " + std::to_string(fields) + " ") !=
+                    std::string::npos,
+            "scene v15 writes empty and populated collider-overrides records");
+    const auto loaded = scene::Scene::load(path);
+    require(loaded.sameContent(level) &&
+                loaded.find(overridden)->gameObject->overrides.collider == overrides.collider &&
+                loaded.find(inherited)->gameObject->overrides.collider.empty(),
+            "collider overrides round-trip");
+
+    // The resolver applies overrides over the Blueprint's values, field by field.
+    auto a = scene::resolveGameObjectInstance(resources, *loaded.find(inherited)).entity;
+    auto b = scene::resolveGameObjectInstance(resources, *loaded.find(overridden)).entity;
+    require(a.collider.motion == scene::ColliderMotion::Static &&
+                std::abs(a.collider.friction - .2f) < 1e-6f &&
+                a.collider.physicalMaterial == collider.physicalMaterial,
+            "an instance without overrides inherits the Blueprint collider");
+    require(b.collider.motion == scene::ColliderMotion::Dynamic && b.collider.massKg == 5 &&
+                std::abs(b.collider.friction - 1.5f) < 1e-6f && b.collider.mask == 3 &&
+                b.collider.physicalMaterial == values.physicalMaterial &&
+                b.collider.restitution == 0 && b.collider.layer == 1,
+            "overridden fields win, the rest is inherited");
+
+    // Physics uses the resolved (overridden) values.
+    {
+        const std::vector<scene::Entity> entities{a, b};
+        physics::World world(entities);
+        const auto mass = world.bodyMass(b.id);
+        require(!world.bodyMass(a.id) && mass && std::abs(*mass - 5) < 1e-3f,
+                "the overridden Dynamic motion and 5 kg mass reach the physics body");
+    }
+
+    // A Blueprint edit reaches inherited fields but never overridden ones.
+    collider.restitution = .5f;
+    collider.friction = .1f;
+    scene::saveGameObjectBlueprint(root.path / "crate.fpsobj", {"Crate", {collider}});
+    (void)resources.reloadGameObject("crate.fpsobj");
+    b = scene::resolveGameObjectInstance(resources, *loaded.find(overridden)).entity;
+    require(std::abs(b.collider.restitution - .5f) < 1e-6f &&
+                std::abs(b.collider.friction - 1.5f) < 1e-6f,
+            "Blueprint edits flow into non-overridden fields only");
+
+    // Reset one field, then all of them.
+    auto edited = loaded;
+    auto &instanceOverrides = edited.find(overridden)->gameObject->overrides.collider;
+    instanceOverrides.reset(scene::ColliderFieldFriction);
+    require(!(instanceOverrides.fields & scene::ColliderFieldFriction) &&
+                instanceOverrides.values.friction == scene::ColliderComponent{}.friction,
+            "reset clears the field and its stored value");
+    b = scene::resolveGameObjectInstance(resources, *edited.find(overridden)).entity;
+    require(std::abs(b.collider.friction - .1f) < 1e-6f && b.collider.massKg == 5,
+            "a reset field returns to the Blueprint value");
+    instanceOverrides.reset(scene::allColliderFields);
+    edited.save(path);
+    require(read(path).find("collider-overrides " + std::to_string(fields)) == std::string::npos,
+            "reset-all writes no overrides");
+    b = scene::resolveGameObjectInstance(resources, *scene::Scene::load(path).find(overridden))
+            .entity;
+    require(b.collider.motion == scene::ColliderMotion::Static &&
+                b.collider.physicalMaterial == collider.physicalMaterial,
+            "after reset-all the instance matches the Blueprint");
+
+    // The ADR 0048 instance material record still applies, but a collider override wins.
+    scene::Entity legacy = *loaded.find(overridden);
+    legacy.collider.physicalMaterial = "physics/materials/glass.fpsphysmat";
+    require(scene::resolveGameObjectInstance(resources, legacy).entity.collider.physicalMaterial ==
+                values.physicalMaterial,
+            "a physical-material override beats the legacy instance record");
+    legacy.gameObject->overrides.collider = {};
+    require(scene::resolveGameObjectInstance(resources, legacy).entity.collider.physicalMaterial ==
+                "physics/materials/glass.fpsphysmat",
+            "the legacy instance material record still applies");
+
+    // v14 migrates to "inherit everything"; malformed records are rejected.
+    const std::string v14 =
+        "fps-scene 14\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\nmesh 0 1 1 1 1 1 0\n"
+        "collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0\nparent 0\nasset \"\"\n"
+        "texture \"\"\ngameobject \"crate.fpsobj\"\nweapon-overrides 0\neditor 0\n"
+        "destructible 0\nexplosive 0\nphysical-material \"\"\n";
+    write(root.path / "v14.fps", v14 + "end\n");
+    const auto migrated = scene::Scene::load(root.path / "v14.fps");
+    require(migrated.entities().front().gameObject &&
+                migrated.entities().front().gameObject->overrides.collider.empty(),
+            "v14 instances migrate without collider overrides");
+    const auto v15 = [&](const std::string &record) {
+        std::string body = v14 + record + "\nend\n";
+        body.replace(0, std::string("fps-scene 14").size(), "fps-scene 15");
+        return body;
+    };
+    write(root.path / "bad-friction.fps",
+          v15("collider-overrides 32 1 0 1 1 1 4294967295 9 0 \"\" 0 0.05 0.05 1 0 0 0 0"));
+    rejects([&] { (void)scene::Scene::load(root.path / "bad-friction.fps"); }, "friction");
+    write(root.path / "bad-trailing.fps", v15("collider-overrides 0 7"));
+    rejects([&] { (void)scene::Scene::load(root.path / "bad-trailing.fps"); }, "trailing");
+    auto plainText = v15("collider-overrides 32 1 0 1 1 1 4294967295 1 0 \"\" 0 0.05 0.05 1 0 0 "
+                         "0 0");
+    plainText.replace(plainText.find("gameobject \"crate.fpsobj\""),
+                      std::string("gameobject \"crate.fpsobj\"").size(), "gameobject \"\"");
+    write(root.path / "plain.fps", plainText);
+    rejects([&] { (void)scene::Scene::load(root.path / "plain.fps"); }, "game-object resource");
+}
+
 void starterLevel(const std::filesystem::path &assets) {
     resources::ResourceManager resources(assets);
     const auto level = scene::Scene::load(assets.parent_path() / "scenes/starter_arena.fps");
@@ -789,6 +923,7 @@ int main(int argc, char **argv) {
         metalDents();
         sceneRoundTripAndMigration();
         blueprintRoundTripAndMigration();
+        colliderInstanceOverrides();
         starterLevel(argv[1]);
         std::cout << "destruction verified\n";
         return 0;

@@ -68,6 +68,8 @@ void validateTextureAsset(const std::string &asset) {
 }
 
 void validateGameObjectOverrides(const GameObjectOverrides &overrides) {
+    if (const char *field = overrides.collider.error())
+        fail(std::string("collider instance override ") + field + " is out of range");
     if (!overrides.weapon)
         return;
     const auto &weapon = *overrides.weapon;
@@ -178,6 +180,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "explosive 0\nphysical-material " << std::quoted(legacyMaterial) << '\n';
                 legacyMaterial.clear();
             }
+            if (fromVersion == 14)
+                output << "collider-overrides 0\n"; // Inherit every collider field (ADR 0049).
             meshLine.clear();
         }
         output << line << '\n';
@@ -185,6 +189,39 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     if (input.bad())
         fail("scene migration could not read document body");
     return output.str();
+}
+
+// `collider-overrides 0` or `collider-overrides <fields> <17 normalized collider values>`.
+ColliderComponentOverrides parseColliderOverrides(const std::string &line) {
+    std::istringstream input(line);
+    input.imbue(std::locale::classic());
+    std::string keyword;
+    ColliderComponentOverrides result;
+    if (!(input >> keyword >> result.fields) || keyword != "collider-overrides")
+        fail("malformed collider-overrides line");
+    if (result.fields != 0) {
+        auto &c = result.values;
+        int shape = 0, motion = 0, collision = 0, query = 0, gravity = 0;
+        if (!(input >> shape >> motion >> collision >> query >> c.layer >> c.mask >> c.friction >>
+              c.restitution >> std::quoted(c.physicalMaterial) >> c.massKg >> c.linearDamping >>
+              c.angularDamping >> gravity >> c.dragCoefficient >> c.initialVelocityX >>
+              c.initialVelocityY >> c.initialVelocityZ) ||
+            shape < 0 || shape > 255 || motion < 0 || motion > 255 ||
+            (collision != 0 && collision != 1) || (query != 0 && query != 1) ||
+            (gravity != 0 && gravity != 1))
+            fail("malformed collider-overrides values");
+        c.shape = static_cast<ColliderShape>(shape);
+        c.motion = static_cast<ColliderMotion>(motion);
+        c.collisionEnabled = collision == 1;
+        c.queryEnabled = query == 1;
+        c.enableGravity = gravity == 1;
+    }
+    if (!(input >> std::ws).eof())
+        fail("unexpected trailing data in collider-overrides");
+    if (const char *field = result.error())
+        fail(std::string("collider instance override ") + field + " is out of range");
+    result.normalize();
+    return result;
 }
 
 // `destructible 0` or `destructible 1 <enabled> "<preset>" <health-scale> <anchor> <cell-size>`.
@@ -556,6 +593,8 @@ void Scene::setGameObjectInstance(std::uint64_t id, std::string resourcePath,
     validateAsset(resourcePath, ".fpsobj");
     if (resourcePath.empty() && overrides.weapon)
         fail("weapon component overrides require a game-object resource");
+    if (resourcePath.empty() && !overrides.collider.empty())
+        fail("collider overrides require a game-object resource");
     validateGameObjectOverrides(overrides);
     if (resourcePath.empty())
         entity->gameObject.reset();
@@ -705,6 +744,22 @@ void Scene::save(const std::filesystem::path &path) const {
         if (!validAssetReference(entity.collider.physicalMaterial, ".fpsphysmat"))
             fail("entity physical material must be a project-relative .fpsphysmat reference");
         text << "physical-material " << std::quoted(entity.collider.physicalMaterial) << '\n';
+        // ADR 0049: per-field collider overrides of a Blueprint instance.
+        auto colliderOverrides = entity.gameObject ? entity.gameObject->overrides.collider
+                                                   : ColliderComponentOverrides{};
+        colliderOverrides.normalize();
+        text << "collider-overrides " << colliderOverrides.fields;
+        if (!colliderOverrides.empty()) {
+            const auto &c = colliderOverrides.values;
+            text << ' ' << static_cast<int>(c.shape) << ' ' << static_cast<int>(c.motion) << ' '
+                 << (c.collisionEnabled ? 1 : 0) << ' ' << (c.queryEnabled ? 1 : 0) << ' '
+                 << c.layer << ' ' << c.mask << ' ' << c.friction << ' ' << c.restitution << ' '
+                 << std::quoted(c.physicalMaterial) << ' ' << c.massKg << ' ' << c.linearDamping
+                 << ' ' << c.angularDamping << ' ' << (c.enableGravity ? 1 : 0) << ' '
+                 << c.dragCoefficient << ' ' << c.initialVelocityX << ' ' << c.initialVelocityY
+                 << ' ' << c.initialVelocityZ;
+        }
+        text << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -860,6 +915,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string explosiveLine, materialLine;
         if (!std::getline(file, explosiveLine) || !std::getline(file, materialLine))
             fail("entity explosive/physical-material block is truncated");
+        std::string colliderOverridesLine;
+        if (!std::getline(file, colliderOverridesLine))
+            fail("entity collider-overrides block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -1028,6 +1086,12 @@ Scene Scene::load(const std::filesystem::path &path) {
         instance->solidInEditor = solid == 1;
         instance->destructible = parseDestructible(destructibleLine);
         instance->explosive = parseExplosive(explosiveLine);
+        const auto colliderOverrides = parseColliderOverrides(colliderOverridesLine);
+        if (!colliderOverrides.empty()) {
+            if (!instance->gameObject)
+                fail("collider overrides require a game-object resource");
+            instance->gameObject->overrides.collider = colliderOverrides;
+        }
         lastId = id;
         scene.nextId = id + 1;
     }

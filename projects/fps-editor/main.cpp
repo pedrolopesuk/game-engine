@@ -37,6 +37,7 @@
 #include "projects/fps-editor/multi-edit.hpp"
 #include "projects/fps-editor/placement.hpp"
 #include "projects/fps-editor/project.hpp"
+#include "projects/fps-editor/resolved-instance-cache.hpp"
 #include "projects/fps-editor/scene-panel.hpp"
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
@@ -47,6 +48,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cfloat>
 #include <chrono>
@@ -651,7 +653,8 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
 template <typename ColliderData>
 bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable,
                          std::optional<float> automaticMass = std::nullopt,
-                         const fps::editor::ColliderMixed *mixed = nullptr) {
+                         const fps::editor::ColliderMixed *mixed = nullptr,
+                         std::uint32_t *overridden = nullptr) {
     namespace ui = fps::editor::ui;
     // Fields whose values differ between the selected actors (ADR 0042).
     const fps::editor::ColliderMixed unmixed{};
@@ -659,11 +662,21 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     // Alt+click resets a field to the component's default-constructed value.
     const ColliderData defaults{};
     bool changed = false;
+    // Blueprint instance overrides (ADR 0049): overridden fields get the override color and a
+    // reset arrow; edited fields become overrides.
+    const ColliderData before = collider;
+    std::uint32_t resetFields = 0;
+    const auto label = [&](const char *name, std::uint32_t field) {
+        if (!overridden)
+            ui::propertyLabel(name, labelWidth);
+        else if (ui::overridableLabel(name, labelWidth, (*overridden & field) != 0))
+            resetFields |= field;
+    };
     ImGui::BeginDisabled(!editable);
     static constexpr const char *shapes[]{"None", "Box", "Sphere", "Capsule"};
     static constexpr const char *motions[]{"Static", "Kinematic", "Dynamic"};
     int shape = static_cast<int>(collider.shape);
-    ui::propertyLabel("Shape", labelWidth);
+    label("Shape", fps::scene::ColliderFieldShape);
     ui::setNextFieldMixed(mix.shape);
     if (ui::combo("##collision-shape", &shape, shapes, IM_ARRAYSIZE(shapes))) {
         collider.shape = static_cast<fps::scene::ColliderShape>(shape);
@@ -677,7 +690,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         changed = true;
     }
     int motion = static_cast<int>(collider.motion);
-    ui::propertyLabel("Motion", labelWidth);
+    label("Motion", fps::scene::ColliderFieldMotion);
     ui::setNextFieldMixed(mix.motion);
     if (ui::combo("##collision-motion", &motion, motions, IM_ARRAYSIZE(motions))) {
         collider.motion = static_cast<fps::scene::ColliderMotion>(motion);
@@ -685,7 +698,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     }
     int enabled = static_cast<int>(
         fps::editor::collisionEnabled(collider.collisionEnabled, collider.queryEnabled));
-    ui::propertyLabel("Collision Enabled", labelWidth);
+    label("Collision Enabled", fps::scene::ColliderFieldCollisionEnabled);
     ImGui::BeginDisabled(collider.shape == fps::scene::ColliderShape::None);
     ui::setNextFieldMixed(mix.enabled);
     if (ui::combo("##collision-enabled", &enabled, fps::editor::collisionEnabledNames,
@@ -697,7 +710,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("Physics blocks movement; Query answers traces, hitscan and overlaps.");
 
-    ui::propertyLabel("Object Channel", labelWidth);
+    label("Object Channel", fps::scene::ColliderFieldChannel);
     const auto channel = fps::editor::collisionChannelIndex(collider.layer);
     const char *channelLabel = mix.layer ? fps::editor::mixedValueText
                                : channel && *channel < fps::editor::namedCollisionChannels
@@ -714,7 +727,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("Which channel this body belongs to; queries filter by channel.");
-    ui::propertyLabel("Responds To", labelWidth);
+    label("Responds To", fps::scene::ColliderFieldResponses);
     ImGui::NewLine();
     if (ImGui::BeginTable("##collision-responses", 2, ImGuiTableFlags_SizingStretchSame)) {
         for (std::size_t index = 0; index < fps::editor::namedCollisionChannels; ++index) {
@@ -737,16 +750,16 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
 
     ImGui::Dummy({0, 2});
     ImGui::TextDisabled("Physics Material");
-    ui::propertyLabel("Friction", labelWidth);
+    label("Friction", fps::scene::ColliderFieldFriction);
     ui::setNextFieldMixed(mix.friction);
     changed |= ui::dragFloat("##collision-friction", &collider.friction, defaults.friction, .01f, 0,
                              4, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Restitution", labelWidth);
+    label("Restitution", fps::scene::ColliderFieldRestitution);
     ui::setNextFieldMixed(mix.restitution);
     changed |= ui::dragFloat("##collision-restitution", &collider.restitution, defaults.restitution,
                              .01f, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
                              "Bounciness: 0 = no bounce, 1 = perfectly elastic.");
-    ui::propertyLabel("Physical Material", labelWidth);
+    label("Physical Material", fps::scene::ColliderFieldPhysicalMaterial);
     changed |= fps::editor::assetPicker("##collision-physical-material", collider.physicalMaterial,
                                         ".fpsphysmat", "(Project Default)", mix.physicalMaterial);
     ImGui::SetItemTooltip("Physical Material asset: surface type, impact effects and sounds, "
@@ -757,7 +770,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     if (collider.motion == fps::scene::ColliderMotion::Dynamic) {
         ImGui::Dummy({0, 2});
         ImGui::TextDisabled("Physics");
-        ui::propertyLabel("Mass (kg)", labelWidth);
+        label("Mass (kg)", fps::scene::ColliderFieldMass);
         bool overrideMass = collider.massKg > 0;
         ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.massKg);
         const bool overrideToggled =
@@ -785,25 +798,25 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         } else {
             ImGui::TextDisabled("Auto");
         }
-        ui::propertyLabel("Linear Damping", labelWidth);
+        label("Linear Damping", fps::scene::ColliderFieldLinearDamping);
         ui::setNextFieldMixed(mix.linearDamping);
         changed |=
             ui::dragFloat("##collision-linear-damping", &collider.linearDamping,
                           defaults.linearDamping, .01f, 0, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
                           "Drag that slows linear motion (0..10). Engine default 0.05.");
-        ui::propertyLabel("Angular Damping", labelWidth);
+        label("Angular Damping", fps::scene::ColliderFieldAngularDamping);
         ui::setNextFieldMixed(mix.angularDamping);
         changed |= ui::dragFloat("##collision-angular-damping", &collider.angularDamping,
                                  defaults.angularDamping, .01f, 0, 10, "%.2f",
                                  ImGuiSliderFlags_AlwaysClamp,
                                  "Drag that slows spinning (0..10). Engine default 0.05.");
-        ui::propertyLabel("Enable Gravity", labelWidth);
+        label("Enable Gravity", fps::scene::ColliderFieldGravity);
         ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enableGravity);
         changed |= ImGui::Checkbox("##collision-gravity", &collider.enableGravity);
         ImGui::PopItemFlag();
         ImGui::SetItemTooltip("When off, the body ignores world gravity (floats until pushed).");
         // ADR 0039: air drag and launch velocity.
-        ui::propertyLabel("Drag Coefficient", labelWidth);
+        label("Drag Coefficient", fps::scene::ColliderFieldDrag);
         ui::setNextFieldMixed(mix.dragCoefficient);
         changed |= ui::dragFloat(
             "##collision-drag", &collider.dragCoefficient, defaults.dragCoefficient, .01f, 0, 5,
@@ -811,7 +824,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
             "Air drag coefficient (0..5). 0 = no air drag. Sphere ~0.47, cube ~1.05. Drag force "
             "scales with World Settings Air Density, so heavier bodies of the same size fall "
             "faster.");
-        ui::propertyLabel("Initial Velocity", labelWidth);
+        label("Initial Velocity", fps::scene::ColliderFieldInitialVelocity);
         float velocity[3]{};
         if constexpr (requires { collider.initialVelocity.x; })
             velocity[0] = collider.initialVelocity.x, velocity[1] = collider.initialVelocity.y,
@@ -834,6 +847,14 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
         ImGui::SetItemTooltip("Linear velocity in m/s the body starts with when Play begins.");
     }
     ImGui::EndDisabled();
+    if (overridden) {
+        if constexpr (std::is_same_v<ColliderData, fps::scene::ColliderComponent>)
+            *overridden |= fps::scene::differingColliderFields(before, collider);
+        if (resetFields) {
+            *overridden &= ~resetFields;
+            changed = true;
+        }
+    }
     return changed;
 }
 
@@ -2257,15 +2278,7 @@ int main() {
         fps::gameplay::WeaponFeedback playFeedback;
         fps::gameplay::SoundCuePlayer cuePlayer;
         std::shared_ptr<const fps::gameplay::GameplayContent> playContent;
-        struct ResolvedInstanceCache {
-            fps::scene::GameObjectInstance instance;
-            std::uint32_t target = 0;
-            std::filesystem::file_time_type stamp{};
-            fps::scene::Entity resolved;
-            bool failed = false;
-            bool valid = false;
-        };
-        std::unordered_map<std::uint64_t, ResolvedInstanceCache> resolvedInstanceCache;
+        fps::editor::ResolvedInstanceCache resolvedInstanceCache;
         std::unique_ptr<fps::gameplay::Bot> bot;
         std::unique_ptr<fps::navigation::NavigationSystem> runtimeNavigation;
         std::uint64_t botEntityId = 0;
@@ -2284,6 +2297,10 @@ int main() {
         std::filesystem::path requestedBlueprintInstantiate;
         bool requestedBlueprintCreate = false;
         std::filesystem::path pendingBlueprintPath;
+        // Component type (GameObjectComponent variant index) the Blueprint editor scrolls to and
+        // opens once, set by the Details "Edit Blueprint" buttons (ADR 0049).
+        std::optional<std::size_t> blueprintFocusComponent;
+        std::filesystem::path blueprintFocusPath;
         bool pendingBlueprintCreate = false;
         bool pendingBlueprintClose = false;
         bool openBlueprintPrompt = false;
@@ -2672,6 +2689,7 @@ int main() {
         const auto saveBlueprint = [&] {
             try {
                 blueprintDocument.save(renderer.resourceManager());
+                resolvedInstanceCache.invalidate(); // instances pick up the edit immediately
                 assetBrowser.refresh();
                 status = "Saved Blueprint " + blueprintDocument.relativePath.generic_string();
                 log.info("subsystem=editor event=blueprint-saved path=" +
@@ -2715,6 +2733,16 @@ int main() {
                     status = std::string("Blueprint open failed: ") + error.what();
                 }
             }
+        };
+        // Details "Edit Blueprint": opens the instance's Blueprint (asking to save another
+        // dirty one first) and focuses the given component type.
+        const auto editBlueprint = [&](const std::filesystem::path &path,
+                                       std::optional<std::size_t> component) {
+            blueprintFocusComponent = component;
+            blueprintFocusPath = path;
+            if (blueprintDocument.open && blueprintDocument.relativePath == path)
+                return;
+            requestOpenBlueprint(path);
         };
         // Window <-> Split. The choice becomes the default for the next Blueprint opened.
         const auto setBlueprintHostMode = [&](fps::editor::BlueprintHostMode mode) {
@@ -4888,6 +4916,14 @@ int main() {
                                 : "Static Mesh Actor";
                         ImGui::TextDisabled("%s  #%llu", type,
                                             static_cast<unsigned long long>(entity->id));
+                        if (entity->gameObject) {
+                            fieldLabel("Blueprint");
+                            if (ImGui::Button("Edit Blueprint##actor-header", {-1, 0}))
+                                editBlueprint(entity->gameObject->blueprintResource, std::nullopt);
+                            ImGui::SetItemTooltip("Open %s in the Blueprint editor. Changes there "
+                                                  "reach every instance.",
+                                                  entity->gameObject->blueprintResource.c_str());
+                        }
                         const auto *parent = scene.find(entity->parent);
                         const auto parentLabel =
                             parent ? parent->name + " #" + std::to_string(parent->id)
@@ -5047,6 +5083,108 @@ int main() {
                                                       ? "No collider"
                                                       : "Collider uses authored entity bounds.");
                     }
+                    // ADR 0049: a Blueprint instance edits its inherited Collider in place. An
+                    // edited field becomes an instance override (override color + reset arrow);
+                    // every other field keeps following the Blueprint.
+                    if (entity->gameObject && shared.gameObject && showPhysics &&
+                        ui::section("Collision")) {
+                        const auto blueprintPath = entity->gameObject->blueprintResource;
+                        const auto inheritedCollider = [&](const fps::scene::Entity &instance)
+                            -> std::optional<fps::scene::ColliderComponent> {
+                            try {
+                                for (const auto &component :
+                                     fps::scene::loadGameObjectBlueprint(
+                                         renderer.resourceManager(),
+                                         instance.gameObject->blueprintResource)
+                                         .components)
+                                    if (const auto *value =
+                                            std::get_if<fps::scene::ColliderComponent>(&component))
+                                        return *value;
+                            } catch (const std::exception &) {
+                                // The Game Object Instance section reports Blueprint errors.
+                            }
+                            return std::nullopt;
+                        };
+                        // Overrides as edited, folding the ADR 0048 instance material record in.
+                        const auto instanceOverrides = [](const fps::scene::Entity &instance) {
+                            auto overrides = instance.gameObject->overrides.collider;
+                            if (!instance.collider.physicalMaterial.empty() &&
+                                !(overrides.fields & fps::scene::ColliderFieldPhysicalMaterial)) {
+                                fps::scene::ColliderComponent legacy;
+                                legacy.physicalMaterial = instance.collider.physicalMaterial;
+                                overrides.set(fps::scene::ColliderFieldPhysicalMaterial, legacy);
+                            }
+                            return overrides;
+                        };
+                        const auto colliderIndex =
+                            fps::scene::GameObjectComponent{fps::scene::ColliderComponent{}}
+                                .index();
+                        const auto base = inheritedCollider(*entity);
+                        if (!base) {
+                            ImGui::TextWrapped("The Blueprint has no Collider, so this instance "
+                                               "does not collide. Add one in the Blueprint.");
+                            if (ImGui::Button("Edit Blueprint: Add Collider##collision-edit",
+                                              {-1, 0}))
+                                editBlueprint(blueprintPath, colliderIndex);
+                        } else {
+                            auto overrides = instanceOverrides(*entity);
+                            auto edited = *base;
+                            overrides.applyTo(edited);
+                            std::uint32_t fields = overrides.fields;
+                            if (ImGui::SmallButton("Edit Blueprint##collision-edit"))
+                                editBlueprint(blueprintPath, colliderIndex);
+                            ImGui::SetItemTooltip("Open %s in the Blueprint editor at its "
+                                                  "Collider.",
+                                                  blueprintPath.c_str());
+                            ImGui::SameLine();
+                            bool resetAll = false;
+                            ImGui::BeginDisabled(fields == 0);
+                            if (ImGui::SmallButton("Reset all to Blueprint##collision")) {
+                                fields = 0;
+                                resetAll = true;
+                            }
+                            ImGui::EndDisabled();
+                            if (fields != 0) {
+                                ImGui::SameLine();
+                                ImGui::PushStyleColor(ImGuiCol_Text,
+                                                      ui::color::vec(ui::color::warning));
+                                ImGui::Text("%d overridden", std::popcount(fields));
+                                ImGui::PopStyleColor();
+                            }
+                            fps::editor::ColliderMixed instanceMixed;
+                            if (multi) {
+                                std::vector<fps::scene::ColliderComponent> effective;
+                                for (const auto *other : selectedEntities) {
+                                    auto value = *base;
+                                    instanceOverrides(*other).applyTo(value);
+                                    effective.push_back(value);
+                                }
+                                instanceMixed = fps::editor::colliderMixed(effective);
+                            }
+                            std::optional<float> automaticMass;
+                            try {
+                                automaticMass = fps::physics::automaticBodyMass(
+                                    fps::scene::resolveGameObjectInstance(
+                                        renderer.resourceManager(), *entity)
+                                        .entity);
+                            } catch (const std::exception &) {
+                            }
+                            const bool edits =
+                                drawCollisionFields(edited, labelWidth, true, automaticMass,
+                                                    multi ? &instanceMixed : nullptr, &fields);
+                            if (edits || resetAll) {
+                                fps::scene::ColliderComponentOverrides next;
+                                next.fields = fields;
+                                next.values = edited;
+                                next.normalize();
+                                entity->gameObject->overrides.collider = next;
+                                entity->collider.physicalMaterial.clear(); // folded in above
+                                inspectorChanged = true;
+                            }
+                            ImGui::TextDisabled("Highlighted fields override the Blueprint; the "
+                                                "arrow resets one.");
+                        }
+                    }
                     const bool showGameplay = !inspectorFilter.IsActive() ||
                                               inspectorFilter.PassFilter("Gameplay") ||
                                               inspectorFilter.PassFilter("Target");
@@ -5074,10 +5212,10 @@ int main() {
                                               inspectorFilter.PassFilter("Physical Material") ||
                                               inspectorFilter.PassFilter("Surface") ||
                                               inspectorFilter.PassFilter("Material");
-                    if (shared.physicalMaterial && entity->gameObject && showMaterial &&
-                        ui::section("Physical Material")) {
-                        // Plain actors pick it in Collision; instances may override the
-                        // Blueprint collider's material here (ADR 0048).
+                    // Instances of different Blueprints share no Collision section, but may
+                    // still set one physical material together (ADR 0048 record).
+                    if (shared.physicalMaterial && entity->gameObject && !shared.gameObject &&
+                        showMaterial && ui::section("Physical Material")) {
                         fieldLabel("Override");
                         if (fps::editor::assetPicker("##instance-physical-material",
                                                      entity->collider.physicalMaterial,
@@ -5207,6 +5345,9 @@ int main() {
                                 if (const auto *mesh =
                                         std::get_if<fps::scene::MeshComponent>(&component)) {
                                     ui::section("Mesh  /  inherited");
+                                    if (ImGui::SmallButton("Edit Blueprint##inherited-mesh"))
+                                        editBlueprint(entity->gameObject->blueprintResource,
+                                                      component.index());
                                     fieldLabel("Mesh Resource");
                                     ImGui::TextWrapped("%s", mesh->meshResource.empty()
                                                                  ? "Built-in primitive"
@@ -5224,9 +5365,13 @@ int main() {
                                 } else if (const auto *collider =
                                                std::get_if<fps::scene::ColliderComponent>(
                                                    &component)) {
+                                    (void)collider;
                                     ui::section("Collision  /  inherited");
-                                    auto inherited = *collider;
-                                    (void)drawCollisionFields(inherited, labelWidth, false);
+                                    ImGui::TextDisabled("Edit per instance in Collision above, "
+                                                        "or for every instance in the Blueprint.");
+                                    if (ImGui::SmallButton("Edit Blueprint##inherited-collider"))
+                                        editBlueprint(entity->gameObject->blueprintResource,
+                                                      component.index());
                                 } else if (const auto *animation =
                                                std::get_if<fps::scene::AnimationComponent>(
                                                    &component)) {
@@ -5708,9 +5853,21 @@ int main() {
                 ImGui::BeginChild("Blueprint Properties", {ImGui::GetWindowWidth() - 2, 0},
                                   ImGuiChildFlags_AlwaysUseWindowPadding);
                 ImGui::PopStyleVar();
+                if (playing) {
+                    // ADR 0049: Play runs on the Blueprints resolved when it started, so edits
+                    // stay blocked until Stop rather than half-applying to a live session.
+                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::warning));
+                    ImGui::TextWrapped("Stop Play to edit this Blueprint.");
+                    ImGui::PopStyleColor();
+                    if (ImGui::Button("Stop Play##blueprint-banner", {-1, 0}))
+                        stopPlaying();
+                    ImGui::Separator();
+                }
                 ImGui::BeginDisabled(playing);
                 {
                     ImGui::PushID("blueprint-document");
+                    const bool focusDocument = blueprintFocusComponent.has_value() &&
+                                               blueprintFocusPath == blueprintDocument.relativePath;
                     const float labelWidth =
                         ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
                     const auto fieldLabel = [&](const char *label) {
@@ -5776,7 +5933,15 @@ int main() {
                                     return "Audio Emitter";
                             },
                             component);
+                        const bool focusThis =
+                            focusDocument && *blueprintFocusComponent == component.index();
+                        if (focusThis)
+                            ImGui::GetStateStorage()->SetBool(ImGui::GetID(componentName), true);
                         const bool componentOpen = ui::section(componentName);
+                        if (focusThis) {
+                            ImGui::SetScrollHereY(0);
+                            blueprintFocusComponent.reset();
+                        }
                         if (ImGui::BeginPopupContextItem("component-context")) {
                             if (ImGui::IsKeyPressed(ImGuiKey_Escape))
                                 ImGui::CloseCurrentPopup();
@@ -6158,18 +6323,29 @@ int main() {
                                                return std::holds_alternative<decltype(type)>(item);
                                            });
                     };
+                    if (!hasComponent(fps::scene::ColliderComponent{})) {
+                        // No Collider means instances never collide; make adding one obvious.
+                        ImGui::TextDisabled("No Collider: instances of this Blueprint do not "
+                                            "collide or block traces.");
+                        ImGui::PushStyleColor(ImGuiCol_Button, ui::color::vec(ui::color::accent));
+                        if (ImGui::Button("Add Collider", {-1, 0})) {
+                            blueprintDocument.blueprint.components.emplace_back(
+                                fps::scene::ColliderComponent{});
+                            blueprintChanged = true;
+                        }
+                        ImGui::PopStyleColor();
+                        if (focusDocument &&
+                            *blueprintFocusComponent ==
+                                fps::scene::GameObjectComponent{fps::scene::ColliderComponent{}}
+                                    .index())
+                            ImGui::SetScrollHereY(1);
+                    }
+                    if (focusDocument)
+                        blueprintFocusComponent.reset(); // missing component: shown once
                     if (!hasComponent(fps::scene::MeshComponent{})) {
                         if (ImGui::Button("Add Mesh")) {
                             blueprintDocument.blueprint.components.emplace_back(
                                 fps::scene::MeshComponent{});
-                            blueprintChanged = true;
-                        }
-                        ImGui::SameLine();
-                    }
-                    if (!hasComponent(fps::scene::ColliderComponent{})) {
-                        if (ImGui::Button("Add Collider")) {
-                            blueprintDocument.blueprint.components.emplace_back(
-                                fps::scene::ColliderComponent{});
                             blueprintChanged = true;
                         }
                         ImGui::SameLine();
@@ -7164,25 +7340,15 @@ int main() {
                         std::filesystem::last_write_time(renderer.resourceManager().projectRoot() /
                                                              entity.gameObject->blueprintResource,
                                                          statError);
-                    auto &cached = resolvedInstanceCache[entity.id];
-                    const bool fresh = cached.valid && cached.instance == *entity.gameObject &&
-                                       cached.target == entity.collider.target && !statError &&
-                                       cached.stamp == stamp;
-                    if (!fresh) {
-                        cached = {};
-                        cached.instance = *entity.gameObject;
-                        cached.target = entity.collider.target;
-                        cached.stamp = statError ? std::filesystem::file_time_type{} : stamp;
-                        try {
-                            cached.resolved = fps::scene::resolveGameObjectInstance(
-                                                  renderer.resourceManager(), entity)
-                                                  .entity;
-                            cached.failed = false;
-                        } catch (const std::exception &) {
-                            cached.failed = true;
-                        }
-                        cached.valid = !statError;
-                    }
+                    const auto &cached = resolvedInstanceCache.get(
+                        entity,
+                        statError ? std::nullopt
+                                  : std::optional<std::filesystem::file_time_type>(stamp),
+                        [&](const fps::scene::Entity &instance) {
+                            return fps::scene::resolveGameObjectInstance(renderer.resourceManager(),
+                                                                         instance)
+                                .entity;
+                        });
                     if (cached.failed) {
                         // Keep the entity selectable in the Outliner; Inspector/Content Drawer
                         // provide the ResourceManager diagnostic for the missing Blueprint.

@@ -4,6 +4,7 @@
 #include "engine/scene/gameplay-assets.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -216,8 +217,151 @@ struct WeaponComponentOverrides {
     bool operator==(const WeaponComponentOverrides &) const = default;
 };
 
+// Per-instance overrides of an inherited ColliderComponent (ADR 0049). Each bit names one
+// Details field; `values` holds the instance's value for every set bit and is ignored (kept at
+// the default-constructed value by normalize) for clear bits. Fields not set inherit the
+// Blueprint, so later Blueprint edits still reach them.
+enum ColliderField : std::uint32_t {
+    ColliderFieldShape = 1u << 0,
+    ColliderFieldMotion = 1u << 1,
+    ColliderFieldCollisionEnabled = 1u << 2, // collisionEnabled + queryEnabled
+    ColliderFieldChannel = 1u << 3,          // object layer
+    ColliderFieldResponses = 1u << 4,        // response mask
+    ColliderFieldFriction = 1u << 5,
+    ColliderFieldRestitution = 1u << 6,
+    ColliderFieldPhysicalMaterial = 1u << 7,
+    ColliderFieldMass = 1u << 8,
+    ColliderFieldLinearDamping = 1u << 9,
+    ColliderFieldAngularDamping = 1u << 10,
+    ColliderFieldGravity = 1u << 11,
+    ColliderFieldDrag = 1u << 12,
+    ColliderFieldInitialVelocity = 1u << 13,
+};
+inline constexpr std::uint32_t colliderFieldCount = 14;
+inline constexpr std::uint32_t allColliderFields = (1u << colliderFieldCount) - 1;
+
+// Copies the fields named by `fields` from `source` into `target`.
+inline void copyColliderFields(ColliderComponent &target, const ColliderComponent &source,
+                               std::uint32_t fields) {
+    if (fields & ColliderFieldShape)
+        target.shape = source.shape;
+    if (fields & ColliderFieldMotion)
+        target.motion = source.motion;
+    if (fields & ColliderFieldCollisionEnabled) {
+        target.collisionEnabled = source.collisionEnabled;
+        target.queryEnabled = source.queryEnabled;
+    }
+    if (fields & ColliderFieldChannel)
+        target.layer = source.layer;
+    if (fields & ColliderFieldResponses)
+        target.mask = source.mask;
+    if (fields & ColliderFieldFriction)
+        target.friction = source.friction;
+    if (fields & ColliderFieldRestitution)
+        target.restitution = source.restitution;
+    if (fields & ColliderFieldPhysicalMaterial)
+        target.physicalMaterial = source.physicalMaterial;
+    if (fields & ColliderFieldMass)
+        target.massKg = source.massKg;
+    if (fields & ColliderFieldLinearDamping)
+        target.linearDamping = source.linearDamping;
+    if (fields & ColliderFieldAngularDamping)
+        target.angularDamping = source.angularDamping;
+    if (fields & ColliderFieldGravity)
+        target.enableGravity = source.enableGravity;
+    if (fields & ColliderFieldDrag)
+        target.dragCoefficient = source.dragCoefficient;
+    if (fields & ColliderFieldInitialVelocity) {
+        target.initialVelocityX = source.initialVelocityX;
+        target.initialVelocityY = source.initialVelocityY;
+        target.initialVelocityZ = source.initialVelocityZ;
+    }
+}
+
+// Bits of the fields whose values differ between `left` and `right`.
+inline std::uint32_t differingColliderFields(const ColliderComponent &left,
+                                             const ColliderComponent &right) {
+    std::uint32_t fields = 0;
+    for (std::uint32_t bit = 0; bit < colliderFieldCount; ++bit) {
+        auto copy = left;
+        copyColliderFields(copy, right, 1u << bit);
+        if (!(copy == left))
+            fields |= 1u << bit;
+    }
+    return fields;
+}
+
+struct ColliderComponentOverrides {
+    std::uint32_t fields = 0;
+    ColliderComponent values;
+    bool empty() const {
+        return fields == 0;
+    }
+    // Resets the values of clear bits so equality and serialization see only real overrides.
+    void normalize() {
+        fields &= allColliderFields;
+        ColliderComponent kept;
+        copyColliderFields(kept, values, fields);
+        values = kept;
+    }
+    void set(std::uint32_t field, const ColliderComponent &source) {
+        copyColliderFields(values, source, field);
+        fields |= field;
+    }
+    void reset(std::uint32_t field) {
+        fields &= ~field;
+        normalize();
+    }
+    void applyTo(ColliderComponent &collider) const {
+        copyColliderFields(collider, values, fields);
+    }
+    // Name of the first override value outside the ColliderComponent ranges, or nullptr.
+    const char *error() const {
+        ColliderComponent value;
+        copyColliderFields(value, values, fields);
+        const auto inRange = [](float number, float low, float high) {
+            return std::isfinite(number) && number >= low && number <= high;
+        };
+        if ((fields & ~allColliderFields) != 0)
+            return "field set";
+        if (static_cast<unsigned>(value.shape) > static_cast<unsigned>(ColliderShape::Capsule) ||
+            static_cast<unsigned>(value.motion) > static_cast<unsigned>(ColliderMotion::Dynamic))
+            return "shape/motion";
+        if (value.layer == 0 || (value.layer & (value.layer - 1)) != 0)
+            return "channel";
+        if (!inRange(value.friction, 0, 4))
+            return "friction";
+        if (!inRange(value.restitution, 0, 1))
+            return "restitution";
+        if (!validAssetReference(value.physicalMaterial, ".fpsphysmat"))
+            return "physical material";
+        if (!std::isfinite(value.massKg) ||
+            (value.massKg != 0 && !inRange(value.massKg, .01f, 100000)))
+            return "mass";
+        if (!inRange(value.linearDamping, 0, 10) || !inRange(value.angularDamping, 0, 10))
+            return "damping";
+        if (!inRange(value.dragCoefficient, 0, 5))
+            return "drag";
+        for (const float axis :
+             {value.initialVelocityX, value.initialVelocityY, value.initialVelocityZ})
+            if (!inRange(axis, -1000, 1000))
+                return "initial velocity";
+        return nullptr;
+    }
+    bool operator==(const ColliderComponentOverrides &other) const {
+        if (fields != other.fields)
+            return false;
+        ColliderComponent left, right;
+        copyColliderFields(left, values, fields);
+        copyColliderFields(right, other.values, fields);
+        return left == right;
+    }
+};
+
 struct GameObjectOverrides {
     std::optional<WeaponComponentOverrides> weapon;
+    // Empty (fields == 0) = the instance inherits every Blueprint collider field.
+    ColliderComponentOverrides collider;
     bool operator==(const GameObjectOverrides &) const = default;
 };
 

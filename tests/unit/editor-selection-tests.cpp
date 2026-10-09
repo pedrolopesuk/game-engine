@@ -252,6 +252,37 @@ void multiEditWritesOnlyEditedField() {
     const auto &weapon = instanceTarget.gameObject->overrides.weapon;
     require(weapon && weapon->damage == 40.f && weapon->magazine == 12,
             "an edited instance override is copied, other overrides stay");
+
+    // ADR 0049: collider overrides propagate field by field, including resets.
+    using namespace fps::scene;
+    ColliderComponent values;
+    values.friction = 2;
+    values.massKg = 7;
+    auto colliderBefore = instanceBefore;
+    colliderBefore.gameObject->overrides.collider.set(ColliderFieldMass, values);
+    auto colliderAfter = colliderBefore;
+    colliderAfter.gameObject->overrides.collider.set(ColliderFieldFriction, values);
+    colliderAfter.gameObject->overrides.collider.reset(ColliderFieldMass);
+    Entity colliderTarget = instanceBefore;
+    ColliderComponent own;
+    own.motion = ColliderMotion::Dynamic;
+    own.massKg = 3;
+    colliderTarget.gameObject->overrides.collider.set(ColliderFieldMotion | ColliderFieldMass, own);
+    propagateEdit(colliderBefore, colliderAfter, colliderTarget);
+    const auto &propagated = colliderTarget.gameObject->overrides.collider;
+    require(propagated.fields == (ColliderFieldMotion | ColliderFieldFriction) &&
+                propagated.values.friction == 2 &&
+                propagated.values.motion == ColliderMotion::Dynamic,
+            "edited collider override fields copy, reset fields clear, others stay");
+
+    // Mixed flags over effective instance colliders.
+    std::vector<ColliderComponent> effective(2);
+    effective[1].friction = 1;
+    effective[1].mask = 1;
+    const auto mixedCollider = colliderMixed(effective);
+    require(mixedCollider.friction && !mixedCollider.restitution &&
+                mixedCollider.maskBits == (0xffffffffu ^ 1u),
+            "instance collider mixed flags name the differing fields");
 }
 
 void multiMoveIsOneUndoEntry() {

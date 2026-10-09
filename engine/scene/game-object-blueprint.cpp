@@ -595,6 +595,12 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
             throw std::runtime_error("game-object instance overrides a missing WeaponComponent");
         applyOverrides(std::get<WeaponComponent>(*weapon), *overrides.weapon);
     }
+    // Collider overrides (ADR 0049) replace only their fields. Overrides of a Blueprint that no
+    // longer has a Collider are ignored rather than failing the level; the editor shows them.
+    if (!overrides.collider.empty())
+        for (auto &component : resolved.components)
+            if (auto *collider = std::get_if<ColliderComponent>(&component))
+                overrides.collider.applyTo(*collider);
     GameObjectBlueprint composed{resolved.displayName, resolved.components};
     const auto errors = validate(composed);
     if (!errors.empty())
@@ -719,8 +725,10 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
                 resolvedEntity.explosive = *explosive;
         }
     }
-    // A scene instance may override the Blueprint's physical material (ADR 0048).
-    if (!instance.collider.physicalMaterial.empty())
+    // A scene instance may override the Blueprint's physical material (ADR 0048); the ADR 0049
+    // collider override of the same field wins over this legacy record.
+    if (!instance.collider.physicalMaterial.empty() &&
+        !(instance.gameObject->overrides.collider.fields & ColliderFieldPhysicalMaterial))
         resolvedEntity.collider.physicalMaterial = instance.collider.physicalMaterial;
     return {std::move(resolvedEntity), std::move(composition)};
 }

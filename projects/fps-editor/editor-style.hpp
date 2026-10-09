@@ -661,6 +661,32 @@ inline void propertyLabel(const char *label, float labelWidth) {
     ImGui::SetNextItemWidth(-1);
 }
 
+// Property label for a field a Blueprint instance may override (ADR 0049). An overridden field's
+// name is drawn in the override color with a reset arrow at the end of the label column, like
+// Unreal's "Reset to Blueprint value". Returns true when the arrow was clicked.
+inline bool overridableLabel(const char *label, float labelWidth, bool overridden) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          color::vec(overridden ? color::warning : color::textSecondary));
+    ImGui::TextUnformatted(label);
+    ImGui::PopStyleColor();
+    bool reset = false;
+    if (overridden) {
+        const float size = ImGui::GetFrameHeight();
+        ImGui::SameLine(std::max(labelWidth - size - 2, 0.f));
+        ImGui::PushID(label);
+        reset = ImGui::InvisibleButton("##reset-to-blueprint", {size, size});
+        const ImVec2 min = ImGui::GetItemRectMin();
+        drawIcon(ImGui::GetWindowDrawList(), Icon::Undo, {min.x + size * .5f, min.y + size * .5f},
+                 ImGui::IsItemHovered() ? color::textPrimary : color::warning, 12);
+        ImGui::SetItemTooltip("Reset to Blueprint value");
+        ImGui::PopID();
+    }
+    ImGui::SameLine(labelWidth);
+    ImGui::SetNextItemWidth(-1);
+    return reset;
+}
+
 inline float propertyLabelWidth(float panelWidth) {
     return std::clamp(panelWidth * .36f, 88.f, 132.f);
 }

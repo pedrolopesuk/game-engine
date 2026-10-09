@@ -231,6 +231,57 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
     return mixed;
 }
 
+// Mixed flags for the effective (Blueprint + instance override) colliders of several Blueprint
+// instances (ADR 0049), in the same shape the plain-actor Collision section uses.
+inline ColliderMixed colliderMixed(std::span<const scene::ColliderComponent> colliders) {
+    ColliderMixed mixed;
+    if (colliders.size() < 2)
+        return mixed;
+    const auto &first = colliders.front();
+    for (const auto &value : colliders) {
+        const auto differs = scene::differingColliderFields(first, value);
+        mixed.shape |= (differs & scene::ColliderFieldShape) != 0;
+        mixed.motion |= (differs & scene::ColliderFieldMotion) != 0;
+        mixed.enabled |= (differs & scene::ColliderFieldCollisionEnabled) != 0;
+        mixed.layer |= (differs & scene::ColliderFieldChannel) != 0;
+        mixed.maskBits |= first.mask ^ value.mask;
+        mixed.friction |= (differs & scene::ColliderFieldFriction) != 0;
+        mixed.restitution |= (differs & scene::ColliderFieldRestitution) != 0;
+        mixed.physicalMaterial |= (differs & scene::ColliderFieldPhysicalMaterial) != 0;
+        mixed.massKg |= (differs & scene::ColliderFieldMass) != 0;
+        mixed.linearDamping |= (differs & scene::ColliderFieldLinearDamping) != 0;
+        mixed.angularDamping |= (differs & scene::ColliderFieldAngularDamping) != 0;
+        mixed.enableGravity |= (differs & scene::ColliderFieldGravity) != 0;
+        mixed.dragCoefficient |= (differs & scene::ColliderFieldDrag) != 0;
+        mixed.initialVelocity[0] |= first.initialVelocityX != value.initialVelocityX;
+        mixed.initialVelocity[1] |= first.initialVelocityY != value.initialVelocityY;
+        mixed.initialVelocity[2] |= first.initialVelocityZ != value.initialVelocityZ;
+    }
+    return mixed;
+}
+
+// Copies each collider override field (presence and value) that differs between `before` and
+// `after` into `target`, leaving the target's other overrides alone (ADR 0049).
+inline void propagateColliderOverrides(const scene::ColliderComponentOverrides &before,
+                                       const scene::ColliderComponentOverrides &after,
+                                       scene::ColliderComponentOverrides &target) {
+    if (before == after)
+        return;
+    for (std::uint32_t bit = 0; bit < scene::colliderFieldCount; ++bit) {
+        const std::uint32_t field = 1u << bit;
+        scene::ColliderComponent old, edited;
+        scene::copyColliderFields(old, before.values, before.fields & field);
+        scene::copyColliderFields(edited, after.values, after.fields & field);
+        if ((before.fields & field) == (after.fields & field) && old == edited)
+            continue;
+        if (after.fields & field)
+            target.set(field, after.values);
+        else
+            target.reset(field);
+    }
+    target.normalize();
+}
+
 // Transform axes the Inspector wrote this frame. A write can leave the primary unchanged (Alt+click
 // reset or typing its current value on a mixed axis) yet must still reach the other actors.
 struct TransformWrites {
@@ -353,6 +404,9 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
             else
                 target.gameObject->overrides.weapon = weapon;
         }
+        propagateColliderOverrides(before.gameObject->overrides.collider,
+                                   after.gameObject->overrides.collider,
+                                   target.gameObject->overrides.collider);
     }
 }
 

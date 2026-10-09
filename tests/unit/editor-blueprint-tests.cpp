@@ -1,5 +1,6 @@
 #include "projects/fps-editor/blueprint-document.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
+#include "projects/fps-editor/resolved-instance-cache.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -262,6 +263,41 @@ int main() {
         }
         require(missingReferenceRejected,
                 "missing component resources must fail Blueprint save with manager diagnostics");
+
+        // ADR 0049: the viewport's resolved-instance cache re-resolves when the instance's
+        // overrides change or a Blueprint save invalidates it.
+        {
+            editor::ResolvedInstanceCache cache;
+            scene::Entity instance;
+            instance.id = 5;
+            instance.gameObject = scene::GameObjectInstance{"crate.fpsobj", {}};
+            const auto stamp = std::filesystem::file_time_type::clock::now();
+            const auto resolve = [](const scene::Entity &value) {
+                auto resolved = value;
+                resolved.collider.friction =
+                    value.gameObject->overrides.collider.empty() ? .2f : 3.f;
+                return resolved;
+            };
+            (void)cache.get(instance, stamp, resolve);
+            (void)cache.get(instance, stamp, resolve);
+            require(cache.resolveCount() == 1, "an unchanged instance is served from the cache");
+            cache.invalidate();
+            (void)cache.get(instance, stamp, resolve);
+            require(cache.resolveCount() == 2, "a Blueprint save invalidates cached instances");
+            scene::ColliderComponent values;
+            values.friction = 3;
+            instance.gameObject->overrides.collider.set(scene::ColliderFieldFriction, values);
+            const auto &entry = cache.get(instance, stamp, resolve);
+            require(cache.resolveCount() == 3 && entry.resolved.collider.friction == 3.f,
+                    "an override edit re-resolves the instance");
+            (void)cache.get(instance, stamp + std::chrono::seconds(1), resolve);
+            require(cache.resolveCount() == 4, "a newer Blueprint file re-resolves");
+            const auto &failed =
+                cache.get(instance, std::nullopt, [](const scene::Entity &) -> scene::Entity {
+                    throw std::runtime_error("missing Blueprint");
+                });
+            require(failed.failed && !failed.valid, "a failed resolve is reported, not cached");
+        }
 
         std::cout << "Editor Blueprint document, validation, save/reload, undo/redo, instance "
                      "propagation and override preservation passed\n";

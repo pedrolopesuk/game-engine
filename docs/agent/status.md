@@ -5,6 +5,11 @@
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
 
+- **Blueprint instance Collider overrides (ADR 0049, 2026-10-09):** level Details edits an
+  instance's inherited Collider per field (override color + reset arrow, Reset all, multi-edit);
+  scene v15 `collider-overrides` record (v14 migrates); resolver/cache apply and invalidate;
+  "Edit Blueprint" opens the Blueprint at the component; Blueprint editor shows "Stop Play to edit"
+  during Play. Native visual check pending.
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;

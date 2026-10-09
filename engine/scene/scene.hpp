@@ -110,7 +110,9 @@ class Scene {
     // v14 (ADR 0048) drops the collider's numeric surface id for a `physical-material "<path>"`
     // record, stores destructible overrides as a preset reference, and adds an `explosive`
     // record; v13 surfaces and destructible materials migrate to the legacy asset paths.
-    static constexpr std::uint32_t formatVersion = 14;
+    // v15 (ADR 0049) ends each entity block with a `collider-overrides` record holding the
+    // per-field Collider overrides of a Blueprint instance; v14 migrates to `collider-overrides 0`.
+    static constexpr std::uint32_t formatVersion = 15;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();
