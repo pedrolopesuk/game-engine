@@ -1,7 +1,8 @@
 # Agent handoff — 2026-10-08
 
 Start here if you are a new agent (OpenCode, ChatGPT/Codex, Claude). Then read `AGENTS.md`,
-`SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`.
+`SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`. File extensions and
+their Unreal equivalents: `docs/architecture/file-formats.md`.
 
 ## Ground rules (from the project owner)
 
