@@ -1,4 +1,5 @@
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/versioned-document.hpp"
 
@@ -120,66 +121,128 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return ScriptComponent{};
     if (name == "destructible")
         return DestructibleComponent{};
+    if (name == "explosive")
+        return ExplosiveComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
 GameObjectComponent readReflectedComponent(std::istringstream &source, std::string_view name) {
+    // Fields are keyed by name (ADR 0048): any order, each at most once, omitted fields keep the
+    // component defaults, unknown fields fail. `endcomponent` closes the block.
     auto component = makeReflectedComponent(name);
     const auto *type = propertyType(component);
-    bool consumedTerminator = false;
-    for (std::size_t index = 0; index < type->fieldCount; ++index) {
-        const auto &field = type->fields[index];
-        auto content = line(source, field.name);
-        if (((name == "audio-emitter" && index >= 5) || (name == "collider" && index >= 4) ||
-             (name == "animation" && index >= 3)) &&
-            content == "endcomponent") {
-            consumedTerminator = true;
+    std::vector<const PropertyFieldDescriptor *> seen;
+    for (;;) {
+        auto content = line(source, "component field");
+        if (content == "endcomponent")
             break;
-        }
         std::istringstream input(content);
+        input.imbue(std::locale::classic());
         std::string keyword;
         if (!(input >> keyword))
-            fail(std::string("malformed ") + field.name + " field");
-        const auto *known = propertyField(*type, keyword);
-        if (!known)
+            fail("malformed component field");
+        const auto *field = propertyField(*type, keyword);
+        if (!field)
             fail("unknown field '" + keyword + "' in component '" + std::string(name) + "'");
-        if (known != &field)
-            fail(std::string("malformed ") + field.name + " field");
+        if (std::find(seen.begin(), seen.end(), field) != seen.end())
+            fail("duplicate field '" + keyword + "' in component '" + std::string(name) + "'");
+        seen.push_back(field);
         PropertyValue value;
-        if (field.type == ComponentPropertyType::String ||
-            field.type == ComponentPropertyType::Resource) {
+        if (field->type == ComponentPropertyType::String ||
+            field->type == ComponentPropertyType::Resource) {
             std::string text;
             if (!(input >> std::quoted(text)))
-                fail(std::string("malformed ") + field.name + " field");
+                fail(std::string("malformed ") + field->name + " field");
             value = std::move(text);
-        } else if (field.type == ComponentPropertyType::Boolean ||
-                   field.type == ComponentPropertyType::Integer ||
-                   field.type == ComponentPropertyType::Enum) {
+        } else if (field->type == ComponentPropertyType::Boolean ||
+                   field->type == ComponentPropertyType::Integer ||
+                   field->type == ComponentPropertyType::Enum) {
             std::int64_t integer = 0;
             if (!(input >> integer))
-                fail(std::string("malformed ") + field.name + " field");
-            if (field.type == ComponentPropertyType::Boolean && integer != 0 && integer != 1)
-                fail(std::string("invalid ") + field.name + " field");
-            value = field.type == ComponentPropertyType::Boolean ? PropertyValue{integer != 0}
-                                                                 : PropertyValue{integer};
-        } else if (field.name == std::string_view("tint")) {
+                fail(std::string("malformed ") + field->name + " field");
+            if (field->type == ComponentPropertyType::Boolean && integer != 0 && integer != 1)
+                fail(std::string("invalid ") + field->name + " field");
+            value = field->type == ComponentPropertyType::Boolean ? PropertyValue{integer != 0}
+                                                                  : PropertyValue{integer};
+        } else if (std::holds_alternative<std::array<float, 4>>(field->get(component))) {
             std::array<float, 4> channels{};
             if (!(input >> channels[0] >> channels[1] >> channels[2] >> channels[3]))
-                fail("malformed tint field");
+                fail(std::string("malformed ") + field->name + " field");
             value = channels;
         } else {
             double number = 0;
             if (!(input >> number))
-                fail(std::string("malformed ") + field.name + " field");
+                fail(std::string("malformed ") + field->name + " field");
             value = number;
         }
-        expectEnd(input, field.name);
-        if (!field.set(component, value))
-            fail(std::string("invalid ") + field.name + " field");
+        expectEnd(input, field->name);
+        if (!field->set(component, value))
+            fail(std::string("invalid ") + field->name + " field");
     }
-    if (!consumedTerminator && line(source, "component terminator") != "endcomponent")
-        fail("missing component terminator");
     return component;
+}
+
+// v2 -> v3 (ADR 0048): collider `surface-id N` becomes a physical-material reference and the
+// ADR 0047 destructible block (material + 12 tuning values) becomes a preset reference whose
+// health-scale keeps the authored health relative to that preset. Other tuning values are now
+// owned by the preset asset.
+std::string migrateBlueprintV2(std::string_view body) {
+    std::istringstream input{std::string(body)};
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::setprecision(std::numeric_limits<float>::max_digits10);
+    std::string record, component;
+    int material = 1;
+    float health = 120;
+    int enabled = 1;
+    while (std::getline(input, record)) {
+        const auto text = std::string(trim(record));
+        std::istringstream fields(text);
+        fields.imbue(std::locale::classic());
+        std::string keyword;
+        fields >> keyword;
+        if (keyword == "component") {
+            fields >> component;
+            if (component == "destructible") {
+                material = 1;
+                health = 120;
+                enabled = 1;
+            }
+            output << text << '\n';
+            continue;
+        }
+        if (keyword == "endcomponent") {
+            if (component == "destructible") {
+                const float scale =
+                    std::clamp(health / legacyDestructionHealth(material), .01f, 100.f);
+                output << "enabled " << enabled << "\npreset "
+                       << std::quoted(legacyDestructionPresetPath(material)) << "\nhealth-scale "
+                       << scale << "\nanchor 0\ncell-size 0\n";
+            }
+            component.clear();
+            output << text << '\n';
+            continue;
+        }
+        if (component == "collider" && keyword == "surface-id") {
+            std::uint32_t surface = 0;
+            if (!(fields >> surface))
+                fail("cannot migrate malformed surface-id field");
+            output << "physical-material " << std::quoted(legacySurfaceMaterialPath(surface))
+                   << '\n';
+            continue;
+        }
+        if (component == "destructible") {
+            if (keyword == "material" && !(fields >> material))
+                fail("cannot migrate malformed destructible material");
+            if (keyword == "health" && !(fields >> health))
+                fail("cannot migrate malformed destructible health");
+            if (keyword == "enabled" && !(fields >> enabled))
+                fail("cannot migrate malformed destructible enabled flag");
+            continue; // every v2 tuning field is now owned by the preset
+        }
+        output << record << '\n';
+    }
+    return output.str();
 }
 
 void applyOverrides(WeaponComponent &weapon, const WeaponComponentOverrides &overrides) {
@@ -211,7 +274,7 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
     if (blueprint.components.size() > 32)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
-             audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0;
+             audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0, explosiveCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -257,6 +320,9 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         value.linearDamping > 10 || !std::isfinite(value.angularDamping) ||
                         value.angularDamping < 0 || value.angularDamping > 10)
                         add("collider.damping", "damping must be finite and within 0..10");
+                    if (!validAssetReference(value.physicalMaterial, ".fpsphysmat"))
+                        add("collider.physical-material",
+                            "physical material must be empty or a project-relative .fpsphysmat");
                     if (!std::isfinite(value.dragCoefficient) || value.dragCoefficient < 0 ||
                         value.dragCoefficient > 5)
                         add("collider.drag", "drag coefficient must be finite and within 0..5");
@@ -294,6 +360,19 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         add("weapon.reload", "reload time must be finite and within (0, 60]");
                     if (!std::isfinite(value.range) || value.range <= 0 || value.range > 1000)
                         add("weapon.range", "range must be finite and within (0, 1000]");
+                    for (const auto *effect :
+                         {&value.muzzleEffect, &value.tracerEffect, &value.casingEffect})
+                        if (!validAssetReference(*effect, ".fpsfx")) {
+                            add("weapon.effect", "weapon effects must be project-relative .fpsfx");
+                            break;
+                        }
+                    for (const auto *cue :
+                         {&value.fireSound, &value.dryFireSound, &value.reloadOutSound,
+                          &value.reloadInSound, &value.reloadBoltSound})
+                        if (!validAssetReference(*cue, ".fpscue")) {
+                            add("weapon.sound", "weapon sounds must be project-relative .fpscue");
+                            break;
+                        }
                 } else if constexpr (std::is_same_v<T, AnimationComponent>) {
                     ++animationCount;
                     if (value.graphResource.empty() &&
@@ -331,6 +410,11 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (const char *field = destructibleError(value))
                         add(std::string("destructible.") + field,
                             "destructible value is outside its supported range");
+                } else if constexpr (std::is_same_v<T, ExplosiveComponent>) {
+                    ++explosiveCount;
+                    if (const char *field = explosiveError(value))
+                        add(std::string("explosive.") + field,
+                            "explosive value is outside its supported range");
                 }
             },
             component);
@@ -373,6 +457,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.script", "only one ScriptComponent is currently supported");
     if (destructibleCount > 1)
         add("component.destructible", "only one DestructibleComponent is currently supported");
+    if (explosiveCount > 1)
+        add("component.explosive", "only one ExplosiveComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -393,13 +479,7 @@ void saveGameObjectBlueprint(const std::filesystem::path &path,
     std::ostringstream text;
     text.imbue(std::locale::classic());
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
-    // ADR 0047: version 2 adds the destructible component. A Blueprint without one is still
-    // written as version 1 so existing assets keep their exact bytes and older readers.
-    const bool destructible =
-        std::any_of(blueprint.components.begin(), blueprint.components.end(), [](const auto &item) {
-            return std::holds_alternative<DestructibleComponent>(item);
-        });
-    text << "fps-game-object " << (destructible ? gameObjectFormatVersion : 1) << "\nname "
+    text << "fps-game-object " << gameObjectFormatVersion << "\nname "
          << std::quoted(blueprint.displayName) << '\n';
     for (const auto &component : blueprint.components)
         writeReflectedFields(text, component);
@@ -449,8 +529,10 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
                                  "': " + source.info.diagnostic.describe());
     try {
         // v1 -> v2 adds no records, so the body is unchanged; v1 must not use v2 components.
+        // v2 -> v3 retires numeric surfaces and inline destruction tuning (ADR 0048).
         static const std::vector<DocumentMigration> migrations{
-            {1, [](std::string_view body) { return std::string(body); }}};
+            {1, [](std::string_view body) { return std::string(body); }},
+            {2, [](std::string_view body) { return migrateBlueprintV2(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -481,6 +563,8 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             expectEnd(componentHeader, "component header");
             if (type == "destructible" && sourceVersion < 2)
                 fail("the destructible component requires fps-game-object version 2");
+            if (type == "explosive" && sourceVersion < 3)
+                fail("the explosive component requires fps-game-object version 3");
             result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
@@ -615,7 +699,7 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.collider.queryEnabled = collider->queryEnabled;
             resolvedEntity.collider.friction = collider->friction;
             resolvedEntity.collider.restitution = collider->restitution;
-            resolvedEntity.collider.surfaceId = collider->surfaceId;
+            resolvedEntity.collider.physicalMaterial = collider->physicalMaterial;
             resolvedEntity.collider.layer = collider->layer;
             resolvedEntity.collider.mask = collider->mask;
             resolvedEntity.collider.massKg = collider->massKg;
@@ -629,8 +713,15 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             // A scene instance's own destructible record overrides the Blueprint's (ADR 0047).
             if (!instance.destructible)
                 resolvedEntity.destructible = *destructible;
+        } else if (const auto *explosive = std::get_if<ExplosiveComponent>(&component)) {
+            // Scene-level explosive records override the Blueprint's the same way (ADR 0048).
+            if (!instance.explosive)
+                resolvedEntity.explosive = *explosive;
         }
     }
+    // A scene instance may override the Blueprint's physical material (ADR 0048).
+    if (!instance.collider.physicalMaterial.empty())
+        resolvedEntity.collider.physicalMaterial = instance.collider.physicalMaterial;
     return {std::move(resolvedEntity), std::move(composition)};
 }
 

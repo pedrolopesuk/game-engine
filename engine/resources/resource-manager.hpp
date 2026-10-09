@@ -24,8 +24,22 @@ enum class ResourceKind : std::uint8_t {
     Navigation,
     DataTable,
     VisualScript,
-    AnimationGraph
+    AnimationGraph,
+    // ADR 0048 gameplay content: versioned text documents parsed by engine/scene.
+    PhysicalMaterial,
+    Effect,
+    SoundCue,
+    DestructionPreset,
+    ProjectSettings
 };
+
+// True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
+constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
+    return kind == ResourceKind::VisualScript || kind == ResourceKind::AnimationGraph ||
+           kind == ResourceKind::PhysicalMaterial || kind == ResourceKind::Effect ||
+           kind == ResourceKind::SoundCue || kind == ResourceKind::DestructionPreset ||
+           kind == ResourceKind::ProjectSettings;
+}
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
 enum class ResourceError : std::uint8_t {
@@ -127,6 +141,11 @@ class ResourceManager {
     ResourceSnapshot<DataTable> loadDataTable(const std::filesystem::path &relativePath);
     ResourceSnapshot<GraphSource> loadGraph(ResourceKind kind,
                                             const std::filesystem::path &relativePath);
+    // Text snapshot of any isTextResourceKind() document (same cache path as loadGraph).
+    ResourceSnapshot<GraphSource> loadText(ResourceKind kind,
+                                           const std::filesystem::path &relativePath) {
+        return loadGraph(kind, relativePath);
+    }
     ResourceSnapshot<Image> reloadImage(const std::filesystem::path &relativePath);
     ResourceSnapshot<Mesh> reloadMesh(const std::filesystem::path &relativePath);
     ResourceSnapshot<GameObjectSource> reloadGameObject(const std::filesystem::path &relativePath);

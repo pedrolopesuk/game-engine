@@ -78,6 +78,8 @@ bool setMember(GameObjectComponent &component, const PropertyValue &input) {
 constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
 constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
 constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+constexpr EnumValueDescriptor damageTypeValues[]{
+    {"bullet", 0}, {"high-calibre", 1}, {"explosive", 2}, {"melee", 3}, {"impact", 4}};
 constexpr EnumValueDescriptor audioBusValues[]{{"sfx", 0}, {"ambient", 1}};
 constexpr EnumValueDescriptor attenuationCurveValues[]{{"inverse-distance", 0}, {"linear", 1}};
 
@@ -117,8 +119,8 @@ constexpr PropertyFieldDescriptor colliderFields[]{
           std::nullopt),
     FIELD(ColliderComponent, friction, "friction", Number, "Physics Material", 0.0, 4.0),
     FIELD(ColliderComponent, restitution, "restitution", Number, "Physics Material", 0.0, 1.0),
-    FIELD(ColliderComponent, surfaceId, "surface-id", Integer, "Physics Material", 0.0,
-          4294967295.0),
+    FIELD(ColliderComponent, physicalMaterial, "physical-material", Resource, "Physics Material",
+          std::nullopt, std::nullopt),
     FIELD(ColliderComponent, layer, "layer", Integer, "Collision", 1.0, 2147483648.0),
     FIELD(ColliderComponent, mask, "mask", Integer, "Collision", 0.0, 4294967295.0),
     FIELD(ColliderComponent, massKg, "mass", Number, "Physics", 0.0, 100000.0),
@@ -142,7 +144,26 @@ constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, magazine, "magazine", Integer, "Weapon", 1.0, 100000.0),
     FIELD(WeaponComponent, reserve, "reserve", Integer, "Weapon", 0.0, 100000.0),
     FIELD(WeaponComponent, reloadSeconds, "reload-seconds", Number, "Weapon", 0.000001, 60.0),
-    FIELD(WeaponComponent, range, "range", Number, "Weapon", 0.000001, 1000.0)};
+    FIELD(WeaponComponent, range, "range", Number, "Weapon", 0.000001, 1000.0),
+    ENUM_FIELD(WeaponComponent, damageType, "damage-type", "Weapon", damageTypeValues),
+    FIELD(WeaponComponent, muzzleEffect, "muzzle-effect", Resource, "Effects", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, tracerEffect, "tracer-effect", Resource, "Effects", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, tracerEvery, "tracer-every", Integer, "Effects", 0.0, 100.0),
+    FIELD(WeaponComponent, casingEffect, "casing-effect", Resource, "Effects", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, fireSound, "fire-sound", Resource, "Sounds", std::nullopt, std::nullopt),
+    FIELD(WeaponComponent, dryFireSound, "dry-fire-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, reloadOutSound, "reload-out-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, reloadInSound, "reload-in-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, reloadBoltSound, "reload-bolt-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, shake, "shake", Number, "Effects", 0.0, 1.0),
+    FIELD(WeaponComponent, fovKick, "fov-kick", Number, "Effects", 0.0, 0.05)};
 constexpr PropertyFieldDescriptor animationFields[]{
     FIELD(AnimationComponent, clip, "clip", String, "Animation", std::nullopt, std::nullopt),
     FIELD(AnimationComponent, playbackSpeed, "playback-speed", Number, "Animation", 0.0, 16.0),
@@ -163,27 +184,25 @@ constexpr PropertyFieldDescriptor audioFields[]{
     FIELD(AudioEmitterComponent, priority, "priority", Integer, "Audio", -100.0, 100.0)};
 constexpr PropertyFieldDescriptor scriptFields[]{FIELD(
     ScriptComponent, graphResource, "graph", Resource, "Scripting", std::nullopt, std::nullopt)};
-constexpr EnumValueDescriptor destructibleMaterialValues[]{
-    {"glass", 0}, {"wood", 1}, {"concrete", 2}, {"metal", 3}, {"custom", 4}};
+constexpr EnumValueDescriptor anchorValues[]{{"preset", 0}, {"anchored", 1}, {"free", 2}};
 constexpr PropertyFieldDescriptor destructibleFields[]{
     FIELD(DestructibleComponent, enabled, "enabled", Boolean, "Destruction", std::nullopt,
           std::nullopt),
-    ENUM_FIELD(DestructibleComponent, material, "material", "Destruction",
-               destructibleMaterialValues),
-    FIELD(DestructibleComponent, health, "health", Number, "Destruction", 1.0, 100000.0),
-    FIELD(DestructibleComponent, fragmentCount, "fragments", Integer, "Destruction", 2.0, 64.0),
-    FIELD(DestructibleComponent, impulseThreshold, "impulse-threshold", Number, "Destruction", 0.0,
-          1000000.0),
-    FIELD(DestructibleComponent, debrisLifetime, "debris-lifetime", Number, "Debris", 0.1, 120.0),
-    FIELD(DestructibleComponent, debrisFade, "debris-fade", Number, "Debris", 0.0, 10.0),
-    FIELD(DestructibleComponent, debrisCollision, "debris-collision", Boolean, "Debris",
-          std::nullopt, std::nullopt),
-    FIELD(DestructibleComponent, massScale, "mass-scale", Number, "Debris", 0.01, 10.0),
-    FIELD(DestructibleComponent, breakImpulse, "break-impulse", Number, "Debris", 0.0, 50.0),
-    FIELD(DestructibleComponent, spread, "spread", Number, "Debris", 0.0, 1.0),
-    FIELD(DestructibleComponent, splinter, "splinter", Number, "Debris", 0.0, 1.0),
-    FIELD(DestructibleComponent, fractures, "fractures", Boolean, "Destruction", std::nullopt,
-          std::nullopt)};
+    FIELD(DestructibleComponent, preset, "preset", Resource, "Destruction", std::nullopt,
+          std::nullopt),
+    FIELD(DestructibleComponent, healthScale, "health-scale", Number, "Destruction", 0.01, 100.0),
+    ENUM_FIELD(DestructibleComponent, anchor, "anchor", "Destruction", anchorValues),
+    FIELD(DestructibleComponent, cellSize, "cell-size", Number, "Destruction", 0.0, 10.0)};
+constexpr PropertyFieldDescriptor explosiveFields[]{
+    FIELD(ExplosiveComponent, enabled, "enabled", Boolean, "Explosive", std::nullopt, std::nullopt),
+    FIELD(ExplosiveComponent, radius, "radius", Number, "Explosive", 0.1, 100.0),
+    FIELD(ExplosiveComponent, damage, "damage", Number, "Explosive", 0.0, 100000.0),
+    FIELD(ExplosiveComponent, falloff, "falloff", Number, "Explosive", 0.0, 8.0),
+    FIELD(ExplosiveComponent, impulse, "impulse", Number, "Explosive", 0.0, 1000000.0),
+    FIELD(ExplosiveComponent, delay, "delay", Number, "Explosive", 0.0, 10.0),
+    FIELD(ExplosiveComponent, effect, "effect", Resource, "Explosive", std::nullopt, std::nullopt),
+    FIELD(ExplosiveComponent, sound, "sound", Resource, "Explosive", std::nullopt, std::nullopt),
+    FIELD(ExplosiveComponent, shake, "shake", Number, "Explosive", 0.0, 4.0)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -192,7 +211,8 @@ constexpr PropertyTypeDescriptor types[]{
     {"animation", "Animation", animationFields, std::size(animationFields)},
     {"audio-emitter", "Audio", audioFields, std::size(audioFields)},
     {"script", "Scripting", scriptFields, std::size(scriptFields)},
-    {"destructible", "Destruction", destructibleFields, std::size(destructibleFields)}};
+    {"destructible", "Destruction", destructibleFields, std::size(destructibleFields)},
+    {"explosive", "Explosive", explosiveFields, std::size(explosiveFields)}};
 
 } // namespace
 
@@ -213,6 +233,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "audio-emitter";
             else if constexpr (std::is_same_v<T, DestructibleComponent>)
                 name = "destructible";
+            else if constexpr (std::is_same_v<T, ExplosiveComponent>)
+                name = "explosive";
             else
                 name = "script";
             return propertyType(name);
