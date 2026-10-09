@@ -324,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..13");
+                "unsupported version 99 for fps-scene; expected 1..14");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -415,7 +415,7 @@ int main() {
         const auto version7 = scene::Scene::load(file);
         const auto &migratedCollider = version7.find(9)->collider;
         require(migratedCollider.friction == .2f && migratedCollider.restitution == 0 &&
-                    migratedCollider.surfaceId == 0 && migratedCollider.layer == 1 &&
+                    migratedCollider.physicalMaterial.empty() && migratedCollider.layer == 1 &&
                     migratedCollider.mask == 0xffffffffu && migratedCollider.massKg == 0 &&
                     migratedCollider.linearDamping == .05f &&
                     migratedCollider.angularDamping == .05f && migratedCollider.enableGravity,
@@ -424,7 +424,7 @@ int main() {
         auto &authoredCollider = physical.find(9)->collider;
         authoredCollider.friction = 1.25f;
         authoredCollider.restitution = .5f;
-        authoredCollider.surfaceId = 3;
+        authoredCollider.physicalMaterial = "physics/materials/metal.fpsphysmat";
         authoredCollider.layer = 1u << 4;
         authoredCollider.mask = 0x0000000bu;
         require(!physical.sameContent(version7),
@@ -541,9 +541,11 @@ int main() {
             std::ifstream saved(file, std::ios::binary);
             const std::string text{std::istreambuf_iterator<char>(saved),
                                    std::istreambuf_iterator<char>()};
-            require(text.rfind("fps-scene 13\n", 0) == 0 &&
-                        text.find("\neditor 1\ndestructible 0\nend\n") != std::string::npos,
-                    "scene v13 must write the editor and destructible records before end");
+            require(text.rfind("fps-scene 14\n", 0) == 0 &&
+                        text.find("\neditor 1\ndestructible 0\nexplosive 0\nphysical-material "
+                                  "\"\"\nend\n") != std::string::npos,
+                    "scene v14 must write the editor, destructible, explosive and "
+                    "physical-material records before end");
         }
         const auto reloadedSolid = scene::Scene::load(file);
         require(reloadedSolid.sameContent(solid) && reloadedSolid.find(9)->solidInEditor,
