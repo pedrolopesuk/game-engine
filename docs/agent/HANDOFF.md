@@ -1,0 +1,82 @@
+# Agent handoff — 2026-10-08
+
+Start here if you are a new agent (OpenCode, ChatGPT/Codex, Claude). Then read `AGENTS.md`,
+`SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`.
+
+## Ground rules (from the project owner)
+
+- Work only in this `game-engine` checkout. Temporary git worktrees are fine for parallel work but
+  must be merged and removed afterwards. Do not modify `.claude/`.
+- Never push without the owner's approval. Commits must NOT carry AI co-author trailers.
+- Quality bar is "Unreal level": data-driven (no hardcoded content/tuning in C++), versioned
+  formats with migrations, an ADR in `docs/decisions/` per design decision, tests for every slice.
+- Owner reads with ADHD: answer action-first, short lists, one concrete next step.
+- Use cheap models / free tiers only; never spend pay-as-you-go credits.
+
+## Quality gate (every slice, all must pass)
+
+```bat
+python scripts/check-format.py          :: clang-format 20.1.8 (C:\Users\main\AppData\Roaming\Python\Python314\Scripts on PATH)
+scripts\build.cmd windows-debug          :: builds + CTest
+scripts\build.cmd windows-release        :: builds + CTest
+scripts\build.cmd windows-release --gpu-tests   :: renderer/GPU work
+git diff --check
+```
+
+Run the format check before the final builds. Last green run on `main` (`c20c75a`): Debug 42/42,
+Release 42/42, GPU 44/44.
+
+## How to run
+
+- Editor: `build\windows-release\fps_editor.exe` (auto-opens `starter-project/starter.fpsproj`).
+- Sandbox game: `build\windows-release\fps_sandbox.exe`, press Space.
+- Use **Release** for playtesting: ~155–175 FPS at 1920×1037 on the owner's RTX 5070. Debug runs
+  ~45 FPS by design (unoptimised editor + Vulkan validation); hot modules are already optimised in
+  Debug via `FPS_OPTIMIZE_HOT_DEBUG`.
+- Diagnostics env vars: `FPS_ENGINE_PROFILE=1` (frame CPU split every 2 s on stderr),
+  `FPS_ENGINE_TEST_AUTOPLAY=1` (editor starts Play), `FPS_ENGINE_VULKAN_VALIDATION=1` (validation in
+  Release), `FPS_ENGINE_TEST_PROJECT` / `FPS_ENGINE_TEST_SCENE` (skip starter auto-open).
+- Editor console: `help`, `r.VSync 0|1` (VSync is off by default, as in Unreal).
+
+## What exists now (showcase work, 2026-10-06 → 10-08)
+
+| Area | State | ADR |
+|---|---|---|
+| Physics: body write-back, mass/damping/gravity, world air/gravity, initial velocity | done | 0036, 0038, 0039 |
+| Built-in shapes, placement (Solid in Editor, drop to surface, surface snap) | done | 0040, 0041 |
+| Multi-select with shared Details, Alt+click reset, Blender-style wrap drag | done | 0042 |
+| Blueprint editor as window or split | done | 0037 |
+| Sun shadows, sky gradient, hemispheric ambient, FXAA | done | 0043 |
+| Starter arena level, Poly Haven CC0 props, world-space grid UVs | done | 0044 |
+| First-person mannequin + M4 rifle, two-hand IK, procedural sway/recoil/reload | done | 0045 |
+| Hitscan feedback: tracers, flash, sparks, decals, impulses, CC0 weapon audio | done | 0046 |
+| Destructible objects (Glass/Wood/Concrete/Metal presets) | done | 0047 |
+| VSync toggle (`r.VSync`), frame profiler, Debug hot-module optimisation | done | — |
+
+## In flight (not on `main` yet)
+
+Branch `worktree-agent-a4d13b7e0c7649255` (worktree under `.claude/worktrees/`): **de-hardcode pass**
+- Physical Material assets (`.fpsphysmat`) replacing name-based surface guessing.
+- Effect assets (`.fpsfx`, Niagara-lite) + sound cue assets; pool sizes in project settings.
+- Battlefield-style destruction: damage types × material multipliers, stages, local wall holes,
+  structural collapse, explosive barrels/chain reactions, debris budget; editor asset forms.
+When it lands: run the full gate, merge to `main`, delete the worktree and branch.
+
+## Known issues / next priorities
+
+1. **Still hardcoded:** player character + weapon presentation (mesh paths, sockets, hold offsets,
+   sway/recoil/reload tuning) in `gameplay/fps/character-presentation.cpp`. Needs Character/Weapon
+   assets (Unreal: Character BP + Anim BP + sockets).
+2. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
+   sounds). Check licence and format before import.
+3. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no point lights (no muzzle light), no
+   GPU skinning, no true additive blending/decal materials.
+4. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
+   restart keeps things broken (Stop restores).
+5. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.
+6. `tests\integration\editor-visual-test.ps1 -ExerciseStarterProject` clicks an old Play-button
+   position (toolbar Play is now centred) — fix the script.
+7. Bot is a green box; bot shots have no tracers/sounds.
+8. Time-of-day sun (Unreal SunSky-style) requested as a future feature.
+
+Open GitHub issues track the long-term roadmap (#1–#93); showcase follow-ups are filed there too.

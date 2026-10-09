@@ -1,7 +1,8 @@
 # FPS Engine agent context
 
 Read `SPECIFICATION.md` before planning or changing code.
-It is authoritative. Then read `docs/agent/status.md` and relevant implementation files.
+It is authoritative. Then read `docs/agent/HANDOFF.md` (current state, owner rules, known issues),
+`docs/agent/status.md` and relevant implementation files.
 
 Current roadmap state: M0–M3, M4.1–M4.6, M4-VS1 are complete; M4.7 Basic Bot Foundation is
 implemented with Debug/Release tests passing; native manual verification remains pending; M4.8 Packaged Sandbox is next. M5 AI-Native

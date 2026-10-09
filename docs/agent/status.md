@@ -2,6 +2,9 @@
 
 ## Roadmap status — 2026-10-08
 
+> **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
+> known issues for the showcase work (ADRs 0036–0047).
+
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
 - **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
