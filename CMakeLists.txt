@@ -177,14 +177,16 @@ foreach(shader scene overlay ui composite sky)
         list(APPEND FPS_SHADER_OUTPUTS "${output}")
     endforeach()
 endforeach()
-set(output "${CMAKE_BINARY_DIR}/shaders/shadow.vert.spv")
+foreach(depthShader shadow local-shadow)
+set(output "${CMAKE_BINARY_DIR}/shaders/${depthShader}.vert.spv")
 add_custom_command(OUTPUT "${output}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
     COMMAND "${FPS_GLSLC}" --target-env=vulkan1.1 -Werror
-            "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/shadow.vert" -o "${output}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/shadow.vert"
+            "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/${depthShader}.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shaders/${depthShader}.vert"
     VERBATIM)
 list(APPEND FPS_SHADER_OUTPUTS "${output}")
+endforeach()
 add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
 # Graphics-API-free frame graph: pass ordering, culling and resource state transitions.
 add_library(fps_frame_graph STATIC engine/renderer/frame-graph.cpp

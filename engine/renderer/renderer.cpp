@@ -257,6 +257,36 @@ struct Renderer::Impl {
     std::array<VkBuffer, framesInFlight> lightingBuffers{};
     std::array<VkDeviceMemory, framesInFlight> lightingMemory{};
     bool shadowInitialized = false;
+    // Point/Spot shadow maps (ADR 0051): one depth array, a view and framebuffer per layer.
+    ShadowSettings shadowSettings;        // requested budget
+    ShadowSettings appliedShadowSettings; // what the current array was built from
+    Depth localShadowDepth;               // image/memory + the whole-array view
+    std::vector<VkImageView> localShadowLayerViews;
+    std::vector<VkFramebuffer> localShadowFramebuffers;
+    VkSampler localShadowSampler = VK_NULL_HANDLE;
+    VkShaderModule localShadowVertex = VK_NULL_HANDLE;
+    VkPipelineLayout localShadowLayout = VK_NULL_HANDLE;
+    VkPipeline localShadowPipeline = VK_NULL_HANDLE;
+    bool localShadowInitialized = false;
+    // Frame's shadow work: one render pass per layer (a Spot map, or one Point cube face).
+    struct LocalShadowPass {
+        std::uint32_t layer = 0;
+        core::Mat4 viewProjection;
+        core::Vec3 lightPosition;
+        float radius = 0;
+    };
+    std::vector<LocalShadowPass> localShadowPasses;
+    // Cached shadow layers (ADR 0051): the fingerprint of what each layer was last drawn from.
+    std::vector<std::uint64_t> localShadowLayerKeys;
+    std::vector<const scene::Entity *> localShadowCasters;
+    // Clustered forward lighting buffers, one pair per frame slot (host visible, storage).
+    std::array<VkBuffer, framesInFlight> localLightBuffers{};
+    std::array<VkDeviceMemory, framesInFlight> localLightMemory{};
+    std::array<VkBuffer, framesInFlight> clusterBuffers{};
+    std::array<VkDeviceMemory, framesInFlight> clusterMemory{};
+    ClusterGrid clusterGrid;
+    scene::LightingSetup lightingSetup;
+    scene::WorldLighting frameLighting; // effective lighting of the frame being recorded
     std::vector<Depth> depths;
     // Offscreen scene color per swapchain image. The scene render pass (scene, HUD, editor UI)
     // targets it; the composite pass samples it into the swapchain image. The frame graph's
@@ -312,12 +342,31 @@ struct Renderer::Impl {
         std::array<float, 4> cameraUp{};
         std::array<float, 4> cameraParameters{};
         std::array<float, 4> viewportOrigin{};
-        // ADR 0050: x = local light count; 4 vec4s per light (see scene.frag).
-        std::array<float, 4> localLightInfo{};
-        std::array<std::array<float, 4>, maxVisibleLights * 4> localLights{};
+        // ADR 0051: camera position + local light count, cluster grid depth parameters, local
+        // shadow parameters and the additional (non-primary) directional lights.
+        std::array<float, 4> cameraPosition{};
+        std::array<float, 4> clusterParameters{};
+        std::array<float, 4> localShadowParameters{};
+        std::array<float, 4> extraSunInfo{};
+        std::array<std::array<float, 4>, 3> extraSunDirection{};
+        std::array<std::array<float, 4>, 3> extraSunColor{};
     };
-    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 &&
-                  sizeof(FrameLighting) == 336 + maxVisibleLights * 64);
+    // One local light in the std430 light buffer read by scene.frag (144 bytes).
+    struct GpuLocalLight {
+        std::array<float, 4> positionRadius{};
+        std::array<float, 4> colorIntensity{};
+        std::array<float, 4> directionSpot{};
+        std::array<float, 4> parameters{};
+        std::array<float, 4> shadowParameters{};
+        core::Mat4 shadowMatrix;
+    };
+    std::vector<GpuLocalLight> gpuLights;
+    static constexpr VkDeviceSize localLightBufferBytes = maxVisibleLights * 144;
+    static constexpr VkDeviceSize clusterBufferBytes =
+        static_cast<VkDeviceSize>(clusterCount) * 8 +
+        static_cast<VkDeviceSize>(clusterCount) * maxLightsPerCluster * 4;
+    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 && sizeof(FrameLighting) == 480 &&
+                  sizeof(GpuLocalLight) == 144);
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
@@ -1824,6 +1873,7 @@ struct Renderer::Impl {
         loadShader("scene.vert.spv", vertexShader);
         loadShader("scene.frag.spv", fragmentShader);
         loadShader("shadow.vert.spv", shadowVertex);
+        loadShader("local-shadow.vert.spv", localShadowVertex);
         loadShader("sky.vert.spv", skyVertex);
         loadShader("sky.frag.spv", skyFragment);
         loadShader("overlay.vert.spv", overlayVertex);
@@ -1870,6 +1920,14 @@ struct Renderer::Impl {
                 "renderer has no depth format supporting both shadow attachments and sampling");
         }
         createShadowResources();
+        createLocalShadowResources(shadowSettings);
+        const VkPushConstantRange localShadowRange{VK_SHADER_STAGE_VERTEX_BIT, 0, 128};
+        VkPipelineLayoutCreateInfo localShadowLayoutInfo{};
+        localShadowLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        localShadowLayoutInfo.pushConstantRangeCount = 1;
+        localShadowLayoutInfo.pPushConstantRanges = &localShadowRange;
+        check(vkCreatePipelineLayout(device, &localShadowLayoutInfo, nullptr, &localShadowLayout),
+              "create local shadow pipeline layout");
         createLightingResources();
         VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push)};
         VkPipelineLayoutCreateInfo layout{};
@@ -1995,11 +2053,218 @@ struct Renderer::Impl {
               "create sun shadow sampler");
     }
 
+    // Depth array for Point/Spot shadow maps (ADR 0051): `layers` square maps of `resolution`
+    // texels, one framebuffer per layer, sampled in scene.frag as a sampler2DArray. The array is
+    // always at least one layer so the descriptor stays valid with a zero budget.
+    void createLocalShadowResources(const ShadowSettings &settings) {
+        const std::uint32_t layers = std::max(settings.layers, 1u);
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = depthFormat;
+        image.extent = {settings.resolution, settings.resolution, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = layers;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &localShadowDepth.image),
+              "create local light shadow array");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device, localShadowDepth.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, localShadowDepth.memory);
+        check(vkBindImageMemory(device, localShadowDepth.image, localShadowDepth.memory, 0),
+              "bind local light shadow array memory");
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = localShadowDepth.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        view.format = depthFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+        check(vkCreateImageView(device, &view, nullptr, &localShadowDepth.view),
+              "create local light shadow array view");
+        localShadowLayerViews.assign(layers, VK_NULL_HANDLE);
+        localShadowFramebuffers.assign(layers, VK_NULL_HANDLE);
+        localShadowLayerKeys.assign(layers, 0);
+        for (std::uint32_t layer = 0; layer < layers; ++layer) {
+            auto layerView = view;
+            layerView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            layerView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+            check(vkCreateImageView(device, &layerView, nullptr, &localShadowLayerViews[layer]),
+                  "create local light shadow layer view");
+            VkFramebufferCreateInfo framebuffer{};
+            framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            framebuffer.renderPass = shadowRenderPass;
+            framebuffer.attachmentCount = 1;
+            framebuffer.pAttachments = &localShadowLayerViews[layer];
+            framebuffer.width = settings.resolution;
+            framebuffer.height = settings.resolution;
+            framebuffer.layers = 1;
+            check(
+                vkCreateFramebuffer(device, &framebuffer, nullptr, &localShadowFramebuffers[layer]),
+                "create local light shadow framebuffer");
+        }
+        if (!localShadowSampler) {
+            VkSamplerCreateInfo sampling{};
+            sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            sampling.magFilter = VK_FILTER_NEAREST;
+            sampling.minFilter = VK_FILTER_NEAREST;
+            sampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            sampling.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sampling.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            sampling.maxLod = 0;
+            check(vkCreateSampler(device, &sampling, nullptr, &localShadowSampler),
+                  "create local light shadow sampler");
+        }
+        appliedShadowSettings = settings;
+        localShadowInitialized = false;
+    }
+
+    void destroyLocalShadowResources() noexcept {
+        for (const auto framebuffer : localShadowFramebuffers)
+            if (framebuffer)
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+        localShadowFramebuffers.clear();
+        for (const auto view : localShadowLayerViews)
+            if (view)
+                vkDestroyImageView(device, view, nullptr);
+        localShadowLayerViews.clear();
+        if (localShadowDepth.view)
+            vkDestroyImageView(device, localShadowDepth.view, nullptr);
+        if (localShadowDepth.image)
+            vkDestroyImage(device, localShadowDepth.image, nullptr);
+        if (localShadowDepth.memory)
+            vkFreeMemory(device, localShadowDepth.memory, nullptr);
+        localShadowDepth = {};
+    }
+
+    void writeLocalShadowDescriptors() {
+        const VkDescriptorImageInfo shadow{localShadowSampler, localShadowDepth.view,
+                                           VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        for (std::size_t slot = 0; slot < framesInFlight; ++slot) {
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = lightingSets[slot];
+            write.dstBinding = 4;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &shadow;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
+    }
+
+    // Applies a changed shadow budget before the frame's commands are recorded: waits for the GPU
+    // (a rare settings change, counted as a device idle wait) and rebuilds the array.
+    void applyShadowSettings() {
+        if (shadowSettings == appliedShadowSettings)
+            return;
+        check(vkDeviceWaitIdle(device), "wait before rebuilding local light shadows");
+        ++stats.deviceIdleWaits;
+        destroyLocalShadowResources();
+        createLocalShadowResources(shadowSettings);
+        writeLocalShadowDescriptors();
+        log.info("subsystem=renderer event=local-shadows-rebuilt lights=" +
+                 std::to_string(shadowSettings.maxShadowedLights) +
+                 " resolution=" + std::to_string(shadowSettings.resolution) +
+                 " layers=" + std::to_string(shadowSettings.layers));
+    }
+
+    void createLocalShadowPipeline() {
+        VkPipelineShaderStageCreateInfo stage{};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stage.module = localShadowVertex;
+        stage.pName = "main";
+        const VkVertexInputBindingDescription binding{0, sizeof(Vertex),
+                                                      VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+        VkPipelineVertexInputStateCreateInfo vertex{};
+        vertex.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vertex.vertexBindingDescriptionCount = 1;
+        vertex.pVertexBindingDescriptions = &binding;
+        vertex.vertexAttributeDescriptionCount = 1;
+        vertex.pVertexAttributeDescriptions = &attribute;
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{};
+        viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        viewport.viewportCount = 1;
+        viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{};
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        // Receivers add their own texel-scaled bias; this only removes self-shadow acne from the
+        // map's own rasterisation.
+        raster.depthBiasEnable = VK_TRUE;
+        raster.depthBiasConstantFactor = 1.0f;
+        raster.depthBiasSlopeFactor = 1.5f;
+        raster.lineWidth = 1;
+        VkPipelineMultisampleStateCreateInfo samples{};
+        samples.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth{};
+        depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        depth.depthTestEnable = VK_TRUE;
+        depth.depthWriteEnable = VK_TRUE;
+        depth.depthCompareOp = VK_COMPARE_OP_LESS;
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        info.stageCount = 1;
+        info.pStages = &stage;
+        info.pVertexInputState = &vertex;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = localShadowLayout;
+        info.renderPass = shadowRenderPass;
+        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr,
+                                        &localShadowPipeline),
+              "create local light shadow pipeline");
+    }
+
+    VkBuffer createHostStorageBuffer(VkDeviceSize size, VkDeviceMemory &memory,
+                                     const char *operation) {
+        VkBufferCreateInfo buffer{};
+        buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        buffer.size = size;
+        buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBuffer result = VK_NULL_HANDLE;
+        check(vkCreateBuffer(device, &buffer, nullptr, &result), operation);
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, result, &requirements);
+        allocate(requirements,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 memory);
+        check(vkBindBufferMemory(device, result, memory, 0), operation);
+        return result;
+    }
+
     void createLightingResources() {
-        const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{
+        const std::array<VkDescriptorSetLayoutBinding, 5> bindings{{
             {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+             nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
              nullptr},
         }};
         VkDescriptorSetLayoutCreateInfo layout{};
@@ -2008,9 +2273,11 @@ struct Renderer::Impl {
         layout.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &lightingLayout),
               "create lighting descriptor layout");
-        const std::array<VkDescriptorPoolSize, 2> sizes{{
+        const std::array<VkDescriptorPoolSize, 3> sizes{{
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, static_cast<std::uint32_t>(framesInFlight)},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, static_cast<std::uint32_t>(framesInFlight)},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+             static_cast<std::uint32_t>(framesInFlight * 2)},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<std::uint32_t>(framesInFlight * 2)},
         }};
         VkDescriptorPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -2046,7 +2313,17 @@ struct Renderer::Impl {
             const VkDescriptorBufferInfo uniform{lightingBuffers[slot], 0, sizeof(FrameLighting)};
             const VkDescriptorImageInfo shadow{shadowSampler, shadowDepth.view,
                                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-            std::array<VkWriteDescriptorSet, 2> writes{};
+            localLightBuffers[slot] = createHostStorageBuffer(
+                localLightBufferBytes, localLightMemory[slot], "create local light buffer");
+            clusterBuffers[slot] = createHostStorageBuffer(clusterBufferBytes, clusterMemory[slot],
+                                                           "create light cluster buffer");
+            const VkDescriptorBufferInfo lightsInfo{localLightBuffers[slot], 0,
+                                                    localLightBufferBytes};
+            const VkDescriptorBufferInfo clustersInfo{clusterBuffers[slot], 0, clusterBufferBytes};
+            const VkDescriptorImageInfo localShadow{
+                localShadowSampler, localShadowDepth.view,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 5> writes{};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = lightingSets[slot];
             writes[0].dstBinding = 0;
@@ -2059,6 +2336,24 @@ struct Renderer::Impl {
             writes[1].descriptorCount = 1;
             writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             writes[1].pImageInfo = &shadow;
+            writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[2].dstSet = lightingSets[slot];
+            writes[2].dstBinding = 2;
+            writes[2].descriptorCount = 1;
+            writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[2].pBufferInfo = &lightsInfo;
+            writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[3].dstSet = lightingSets[slot];
+            writes[3].dstBinding = 3;
+            writes[3].descriptorCount = 1;
+            writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[3].pBufferInfo = &clustersInfo;
+            writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[4].dstSet = lightingSets[slot];
+            writes[4].dstBinding = 4;
+            writes[4].descriptorCount = 1;
+            writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[4].pImageInfo = &localShadow;
             vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(),
                                    0, nullptr);
         }
@@ -2296,6 +2591,7 @@ struct Renderer::Impl {
         createCompositePipeline(raster, samples, viewport);
         createSkyPipeline();
         createShadowPipeline();
+        createLocalShadowPipeline();
     }
 
     void createSkyPipeline() {
@@ -2537,7 +2833,7 @@ struct Renderer::Impl {
     }
 
     void recordTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
-                          const FrameTransition &transition) {
+                          const FrameTransition &transition, std::uint32_t layers = 1) {
         const auto from = vulkanState(transition.from);
         const auto to = vulkanState(transition.to);
         VkImageMemoryBarrier barrier{};
@@ -2548,7 +2844,7 @@ struct Renderer::Impl {
         barrier.newLayout = to.layout;
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image;
-        barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+        barrier.subresourceRange = {aspect, 0, 1, 0, layers};
         vkCmdPipelineBarrier(commands, from.stage, to.stage, 0, 0, nullptr, 0, nullptr, 1,
                              &barrier);
         ++stats.graphBarriers;
@@ -2580,11 +2876,10 @@ struct Renderer::Impl {
         return *bounds;
     }
 
-    // World Settings sun, or the scenario's Directional Light actor when it has one (ADR 0050).
-    scene::WorldLighting activeLighting() const {
-        if (!useScenario)
-            return worldLighting;
-        return scene::effectiveWorldLighting(worldLighting, scenario);
+    // World Settings, replaced by the scenario's primary Directional Light and Sky Light actors
+    // (ADR 0050, ADR 0051). Valid for the frame being recorded; refreshed by updateFrameLighting.
+    const scene::WorldLighting &activeLighting() const {
+        return frameLighting;
     }
 
     // Gathers enabled Point/Spot lights from the scenario and keeps the most important ones.
@@ -2595,7 +2890,8 @@ struct Renderer::Impl {
             return {};
         for (const auto &entity : scenario) {
             if (!entity.light || !entity.light->enabled ||
-                entity.light->type == scene::LightType::Directional ||
+                (entity.light->type != scene::LightType::Point &&
+                 entity.light->type != scene::LightType::Spot) ||
                 scene::lightError(*entity.light))
                 continue;
             const auto &light = *entity.light;
@@ -2611,6 +2907,9 @@ struct Renderer::Impl {
             local.cosOuter = std::cos(light.outerConeDegrees * degrees);
             local.cosInner =
                 std::max(std::cos(light.innerConeDegrees * degrees), local.cosOuter + 1e-4f);
+            local.castShadows = light.castShadows;
+            local.shadowBias = light.shadowBias;
+            local.shadowSlopeBias = light.shadowSlopeBias;
             localLightScratch.push_back(local);
         }
         stats.localLightCandidates = static_cast<std::uint32_t>(localLightScratch.size());
@@ -2618,7 +2917,10 @@ struct Renderer::Impl {
     }
 
     void updateFrameLighting(std::size_t slot) {
-        const auto lit = activeLighting();
+        const auto lightingStart = std::chrono::steady_clock::now();
+        lightingSetup = useScenario ? scene::gatherLightingSetup(scenario) : scene::LightingSetup{};
+        frameLighting = scene::effectiveWorldLighting(worldLighting, lightingSetup);
+        const auto &lit = frameLighting;
         scene::WorldSettings world;
         world.lighting = lit;
         scene::validateWorldSettings(world);
@@ -2663,25 +2965,110 @@ struct Renderer::Impl {
                                  static_cast<float>(scissor.extent.height)};
         data.viewportOrigin = {static_cast<float>(scissor.offset.x),
                                static_cast<float>(scissor.offset.y), 0, 0};
+        // Additional directional lights (ADR 0051) light without shadows.
+        data.extraSunInfo = {static_cast<float>(lightingSetup.extraCount), 0, 0, 0};
+        for (std::size_t extra = 0; extra < lightingSetup.extraCount; ++extra) {
+            const auto &entity = *lightingSetup.extraDirectional[extra];
+            const auto travel = scene::lightForward(entity.transform);
+            data.extraSunDirection[extra] = {-travel.x, -travel.y, -travel.z,
+                                             std::clamp(entity.light->intensity, 0.f, 16.f)};
+            data.extraSunColor[extra] = {entity.light->color[0], entity.light->color[1],
+                                         entity.light->color[2], 0};
+        }
+        stats.extraDirectionalLights = static_cast<std::uint32_t>(lightingSetup.extraCount);
+        stats.ignoredDirectionalLights =
+            static_cast<std::uint32_t>(lightingSetup.ignoredDirectional);
+
+        // Clustered forward lights (ADR 0051): rank, allocate shadow layers, assign to froxels.
         const auto locals = visibleLocalLights(forward);
         stats.visibleLights = static_cast<std::uint32_t>(locals.size());
-        data.localLightInfo = {static_cast<float>(locals.size()), 0, 0, 0};
+        const auto shadows = allocateLocalShadows(locals, appliedShadowSettings.maxShadowedLights,
+                                                  appliedShadowSettings.layers);
+        stats.shadowCandidates = shadows.candidates;
+        stats.shadowedLights = shadows.shadowed;
+        stats.shadowLayersUsed = shadows.layersUsed;
+        stats.shadowFallbacks = shadows.fallbacks;
+        localShadowPasses.clear();
+        const unsigned shadowResolution = appliedShadowSettings.resolution;
+        gpuLights.resize(locals.size());
         for (std::size_t index = 0; index < locals.size(); ++index) {
             const auto &light = locals[index];
-            data.localLights[index * 4] = {light.position.x, light.position.y, light.position.z,
-                                           light.radius};
-            data.localLights[index * 4 + 1] = {light.color.x, light.color.y, light.color.z,
-                                               light.intensity};
-            data.localLights[index * 4 + 2] = {light.direction.x, light.direction.y,
-                                               light.direction.z, light.spot ? 1.0f : 0.0f};
-            data.localLights[index * 4 + 3] = {light.cosInner, light.cosOuter, light.sourceRadius,
-                                               0};
+            auto &gpu = gpuLights[index];
+            const int layer = shadows.baseLayer[index];
+            gpu.positionRadius = {light.position.x, light.position.y, light.position.z,
+                                  light.radius};
+            gpu.colorIntensity = {light.color.x, light.color.y, light.color.z, light.intensity};
+            gpu.directionSpot = {light.direction.x, light.direction.y, light.direction.z,
+                                 light.spot ? 1.0f : 0.0f};
+            gpu.parameters = {light.cosInner, light.cosOuter, light.sourceRadius,
+                              static_cast<float>(layer)};
+            float spotTanHalf = 0;
+            gpu.shadowMatrix = core::identity();
+            if (layer >= 0 && light.spot) {
+                gpu.shadowMatrix = spotShadowMatrix(light);
+                // The matrix scales x/y by 1 / tan(half fov); recover it for the texel size.
+                spotTanHalf =
+                    1.0f / std::sqrt(gpu.shadowMatrix.at(0, 0) * gpu.shadowMatrix.at(0, 0) +
+                                     gpu.shadowMatrix.at(0, 1) * gpu.shadowMatrix.at(0, 1) +
+                                     gpu.shadowMatrix.at(0, 2) * gpu.shadowMatrix.at(0, 2));
+                localShadowPasses.push_back({static_cast<std::uint32_t>(layer), gpu.shadowMatrix,
+                                             light.position, light.radius});
+            } else if (layer >= 0) {
+                for (unsigned face = 0; face < pointShadowFaces; ++face)
+                    localShadowPasses.push_back({static_cast<std::uint32_t>(layer) + face,
+                                                 pointShadowMatrix(light, face, shadowResolution),
+                                                 light.position, light.radius});
+            }
+            gpu.shadowParameters = {light.shadowBias, light.shadowSlopeBias, spotTanHalf, 0};
         }
+        const std::array<float, 4> viewUp{up.x, up.y, up.z, 0};
+        ClusterView clusterView;
+        clusterView.position = camera.position;
+        clusterView.forward = forward;
+        clusterView.right = right;
+        clusterView.up = {viewUp[0], viewUp[1], viewUp[2]};
+        clusterView.tanHalfY = std::tan(camera.verticalFov * 0.5f);
+        clusterView.aspect = aspect;
+        clusterView.nearPlane = camera.nearPlane;
+        clusterView.farPlane = camera.farPlane;
+        assignLightsToClusters(locals, clusterView, clusterGrid);
+        stats.clusterOccupied = clusterGrid.occupied;
+        stats.clusterMaxLights = clusterGrid.maxCount;
+        stats.clusterAssignments = clusterGrid.assignments;
+        stats.clusterOverflow = clusterGrid.overflow;
+        data.cameraPosition = {camera.position.x, camera.position.y, camera.position.z,
+                               static_cast<float>(locals.size())};
+        data.clusterParameters = {
+            camera.nearPlane, camera.farPlane,
+            static_cast<float>(clusterGridZ) / std::log(camera.farPlane / camera.nearPlane), 0};
+        data.localShadowParameters = {1.0f / static_cast<float>(shadowResolution),
+                                      static_cast<float>(shadowResolution),
+                                      pointShadowTanHalf(shadowResolution), localShadowNear};
+        const auto upload = [&](VkDeviceMemory memory, const void *source, std::size_t bytes,
+                                const char *operation) {
+            void *mapped = nullptr;
+            check(vkMapMemory(device, memory, 0, bytes, 0, &mapped), operation);
+            std::memcpy(mapped, source, bytes);
+            vkUnmapMemory(device, memory);
+        };
+        upload(lightingMemory[slot], &data, sizeof(data), "map frame lighting buffer");
+        if (!gpuLights.empty())
+            upload(localLightMemory[slot], gpuLights.data(),
+                   gpuLights.size() * sizeof(GpuLocalLight), "map local light buffer");
+        // Ranges first, then the light index list they point into.
+        const std::size_t rangeBytes = clusterGrid.ranges.size() * sizeof(std::uint32_t);
+        const std::size_t indexBytes = clusterGrid.indices.size() * sizeof(std::uint32_t);
         void *mapped = nullptr;
-        check(vkMapMemory(device, lightingMemory[slot], 0, sizeof(data), 0, &mapped),
-              "map frame lighting buffer");
-        std::memcpy(mapped, &data, sizeof(data));
-        vkUnmapMemory(device, lightingMemory[slot]);
+        check(vkMapMemory(device, clusterMemory[slot], 0, rangeBytes + indexBytes, 0, &mapped),
+              "map light cluster buffer");
+        std::memcpy(mapped, clusterGrid.ranges.data(), rangeBytes);
+        if (indexBytes)
+            std::memcpy(static_cast<char *>(mapped) + rangeBytes, clusterGrid.indices.data(),
+                        indexBytes);
+        vkUnmapMemory(device, clusterMemory[slot]);
+        stats.lightingCpuMilliseconds = std::chrono::duration<double, std::milli>(
+                                            std::chrono::steady_clock::now() - lightingStart)
+                                            .count();
     }
 
     void drawSky(VkCommandBuffer commands) {
@@ -2776,6 +3163,143 @@ struct Renderer::Impl {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
                 .count();
         shadowInitialized = true;
+    }
+
+    static void mixHash(std::uint64_t &hash, const void *data, std::size_t bytes) {
+        const auto *source = static_cast<const unsigned char *>(data);
+        for (std::size_t index = 0; index < bytes; ++index) {
+            hash ^= source[index];
+            hash *= 1099511628211ull; // FNV-1a
+        }
+    }
+
+    // Depth maps of the frame's shadowed Point/Spot lights (ADR 0051): one render pass per layer.
+    // A caster is drawn only when its bounding sphere can reach the light's influence sphere and
+    // overlaps the layer's frustum. Emissive effect meshes (muzzle flashes, tracers) cast no
+    // shadow. Like Unreal's cached shadow maps for stationary lights, a layer is re-rendered only
+    // when its light matrix or any caster inside it changed since the layer was last drawn, so a
+    // static scene costs nothing per frame; animated casters in range force a redraw.
+    void drawLocalShadowMaps(VkCommandBuffer commands) {
+        const auto start = std::chrono::steady_clock::now();
+        std::uint32_t draws = 0;
+        std::uint32_t cached = 0;
+        if (useScenario && !localShadowPasses.empty()) {
+            const std::uint32_t resolution = appliedShadowSettings.resolution;
+            VkClearValue clear{};
+            clear.depthStencil = {1, 0};
+            const VkViewport viewport{
+                0, 0, static_cast<float>(resolution), static_cast<float>(resolution), 0, 1};
+            const VkRect2D scissor{{0, 0}, {resolution, resolution}};
+            const VkDeviceSize offset = 0;
+            struct ShadowPush {
+                core::Mat4 model;
+                core::Mat4 viewProjection;
+            };
+            for (const auto &pass : localShadowPasses) {
+                // Select the casters and fingerprint them (and the light) in one scene walk.
+                localShadowCasters.clear();
+                std::uint64_t key = 14695981039346656037ull;
+                mixHash(key, pass.viewProjection.values.data(),
+                        pass.viewProjection.values.size() * sizeof(float));
+                mixHash(key, &pass.radius, sizeof(pass.radius));
+                mixHash(key, &resolution, sizeof(resolution));
+                bool animatedInRange = false;
+                for (const auto &entity : scenario) {
+                    if (!entity.mesh || entity.tint[3] > 1.5f)
+                        continue;
+                    // Normalised meshes fit the unit cube, so a sphere around the scaled extents
+                    // bounds them; animated (CPU-skinned) meshes get extra room.
+                    const bool animated = animatedMeshes.contains(entity.id);
+                    const auto &scale = entity.transform.scale;
+                    const float reach =
+                        (animated ? 0.9f : 0.55f) *
+                        std::sqrt(scale.x * scale.x + scale.y * scale.y + scale.z * scale.z);
+                    const float dx = entity.transform.position.x - pass.lightPosition.x;
+                    const float dy = entity.transform.position.y - pass.lightPosition.y;
+                    const float dz = entity.transform.position.z - pass.lightPosition.z;
+                    const float limit = pass.radius + reach;
+                    if (dx * dx + dy * dy + dz * dz > limit * limit ||
+                        !sphereInViewProjection(pass.viewProjection, entity.transform.position,
+                                                reach))
+                        continue;
+                    localShadowCasters.push_back(&entity);
+                    animatedInRange |= animated;
+                    mixHash(key, &entity.id, sizeof(entity.id));
+                    mixHash(key, &entity.transform, sizeof(entity.transform));
+                    mixHash(key, entity.meshAsset.data(), entity.meshAsset.size());
+                    if (!animated && !drawsFallbackCube(entity.meshAsset) &&
+                        !scene::isBuiltinMeshReference(entity.meshAsset)) {
+                        const auto imported = importedMeshes.find(
+                            resourceManager
+                                .identify(resources::ResourceKind::Mesh, entity.meshAsset)
+                                .value);
+                        if (imported != importedMeshes.end())
+                            mixHash(key, &imported->second.revision,
+                                    sizeof(imported->second.revision));
+                    }
+                }
+                key |= 1; // 0 means "never drawn"
+                if (animatedInRange)
+                    key = 0; // skinned casters move every frame
+                if (key != 0 && localShadowLayerKeys.at(pass.layer) == key) {
+                    ++cached;
+                    continue;
+                }
+                localShadowLayerKeys.at(pass.layer) = key;
+                VkRenderPassBeginInfo begin{};
+                begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                begin.renderPass = shadowRenderPass;
+                begin.framebuffer = localShadowFramebuffers.at(pass.layer);
+                begin.renderArea.extent = {resolution, resolution};
+                begin.clearValueCount = 1;
+                begin.pClearValues = &clear;
+                vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, localShadowPipeline);
+                const auto draw = [&](VkBuffer buffer, VkDeviceSize indicesOffset,
+                                      VkIndexType indexType, std::uint32_t indexCount,
+                                      const scene::Transform &transform) {
+                    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
+                    vkCmdBindIndexBuffer(commands, buffer, indicesOffset, indexType);
+                    const ShadowPush push{
+                        core::modelMatrix(transform.position, transform.scale, transform.rotation),
+                        pass.viewProjection};
+                    vkCmdPushConstants(commands, localShadowLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                                       sizeof(push), &push);
+                    vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
+                    ++draws;
+                };
+                for (const auto *caster : localShadowCasters) {
+                    const auto &entity = *caster;
+                    try {
+                        if (drawsFallbackCube(entity.meshAsset)) {
+                            draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
+                                 entity.transform);
+                        } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
+                            draw(builtin->buffer, builtin->indexOffset, VK_INDEX_TYPE_UINT32,
+                                 builtin->indices, entity.transform);
+                        } else {
+                            const auto animated = animatedMeshes.find(entity.id);
+                            const auto &mesh = animated == animatedMeshes.end()
+                                                   ? cachedMesh(entity.meshAsset)
+                                                   : animated->second.slots[currentFrame];
+                            draw(mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32, mesh.indices,
+                                 entity.transform);
+                        }
+                    } catch (const std::exception &) {
+                        // Same skip-one-actor policy as the visible scene and the sun map.
+                    }
+                }
+                vkCmdEndRenderPass(commands);
+            }
+        }
+        stats.localShadowDrawCalls = draws;
+        stats.localShadowCachedLayers = cached;
+        stats.localShadowPassMilliseconds =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        localShadowInitialized = true;
     }
 
     void drawScene(VkCommandBuffer commands) {
@@ -3053,6 +3577,9 @@ struct Renderer::Impl {
         if (shadowPipeline)
             vkDestroyPipeline(device, shadowPipeline, nullptr);
         shadowPipeline = VK_NULL_HANDLE;
+        if (localShadowPipeline)
+            vkDestroyPipeline(device, localShadowPipeline, nullptr);
+        localShadowPipeline = VK_NULL_HANDLE;
         if (skyPipeline)
             vkDestroyPipeline(device, skyPipeline, nullptr);
         skyPipeline = VK_NULL_HANDLE;
@@ -3503,6 +4030,7 @@ struct Renderer::Impl {
         if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
             check(acquired, "acquire swapchain image");
         }
+        applyShadowSettings();
         updateFrameLighting(currentFrame);
         stats.shadowDrawCalls = 0;
         stats.shadowPassMilliseconds = 0;
@@ -3534,6 +4062,10 @@ struct Renderer::Impl {
             {"sun-shadow", true,
              shadowInitialized ? ResourceState::DepthRead : ResourceState::Undefined,
              ResourceState::DepthRead});
+        const auto localShadowMap = graph.createResource(
+            {"local-shadows", true,
+             localShadowInitialized ? ResourceState::DepthRead : ResourceState::Undefined,
+             ResourceState::DepthRead});
         const auto sceneColor = graph.createResource({"scene-color"});
         const auto depthTarget = graph.createResource({"scene-depth"});
         bool scenePassOpen = false;
@@ -3548,21 +4080,37 @@ struct Renderer::Impl {
                                                    VK_IMAGE_ASPECT_DEPTH_BIT, transition);
                           drawShadowMap(frame.commands);
                       });
-        graph.addPass("scene",
-                      {{sceneColor, ResourceState::ColorAttachment, true},
-                       {depthTarget, ResourceState::DepthAttachment, true},
-                       {shadowMap, ResourceState::DepthRead, false}},
-                      [&](const CompiledFramePass &entry) {
-                          for (const auto &transition : entry.before)
-                              if (transition.resource == shadowMap &&
-                                  transition.from != transition.to)
-                                  recordTransition(frame.commands, shadowDepth.image,
-                                                   VK_IMAGE_ASPECT_DEPTH_BIT, transition);
-                          vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
-                          scenePassOpen = true;
-                          drawSky(frame.commands);
-                          drawScene(frame.commands);
-                      });
+        graph.addPass(
+            "local-shadows", {{localShadowMap, ResourceState::DepthAttachment, true}},
+            [&](const CompiledFramePass &entry) {
+                for (const auto &transition : entry.before)
+                    if (transition.resource == localShadowMap && transition.from != transition.to)
+                        recordTransition(frame.commands, localShadowDepth.image,
+                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition,
+                                         static_cast<std::uint32_t>(localShadowLayerViews.size()));
+                drawLocalShadowMaps(frame.commands);
+            });
+        graph.addPass(
+            "scene",
+            {{sceneColor, ResourceState::ColorAttachment, true},
+             {depthTarget, ResourceState::DepthAttachment, true},
+             {shadowMap, ResourceState::DepthRead, false},
+             {localShadowMap, ResourceState::DepthRead, false}},
+            [&](const CompiledFramePass &entry) {
+                for (const auto &transition : entry.before) {
+                    if (transition.resource == shadowMap && transition.from != transition.to)
+                        recordTransition(frame.commands, shadowDepth.image,
+                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition);
+                    if (transition.resource == localShadowMap && transition.from != transition.to)
+                        recordTransition(frame.commands, localShadowDepth.image,
+                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition,
+                                         static_cast<std::uint32_t>(localShadowLayerViews.size()));
+                }
+                vkCmdBeginRenderPass(frame.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+                scenePassOpen = true;
+                drawSky(frame.commands);
+                drawScene(frame.commands);
+            });
         if (pixelReadbackRequested) {
             graph.addPass(
                 "scene-pixel-readback", {{sceneColor, ResourceState::TransferSource, false}},
@@ -3826,6 +4374,21 @@ struct Renderer::Impl {
                 if (lightingMemory[slot])
                     vkFreeMemory(device, lightingMemory[slot], nullptr);
             }
+            for (std::size_t slot = 0; slot < framesInFlight; ++slot) {
+                if (localLightBuffers[slot])
+                    vkDestroyBuffer(device, localLightBuffers[slot], nullptr);
+                if (localLightMemory[slot])
+                    vkFreeMemory(device, localLightMemory[slot], nullptr);
+                if (clusterBuffers[slot])
+                    vkDestroyBuffer(device, clusterBuffers[slot], nullptr);
+                if (clusterMemory[slot])
+                    vkFreeMemory(device, clusterMemory[slot], nullptr);
+            }
+            destroyLocalShadowResources();
+            if (localShadowSampler)
+                vkDestroySampler(device, localShadowSampler, nullptr);
+            if (localShadowLayout)
+                vkDestroyPipelineLayout(device, localShadowLayout, nullptr);
             if (lightingLayout)
                 vkDestroyDescriptorSetLayout(device, lightingLayout, nullptr);
             if (shadowFramebuffer)
@@ -3885,6 +4448,8 @@ struct Renderer::Impl {
             }
             if (shadowVertex)
                 vkDestroyShaderModule(device, shadowVertex, nullptr);
+            if (localShadowVertex)
+                vkDestroyShaderModule(device, localShadowVertex, nullptr);
             if (skyVertex)
                 vkDestroyShaderModule(device, skyVertex, nullptr);
             if (skyFragment)
@@ -4087,6 +4652,18 @@ void Renderer::setWorldLighting(const scene::WorldLighting &settings) {
     world.lighting = settings;
     scene::validateWorldSettings(world);
     impl->worldLighting = settings;
+}
+
+void Renderer::setShadowSettings(const ShadowSettings &settings) {
+    if (settings.maxShadowedLights > 32 || settings.resolution < 64 || settings.resolution > 4096 ||
+        settings.layers > 96)
+        throw std::invalid_argument(
+            "shadow settings must be 0..32 lights, 64..4096 texels and 0..96 layers");
+    impl->shadowSettings = settings;
+}
+
+ShadowSettings Renderer::shadowSettings() const {
+    return impl->shadowSettings;
 }
 
 void Renderer::requestScenePixelReadback(float normalizedX, float normalizedY) {

@@ -54,6 +54,28 @@ struct RendererStats {
     // per-frame selection kept for shading (at most renderer::maxVisibleLights).
     std::uint32_t localLightCandidates = 0;
     std::uint32_t visibleLights = 0;
+    // ADR 0051 clustered forward lighting (16 x 9 x 24 froxels): clusters holding at least one
+    // light, the largest per-cluster count, stored light-cluster pairs and pairs dropped by the
+    // per-cluster cap, last frame.
+    std::uint32_t clusterOccupied = 0;
+    std::uint32_t clusterMaxLights = 0;
+    std::uint64_t clusterAssignments = 0;
+    std::uint64_t clusterOverflow = 0;
+    // Local light shadows: lights that asked for a shadow, got one, the layers they use, and the
+    // requests that fell back to unshadowed because the budget or layers ran out.
+    std::uint32_t shadowCandidates = 0;
+    std::uint32_t shadowedLights = 0;
+    std::uint32_t shadowLayersUsed = 0;
+    std::uint32_t shadowFallbacks = 0;
+    std::uint32_t localShadowDrawCalls = 0;
+    // Shadow layers whose casters and light were unchanged, so last frame's map was reused.
+    std::uint32_t localShadowCachedLayers = 0;
+    double localShadowPassMilliseconds = 0;
+    // CPU time gathering, ranking, clustering and uploading lights last frame.
+    double lightingCpuMilliseconds = 0;
+    // Directional lights lighting the scene beyond the primary sun, and ones beyond the limit.
+    std::uint32_t extraDirectionalLights = 0;
+    std::uint32_t ignoredDirectionalLights = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -67,6 +89,17 @@ struct UiVertex {
     float g = 1;
     float b = 1;
     float a = 1;
+};
+
+// Point/Spot light shadow budget (ADR 0051), mirrored from project settings: at most
+// `maxShadowedLights` lights get a shadow map per frame, from a pool of `layers` square depth
+// layers of `resolution` texels (a Spot uses one layer, a Point six). Changing the resolution or
+// layer count recreates the pool on the next frame.
+struct ShadowSettings {
+    std::uint32_t maxShadowedLights = 8;
+    std::uint32_t resolution = 512;
+    std::uint32_t layers = 24;
+    bool operator==(const ShadowSettings &) const = default;
 };
 
 struct HudState {
@@ -149,6 +182,10 @@ class Renderer {
     // A Directional Light actor in the scenario replaces the sun part (ADR 0050); Point and Spot
     // light actors in the scenario are shaded as local lights.
     void setWorldLighting(const scene::WorldLighting &settings);
+    // Local light shadow budget; throws std::invalid_argument outside 0..32 lights, 64..4096
+    // texels and 0..96 layers. Takes effect on the next frame.
+    void setShadowSettings(const ShadowSettings &settings);
+    ShadowSettings shadowSettings() const;
     // Explicit one-pixel HDR scene readback for GPU diagnostics and renderer acceptance tests.
     // Coordinates are normalized within the rendered image; call readScenePixel after a frame.
     void requestScenePixelReadback(float normalizedX, float normalizedY);

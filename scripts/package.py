@@ -76,7 +76,7 @@ def package(build_dir: pathlib.Path, output: pathlib.Path) -> None:
     require_file(project / "scenes/starter_arena.fps", "startup scene")
     require_file(build_dir / "assets/checker.bmp", "runtime checker texture")
     redistributable = runtime_dlls(build_dir, sandbox)
-    for shader in ("scene.vert.spv", "scene.frag.spv", "shadow.vert.spv", "sky.vert.spv",
+    for shader in ("scene.vert.spv", "scene.frag.spv", "shadow.vert.spv", "local-shadow.vert.spv", "sky.vert.spv",
                    "sky.frag.spv", "overlay.vert.spv", "overlay.frag.spv", "ui.vert.spv",
                    "ui.frag.spv", "composite.vert.spv", "composite.frag.spv"):
         require_file(build_dir / "shaders" / shader, "compiled shader")

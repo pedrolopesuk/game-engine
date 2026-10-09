@@ -3,6 +3,7 @@
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/lighting.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -11,15 +12,19 @@
 
 #include <SDL3/SDL.h>
 
+#include <array>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -172,8 +177,8 @@ int main(int argc, char **argv) {
             require(original.drawCalls == 13,
                     "scene must submit floor, five objects, four walls and three targets");
             require(original.textureUploads == 1, "scene must upload one shared texture");
-            require(original.framePasses == 4,
-                    "frame graph must run sun shadow, scene, HUD and composite without editor UI");
+            require(original.framePasses == 5, "frame graph must run sun shadow, local shadows, "
+                                               "scene, HUD and composite without editor UI");
             require(original.shadowDrawCalls == original.drawCalls &&
                         original.shadowPassMilliseconds > 0,
                     "sun pass must draw every starter mesh and expose its record time");
@@ -188,9 +193,9 @@ int main(int argc, char **argv) {
             const std::vector<std::uint32_t> uiIndices{0, 1, 2, 2, 3, 0};
             renderer.drawUi(uiVertices, uiIndices);
             renderFrames(window, renderer, 8);
-            require(
-                renderer.statistics().framePasses == 5,
-                "frame graph must add editor UI after the sun, scene, HUD and composite passes");
+            require(renderer.statistics().framePasses == 6,
+                    "frame graph must add editor UI after the sun, local shadows, scene, HUD and "
+                    "composite passes");
             // Non-default final-image controls run through the composite pass under strict
             // validation; invalid settings are rejected without changing the active ones.
             fps::renderer::PostProcessSettings graded;
@@ -330,6 +335,290 @@ int main(int argc, char **argv) {
                 require(luminance(sample(far)) > baseFar + .1f &&
                             renderer.statistics().visibleLights == 0,
                         "a Directional Light actor must replace the disabled World Settings sun");
+                // ADR 0051 clustered lighting: 196 small point lights on a grid. Every cluster
+                // lists only the few lights that reach it, and the shaded result equals the sum of
+                // the individual lights (checked against the CPU falloff).
+                {
+                    constexpr float spacing = .8f, lampRadius = .9f, lampHeight = .5f;
+                    std::vector<fps::core::Vec3> positions;
+                    for (int ix = -7; ix < 7; ++ix)
+                        for (int iz = -7; iz < 7; ++iz)
+                            positions.push_back({(static_cast<float>(ix) + .5f) * spacing,
+                                                 lampHeight,
+                                                 (static_cast<float>(iz) + .5f) * spacing});
+                    require(positions.size() == 196, "the cluster test uses 196 lights");
+                    fps::scene::LightComponent lamp;
+                    lamp.intensity = 2;
+                    lamp.radius = lampRadius;
+                    lamp.sourceRadius = .05f;
+                    const auto lightsAt = [&](std::span<const fps::core::Vec3> where) {
+                        auto many = lightScene;
+                        for (const auto &position : where) {
+                            const auto id =
+                                many.create("lamp", {position, {1, 1, 1}}, false, {1, 1, 1, 1}, 1,
+                                            0, fps::scene::disabledCollider());
+                            many.find(id)->light = lamp;
+                        }
+                        renderer.setScenario(many.entities());
+                        renderFrames(window, renderer, 2);
+                    };
+                    // A floor point between four lamps, so several overlap there.
+                    const fps::core::Vec3 between{0, .051f, 0};
+                    const auto expectedSum = [&](std::span<const fps::core::Vec3> where) {
+                        double sum = 0;
+                        for (const auto &position : where) {
+                            const float dx = position.x - between.x, dy = position.y - between.y,
+                                        dz = position.z - between.z;
+                            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            sum += fps::renderer::localLightAttenuation(distance, lampRadius,
+                                                                        lamp.sourceRadius) *
+                                   (dy / distance);
+                        }
+                        return sum;
+                    };
+                    const auto fromEverything = expectedSum(positions);
+                    // The same four-lamp neighbourhood on its own, as the unit of comparison.
+                    const std::vector<fps::core::Vec3> neighbours{
+                        positions[7 * 14 + 7], positions[7 * 14 + 6], positions[6 * 14 + 7],
+                        positions[6 * 14 + 6]};
+                    const double fromNeighbours = expectedSum(neighbours);
+                    require(fromEverything > 0 &&
+                                std::abs(fromEverything - fromNeighbours) < fromNeighbours * 1e-4,
+                            "only the four nearest lamps reach the sample point");
+                    lightsAt(neighbours);
+                    const float fourLamps = luminance(sample(between)) - baseCentre;
+                    require(fourLamps > .05f, "four overlapping lamps must light the floor");
+                    lightsAt(positions);
+                    const auto &stats = renderer.statistics();
+                    require(stats.visibleLights == 196 && stats.localLightCandidates == 196,
+                            "all 196 lamps fit the 256-light limit");
+                    require(stats.clusterOverflow == 0 && stats.clusterOccupied > 0 &&
+                                stats.clusterMaxLights < 40 && stats.clusterAssignments < 196u * 60,
+                            "clusters hold a bounded number of lamps, not all 196");
+                    const float allLamps = luminance(sample(between)) - baseCentre;
+                    require(std::abs(allLamps - fourLamps) < fourLamps * .12f + .005f,
+                            "196 clustered lamps must shade the pixel like its four neighbours");
+                    // A lamp-free corner of the floor stays dark: the cluster there is empty.
+                    const fps::core::Vec3 corner{0, .051f, -5.95f};
+                    lightsAt(std::span<const fps::core::Vec3>{});
+                    const float cornerDark = luminance(sample(corner));
+                    lightsAt(positions);
+                    require(std::abs(luminance(sample(corner)) - cornerDark) < .01f,
+                            "a pixel beyond every lamp's radius is unaffected by the 196 lights");
+                    // Moving every lamp keeps the result correct (the clusters are rebuilt).
+                    std::vector<fps::core::Vec3> shifted = positions;
+                    for (auto &position : shifted)
+                        position.x += spacing * 3;
+                    lightsAt(shifted);
+                    require(renderer.statistics().clusterOverflow == 0 &&
+                                std::abs((luminance(sample(between)) - baseCentre) - fourLamps) <
+                                    fourLamps * .12f + .005f,
+                            "shifting the lamp grid by whole cells leaves a symmetric pixel the "
+                            "same");
+                }
+                // ADR 0051 local light shadows: shadowed vs lit floor points, with and without
+                // the light's Cast Shadows flag, for a Spot (one map) and a Point (six faces).
+                {
+                    fps::scene::Scene blocker = lightScene;
+                    const auto blockerId = blocker.create("blocker", {{0, 1.5f, 0}, {1, 1, 1}},
+                                                          true, {1, 1, 1, 1}, 1, 0);
+                    fps::renderer::RendererStats firstFrame;
+                    const auto lightWith = [&](fps::scene::LightComponent light,
+                                               fps::scene::Transform transform) {
+                        auto lit = blocker;
+                        const auto id = lit.create("light", transform, false, {1, 1, 1, 1}, 1, 0,
+                                                   fps::scene::disabledCollider());
+                        lit.find(id)->light = light;
+                        renderer.setScenario(lit.entities());
+                        renderFrames(window, renderer, 1);
+                        firstFrame = renderer.statistics();
+                        renderFrames(window, renderer, 2);
+                    };
+                    const fps::core::Vec3 underCube{0, .051f, 0}, beside{1.6f, .051f, 0.2f},
+                        side{-1.7f, .051f, 0};
+                    renderer.setScenario(blocker.entities());
+                    renderFrames(window, renderer, 2);
+                    const auto darkUnder = luminance(sample(underCube));
+                    const auto darkBeside = luminance(sample(beside));
+                    const auto darkSide = luminance(sample(side));
+
+                    fps::scene::LightComponent shadowSpot;
+                    shadowSpot.type = fps::scene::LightType::Spot;
+                    shadowSpot.intensity = 160;
+                    shadowSpot.radius = 10;
+                    shadowSpot.innerConeDegrees = 35;
+                    shadowSpot.outerConeDegrees = 50;
+                    shadowSpot.castShadows = false;
+                    lightWith(shadowSpot, {{0, 4, 0}, {1, 1, 1}});
+                    const float unshadowedUnder = luminance(sample(underCube)) - darkUnder;
+                    const float unshadowedBeside = luminance(sample(beside)) - darkBeside;
+                    require(unshadowedUnder > .15f && unshadowedBeside > .15f &&
+                                renderer.statistics().shadowedLights == 0 &&
+                                renderer.statistics().localShadowDrawCalls == 0,
+                            "without Cast Shadows a spot light reaches the floor under a blocker "
+                            "and draws no shadow map");
+                    shadowSpot.castShadows = true;
+                    lightWith(shadowSpot, {{0, 4, 0}, {1, 1, 1}});
+                    require(renderer.statistics().shadowedLights == 1 &&
+                                renderer.statistics().shadowLayersUsed == 1 &&
+                                firstFrame.localShadowDrawCalls >= 2 &&
+                                renderer.statistics().shadowFallbacks == 0,
+                            "a shadow-casting spot light renders one shadow map layer");
+                    const float spotUnder = luminance(sample(underCube)) - darkUnder;
+                    const float spotBeside = luminance(sample(beside)) - darkBeside;
+                    require(spotUnder < unshadowedUnder * .35f,
+                            "the spot light's shadow map darkens the floor under the blocker");
+                    require(std::abs(spotBeside - unshadowedBeside) < unshadowedBeside * .08f,
+                            "floor outside the shadow keeps the spot light's unshadowed value");
+
+                    fps::scene::LightComponent shadowPoint;
+                    shadowPoint.intensity = 70;
+                    shadowPoint.radius = 9;
+                    shadowPoint.sourceRadius = .1f;
+                    shadowPoint.castShadows = false;
+                    lightWith(shadowPoint, {{3, 2.2f, 0}, {1, 1, 1}});
+                    const float pointOpen = luminance(sample(side)) - darkSide;
+                    const float pointBeside = luminance(sample(beside)) - darkBeside;
+                    require(pointOpen > .1f, "an unshadowed point light lights the far side");
+                    shadowPoint.castShadows = true;
+                    lightWith(shadowPoint, {{3, 2.2f, 0}, {1, 1, 1}});
+                    require(renderer.statistics().shadowedLights == 1 &&
+                                renderer.statistics().shadowLayersUsed == 6 &&
+                                firstFrame.localShadowDrawCalls >= 6,
+                            "a shadow-casting point light renders six cube faces");
+                    const float pointShadowed = luminance(sample(side)) - darkSide;
+                    const float pointBesideShadowed = luminance(sample(beside)) - darkBeside;
+                    require(pointShadowed < pointOpen * .35f,
+                            "the point light's cube shadow darkens the floor behind the blocker");
+                    require(std::abs(pointBesideShadowed - pointBeside) < pointBeside * .08f,
+                            "floor on the light's side of the blocker stays lit");
+
+                    // Cached layers: an unchanged scene redraws no shadow map; moving the blocker
+                    // redraws every face it can affect and the shadow follows it.
+                    require(renderer.statistics().localShadowDrawCalls == 0 &&
+                                renderer.statistics().localShadowCachedLayers == 6,
+                            "a static scene reuses the cached cube shadow map");
+                    {
+                        auto moved = blocker;
+                        moved.find(blockerId)->transform.position = {0, 1.5f, 1.6f};
+                        const auto id =
+                            moved.create("light", {{3, 2.2f, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1,
+                                         0, fps::scene::disabledCollider());
+                        moved.find(id)->light = shadowPoint;
+                        renderer.setScenario(moved.entities());
+                        renderFrames(window, renderer, 1);
+                        require(renderer.statistics().localShadowDrawCalls >= 1 &&
+                                    renderer.statistics().localShadowCachedLayers < 6,
+                                "moving a caster redraws only the cube faces it touches");
+                        renderFrames(window, renderer, 2);
+                        const float afterMove = luminance(sample(side)) - darkSide;
+                        require(afterMove > pointShadowed * 2 + .05f,
+                                "the old shadow is gone once the caster moved away");
+                    }
+                    // Budget: three shadow-casting point lights, one slot allowed.
+                    auto three = blocker;
+                    for (const float x : {-3.f, 3.f, 0.f}) {
+                        const auto id =
+                            three.create("light", {{x, 2.5f, x == 0 ? 3.f : -3.f}, {1, 1, 1}},
+                                         false, {1, 1, 1, 1}, 1, 0, fps::scene::disabledCollider());
+                        three.find(id)->light = shadowPoint;
+                    }
+                    renderer.setShadowSettings({1, 512, 24});
+                    renderer.setScenario(three.entities());
+                    renderFrames(window, renderer, 3);
+                    require(renderer.statistics().shadowCandidates == 3 &&
+                                renderer.statistics().shadowedLights == 1 &&
+                                renderer.statistics().shadowFallbacks == 2,
+                            "only the budgeted number of lights get shadows; the rest fall back");
+                    renderer.setShadowSettings({8, 1024, 12});
+                    renderFrames(window, renderer, 3);
+                    require(renderer.statistics().shadowedLights == 2 &&
+                                renderer.statistics().shadowLayersUsed == 12 &&
+                                renderer.statistics().shadowFallbacks == 1,
+                            "a larger resolution and 12 layers fit two cube shadow maps");
+                    renderer.setShadowSettings({8, 512, 24});
+                    renderFrames(window, renderer, 3);
+                    require(renderer.statistics().shadowedLights == 3 &&
+                                renderer.statistics().shadowFallbacks == 0,
+                            "restoring the default budget shadows all three lights");
+                    bool rejectedSettings = false;
+                    try {
+                        renderer.setShadowSettings({1, 8, 4});
+                    } catch (const std::invalid_argument &) {
+                        rejectedSettings = true;
+                    }
+                    require(rejectedSettings && renderer.shadowSettings().resolution == 512,
+                            "invalid shadow settings are rejected and leave the active ones");
+                }
+                // ADR 0051 multiple directional lights and the Sky Light ambient.
+                {
+                    const auto directional = [&](std::size_t count) {
+                        auto sunScene = lightScene;
+                        for (std::size_t index = 0; index < count; ++index) {
+                            fps::scene::LightComponent dirLight;
+                            dirLight.type = fps::scene::LightType::Directional;
+                            dirLight.intensity = 1;
+                            const auto id = sunScene.create(
+                                "sun", {{0, 6, static_cast<float>(index)}, {1, 1, 1}}, false,
+                                {1, 1, 1, 1}, 1, 0, fps::scene::disabledCollider());
+                            sunScene.find(id)->light = dirLight;
+                        }
+                        renderer.setScenario(sunScene.entities());
+                        renderFrames(window, renderer, 2);
+                        return luminance(sample(centre));
+                    };
+                    renderer.setScenario(lightScene.entities());
+                    renderFrames(window, renderer, 2);
+                    const float ambientOnly = luminance(sample(centre));
+                    const float oneSun = directional(1) - ambientOnly;
+                    require(oneSun > .1f && renderer.statistics().extraDirectionalLights == 0,
+                            "one directional light is the primary sun only");
+                    const float twoSuns = directional(2) - ambientOnly;
+                    require(renderer.statistics().extraDirectionalLights == 1 &&
+                                std::abs(twoSuns - oneSun * 2) < oneSun * .1f,
+                            "a second directional light adds its own lighting");
+                    const float fourSuns = directional(4) - ambientOnly;
+                    require(renderer.statistics().extraDirectionalLights == 3 &&
+                                renderer.statistics().ignoredDirectionalLights == 0 &&
+                                std::abs(fourSuns - oneSun * 4) < oneSun * .15f,
+                            "four directional lights all contribute");
+                    const float fiveSuns = directional(5) - ambientOnly;
+                    require(renderer.statistics().extraDirectionalLights == 3 &&
+                                renderer.statistics().ignoredDirectionalLights == 1 &&
+                                std::abs(fiveSuns - fourSuns) < oneSun * .05f,
+                            "a fifth directional light is ignored (and counted)");
+
+                    // Sky Light: a pure red specified skyLight replaces the grey World Settings
+                    // ambient.
+                    auto skyScene = lightScene;
+                    const auto skyId =
+                        skyScene.create("skyLight", {{0, 8, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1,
+                                        0, fps::scene::disabledCollider());
+                    fps::scene::LightComponent skyLight;
+                    skyLight.type = fps::scene::LightType::Sky;
+                    skyLight.skySource = fps::scene::SkyLightSource::SpecifiedColor;
+                    skyLight.color = {1, 0, 0, 1};
+                    skyLight.lowerColor = {0, 0, 0, 1};
+                    skyLight.intensity = 1;
+                    skyScene.find(skyId)->light = skyLight;
+                    renderer.setScenario(lightScene.entities());
+                    renderFrames(window, renderer, 2);
+                    const auto greyPixel = sample(centre);
+                    renderer.setScenario(skyScene.entities());
+                    renderFrames(window, renderer, 2);
+                    const auto redPixel = sample(centre);
+                    require(redPixel[0] > greyPixel[0] * 2 && redPixel[1] < greyPixel[1] * .1f &&
+                                redPixel[2] < greyPixel[2] * .1f,
+                            "a Sky Light replaces the World Settings ambient with its colour");
+                    skyLight.enabled = false;
+                    skyScene.find(skyId)->light = skyLight;
+                    renderer.setScenario(skyScene.entities());
+                    renderFrames(window, renderer, 2);
+                    const auto fallback = sample(centre);
+                    require(std::abs(fallback[0] - greyPixel[0]) < .005f &&
+                                std::abs(fallback[1] - greyPixel[1]) < .005f,
+                            "World Settings ambient is the fallback without an active Sky Light");
+                }
                 require(renderer.statistics().validationErrors == 0 &&
                             renderer.statistics().validationWarnings == 0,
                         "local lights must stay validation-clean");
