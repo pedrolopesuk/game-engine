@@ -10,6 +10,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
+#include "engine/scene/scene-lights.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
 #include "gameplay/fps/body-sync.hpp"
@@ -41,6 +42,7 @@
 #include "projects/fps-editor/scene-panel.hpp"
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
+#include "projects/fps-editor/viewport-icons.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 
 #include <SDL3/SDL.h>
@@ -272,6 +274,8 @@ struct InteractOptions {
     bool focused = false;
     bool selectionOnly = false;
     bool surfaceSnap = false;
+    // Viewport icons of mesh-less actors (ADR 0050); a click on one selects it before meshes.
+    const std::vector<fps::editor::ViewportIcon> *icons = nullptr;
 };
 
 // Writes the drag result: the primary's new world transform, and every other selection root
@@ -456,7 +460,12 @@ void interactViewport(fps::scene::Scene &scene, fps::editor::SelectionSet &selec
     // Game Object instances keep their mesh in the referenced Blueprint; pick against the same
     // resolved entities the renderer draws, or every Blueprint instance would be unclickable.
     // Click = only the hit; Shift/Ctrl+click toggles it; empty space clears unless modified.
-    const auto hit = fps::editor::pick(pickableEntities(), camera, viewport, pointer);
+    std::uint64_t hit = 0;
+    if (options.icons)
+        if (const auto icon = fps::editor::pickIcon(*options.icons, pointer))
+            hit = *icon;
+    if (hit == 0)
+        hit = fps::editor::pick(pickableEntities(), camera, viewport, pointer);
     selection.viewportClick(hit, shift, ctrl);
     selected = selection.primary();
     std::cout << "editor event=selection-changed entity=" << selected
@@ -956,6 +965,278 @@ bool drawExplosiveFields(fps::scene::ExplosiveComponent &value, float labelWidth
         fps::editor::assetPicker("##explosive-sound", value.sound, ".fpscue", "(None)", mix.sound);
     ImGui::EndDisabled();
     return changed;
+}
+
+// Light settings (ADR 0050) shared by scene actors, Blueprint components and the read-only
+// inherited view. Alt+click on a number resets it to the LightComponent default.
+bool drawLightFields(fps::scene::LightComponent &value, float labelWidth, bool editable,
+                     const fps::editor::LightMixed *mixed = nullptr) {
+    namespace ui = fps::editor::ui;
+    const fps::editor::LightMixed unmixed{};
+    const auto &mix = mixed ? *mixed : unmixed;
+    const auto defaults = fps::editor::defaultLight(value.type);
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    static constexpr const char *types[]{"Directional (Sun)", "Point", "Spot"};
+    int type = static_cast<int>(value.type);
+    ui::propertyLabel("Type", labelWidth);
+    ui::setNextFieldMixed(mix.type);
+    if (ui::combo("##light-type", &type, types, IM_ARRAYSIZE(types))) {
+        value.type = static_cast<fps::scene::LightType>(type);
+        if (value.type == fps::scene::LightType::Directional)
+            value.intensity = std::min(value.intensity, 16.f);
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Directional drives the level sun (and its shadows). Point and Spot "
+                          "are local lights; all of them aim down the actor's local -Y axis.");
+    ui::propertyLabel("Enabled", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enabled);
+    changed |= ImGui::Checkbox("##light-enabled", &value.enabled);
+    ImGui::PopItemFlag();
+    ui::propertyLabel("Light Colour", labelWidth);
+    if (ImGui::ColorEdit3("##light-color", value.color.data(), ImGuiColorEditFlags_NoInputs)) {
+        value.color[3] = 1;
+        changed = true;
+    }
+    if (ImGui::IsItemClicked() && ImGui::GetIO().KeyAlt) {
+        value.color = defaults.color;
+        changed = true;
+    }
+    if (mix.color) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s  (mixed)", fps::editor::mixedValueText);
+    }
+    const bool directional = value.type == fps::scene::LightType::Directional;
+    ui::propertyLabel("Intensity", labelWidth);
+    ui::setNextFieldMixed(mix.intensity);
+    changed |= ui::dragFloat("##light-intensity", &value.intensity, defaults.intensity,
+                             directional ? .01f : .1f, 0, directional ? 16.f : 100000.f, "%.2f",
+                             ImGuiSliderFlags_AlwaysClamp,
+                             directional ? "Sun intensity (World Settings sun units, 0..16)."
+                                         : "Radiance at 1 m; falls off with the inverse square "
+                                           "of distance and reaches zero at the radius.");
+    if (directional) {
+        ui::propertyLabel("Cast Shadows", labelWidth);
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.castShadows);
+        changed |= ImGui::Checkbox("##light-shadows", &value.castShadows);
+        ImGui::PopItemFlag();
+        ImGui::TextDisabled("Replaces the World Settings sun; the first enabled one wins.");
+    } else {
+        ui::propertyLabel("Attenuation Radius", labelWidth);
+        ui::setNextFieldMixed(mix.radius);
+        changed |= ui::dragFloat("##light-radius", &value.radius, defaults.radius, .05f, .1f, 1000,
+                                 "%.2f m", ImGuiSliderFlags_AlwaysClamp,
+                                 "Distance at which the light fades to zero.");
+        ui::propertyLabel("Source Radius", labelWidth);
+        ui::setNextFieldMixed(mix.sourceRadius);
+        changed |= ui::dragFloat("##light-source", &value.sourceRadius, defaults.sourceRadius, .01f,
+                                 0, 10, "%.2f m", ImGuiSliderFlags_AlwaysClamp,
+                                 "Size of the emitter; brightness stops rising closer than this.");
+    }
+    if (value.type == fps::scene::LightType::Spot) {
+        ui::propertyLabel("Inner Cone Angle", labelWidth);
+        ui::setNextFieldMixed(mix.innerCone);
+        changed |= ui::dragFloat("##light-inner", &value.innerConeDegrees,
+                                 defaults.innerConeDegrees, .2f, 0, 89, "%.1f deg",
+                                 ImGuiSliderFlags_AlwaysClamp, "Full-intensity half angle.");
+        ui::propertyLabel("Outer Cone Angle", labelWidth);
+        ui::setNextFieldMixed(mix.outerCone);
+        changed |= ui::dragFloat("##light-outer", &value.outerConeDegrees,
+                                 defaults.outerConeDegrees, .2f, 1, 89, "%.1f deg",
+                                 ImGuiSliderFlags_AlwaysClamp, "Half angle where light reaches 0.");
+        value.outerConeDegrees = std::max(value.outerConeDegrees, value.innerConeDegrees);
+    }
+    if (!directional)
+        ImGui::TextDisabled("Local lights cast no shadows yet (ADR 0050).");
+    ImGui::EndDisabled();
+    return changed;
+}
+
+// Sound emitter settings (ADR 0050) for Sound Emitter actors and instance overrides.
+bool drawAudioFields(fps::scene::AudioEmitterComponent &value, float labelWidth, bool editable,
+                     const fps::editor::AudioMixed *mixed = nullptr) {
+    namespace ui = fps::editor::ui;
+    const fps::editor::AudioMixed unmixed{};
+    const auto &mix = mixed ? *mixed : unmixed;
+    const fps::scene::AudioEmitterComponent defaults{};
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    ui::propertyLabel("Sound", labelWidth);
+    changed |= fps::editor::assetPicker("##audio-clip", value.audioResource, ".wav", "(Silent)",
+                                        mix.audioResource);
+    ImGui::SetItemTooltip("WAV clip played at the actor's position in Play.");
+    ui::propertyLabel("Gain", labelWidth);
+    ui::setNextFieldMixed(mix.gain);
+    changed |= ui::dragFloat("##audio-gain", &value.gain, defaults.gain, .01f, 0, 4, "%.2f",
+                             ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Loop", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.loop);
+    changed |= ImGui::Checkbox("##audio-loop", &value.loop);
+    ImGui::PopItemFlag();
+    ui::propertyLabel("Inner Radius (m)", labelWidth);
+    ui::setNextFieldMixed(mix.minimumDistance);
+    changed |= ui::dragFloat("##audio-min", &value.minimumDistance, defaults.minimumDistance, .05f,
+                             .01f, 9999, "%.2f", ImGuiSliderFlags_AlwaysClamp,
+                             "Full volume inside this distance.");
+    ui::propertyLabel("Falloff Distance (m)", labelWidth);
+    ui::setNextFieldMixed(mix.maximumDistance);
+    changed |=
+        ui::dragFloat("##audio-max", &value.maximumDistance, defaults.maximumDistance, .1f, .02f,
+                      10000, "%.2f", ImGuiSliderFlags_AlwaysClamp, "Silent beyond this distance.");
+    if (value.maximumDistance <= value.minimumDistance)
+        value.maximumDistance = std::min(10000.f, value.minimumDistance + .01f);
+    static constexpr const char *buses[]{"SFX", "Ambient"};
+    int bus = static_cast<int>(value.bus);
+    ui::propertyLabel("Bus", labelWidth);
+    ui::setNextFieldMixed(mix.bus);
+    if (ui::combo("##audio-bus", &bus, buses, IM_ARRAYSIZE(buses))) {
+        value.bus = static_cast<fps::scene::AudioEmitterBus>(bus);
+        changed = true;
+    }
+    static constexpr const char *curves[]{"Inverse Distance", "Linear"};
+    int curve = static_cast<int>(value.attenuationCurve);
+    ui::propertyLabel("Attenuation", labelWidth);
+    ui::setNextFieldMixed(mix.attenuationCurve);
+    if (ui::combo("##audio-curve", &curve, curves, IM_ARRAYSIZE(curves))) {
+        value.attenuationCurve = static_cast<fps::scene::AudioAttenuationCurve>(curve);
+        changed = true;
+    }
+    ui::propertyLabel("Priority", labelWidth);
+    ui::setNextFieldMixed(mix.priority);
+    changed |= ui::dragInt("##audio-priority", &value.priority, defaults.priority, .2f, -1000, 1000,
+                           "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    return changed;
+}
+
+// ADR 0050: screen-facing icons for actors without a visible mesh. Drawn with the ImGui draw list
+// (no art assets): a dark disc with a glyph per kind, tinted by the light colour, ringed when
+// selected.
+void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
+                       std::span<const fps::scene::Entity> resolved,
+                       const fps::editor::SelectionSet &selection, fps::editor::Viewport viewport) {
+    auto *draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect({viewport.x, viewport.y},
+                       {viewport.x + viewport.width, viewport.y + viewport.height});
+    const auto &mouse = ImGui::GetIO().MousePos;
+    for (const auto &icon : icons) {
+        const ImVec2 c{icon.centre.x, icon.centre.y};
+        const float r = icon.half;
+        const bool selected = selection.contains(icon.id);
+        const bool hovered = std::abs(mouse.x - c.x) <= r && std::abs(mouse.y - c.y) <= r;
+        ImU32 glyph = IM_COL32(235, 235, 240, 255);
+        for (const auto &entity : resolved)
+            if (entity.id == icon.id && entity.light) {
+                const auto &color = entity.light->color;
+                const auto channel = [](float value) {
+                    return static_cast<int>(std::clamp(.35f + value * .65f, 0.f, 1.f) * 255);
+                };
+                glyph = IM_COL32(channel(color[0]), channel(color[1]), channel(color[2]),
+                                 entity.light->enabled ? 255 : 120);
+            }
+        draw->AddCircleFilled(c, r,
+                              hovered ? IM_COL32(40, 44, 54, 235) : IM_COL32(22, 24, 30, 205));
+        draw->AddCircle(c, r, selected ? IM_COL32(255, 170, 40, 255) : IM_COL32(120, 125, 140, 200),
+                        0, selected ? 2.5f : 1.f);
+        const float s = r * .55f;
+        switch (icon.kind) {
+        case fps::editor::ViewportIconKind::PointLight:
+            draw->AddCircleFilled({c.x, c.y - s * .2f}, s * .55f, glyph);
+            draw->AddRectFilled({c.x - s * .28f, c.y + s * .35f}, {c.x + s * .28f, c.y + s * .75f},
+                                glyph, 1.5f);
+            break;
+        case fps::editor::ViewportIconKind::SpotLight:
+            draw->AddTriangleFilled({c.x, c.y - s * .9f}, {c.x - s * .8f, c.y + s * .7f},
+                                    {c.x + s * .8f, c.y + s * .7f}, glyph);
+            draw->AddCircleFilled({c.x, c.y - s * .75f}, s * .3f, glyph);
+            break;
+        case fps::editor::ViewportIconKind::DirectionalLight:
+            draw->AddCircleFilled(c, s * .45f, glyph);
+            for (int ray = 0; ray < 8; ++ray) {
+                const float angle = static_cast<float>(ray) * 3.14159265f / 4;
+                const ImVec2 direction{std::cos(angle), std::sin(angle)};
+                draw->AddLine({c.x + direction.x * s * .65f, c.y + direction.y * s * .65f},
+                              {c.x + direction.x * s, c.y + direction.y * s}, glyph, 1.6f);
+            }
+            break;
+        case fps::editor::ViewportIconKind::AudioEmitter:
+            draw->AddRectFilled({c.x - s * .8f, c.y - s * .3f}, {c.x - s * .35f, c.y + s * .3f},
+                                glyph);
+            draw->AddTriangleFilled({c.x - s * .35f, c.y - s * .3f},
+                                    {c.x + s * .1f, c.y - s * .75f},
+                                    {c.x + s * .1f, c.y + s * .75f}, glyph);
+            draw->AddTriangleFilled({c.x - s * .35f, c.y - s * .3f},
+                                    {c.x + s * .1f, c.y + s * .75f},
+                                    {c.x - s * .35f, c.y + s * .3f}, glyph);
+            draw->PathArcTo({c.x + s * .1f, c.y}, s * .45f, -.9f, .9f, 10);
+            draw->PathStroke(glyph, 0, 1.5f);
+            draw->PathArcTo({c.x + s * .1f, c.y}, s * .8f, -.9f, .9f, 12);
+            draw->PathStroke(glyph, 0, 1.5f);
+            break;
+        case fps::editor::ViewportIconKind::Actor:
+            draw->AddQuad({c.x, c.y - s * .8f}, {c.x + s * .8f, c.y}, {c.x, c.y + s * .8f},
+                          {c.x - s * .8f, c.y}, glyph, 1.6f);
+            break;
+        }
+    }
+    draw->PopClipRect();
+}
+
+// Wire helpers for the selected actor (ADR 0050): sound attenuation spheres, point light radius,
+// spot cones and the directional light's arrow.
+void drawViewportComponentHelpers(const fps::scene::Entity &resolved,
+                                  const fps::core::Camera &camera, fps::editor::Viewport viewport) {
+    auto *draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect({viewport.x, viewport.y},
+                       {viewport.x + viewport.width, viewport.y + viewport.height});
+    const auto polyline = [&](const std::vector<fps::core::Vec3> &points, ImU32 color,
+                              float thickness) {
+        for (std::size_t index = 1; index < points.size(); ++index) {
+            const auto a = fps::editor::project(camera, viewport, points[index - 1]);
+            const auto b = fps::editor::project(camera, viewport, points[index]);
+            if (a && b)
+                draw->AddLine({a->x, a->y}, {b->x, b->y}, color, thickness);
+        }
+    };
+    const auto segment = [&](fps::core::Vec3 from, fps::core::Vec3 to, ImU32 color,
+                             float thickness) { polyline({from, to}, color, thickness); };
+    const auto position = resolved.transform.position;
+    if (resolved.audio) {
+        for (const auto &circle :
+             fps::editor::wireSphere(position, resolved.audio->minimumDistance))
+            polyline(circle, IM_COL32(120, 200, 255, 200), 1.2f);
+        for (const auto &circle :
+             fps::editor::wireSphere(position, resolved.audio->maximumDistance))
+            polyline(circle, IM_COL32(60, 120, 230, 170), 1.f);
+    }
+    if (resolved.light) {
+        const auto &light = *resolved.light;
+        const auto forward = fps::scene::lightForward(resolved.transform);
+        const ImU32 color = IM_COL32(255, 220, 120, 210);
+        if (light.type == fps::scene::LightType::Point) {
+            for (const auto &circle : fps::editor::wireSphere(position, light.radius))
+                polyline(circle, color, 1.2f);
+        } else if (light.type == fps::scene::LightType::Spot) {
+            for (const auto [degrees, tone] :
+                 {std::pair{light.outerConeDegrees, color},
+                  std::pair{light.innerConeDegrees, IM_COL32(255, 245, 200, 150)}}) {
+                const auto [rim, edges] =
+                    fps::editor::wireCone(position, forward, light.radius, degrees);
+                polyline(rim, tone, 1.2f);
+                for (const auto &[from, to] : edges)
+                    segment(from, to, tone, 1.2f);
+            }
+        } else {
+            const auto tip = fps::editor::add(position, fps::editor::scale(forward, 2.5f));
+            segment(position, tip, color, 2.5f);
+            const auto basis = fps::editor::ringBasis(forward);
+            const auto back = fps::editor::add(position, fps::editor::scale(forward, 2.0f));
+            for (const auto &side : {basis[0], basis[1], fps::editor::scale(basis[0], -1),
+                                     fps::editor::scale(basis[1], -1)})
+                segment(tip, fps::editor::add(back, fps::editor::scale(side, .25f)), color, 2.f);
+        }
+    }
+    draw->PopClipRect();
 }
 
 bool drawSplitter(const char *name, fps::editor::EditorRect rect, ImGuiMouseCursor cursor,
@@ -2363,6 +2644,8 @@ int main() {
         fps::editor::TransformTool activeTool = fps::editor::TransformTool::Move;
         bool selectionMode = false;
         bool showCollision = false;
+        // Viewport icons for mesh-less actors (lights, sound emitters), View > Show Icons.
+        bool showIcons = true;
         bool showNavigation = false;
         std::optional<fps::resources::NavigationData> navigationData;
         std::unique_ptr<fps::navigation::NavigationSystem> navigationSystem;
@@ -2507,6 +2790,43 @@ int main() {
                     entity =
                         fps::scene::resolveGameObjectInstance(renderer.resourceManager(), entity)
                             .entity;
+            return entities;
+        };
+        // Authored entities with Blueprint render/collider/light/audio fields applied through the
+        // per-instance cache (ADR 0049/0050). Failed instances keep no mesh so they stay
+        // selectable.
+        const auto cachedResolvedEntities = [&] {
+            auto entities = scene.worldEntities();
+            for (auto &entity : entities) {
+                if (!entity.gameObject)
+                    continue;
+                std::error_code statError;
+                const auto stamp = std::filesystem::last_write_time(
+                    renderer.resourceManager().projectRoot() / entity.gameObject->blueprintResource,
+                    statError);
+                const auto &cached = resolvedInstanceCache.get(
+                    entity,
+                    statError ? std::nullopt
+                              : std::optional<std::filesystem::file_time_type>(stamp),
+                    [&](const fps::scene::Entity &instance) {
+                        return fps::scene::resolveGameObjectInstance(renderer.resourceManager(),
+                                                                     instance)
+                            .entity;
+                    });
+                if (cached.failed) {
+                    entity.mesh = false;
+                    continue;
+                }
+                const auto &derived = cached.resolved;
+                entity.mesh = derived.mesh;
+                entity.meshAsset = derived.meshAsset;
+                entity.textureAsset = derived.textureAsset;
+                entity.tint = derived.tint;
+                entity.tiling = derived.tiling;
+                entity.collider = derived.collider;
+                entity.light = derived.light;
+                entity.audio = derived.audio;
+            }
             return entities;
         };
         std::chrono::steady_clock::time_point lastNavigationSync{};
@@ -3200,6 +3520,35 @@ int main() {
                          " id=" + std::to_string(selected));
                 log.flush();
             };
+            // Create > Light / Audio (ADR 0050): mesh-less actors shown by viewport icons.
+            const auto addLight = [&](fps::scene::LightType type) {
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                selected = fps::editor::createLightActor(scene, type,
+                                                         type == fps::scene::LightType::Directional
+                                                             ? fps::core::Vec3{0, 6, 0}
+                                                             : fps::core::Vec3{0, 2.5f, 0});
+                selection.selectOnly(selected);
+                sceneDirty = true;
+                status = "Added " + std::string(fps::editor::lightActorName(type)) + " #" +
+                         std::to_string(selected);
+                log.info("subsystem=editor event=light-created type=" +
+                         std::to_string(static_cast<int>(type)) +
+                         " id=" + std::to_string(selected));
+                log.flush();
+            };
+            const auto addSoundEmitter = [&] {
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                selected = fps::editor::createSoundEmitterActor(scene, {0, 1.5f, 0});
+                selection.selectOnly(selected);
+                sceneDirty = true;
+                status = "Added SoundEmitter #" + std::to_string(selected) +
+                         " (pick a Sound in Details)";
+                log.info("subsystem=editor event=sound-emitter-created id=" +
+                         std::to_string(selected));
+                log.flush();
+            };
             const auto instantiateBlueprint = [&](const std::filesystem::path &path) {
                 try {
                     const auto definition =
@@ -3282,7 +3631,6 @@ int main() {
                             candidateBotId = entityId;
                         const fps::scene::MeshComponent *meshComponent = nullptr;
                         const fps::scene::AnimationComponent *animationComponent = nullptr;
-                        const fps::scene::AudioEmitterComponent *audioEmitter = nullptr;
                         for (const auto &component : resolved.composition.components) {
                             if (const auto *mesh =
                                     std::get_if<fps::scene::MeshComponent>(&component))
@@ -3290,9 +3638,6 @@ int main() {
                             if (const auto *animation =
                                     std::get_if<fps::scene::AnimationComponent>(&component))
                                 animationComponent = animation;
-                            if (const auto *emitter =
-                                    std::get_if<fps::scene::AudioEmitterComponent>(&component))
-                                audioEmitter = emitter;
                         }
                         if (animationComponent) {
                             const auto mesh =
@@ -3318,26 +3663,35 @@ int main() {
                             candidateAnimatedActors.push_back(
                                 {entityId, meshComponent->meshResource});
                         }
-                        if (audioEmitter) {
-                            const auto clip =
-                                renderer.resourceManager().loadAudio(audioEmitter->audioResource);
-                            if (!clip)
-                                throw std::runtime_error("AudioEmitterComponent resource failed: " +
-                                                         clip.info.diagnostic.describe());
-                            const auto started = audio.play(
-                                clip, {.position = candidateScene.worldTransform(entityId).position,
-                                       .gain = audioEmitter->gain,
-                                       .minimumDistance = audioEmitter->minimumDistance,
-                                       .maximumDistance = audioEmitter->maximumDistance,
-                                       .spatial = true,
-                                       .loop = audioEmitter->loop});
-                            if (!started)
-                                throw std::runtime_error(
-                                    "could not start authored audio emitter: " +
-                                    started.diagnostic);
-                            candidateEmitterPlayback.emplace_back(entityId, started.handle);
-                        }
                         *candidateScene.find(entityId) = resolved.entity;
+                    }
+                    // Resolved emitters: Blueprint components and Sound Emitter actors (ADR 0050).
+                    for (const auto &entity : candidateScene.entities()) {
+                        if (!entity.audio || entity.audio->audioResource.empty())
+                            continue;
+                        const auto &emitter = *entity.audio;
+                        const auto clip =
+                            renderer.resourceManager().loadAudio(emitter.audioResource);
+                        if (!clip)
+                            throw std::runtime_error("AudioEmitterComponent resource failed: " +
+                                                     clip.info.diagnostic.describe());
+                        const auto started = audio.play(
+                            clip, {.position = candidateScene.worldTransform(entity.id).position,
+                                   .gain = emitter.gain,
+                                   .minimumDistance = emitter.minimumDistance,
+                                   .maximumDistance = emitter.maximumDistance,
+                                   .attenuationCurve = static_cast<fps::audio::AttenuationCurve>(
+                                       emitter.attenuationCurve),
+                                   .bus = emitter.bus == fps::scene::AudioEmitterBus::Ambient
+                                              ? fps::audio::AudioBus::Ambient
+                                              : fps::audio::AudioBus::Sfx,
+                                   .priority = emitter.priority,
+                                   .spatial = true,
+                                   .loop = emitter.loop});
+                        if (!started)
+                            throw std::runtime_error("could not start authored audio emitter: " +
+                                                     started.diagnostic);
+                        candidateEmitterPlayback.emplace_back(entity.id, started.handle);
                     }
                     // ADR 0048: content is reloaded at every Play so asset edits apply.
                     std::vector<std::string> contentDiagnostics;
@@ -3681,6 +4035,10 @@ int main() {
             nativeMenu.setChecked(MenuSurfaceSnap, layoutSettings.surfaceSnap);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
+            nativeMenu.setChecked(MenuShowIcons, showIcons);
+            for (const int create : {MenuCreateDirectionalLight, MenuCreatePointLight,
+                                     MenuCreateSpotLight, MenuCreateSoundEmitter})
+                nativeMenu.setEnabled(create, !playing);
             nativeMenu.setChecked(MenuNavigationOverlay, showNavigation && navigationSystem);
             nativeMenu.setEnabled(MenuNavigationOverlay, navigationSystem != nullptr);
             nativeMenu.setEnabled(MenuBuildNavigation, !playing);
@@ -3767,6 +4125,23 @@ int main() {
                 case MenuCreatePlane:
                     if (editable)
                         addShape(static_cast<fps::scene::BuiltinShape>(command - MenuCreateCube));
+                    break;
+                case MenuCreateDirectionalLight:
+                case MenuCreatePointLight:
+                case MenuCreateSpotLight:
+                    if (editable)
+                        addLight(command == MenuCreateDirectionalLight
+                                     ? fps::scene::LightType::Directional
+                                 : command == MenuCreatePointLight ? fps::scene::LightType::Point
+                                                                   : fps::scene::LightType::Spot);
+                    break;
+                case MenuCreateSoundEmitter:
+                    if (editable)
+                        addSoundEmitter();
+                    break;
+                case MenuShowIcons:
+                    showIcons = !showIcons;
+                    status = showIcons ? "Viewport icons shown" : "Viewport icons hidden";
                     break;
                 case MenuDeleteSelected:
                     if (editable && selected != 0)
@@ -4402,6 +4777,20 @@ int main() {
                             }
                             ImGui::EndMenu();
                         }
+                        if (ImGui::BeginMenu("Light")) {
+                            if (ImGui::MenuItem("Directional Light"))
+                                addLight(fps::scene::LightType::Directional);
+                            if (ImGui::MenuItem("Point Light"))
+                                addLight(fps::scene::LightType::Point);
+                            if (ImGui::MenuItem("Spot Light"))
+                                addLight(fps::scene::LightType::Spot);
+                            ImGui::EndMenu();
+                        }
+                        if (ImGui::BeginMenu("Audio")) {
+                            if (ImGui::MenuItem("Sound Emitter"))
+                                addSoundEmitter();
+                            ImGui::EndMenu();
+                        }
                         ImGui::EndMenu();
                     }
                     if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
@@ -4411,6 +4800,8 @@ int main() {
                         bakeNavigation();
                     if (ImGui::MenuItem("Collision Overlay", nullptr, showCollision))
                         showCollision = !showCollision;
+                    if (ImGui::MenuItem("Show Icons", nullptr, showIcons))
+                        showIcons = !showIcons;
                 }
                 ImGui::EndPopup();
             }
@@ -4620,10 +5011,18 @@ int main() {
                 }
             }
             std::copy_n(keys, SDL_SCANCODE_COUNT, previousKeys.begin());
-            const InteractOptions options{activeTool,          snapStep,
-                                          localSpace,          !playing && navigation == 0,
-                                          pointerOverViewport, window.input().focused(),
-                                          selectionMode,       layoutSettings.surfaceSnap};
+            // ADR 0050: icons of mesh-less actors, laid out once per frame for picking and drawing.
+            std::vector<fps::scene::Entity> iconEntities;
+            std::vector<fps::editor::ViewportIcon> viewportIcons;
+            if (!playing && showIcons) {
+                iconEntities = cachedResolvedEntities();
+                viewportIcons = fps::editor::layoutIcons(iconEntities, camera, viewport);
+            }
+            InteractOptions options{activeTool,          snapStep,
+                                    localSpace,          !playing && navigation == 0,
+                                    pointerOverViewport, window.input().focused(),
+                                    selectionMode,       layoutSettings.surfaceSnap};
+            options.icons = &viewportIcons;
             syncSelection();
             interactViewport(scene, selection, selected, camera, viewport, viewportDrag, history,
                              sceneDirty, options, resolvedNavigationEntities);
@@ -5332,6 +5731,110 @@ int main() {
                             ImGui::TextDisabled("Not explosive.");
                         }
                     }
+                    // ADR 0050: Light and Sound Emitter settings, with the Destructible/Explosive
+                    // inherit/override rule for Blueprint instances.
+                    const auto inheritedComponent = [&](auto tag) {
+                        using T = decltype(tag);
+                        std::optional<T> inherited;
+                        if (entity->gameObject) {
+                            try {
+                                for (const auto &component :
+                                     fps::scene::loadGameObjectBlueprint(
+                                         renderer.resourceManager(),
+                                         entity->gameObject->blueprintResource)
+                                         .components)
+                                    if (const auto *value = std::get_if<T>(&component))
+                                        inherited = *value;
+                            } catch (const std::exception &) {
+                            }
+                        }
+                        return inherited;
+                    };
+                    const bool showLight = !inspectorFilter.IsActive() ||
+                                           inspectorFilter.PassFilter("Light") ||
+                                           inspectorFilter.PassFilter("Intensity");
+                    const auto inheritedLight =
+                        showLight ? inheritedComponent(fps::scene::LightComponent{})
+                                  : std::optional<fps::scene::LightComponent>{};
+                    if (shared.light && showLight &&
+                        ui::section("Light", entity->light.has_value() || inheritedLight)) {
+                        bool own = entity->light.has_value();
+                        fieldLabel(entity->gameObject ? "Override" : "Light");
+                        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.light.present);
+                        if (ImGui::Checkbox("##light-own", &own)) {
+                            if (own)
+                                entity->light = inheritedLight.value_or(
+                                    fps::editor::defaultLight(fps::scene::LightType::Point));
+                            else
+                                entity->light.reset();
+                            inspectorChanged = true;
+                        }
+                        ImGui::PopItemFlag();
+                        ImGui::SetItemTooltip(entity->gameObject
+                                                  ? "Checked: this instance uses its own light "
+                                                    "instead of the Blueprint's."
+                                                  : "Checked: this actor emits light.");
+                        if (entity->light) {
+                            if (drawLightFields(*entity->light, labelWidth, true,
+                                                multi ? &mixed.light : nullptr))
+                                inspectorChanged = true;
+                        } else if (inheritedLight) {
+                            auto view = *inheritedLight;
+                            (void)drawLightFields(view, labelWidth, false);
+                            ImGui::TextDisabled("Inherited from the Blueprint.");
+                            if (ImGui::SmallButton("Edit Blueprint##inherited-light"))
+                                editBlueprint(
+                                    entity->gameObject->blueprintResource,
+                                    fps::scene::GameObjectComponent{fps::scene::LightComponent{}}
+                                        .index());
+                        } else {
+                            ImGui::TextDisabled("No light.");
+                        }
+                    }
+                    const bool showAudio = !inspectorFilter.IsActive() ||
+                                           inspectorFilter.PassFilter("Audio") ||
+                                           inspectorFilter.PassFilter("Sound");
+                    const auto inheritedAudio =
+                        showAudio ? inheritedComponent(fps::scene::AudioEmitterComponent{})
+                                  : std::optional<fps::scene::AudioEmitterComponent>{};
+                    if (shared.audio && showAudio &&
+                        ui::section("Sound Emitter", entity->audio.has_value() || inheritedAudio)) {
+                        bool own = entity->audio.has_value();
+                        fieldLabel(entity->gameObject ? "Override" : "Sound Emitter");
+                        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.audio.present);
+                        if (ImGui::Checkbox("##audio-own", &own)) {
+                            if (own) {
+                                fps::scene::AudioEmitterComponent initial;
+                                initial.loop = true;
+                                initial.maximumDistance = 20;
+                                entity->audio = inheritedAudio.value_or(initial);
+                            } else
+                                entity->audio.reset();
+                            inspectorChanged = true;
+                        }
+                        ImGui::PopItemFlag();
+                        ImGui::SetItemTooltip(entity->gameObject
+                                                  ? "Checked: this instance uses its own sound "
+                                                    "settings instead of the Blueprint's."
+                                                  : "Checked: this actor plays a spatial sound "
+                                                    "in Play.");
+                        if (entity->audio) {
+                            if (drawAudioFields(*entity->audio, labelWidth, true,
+                                                multi ? &mixed.audio : nullptr))
+                                inspectorChanged = true;
+                        } else if (inheritedAudio) {
+                            auto view = *inheritedAudio;
+                            (void)drawAudioFields(view, labelWidth, false);
+                            ImGui::TextDisabled("Inherited from the Blueprint.");
+                            if (ImGui::SmallButton("Edit Blueprint##inherited-audio"))
+                                editBlueprint(entity->gameObject->blueprintResource,
+                                              fps::scene::GameObjectComponent{
+                                                  fps::scene::AudioEmitterComponent{}}
+                                                  .index());
+                        } else {
+                            ImGui::TextDisabled("No sound.");
+                        }
+                    }
                     if (entity->gameObject && (!multi || shared.gameObject) &&
                         ui::section("Game Object Instance")) {
                         fieldLabel("Blueprint");
@@ -5929,6 +6432,8 @@ int main() {
                                 else if constexpr (std::is_same_v<T,
                                                                   fps::scene::ExplosiveComponent>)
                                     return "Explosive";
+                                else if constexpr (std::is_same_v<T, fps::scene::LightComponent>)
+                                    return "Light";
                                 else
                                     return "Audio Emitter";
                             },
@@ -6004,6 +6509,9 @@ int main() {
                                                &component)) {
                                 blueprintChanged |=
                                     drawExplosiveFields(*explosive, labelWidth, true);
+                            } else if (auto *light =
+                                           std::get_if<fps::scene::LightComponent>(&component)) {
+                                blueprintChanged |= drawLightFields(*light, labelWidth, true);
                             } else if (auto *weaponComponent =
                                            std::get_if<fps::scene::WeaponComponent>(&component)) {
                                 auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
@@ -6392,6 +6900,11 @@ int main() {
                             fps::scene::ExplosiveComponent{});
                         blueprintChanged = true;
                     }
+                    if (!hasComponent(fps::scene::LightComponent{}) && ImGui::Button("Add Light")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::editor::defaultLight(fps::scene::LightType::Point));
+                        blueprintChanged = true;
+                    }
                     const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
                     if (!blueprintErrors.empty()) {
                         ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
@@ -6719,15 +7232,30 @@ int main() {
                 if (showNavigation && navigationSystem)
                     drawViewportNavigation(*navigationSystem, navigationPreview, camera, viewport,
                                            navigationStale);
+                if (showIcons)
+                    drawViewportIcons(viewportIcons, iconEntities, selection, viewport);
                 // Blueprint instances carry their mesh in the referenced Game Object; resolve it so
-                // the selection outline and transform gizmo also appear for instances.
+                // the selection outline and transform gizmo also appear for instances. Mesh-less
+                // actors with an icon (lights, emitters) get the gizmo and their wire helpers.
                 const auto *selectedEntity = scene.find(selected);
+                std::optional<fps::scene::Entity> selectedResolved;
+                if (selectedEntity) {
+                    try {
+                        selectedResolved = selectedEntity->gameObject
+                                               ? fps::scene::resolveGameObjectInstance(
+                                                     renderer.resourceManager(), *selectedEntity)
+                                                     .entity
+                                               : *selectedEntity;
+                        selectedResolved->transform = scene.worldTransform(selectedEntity->id);
+                    } catch (const std::exception &) {
+                        selectedResolved.reset();
+                    }
+                }
+                if (selectedResolved && !selectionMode)
+                    drawViewportComponentHelpers(*selectedResolved, camera, viewport);
                 const bool selectedHasMesh =
-                    selectedEntity &&
-                    (selectedEntity->mesh ||
-                     (selectedEntity->gameObject && fps::scene::resolveGameObjectInstance(
-                                                        renderer.resourceManager(), *selectedEntity)
-                                                        .entity.mesh));
+                    selectedResolved &&
+                    (selectedResolved->mesh || fps::editor::iconKind(*selectedResolved));
                 // Select mode (Q) only selects; its handles are not draggable, so hide them.
                 if (const auto *entity = selectedEntity; selectedHasMesh && !selectionMode) {
                     auto worldEntity = *entity;
@@ -7327,42 +7855,10 @@ int main() {
                                     characterEntities.end());
                 renderer.setScenario(playEntities);
             } else {
-                auto authoredRenderEntities = scene.worldEntities();
-                for (auto &entity : authoredRenderEntities) {
-                    if (!entity.gameObject)
-                        continue;
-                    // Resolving re-reads and validates the Blueprint; doing that for every
-                    // instance every frame cost ~15 ms on the starter level. Blueprint-derived
-                    // render/collider fields only depend on the instance reference, its
-                    // overrides, its target id and the Blueprint file, so they are cached.
-                    std::error_code statError;
-                    const auto stamp =
-                        std::filesystem::last_write_time(renderer.resourceManager().projectRoot() /
-                                                             entity.gameObject->blueprintResource,
-                                                         statError);
-                    const auto &cached = resolvedInstanceCache.get(
-                        entity,
-                        statError ? std::nullopt
-                                  : std::optional<std::filesystem::file_time_type>(stamp),
-                        [&](const fps::scene::Entity &instance) {
-                            return fps::scene::resolveGameObjectInstance(renderer.resourceManager(),
-                                                                         instance)
-                                .entity;
-                        });
-                    if (cached.failed) {
-                        // Keep the entity selectable in the Outliner; Inspector/Content Drawer
-                        // provide the ResourceManager diagnostic for the missing Blueprint.
-                        entity.mesh = false;
-                        continue;
-                    }
-                    const auto &derived = cached.resolved;
-                    entity.mesh = derived.mesh;
-                    entity.meshAsset = derived.meshAsset;
-                    entity.textureAsset = derived.textureAsset;
-                    entity.tint = derived.tint;
-                    entity.tiling = derived.tiling;
-                    entity.collider = derived.collider;
-                }
+                // Resolving re-reads and validates the Blueprint; doing that for every instance
+                // every frame cost ~15 ms on the starter level, so Blueprint-derived fields are
+                // cached. Failed instances keep no mesh so they stay selectable in the Outliner.
+                const auto authoredRenderEntities = cachedResolvedEntities();
                 renderer.setScenario(authoredRenderEntities);
             }
             syncSelection();

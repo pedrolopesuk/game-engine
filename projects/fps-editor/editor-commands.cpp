@@ -62,9 +62,14 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuCreateCylinder, "Shape: Cylinder", {}, "Create"});
     commands.add({MenuCreateCapsule, "Shape: Capsule", {}, "Create"});
     commands.add({MenuCreatePlane, "Shape: Plane", {}, "Create"});
+    commands.add({MenuCreateDirectionalLight, "Light: Directional (Sun)", {}, "Create"});
+    commands.add({MenuCreatePointLight, "Light: Point", {}, "Create"});
+    commands.add({MenuCreateSpotLight, "Light: Spot", {}, "Create"});
+    commands.add({MenuCreateSoundEmitter, "Audio: Sound Emitter", {}, "Create"});
     commands.add({MenuContentDrawer, "Content Drawer", "Ctrl+Space", "View"});
     commands.add({MenuBottomDock, "Toggle Bottom Dock", {}, "View"});
     commands.add({MenuCollision, "Collision Overlay", {}, "View"});
+    commands.add({MenuShowIcons, "Show Icons", {}, "View"});
     commands.add({MenuLocalSpace, "Local Transform Space", "X", "View"});
     commands.add({MenuFrameSelected, "Frame Selected", "F", "View"});
     commands.add({MenuPlay, "Play", "Alt+P", "Play"});

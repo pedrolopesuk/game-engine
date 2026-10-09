@@ -53,4 +53,62 @@ inline std::uint64_t createShapeActor(scene::Scene &scene, scene::BuiltinShape s
     return id;
 }
 
+// Create > Light (ADR 0050): a mesh-less, collision-free actor carrying a LightComponent. Lights
+// point down their local -Y axis; the Directional light (the sun) starts tilted like the default
+// World Settings sun and uses its colour/intensity, with shadows on. The spot starts pointing
+// straight down.
+inline scene::LightComponent defaultLight(scene::LightType type) {
+    scene::LightComponent light;
+    light.type = type;
+    if (type == scene::LightType::Directional) {
+        const scene::WorldLighting world;
+        light.color = {world.sunColor.x, world.sunColor.y, world.sunColor.z, 1};
+        light.intensity = world.sunIntensity;
+        light.castShadows = true;
+    } else if (type == scene::LightType::Spot) {
+        light.intensity = 30;
+        light.radius = 10;
+    }
+    return light;
+}
+
+inline const char *lightActorName(scene::LightType type) {
+    switch (type) {
+    case scene::LightType::Directional:
+        return "DirectionalLight";
+    case scene::LightType::Spot:
+        return "SpotLight";
+    case scene::LightType::Point:
+        break;
+    }
+    return "PointLight";
+}
+
+inline std::uint64_t createLightActor(scene::Scene &scene, scene::LightType type,
+                                      core::Vec3 position) {
+    scene::Transform transform;
+    transform.position = position;
+    if (type == scene::LightType::Directional)
+        transform.rotation = {-.6f, .5f, 0}; // tilted sun; rotate the actor to aim it
+    const auto id = scene.create(lightActorName(type), transform, false, {1, 1, 1, 1}, 1, 0,
+                                 scene::disabledCollider());
+    scene.find(id)->light = defaultLight(type);
+    return id;
+}
+
+// Create > Audio > Sound Emitter (ADR 0050, Unreal's Ambient Sound): a mesh-less actor with a
+// looping spatial emitter. The clip starts empty (silent) until one is picked in Details.
+inline std::uint64_t createSoundEmitterActor(scene::Scene &scene, core::Vec3 position) {
+    scene::Transform transform;
+    transform.position = position;
+    const auto id = scene.create("SoundEmitter", transform, false, {1, 1, 1, 1}, 1, 0,
+                                 scene::disabledCollider());
+    scene::AudioEmitterComponent emitter;
+    emitter.loop = true;
+    emitter.minimumDistance = 1;
+    emitter.maximumDistance = 20;
+    scene.find(id)->audio = emitter;
+    return id;
+}
+
 } // namespace fps::editor

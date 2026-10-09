@@ -254,6 +254,86 @@ int main(int argc, char **argv) {
                     "sun depth pass must include the plane and static caster");
             require(luminance(shadowPixel) + .02f < luminance(litPixel),
                     "pixel under the cube's sun shadow must be darker than lit floor");
+            // ADR 0050 local lights: each comparison reads the same floor pixel with and without
+            // the light, so the checker albedo cancels out and only the light's contribution
+            // remains. The sun is off so local lights are the only direct light.
+            {
+                fps::scene::Scene lightScene;
+                lightScene.create("floor", {{0, 0, 0}, {12, .1f, 12}}, true, {1, 1, 1, 1}, 1, 0);
+                fps::scene::WorldLighting dark = testLighting;
+                dark.sunIntensity = 0;
+                dark.castShadows = false;
+                renderer.setWorldLighting(dark);
+                renderer.setScenario(lightScene.entities());
+                renderFrames(window, renderer, 2);
+                // The window may have been resized by an earlier cycle: project with its aspect.
+                int pixelWidth = 0, pixelHeight = 0;
+                require(SDL_GetWindowSizeInPixels(native, &pixelWidth, &pixelHeight) &&
+                            pixelWidth > 0 && pixelHeight > 0,
+                        "light test needs the window size");
+                const auto sample = [&](fps::core::Vec3 point) {
+                    const auto uv = projectToNormalizedScreen(shadowCamera, point,
+                                                              static_cast<float>(pixelWidth) /
+                                                                  static_cast<float>(pixelHeight));
+                    require(uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1,
+                            "light comparison floor point must be on screen");
+                    renderer.requestScenePixelReadback(uv[0], uv[1]);
+                    renderFrames(window, renderer, 1);
+                    return renderer.readScenePixel();
+                };
+                const fps::core::Vec3 centre{0, .051f, 0}, edge{.8f, .051f, 0},
+                    outside{2, .051f, 0}, far{4.5f, .051f, 0};
+                const auto baseCentre = luminance(sample(centre));
+                const auto baseEdge = luminance(sample(edge));
+                const auto baseOutside = luminance(sample(outside));
+                const auto baseFar = luminance(sample(far));
+                require(renderer.statistics().visibleLights == 0,
+                        "a scenario without lights shades no local lights");
+                const auto withLight = [&](fps::scene::LightComponent light,
+                                           fps::scene::Transform transform) {
+                    auto lit = lightScene;
+                    const auto id = lit.create("light", transform, false, {1, 1, 1, 1}, 1, 0,
+                                               fps::scene::disabledCollider());
+                    lit.find(id)->light = light;
+                    renderer.setScenario(lit.entities());
+                    renderFrames(window, renderer, 2);
+                };
+                fps::scene::LightComponent point;
+                point.intensity = 5;
+                point.radius = 3;
+                withLight(point, {{0, 1, 0}, {1, 1, 1}});
+                require(renderer.statistics().visibleLights == 1 &&
+                            renderer.statistics().localLightCandidates == 1,
+                        "one point light must be selected and uploaded");
+                require(luminance(sample(centre)) > baseCentre + .2f,
+                        "a point light must brighten the floor under it");
+                require(std::abs(luminance(sample(far)) - baseFar) < .01f,
+                        "a point light must add nothing beyond its attenuation radius");
+                fps::scene::LightComponent spot;
+                spot.type = fps::scene::LightType::Spot;
+                spot.intensity = 40;
+                spot.radius = 6;
+                spot.innerConeDegrees = 10;
+                spot.outerConeDegrees = 20;
+                withLight(spot, {{0, 3, 0}, {1, 1, 1}});
+                const float spotCentre = luminance(sample(centre)) - baseCentre;
+                const float spotEdge = luminance(sample(edge)) - baseEdge;
+                const float spotOutside = luminance(sample(outside)) - baseOutside;
+                require(spotCentre > .2f && spotEdge > .01f && spotCentre > spotEdge * 1.2f,
+                        "a spot light must be full inside its inner cone and fade at the edge");
+                require(std::abs(spotOutside) < .01f,
+                        "a spot light must add nothing outside its outer cone");
+                fps::scene::LightComponent sun;
+                sun.type = fps::scene::LightType::Directional;
+                sun.intensity = 1.5f;
+                withLight(sun, {{0, 6, 0}, {1, 1, 1}});
+                require(luminance(sample(far)) > baseFar + .1f &&
+                            renderer.statistics().visibleLights == 0,
+                        "a Directional Light actor must replace the disabled World Settings sun");
+                require(renderer.statistics().validationErrors == 0 &&
+                            renderer.statistics().validationWarnings == 0,
+                        "local lights must stay validation-clean");
+            }
             renderer.setWorldLighting(fps::scene::WorldLighting{});
             renderer.setCamera(fps::core::Camera{});
             renderer.setScenario({});

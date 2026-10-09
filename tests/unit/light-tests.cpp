@@ -8,6 +8,8 @@
 #include "engine/scene/scene-lights.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/effects.hpp"
+#include "projects/fps-editor/multi-edit.hpp"
+#include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
 
 #include <algorithm>
@@ -397,6 +399,47 @@ void iconPicking() {
             "the cone rim sits at the attenuation radius along the spot axis");
 }
 
+void editorActors(const TemporaryRoot &root) {
+    scene::Scene level;
+    const auto sun = editor::createLightActor(level, scene::LightType::Directional, {0, 6, 0});
+    const auto point = editor::createLightActor(level, scene::LightType::Point, {0, 2, 0});
+    const auto spot = editor::createLightActor(level, scene::LightType::Spot, {1, 2, 0});
+    const auto speaker = editor::createSoundEmitterActor(level, {0, 1, 0});
+    for (const auto id : {sun, point, spot, speaker}) {
+        const auto &entity = *level.find(id);
+        require(!entity.mesh && entity.collider.shape == scene::ColliderShape::None &&
+                    !entity.collider.collisionEnabled && editor::iconKind(entity),
+                "created lights and emitters are mesh-less, collision-free and have an icon");
+    }
+    require(level.find(sun)->light->castShadows && level.find(sun)->light->intensity <= 16 &&
+                scene::lightForward(level.find(sun)->transform).y < 0,
+            "the created sun casts shadows within the sun intensity range and points down");
+    require(scene::effectiveWorldLighting({}, level.entities()).castShadows,
+            "a created Directional Light drives the sun");
+    require(level.find(speaker)->audio && level.find(speaker)->audio->loop &&
+                level.find(speaker)->audio->audioResource.empty(),
+            "a created Sound Emitter loops and starts silent");
+    level.save(root.path / "created.fps");
+    require(scene::Scene::load(root.path / "created.fps").sameContent(level),
+            "created light and sound actors save and load");
+
+    // Multi-edit: only the edited light field reaches the other actors.
+    auto before = *level.find(point);
+    auto after = before;
+    after.light->intensity = 25;
+    auto other = *level.find(spot);
+    editor::propagateEdit(before, after, other);
+    require(other.light->intensity == 25 && other.light->type == scene::LightType::Spot &&
+                other.light->outerConeDegrees == level.find(spot)->light->outerConeDegrees,
+            "a multi-edit copies only the edited light field");
+    const scene::Entity *selected[]{level.find(point), level.find(spot), level.find(speaker)};
+    const auto mixed = editor::mixedFields(selected);
+    require(mixed.light.present && mixed.light.type && mixed.audio.present,
+            "mixed flags report differing light presence and type");
+    const auto shared = editor::sharedSections(selected);
+    require(shared.light && shared.audio, "every actor can carry a light and a sound emitter");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -409,6 +452,7 @@ int main(int argc, char **argv) {
         selectionAndFalloff();
         effectLights(argv[1]);
         iconPicking();
+        editorActors(root);
         std::cout << "Light components, scene v16/.fpsobj v4/.fpsfx v2 formats, sun override, "
                      "light selection, falloff, effect lights and icon picking passed\n";
         return 0;

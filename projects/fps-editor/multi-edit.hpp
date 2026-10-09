@@ -25,6 +25,8 @@ struct SharedSections {
     bool destructible = false;     // every actor can carry destruction settings (ADR 0047)
     bool explosive = false;        // every actor can carry explosion settings (ADR 0048)
     bool physicalMaterial = false; // every actor can name a physical material (ADR 0048)
+    bool light = false;            // every actor can carry a light (ADR 0050)
+    bool audio = false;            // every actor can carry a sound emitter (ADR 0050)
 };
 
 inline SharedSections sharedSections(std::span<const scene::Entity *const> entities) {
@@ -39,6 +41,8 @@ inline SharedSections sharedSections(std::span<const scene::Entity *const> entit
     shared.destructible = true;
     shared.explosive = true;
     shared.physicalMaterial = true;
+    shared.light = true;
+    shared.audio = true;
     const auto &first = entities.front()->gameObject;
     shared.gameObject =
         first && std::all_of(entities.begin(), entities.end(), [&](const scene::Entity *entity) {
@@ -109,6 +113,33 @@ struct ExplosiveMixed {
     bool shake = false;
 };
 
+// Light fields whose values differ (ADR 0050).
+struct LightMixed {
+    bool present = false;
+    bool type = false;
+    bool enabled = false;
+    bool color = false;
+    bool intensity = false;
+    bool radius = false;
+    bool sourceRadius = false;
+    bool innerCone = false;
+    bool outerCone = false;
+    bool castShadows = false;
+};
+
+// Sound emitter fields whose values differ (ADR 0050).
+struct AudioMixed {
+    bool present = false;
+    bool audioResource = false;
+    bool gain = false;
+    bool loop = false;
+    bool minimumDistance = false;
+    bool maximumDistance = false;
+    bool bus = false;
+    bool attenuationCurve = false;
+    bool priority = false;
+};
+
 struct EntityMixed {
     std::array<bool, 3> position{};
     std::array<bool, 3> rotation{};
@@ -121,6 +152,8 @@ struct EntityMixed {
     WeaponMixed weapon;
     DestructibleMixed destructible;
     ExplosiveMixed explosive;
+    LightMixed light;
+    AudioMixed audio;
 };
 
 namespace detail {
@@ -228,6 +261,43 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
     explosive.effect = blast(&Explosive::effect);
     explosive.sound = blast(&Explosive::sound);
     explosive.shake = blast(&Explosive::shake);
+    auto &light = mixed.light;
+    light.present =
+        mixedValue(entities, [](const scene::Entity &e) { return e.light.has_value(); });
+    const auto lamp = [&](auto member) {
+        return mixedValue(entities, [&](const scene::Entity &e) {
+            using Value = std::decay_t<decltype(scene::LightComponent{}.*member)>;
+            return e.light ? std::optional<Value>((*e.light).*member) : std::nullopt;
+        });
+    };
+    using Light = scene::LightComponent;
+    light.type = lamp(&Light::type);
+    light.enabled = lamp(&Light::enabled);
+    light.color = lamp(&Light::color);
+    light.intensity = lamp(&Light::intensity);
+    light.radius = lamp(&Light::radius);
+    light.sourceRadius = lamp(&Light::sourceRadius);
+    light.innerCone = lamp(&Light::innerConeDegrees);
+    light.outerCone = lamp(&Light::outerConeDegrees);
+    light.castShadows = lamp(&Light::castShadows);
+    auto &audio = mixed.audio;
+    audio.present =
+        mixedValue(entities, [](const scene::Entity &e) { return e.audio.has_value(); });
+    const auto sound = [&](auto member) {
+        return mixedValue(entities, [&](const scene::Entity &e) {
+            using Value = std::decay_t<decltype(scene::AudioEmitterComponent{}.*member)>;
+            return e.audio ? std::optional<Value>((*e.audio).*member) : std::nullopt;
+        });
+    };
+    using Audio = scene::AudioEmitterComponent;
+    audio.audioResource = sound(&Audio::audioResource);
+    audio.gain = sound(&Audio::gain);
+    audio.loop = sound(&Audio::loop);
+    audio.minimumDistance = sound(&Audio::minimumDistance);
+    audio.maximumDistance = sound(&Audio::maximumDistance);
+    audio.bus = sound(&Audio::bus);
+    audio.attenuationCurve = sound(&Audio::attenuationCurve);
+    audio.priority = sound(&Audio::priority);
     return mixed;
 }
 
@@ -381,6 +451,47 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
         copyIfEdited(old.sound, edited.sound, value.sound);
         copyIfEdited(old.shake, edited.shake, value.shake);
         target.explosive = value;
+    }
+    // Light and sound emitter settings (ADR 0050) follow the same rule.
+    if (before.light.has_value() != after.light.has_value()) {
+        target.light = after.light;
+    } else if (before.light && after.light && !(*before.light == *after.light)) {
+        auto value = target.light.value_or(*before.light);
+        const auto &old = *before.light;
+        const auto &edited = *after.light;
+        copyIfEdited(old.type, edited.type, value.type);
+        copyIfEdited(old.enabled, edited.enabled, value.enabled);
+        copyIfEdited(old.color, edited.color, value.color);
+        copyIfEdited(old.intensity, edited.intensity, value.intensity);
+        copyIfEdited(old.radius, edited.radius, value.radius);
+        copyIfEdited(old.sourceRadius, edited.sourceRadius, value.sourceRadius);
+        copyIfEdited(old.innerConeDegrees, edited.innerConeDegrees, value.innerConeDegrees);
+        copyIfEdited(old.outerConeDegrees, edited.outerConeDegrees, value.outerConeDegrees);
+        copyIfEdited(old.castShadows, edited.castShadows, value.castShadows);
+        // Keep each target valid: a cone edit may cross another actor's other cone angle, and a
+        // Directional light caps its intensity.
+        value.outerConeDegrees = std::max(value.outerConeDegrees, value.innerConeDegrees);
+        if (value.type == scene::LightType::Directional)
+            value.intensity = std::min(value.intensity, 16.f);
+        target.light = value;
+    }
+    if (before.audio.has_value() != after.audio.has_value()) {
+        target.audio = after.audio;
+    } else if (before.audio && after.audio && !(*before.audio == *after.audio)) {
+        auto value = target.audio.value_or(*before.audio);
+        const auto &old = *before.audio;
+        const auto &edited = *after.audio;
+        copyIfEdited(old.audioResource, edited.audioResource, value.audioResource);
+        copyIfEdited(old.gain, edited.gain, value.gain);
+        copyIfEdited(old.loop, edited.loop, value.loop);
+        copyIfEdited(old.minimumDistance, edited.minimumDistance, value.minimumDistance);
+        copyIfEdited(old.maximumDistance, edited.maximumDistance, value.maximumDistance);
+        copyIfEdited(old.bus, edited.bus, value.bus);
+        copyIfEdited(old.attenuationCurve, edited.attenuationCurve, value.attenuationCurve);
+        copyIfEdited(old.priority, edited.priority, value.priority);
+        if (value.maximumDistance <= value.minimumDistance)
+            value.maximumDistance = std::min(10000.f, value.minimumDistance + 1);
+        target.audio = value;
     }
     // Blueprint instance overrides (only between instances of the same Blueprint).
     if (target.gameObject && before.gameObject && after.gameObject &&

@@ -23,6 +23,9 @@ class ResolvedInstanceCache {
         scene::GameObjectInstance instance;
         std::uint32_t target = 0;
         std::string legacyMaterial;
+        // Instance light/audio records override the Blueprint's (ADR 0050), so they are inputs.
+        std::optional<scene::LightComponent> light;
+        std::optional<scene::AudioEmitterComponent> audio;
         std::optional<std::filesystem::file_time_type> stamp;
         std::uint64_t generation = 0;
         scene::Entity resolved;
@@ -40,7 +43,8 @@ class ResolvedInstanceCache {
         const bool fresh = cached.valid && cached.generation == generation &&
                            cached.instance == *entity.gameObject &&
                            cached.target == entity.collider.target &&
-                           cached.legacyMaterial == entity.collider.physicalMaterial && stamp &&
+                           cached.legacyMaterial == entity.collider.physicalMaterial &&
+                           cached.light == entity.light && cached.audio == entity.audio && stamp &&
                            cached.stamp == stamp;
         if (fresh)
             return cached;
@@ -48,6 +52,8 @@ class ResolvedInstanceCache {
         cached.instance = *entity.gameObject;
         cached.target = entity.collider.target;
         cached.legacyMaterial = entity.collider.physicalMaterial;
+        cached.light = entity.light;
+        cached.audio = entity.audio;
         cached.stamp = stamp;
         cached.generation = generation;
         ++resolves;

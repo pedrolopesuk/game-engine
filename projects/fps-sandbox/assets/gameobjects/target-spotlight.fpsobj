@@ -4,7 +4,7 @@ component light
 type 2
 enabled 1
 color 0.9 0.95 1 1
-intensity 40
+intensity 28
 radius 12
 source-radius 0.1
 inner-cone 22

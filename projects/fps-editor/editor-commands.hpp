@@ -52,6 +52,12 @@ enum MenuCommand : int {
     MenuSurfaceSnap,
     // Unreal-style r.VSync toggle (off by default).
     MenuVSync,
+    // Create > Light / Audio and View > Show Icons (ADR 0050).
+    MenuCreateDirectionalLight,
+    MenuCreatePointLight,
+    MenuCreateSpotLight,
+    MenuCreateSoundEmitter,
+    MenuShowIcons,
 };
 
 struct EditorCommand {
