@@ -12,8 +12,25 @@
   spot cones); `.fpsfx` v2 transient lights on the muzzle flash and explosion. Editor: icons for
   mesh-less actors (click/multi-select/gizmo, View > Show Icons), radius/cone/arrow helpers,
   Create > Light / Audio, Details sections with Alt+click reset and multi-edit, Blueprint Add
-  Light. Starter arena: ruin lamps + target spotlight (68 entities). Local-light shadows,
-  clustering and a sky light are not implemented. Native editor visual check pending.
+  Light. Starter arena: ruin lamps + target spotlight (68 entities). Native editor visual check
+  pending. Its local-light shadow, clustering, sky light, icon-depth and directional limitations
+  are resolved by ADR 0051 below.
+- **Local light shadows, clustered lighting, Sky Light, multiple directional lights and depth-aware
+  icons (ADR 0051, 2026-10-09):** Point/Spot `castShadows` + `shadowBias`/`shadowSlopeBias`
+  (Spot = one perspective map, Point = 6 cube faces in a depth array, 3x3 PCF, texel-scaled
+  bias/normal offset, per-layer caster culling and a changed-only cache); project settings
+  `max-shadowed-lights` (8), `shadow-resolution` (512) and `shadow-layers` (24) pick the most
+  important shadowed lights, the rest fall back to unshadowed (stats + Map Check). Clustered
+  forward lighting: 16x9x24 exponential froxels, CPU assignment, per-cluster loop, 256 visible
+  lights, std430 light/cluster buffers. `LightType::Sky` (Create > Light > Sky Light, dome icon,
+  captured-scene or specified colour, lower hemisphere colour) replaces the World Settings ambient
+  while present. Up to 4 directional lights light the scene, one primary sun (`atmosphereSun`,
+  default first) owns the sun shadow; warnings in Details, the Output Log and Build > Map Check.
+  Viewport icons are CPU ray-tested against mesh actor boxes: occluded icons fade and are not
+  clickable. Scene v17, `.fpsobj` v5 (older versions migrate), ADR 0050 limitations removed.
+  Gates: Debug 44/44, Release 44/44 and GPU 46/46. Release editor Play profile (starter
+  arena, noisy machine): 170 fps / 2.9 ms render before; 150-225 fps / 1.7-3.2 ms after. Native check of
+  the new Details/Map Check UI is pending; shadows were checked in a Release editor screenshot.
 - **Blueprint instance Collider overrides (ADR 0049, 2026-10-09):** level Details edits an
   instance's inherited Collider per field (override color + reset arrow, Reset all, multi-edit);
   scene v15 `collider-overrides` record (v14 migrates); resolver/cache apply and invalidate;

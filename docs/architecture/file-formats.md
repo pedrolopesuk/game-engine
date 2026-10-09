@@ -10,8 +10,8 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050 (scene v16) |
-| `.fpsobj` | Game Object Blueprint (incl. Light component) | Blueprint `.uasset` | ADRs 0037, 0048, 0050 (v4) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051 (scene v17) |
+| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051 (v5) |
 | `.fpsgraph` | Visual script graph | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADR 0030 |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
@@ -22,8 +22,19 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
 | `.fpsinput` | Input actions and contexts | Input Action / Input Mapping Context `.uasset` | issue #16 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
-| `project.fpssettings` | Project settings (defaults, effect pools and lights, debris budget) | `Config/Default*.ini` | ADRs 0048, 0050 |
+| `project.fpssettings` | Project settings (defaults, effect pools and lights, debris budget, local light shadow budget) | `Config/Default*.ini` | ADRs 0048, 0050, 0051 |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
+
+### Light versions (ADRs 0050, 0051)
+
+- `.fpsobj` v4 added the `light` component; **v5** adds `shadow-bias`, `shadow-slope-bias`,
+  `atmosphere-sun`, `sky-source`, `lower-color` and type `sky` (3). Older files load unchanged
+  (omitted fields keep defaults).
+- Scene v16 added the per-entity `light` / `audio` records; **v17** appends `<shadow-bias>
+  <shadow-slope-bias> <atmosphere-sun> <sky-source> <lower-r> <lower-g> <lower-b>` to a present
+  `light` record (v16 migrates with `0.5 0.5 0 0 0.07 0.065 0.055`).
+- `project.fpssettings` (still version 1, additive): `max-shadowed-lights`, `shadow-resolution`,
+  `shadow-layers`.
 
 ## Generated / editor-state files (do not hand-edit)
 

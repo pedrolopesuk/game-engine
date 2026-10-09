@@ -93,16 +93,14 @@ looping signal emitter now shows its speaker icon.
 - Lights and emitters are data: Blueprint components, scene records and effect fields, all
   versioned with migrations and round-trip tests.
 - Cost: one 4.4 KB uniform update per frame and a per-fragment loop over the visible lights
-  (typically < 10). No clustering yet; 64 lights covering the whole screen would be expensive.
+  (typically < 10). ADR 0051 replaces this with clustered shading (256 lights) and shadows.
 
 ## Limitations
 
-- Point and Spot lights cast no shadows (`castShadows` only affects Directional).
-- No frustum culling beyond "influence sphere behind the camera", no light clustering/tiling.
+Resolved by ADR 0051 (local light shadows, clustered lighting up to 256 lights, Sky Light,
+depth-aware icons, up to four directional lights with warnings); only this remains:
+
 - Lights affect opaque scene geometry only; unlit emissive effects are unchanged.
-- No sky light component: hemispheric ambient stays in World Settings.
-- Icons are drawn over geometry (not depth-tested), so an icon behind a wall can still be clicked.
-- Only the first enabled Directional Light is used; additional ones are ignored silently.
 
 ## Verification
 
