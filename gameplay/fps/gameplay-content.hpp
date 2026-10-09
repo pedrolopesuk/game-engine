@@ -97,6 +97,11 @@ class GameplayContent {
     std::vector<std::uint32_t> effectSoundTable;
 };
 
+// Reads assets/project.fpssettings; defaults when absent. An unreadable or invalid file yields
+// the defaults and a line in `diagnostics`.
+scene::ProjectSettingsAsset loadProjectSettings(resources::ResourceManager &resources,
+                                                std::vector<std::string> &diagnostics);
+
 // Loads assets/project.fpssettings (defaults when absent) and every content asset reachable from
 // the entities' colliders, destructibles and explosives and from the weapons. Missing or invalid
 // assets are reported in `diagnostics` and left unresolved (handle 0); they never abort Play.

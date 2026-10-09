@@ -1,4 +1,4 @@
-fps-game-object 4
+fps-game-object 5
 name "Ruin Lamp"
 component light
 type 1
@@ -9,5 +9,5 @@ radius 7
 source-radius 0.1
 inner-cone 20
 outer-cone 35
-cast-shadows 0
+cast-shadows 1
 endcomponent

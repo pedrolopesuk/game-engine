@@ -1,4 +1,4 @@
-fps-game-object 4
+fps-game-object 5
 name "Target Spotlight"
 component light
 type 2
@@ -9,5 +9,5 @@ radius 12
 source-radius 0.1
 inner-cone 22
 outer-cone 34
-cast-shadows 0
+cast-shadows 1
 endcomponent

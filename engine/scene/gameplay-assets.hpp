@@ -460,6 +460,12 @@ struct ProjectSettingsAsset {
     int debrisBudget = 256;    // live destruction fragments in the whole level
     int maxPendingSounds = 64; // delayed cue queue (casings, impacts)
     int maxEffectLights = 8;   // transient effect lights alive at once (ADR 0050)
+    // Local light shadows (ADR 0051): at most this many Point/Spot lights per frame get a shadow
+    // map, the most important first; the rest fall back to unshadowed. A Spot costs one layer of
+    // the shadow array, a Point six (cube faces); lights that do not fit in the layers fall back.
+    int maxShadowedLights = 8;
+    int shadowResolution = 512; // texels per shadow map side
+    int shadowLayers = 24;      // 2D array layers allocated for local light shadows
 
     template <typename V> void visit(V &v) {
         v.field("default-physical-material", defaultPhysicalMaterial,
@@ -478,6 +484,25 @@ struct ProjectSettingsAsset {
                  .minimum = 0,
                  .maximum = 64,
                  .category = "FX Pools"});
+        v.field("max-shadowed-lights", maxShadowedLights,
+                {.label = "Max Shadowed Lights",
+                 .tooltip = "Point/Spot lights with Cast Shadows that get a shadow map per frame "
+                            "(most important first); the rest are lit without shadows.",
+                 .minimum = 0,
+                 .maximum = 16,
+                 .category = "Lighting"});
+        v.field("shadow-resolution", shadowResolution,
+                {.label = "Shadow Resolution",
+                 .tooltip = "Texels per side of each Point/Spot shadow map (256..2048).",
+                 .minimum = 256,
+                 .maximum = 2048,
+                 .category = "Lighting"});
+        v.field("shadow-layers", shadowLayers,
+                {.label = "Shadow Layers",
+                 .tooltip = "Shadow map slots: a Spot light uses 1, a Point light 6 (cube faces).",
+                 .minimum = 0,
+                 .maximum = 48,
+                 .category = "Lighting"});
         v.field(
             "debris-budget", debrisBudget,
             {.label = "Debris Budget", .minimum = 0, .maximum = 900, .category = "Destruction"});

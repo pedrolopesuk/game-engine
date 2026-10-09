@@ -129,6 +129,12 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                      << " 0 0";
             line = migrated.str();
         }
+        if (fromVersion == 16 && line.rfind("light 1 ", 0) == 0) {
+            // ADR 0051: default shadow bias/slope bias, not the atmosphere sun, captured sky
+            // source and the default lower hemisphere colour.
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 0.5 0.5 0 0 0.07 0.065 0.055";
+        }
         if (fromVersion == 1 && line.rfind("transform ", 0) == 0)
             line += " 0 0 0";
         if (fromVersion == 7 && line.rfind("collider ", 0) == 0) {
@@ -281,7 +287,8 @@ std::optional<ExplosiveComponent> parseExplosive(const std::string &line) {
 }
 
 // `light 0` or `light 1 <type> <enabled> <r> <g> <b> <intensity> <radius> <source-radius>
-// <inner-cone> <outer-cone> <cast-shadows>` (ADR 0050).
+// <inner-cone> <outer-cone> <cast-shadows> <shadow-bias> <shadow-slope-bias> <atmosphere-sun>
+// <sky-source> <lower-r> <lower-g> <lower-b>` (ADR 0050, ADR 0051).
 std::optional<LightComponent> parseLight(const std::string &line) {
     std::istringstream input(line);
     input.imbue(std::locale::classic());
@@ -295,17 +302,23 @@ std::optional<LightComponent> parseLight(const std::string &line) {
         return std::nullopt;
     }
     LightComponent value;
-    int type = 0, enabled = 0, shadows = 0;
+    int type = 0, enabled = 0, shadows = 0, sun = 0, source = 0;
     if (!(input >> type >> enabled >> value.color[0] >> value.color[1] >> value.color[2] >>
           value.intensity >> value.radius >> value.sourceRadius >> value.innerConeDegrees >>
-          value.outerConeDegrees >> shadows) ||
-        !(input >> std::ws).eof() || type < 0 || type > static_cast<int>(LightType::Spot) ||
-        (enabled != 0 && enabled != 1) || (shadows != 0 && shadows != 1))
+          value.outerConeDegrees >> shadows >> value.shadowBias >> value.shadowSlopeBias >> sun >>
+          source >> value.lowerColor[0] >> value.lowerColor[1] >> value.lowerColor[2]) ||
+        !(input >> std::ws).eof() || type < 0 || type > static_cast<int>(LightType::Sky) ||
+        (enabled != 0 && enabled != 1) || (shadows != 0 && shadows != 1) ||
+        (sun != 0 && sun != 1) || source < 0 ||
+        source > static_cast<int>(SkyLightSource::SpecifiedColor))
         fail("malformed light line");
     value.type = static_cast<LightType>(type);
     value.enabled = enabled == 1;
     value.castShadows = shadows == 1;
+    value.atmosphereSun = sun == 1;
+    value.skySource = static_cast<SkyLightSource>(source);
     value.color[3] = 1;
+    value.lowerColor[3] = 1;
     if (const char *field = lightError(value))
         fail(std::string("light ") + field + " is out of range");
     return value;
@@ -828,7 +841,10 @@ void Scene::save(const std::filesystem::path &path) const {
             text << ' ' << static_cast<int>(l->type) << ' ' << (l->enabled ? 1 : 0) << ' '
                  << l->color[0] << ' ' << l->color[1] << ' ' << l->color[2] << ' ' << l->intensity
                  << ' ' << l->radius << ' ' << l->sourceRadius << ' ' << l->innerConeDegrees << ' '
-                 << l->outerConeDegrees << ' ' << (l->castShadows ? 1 : 0);
+                 << l->outerConeDegrees << ' ' << (l->castShadows ? 1 : 0) << ' ' << l->shadowBias
+                 << ' ' << l->shadowSlopeBias << ' ' << (l->atmosphereSun ? 1 : 0) << ' '
+                 << static_cast<int>(l->skySource) << ' ' << l->lowerColor[0] << ' '
+                 << l->lowerColor[1] << ' ' << l->lowerColor[2];
         }
         text << '\n';
         text << "audio " << (entity.audio ? 1 : 0);

@@ -1,4 +1,4 @@
-fps-game-object 4
+fps-game-object 5
 name "Test Rifle"
 component weapon
 id "test-rifle"

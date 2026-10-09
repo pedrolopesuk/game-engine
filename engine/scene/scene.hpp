@@ -120,7 +120,9 @@ class Scene {
     // per-field Collider overrides of a Blueprint instance; v14 migrates to `collider-overrides 0`.
     // v16 (ADR 0050) ends each entity block with `light` and `audio` records (`light 0` /
     // `audio 0` = none, inherit the Blueprint's component); v15 migrates to both `0` records.
-    static constexpr std::uint32_t formatVersion = 16;
+    // v17 (ADR 0051) appends `<shadow-bias> <shadow-slope-bias> <atmosphere-sun> <sky-source>
+    // <lower-r> <lower-g> <lower-b>` to a present `light` record; v16 migrates with the defaults.
+    static constexpr std::uint32_t formatVersion = 17;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

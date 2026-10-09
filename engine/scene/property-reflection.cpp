@@ -203,7 +203,9 @@ constexpr PropertyFieldDescriptor explosiveFields[]{
     FIELD(ExplosiveComponent, effect, "effect", Resource, "Explosive", std::nullopt, std::nullopt),
     FIELD(ExplosiveComponent, sound, "sound", Resource, "Explosive", std::nullopt, std::nullopt),
     FIELD(ExplosiveComponent, shake, "shake", Number, "Explosive", 0.0, 4.0)};
-constexpr EnumValueDescriptor lightTypeValues[]{{"directional", 0}, {"point", 1}, {"spot", 2}};
+constexpr EnumValueDescriptor lightTypeValues[]{
+    {"directional", 0}, {"point", 1}, {"spot", 2}, {"sky", 3}};
+constexpr EnumValueDescriptor skySourceValues[]{{"captured-scene", 0}, {"specified-color", 1}};
 constexpr PropertyFieldDescriptor lightFields[]{
     ENUM_FIELD(LightComponent, type, "type", "Light", lightTypeValues),
     FIELD(LightComponent, enabled, "enabled", Boolean, "Light", std::nullopt, std::nullopt),
@@ -214,7 +216,13 @@ constexpr PropertyFieldDescriptor lightFields[]{
     FIELD(LightComponent, innerConeDegrees, "inner-cone", Number, "Light", 0.0, 89.0),
     FIELD(LightComponent, outerConeDegrees, "outer-cone", Number, "Light", 1.0, 89.0),
     FIELD(LightComponent, castShadows, "cast-shadows", Boolean, "Light", std::nullopt,
-          std::nullopt)};
+          std::nullopt),
+    FIELD(LightComponent, shadowBias, "shadow-bias", Number, "Light", 0.0, 1.0),
+    FIELD(LightComponent, shadowSlopeBias, "shadow-slope-bias", Number, "Light", 0.0, 1.0),
+    FIELD(LightComponent, atmosphereSun, "atmosphere-sun", Boolean, "Light", std::nullopt,
+          std::nullopt),
+    ENUM_FIELD(LightComponent, skySource, "sky-source", "Light", skySourceValues),
+    FIELD(LightComponent, lowerColor, "lower-color", Number, "Light", 0.0, 1.0)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},

@@ -155,10 +155,8 @@ void GameplayContent::prepare(std::vector<scene::Entity> &entities) const {
     }
 }
 
-std::shared_ptr<GameplayContent>
-loadGameplayContent(resources::ResourceManager &resources, std::span<const scene::Entity> entities,
-                    std::span<const scene::WeaponComponent> weapons,
-                    std::vector<std::string> &diagnostics) {
+scene::ProjectSettingsAsset loadProjectSettings(resources::ResourceManager &resources,
+                                                std::vector<std::string> &diagnostics) {
     scene::ProjectSettingsAsset settings;
     std::error_code ignored;
     if (std::filesystem::is_regular_file(resources.projectRoot() / scene::projectSettingsFile,
@@ -175,7 +173,14 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
             settings = {};
         }
     }
-    auto content = std::make_shared<GameplayContent>(settings);
+    return settings;
+}
+
+std::shared_ptr<GameplayContent>
+loadGameplayContent(resources::ResourceManager &resources, std::span<const scene::Entity> entities,
+                    std::span<const scene::WeaponComponent> weapons,
+                    std::vector<std::string> &diagnostics) {
+    auto content = std::make_shared<GameplayContent>(loadProjectSettings(resources, diagnostics));
 
     // Breadth-first walk over (path, extension) references; each asset is parsed once.
     std::deque<std::pair<std::string, std::string>> queue;
@@ -184,7 +189,7 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
         if (!path.empty() && visited.insert(path).second)
             queue.emplace_back(path, extension);
     };
-    push(settings.defaultPhysicalMaterial, ".fpsphysmat");
+    push(content->settings().defaultPhysicalMaterial, ".fpsphysmat");
     for (const auto &entity : entities) {
         push(entity.collider.physicalMaterial, ".fpsphysmat");
         if (entity.destructible && entity.destructible->enabled)

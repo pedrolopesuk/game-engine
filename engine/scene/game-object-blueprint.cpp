@@ -541,10 +541,12 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
         // v1 -> v2 adds no records, so the body is unchanged; v1 must not use v2 components.
         // v2 -> v3 retires numeric surfaces and inline destruction tuning (ADR 0048).
         // v3 -> v4 adds the light component (ADR 0050) without changing existing records.
+        // v4 -> v5 adds light fields with defaults (ADR 0051); existing records are unchanged.
         static const std::vector<DocumentMigration> migrations{
             {1, [](std::string_view body) { return std::string(body); }},
             {2, [](std::string_view body) { return migrateBlueprintV2(body); }},
-            {3, [](std::string_view body) { return std::string(body); }}};
+            {3, [](std::string_view body) { return std::string(body); }},
+            {4, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(

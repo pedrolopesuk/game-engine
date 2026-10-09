@@ -232,25 +232,45 @@ inline const char *explosiveError(const ExplosiveComponent &value) {
     return nullptr;
 }
 
-// Light source (ADR 0050). Authored data only: the renderer gathers enabled lights from the
-// scenario each frame. Lights shine along the actor's local -Y axis, so an unrotated Spot or
+// Light source (ADR 0050, ADR 0051). Authored data only: the renderer gathers enabled lights from
+// the scenario each frame. Lights shine along the actor's local -Y axis, so an unrotated Spot or
 // Directional light points straight down; rotate the actor to aim it.
-// Directional: drives the scene sun (direction, colour, intensity in World Settings sun units,
-// shadows) instead of World Settings; only the first enabled one in the level is used.
-// Point/Spot: forward-lit local lights, inverse-square falloff (clamped inside sourceRadius)
-// smoothly windowed to zero at `radius`. Local-light shadows are not supported yet.
-enum class LightType : std::uint8_t { Directional = 0, Point = 1, Spot = 2 };
+// Directional: lights the scene like the World Settings sun. Up to four per level contribute; one
+// is the primary sun (`atmosphereSun`, else the first) which owns the sun shadow map, the others
+// light without shadows. The primary replaces the World Settings sun values.
+// Point/Spot: clustered forward local lights, inverse-square falloff (clamped inside sourceRadius)
+// smoothly windowed to zero at `radius`; with `castShadows` the most important ones get a shadow
+// map (Spot: one perspective map, Point: six cube faces) within the project shadow budget.
+// Sky: Unreal's Sky Light. Not positional: it replaces the World Settings hemispheric ambient
+// (colour/lowerColor times intensity) for the whole level; World Settings stays the fallback.
+enum class LightType : std::uint8_t { Directional = 0, Point = 1, Spot = 2, Sky = 3 };
+
+// Where a Sky Light takes its upper hemisphere colour from.
+enum class SkyLightSource : std::uint8_t {
+    CapturedScene = 0, // the World Settings sky gradient (horizon/zenith), tinted by `color`
+    SpecifiedColor = 1 // `color` itself
+};
 
 struct LightComponent {
     LightType type = LightType::Point;
     bool enabled = true;
-    std::array<float, 4> color{1, 1, 1, 1}; // linear RGB 0..1; alpha is unused (keep 1)
-    float intensity = 8;                    // Directional 0..16; Point/Spot 0..100000
+    std::array<float, 4> color{1, 1, 1, 1}; // linear RGB 0..1 (Sky: tint or specified colour)
+    float intensity = 8;                    // Directional/Sky 0..16; Point/Spot 0..100000
     float radius = 8;                       // attenuation radius in metres (0.1..1000)
     float sourceRadius = 0;                 // emitter size in metres (0..10)
     float innerConeDegrees = 20;            // Spot: full-intensity half angle (0..89)
     float outerConeDegrees = 35;            // Spot: zero-intensity half angle (1..89, >= inner)
-    bool castShadows = false;               // Directional only (the scene sun shadow map)
+    bool castShadows = false;               // Directional: sun shadow map; Point/Spot: local map
+    // Unreal's Shadow Bias / Shadow Slope Bias (0..1, 0.5 neutral). Local lights scale a depth
+    // offset and a normal offset by the shadow texel size at the receiving surface.
+    float shadowBias = 0.5f;
+    float shadowSlopeBias = 0.5f;
+    // Directional: this light is the primary / Atmosphere Sun (sun shadow caster). When none or
+    // several are marked the first marked (else the first enabled) directional light wins.
+    bool atmosphereSun = false;
+    // Sky Light only.
+    SkyLightSource skySource = SkyLightSource::CapturedScene;
+    std::array<float, 4> lowerColor{0.07f, 0.065f, 0.055f, 1}; // lower hemisphere colour
     bool operator==(const LightComponent &) const = default;
 };
 
@@ -259,13 +279,24 @@ inline const char *lightError(const LightComponent &value) {
     const auto inRange = [](float number, float low, float high) {
         return std::isfinite(number) && number >= low && number <= high;
     };
-    if (static_cast<unsigned>(value.type) > static_cast<unsigned>(LightType::Spot))
+    if (static_cast<unsigned>(value.type) > static_cast<unsigned>(LightType::Sky))
         return "type";
     for (const float channel : value.color)
         if (!inRange(channel, 0, 1))
             return "color";
-    if (!inRange(value.intensity, 0, value.type == LightType::Directional ? 16.f : 100000.f))
+    const bool ambientScale = value.type == LightType::Directional || value.type == LightType::Sky;
+    if (!inRange(value.intensity, 0, ambientScale ? 16.f : 100000.f))
         return "intensity";
+    if (!inRange(value.shadowBias, 0, 1))
+        return "shadow-bias";
+    if (!inRange(value.shadowSlopeBias, 0, 1))
+        return "shadow-slope-bias";
+    if (static_cast<unsigned>(value.skySource) >
+        static_cast<unsigned>(SkyLightSource::SpecifiedColor))
+        return "sky-source";
+    for (const float channel : value.lowerColor)
+        if (!inRange(channel, 0, 1))
+            return "lower-color";
     if (!inRange(value.radius, .1f, 1000))
         return "radius";
     if (!inRange(value.sourceRadius, 0, 10))
