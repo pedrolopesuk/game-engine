@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Concrete Barrier"
 component mesh
 mesh "third-party/polyhaven/concrete_road_barrier_02/concrete_road_barrier_02.gltf"
@@ -11,4 +11,5 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/concrete.fpsphysmat"
 endcomponent

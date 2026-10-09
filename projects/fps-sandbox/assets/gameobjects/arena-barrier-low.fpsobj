@@ -1,4 +1,4 @@
-fps-game-object 2
+fps-game-object 3
 name "Low Concrete Barrier"
 component mesh
 mesh "third-party/polyhaven/concrete_road_barrier/concrete_road_barrier.gltf"
@@ -11,19 +11,12 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/concrete.fpsphysmat"
 endcomponent
 component destructible
 enabled 1
-material 2
-health 600
-fragments 8
-impulse-threshold 20000
-debris-lifetime 15
-debris-fade 3
-debris-collision 1
-mass-scale 1
-break-impulse 1.5
-spread 0.3
-splinter 0
-fractures 1
+preset "destruction/concrete.fpsdestruct"
+health-scale 1
+anchor 0
+cell-size 0
 endcomponent

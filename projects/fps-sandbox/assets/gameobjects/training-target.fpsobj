@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Training Target"
 component mesh
 mesh "third-party/kenney-blaster-kit/models/target-small.glb"
@@ -14,4 +14,5 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/target.fpsphysmat"
 endcomponent

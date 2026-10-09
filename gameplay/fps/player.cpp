@@ -134,8 +134,9 @@ struct Player::Impl {
     PlayerConfig config;
     physics::World world;
     Combat combat;
-    gameplay::Destruction destruction{std::span<const scene::Entity>{}};
+    gameplay::Destruction destruction{std::span<const scene::Entity>{}, nullptr};
     float weaponDamage = 0;
+    scene::DamageType damageType = scene::DamageType::Bullet;
     core::FixedStepper stepper;
     core::Camera camera;
     core::Vec3 previous;
@@ -153,11 +154,13 @@ struct Player::Impl {
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
     }
 
-    Impl(std::span<const scene::Entity> entities, const PlayerConfig &config,
-         const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics)
+    Impl(const std::vector<scene::Entity> &entities, const PlayerConfig &config,
+         const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics,
+         const std::shared_ptr<const GameplayContent> &content)
         : config(config),
           world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed, worldPhysics}),
-          destruction(entities), weaponDamage(weapon.damage) {
+          destruction(entities, content), weaponDamage(weapon.damage),
+          damageType(weapon.damageType) {
         destruction.attach(world);
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
@@ -165,6 +168,14 @@ struct Player::Impl {
             targets.push_back({1, 100.0f, 100.0f, true});
         }
         combat = Combat(weapon, std::move(targets));
+        if (content) {
+            // Penetration per runtime surface slot; slot 0 is the project default material.
+            std::vector<Combat::Penetration> penetration(content->materialCount() + 1);
+            for (std::uint32_t slot = 0; slot < penetration.size(); ++slot)
+                if (const auto *material = content->material(content->materialForSurface(slot)))
+                    penetration[slot] = {material->penetrationDepth, material->penetrationDamage};
+            combat.setPenetration(std::move(penetration));
+        }
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
     }
@@ -247,7 +258,7 @@ struct Player::Impl {
                 applyShotImpulses(world, events);
                 // ADR 0047: shots damage destructibles; impacts and debris advance per tick.
                 if (!destruction.empty()) {
-                    destruction.applyShots(events, weaponDamage);
+                    destruction.applyShots(events, weaponDamage, damageType);
                     destruction.step(world, static_cast<float>(core::simulationStepSeconds));
                 }
                 combatEvents.dryFire = combatEvents.dryFire || events.dryFire;
@@ -270,10 +281,13 @@ struct Player::Impl {
         }
         PlayerFrame::Destruction destroyed;
         if (!destruction.empty()) {
+            destroyed.hidden = destruction.hidden();
             destroyed.broken = destruction.broken();
             destroyed.debris = destruction.entities(world);
-            destroyed.breaks = destruction.takeBreaks();
+            destroyed.events = destruction.takeEvents();
             destroyed.sounds = destruction.takeSounds();
+            destroyed.effects = destruction.takeEffects();
+            destroyed.explosions = destruction.takeExplosions();
         }
         const auto state = world.state();
         const auto alpha = static_cast<float>(plan.alpha);
@@ -299,16 +313,22 @@ Player::Player(const PlayerConfig &config, const scene::WeaponComponent &weapon)
     impl = std::make_unique<Impl>(config, weapon);
 }
 Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &config,
-               const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics) {
+               const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics,
+               std::shared_ptr<const GameplayContent> content) {
     validate(config);
-    impl = std::make_unique<Impl>(entities, config, weapon, worldPhysics);
+    // Runtime surface slots, material friction/restitution and densities (ADR 0048).
+    std::vector<scene::Entity> prepared(entities.begin(), entities.end());
+    if (content)
+        content->prepare(prepared);
+    impl = std::make_unique<Impl>(prepared, config, weapon, worldPhysics, content);
 }
 Player::~Player() = default;
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {
     return impl->advance(input, clampedSeconds);
 }
-int Player::applyRadialDamage(core::Vec3 center, float radius, float damage) {
-    return impl->destruction.applyRadialDamage(center, radius, damage);
+int Player::applyRadialDamage(core::Vec3 center, float radius, float damage, scene::DamageType type,
+                              float falloff) {
+    return impl->destruction.applyRadialDamage(center, radius, damage, type, falloff);
 }
 
 } // namespace fps::gameplay

@@ -1,0 +1,15 @@
+fps-sound-cue 1
+name "Concrete Break"
+clip "third-party/weapon-audio/concrete-break-01.wav"
+clip "third-party/weapon-audio/concrete-break-02.wav"
+clip "third-party/weapon-audio/concrete-break-03.wav"
+selection round-robin
+volume 1 1
+pitch 0.85 1
+min-distance 1.5
+max-distance 80
+attenuation inverse-distance
+bus sfx
+priority 10
+spatial 1
+distance-delay 0

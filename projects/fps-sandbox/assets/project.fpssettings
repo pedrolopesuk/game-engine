@@ -1,0 +1,8 @@
+fps-project-settings 1
+default-physical-material "physics/materials/concrete.fpsphysmat"
+max-tracers 12
+max-flash-parts 6
+max-particles 384
+max-decals 64
+debris-budget 256
+max-pending-sounds 64

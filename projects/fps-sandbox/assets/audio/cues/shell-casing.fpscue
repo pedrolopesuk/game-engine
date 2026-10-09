@@ -1,0 +1,15 @@
+fps-sound-cue 1
+name "Shell Casing"
+clip "third-party/weapon-audio/shell-casing-01.wav"
+clip "third-party/weapon-audio/shell-casing-02.wav"
+clip "third-party/weapon-audio/shell-casing-03.wav"
+selection round-robin
+volume 0.3 0.45
+pitch 0.9 1.15
+min-distance 1.5
+max-distance 60
+attenuation inverse-distance
+bus sfx
+priority -10
+spatial 1
+distance-delay 0

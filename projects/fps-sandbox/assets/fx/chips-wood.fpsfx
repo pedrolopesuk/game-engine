@@ -1,0 +1,37 @@
+fps-effect 1
+name "Wood Splinter Burst"
+sound ""
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 8 10
+  delay 0 0
+  lifetime 0.4 0.8
+  size-x 0.01 0.018
+  size-y 0.006 0.01
+  size-z 0.03 0.07
+  uniform-size 0
+  scale-start 1
+  scale-end 1
+  color-start 0.55 0.38 0.2 1
+  color-end 0.55 0.38 0.2 1
+  shade 0.75 1.1
+  emissive-start 0
+  emissive-end 0
+  direction normal
+  speed 1.5 4
+  spread 0.7
+  normal-bias 0.7
+  upward 0
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset 0.02
+  spin 5
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

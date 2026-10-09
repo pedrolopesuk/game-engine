@@ -39,13 +39,17 @@ struct PlayerFrame {
     bool alive = true;
     // Latest dynamic/kinematic scene body poses after this advance (see body-sync.hpp).
     std::vector<physics::BodyTransform> bodies;
-    // Runtime destruction (ADR 0047): every entity broken so far (hide these), live debris and
-    // particle render entities, and this advance's break events and sounds.
+    // Runtime destruction (ADR 0047/0048): entities the runtime replaced (hide these from the
+    // authored scene), entities destroyed so far, render entities for damaged copies, cell runs
+    // and debris, and this advance's events, sounds, effects and explosions.
     struct Destruction {
+        std::vector<std::uint64_t> hidden;
         std::vector<std::uint64_t> broken;
         std::vector<scene::Entity> debris;
-        std::vector<BreakEvent> breaks;
+        std::vector<DestructionEvent> events;
         std::vector<SoundRequest> sounds;
+        std::vector<EffectSpawn> effects;
+        std::vector<ExplosionEvent> explosions;
     } destruction;
 };
 
@@ -59,14 +63,19 @@ class Player {
     // hierarchy with Scene::worldEntities() before passing this standalone runtime snapshot.
     // worldPhysics carries the scene's World Settings gravity/air density (ADR 0039) so editor
     // Play and the sandbox build the physics world through this one shared path.
+    // `content` (ADR 0048) supplies physical materials (surfaces, friction, penetration,
+    // damage resistances) and destruction presets; without it no surface is assigned and
+    // nothing is destructible.
     Player(std::span<const scene::Entity> entities, const PlayerConfig &config = {},
-           const scene::WeaponComponent &weapon = {}, const scene::WorldPhysics &worldPhysics = {});
+           const scene::WeaponComponent &weapon = {}, const scene::WorldPhysics &worldPhysics = {},
+           std::shared_ptr<const GameplayContent> content = nullptr);
     ~Player();
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
     PlayerFrame advance(const core::InputState &input, double clampedSeconds);
     // Damages destructibles around `center` (explosions; ADR 0047). Returns how many were hit.
-    int applyRadialDamage(core::Vec3 center, float radius, float damage);
+    int applyRadialDamage(core::Vec3 center, float radius, float damage,
+                          scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 
   private:
     struct Impl;

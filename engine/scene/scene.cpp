@@ -1,6 +1,7 @@
 #include "engine/scene/scene.hpp"
 #include "engine/scene/arena.hpp"
 #include "engine/scene/builtin-shapes.hpp"
+#include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
@@ -87,7 +88,45 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     std::ostringstream output;
     std::string line;
     std::string meshLine;
+    std::string legacyMaterial;
     while (std::getline(input, line)) {
+        if (fromVersion == 13 && line.rfind("collider ", 0) == 0) {
+            // ADR 0048: the numeric surface id (9th token) becomes a physical-material record.
+            std::istringstream fields(line);
+            std::vector<std::string> tokens;
+            for (std::string token; fields >> token;)
+                tokens.push_back(token);
+            if (tokens.size() < 9)
+                fail("cannot migrate a version-13 collider line without a surface id");
+            std::uint32_t surface = 0;
+            try {
+                surface = static_cast<std::uint32_t>(std::stoul(tokens[8]));
+            } catch (const std::exception &) {
+                fail("cannot migrate a malformed version-13 collider surface id");
+            }
+            legacyMaterial = legacySurfaceMaterialPath(surface);
+            tokens.erase(tokens.begin() + 8);
+            line.clear();
+            for (const auto &token : tokens)
+                line += (line.empty() ? "" : " ") + token;
+        }
+        if (fromVersion == 13 && line.rfind("destructible 1", 0) == 0) {
+            // ADR 0047 inline tuning becomes a preset reference plus a health scale.
+            std::istringstream fields(line);
+            std::string keyword;
+            int present = 0, enabled = 0, material = 0;
+            float health = 0;
+            if (!(fields >> keyword >> present >> enabled >> material >> health))
+                fail("cannot migrate a malformed version-13 destructible line");
+            std::ostringstream migrated;
+            migrated.imbue(std::locale::classic());
+            migrated << std::setprecision(std::numeric_limits<float>::max_digits10)
+                     << "destructible 1 " << enabled << ' '
+                     << std::quoted(legacyDestructionPresetPath(material)) << ' '
+                     << std::clamp(health / legacyDestructionHealth(material), .01f, 100.f)
+                     << " 0 0";
+            line = migrated.str();
+        }
         if (fromVersion == 1 && line.rfind("transform ", 0) == 0)
             line += " 0 0 0";
         if (fromVersion == 7 && line.rfind("collider ", 0) == 0) {
@@ -135,6 +174,10 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "editor 0\n"; // Not solid in editor (ADR 0041).
             if (fromVersion == 12)
                 output << "destructible 0\n"; // No instance destruction override (ADR 0047).
+            if (fromVersion == 13) {
+                output << "explosive 0\nphysical-material " << std::quoted(legacyMaterial) << '\n';
+                legacyMaterial.clear();
+            }
             meshLine.clear();
         }
         output << line << '\n';
@@ -144,10 +187,10 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     return output.str();
 }
 
-// `destructible 0` or `destructible 1 <enabled> <material> <health> <fragments> <impulse>
-// <lifetime> <fade> <collision> <mass-scale> <break-impulse> <spread> <splinter> <fractures>`.
+// `destructible 0` or `destructible 1 <enabled> "<preset>" <health-scale> <anchor> <cell-size>`.
 std::optional<DestructibleComponent> parseDestructible(const std::string &line) {
     std::istringstream input(line);
+    input.imbue(std::locale::classic());
     std::string keyword;
     int present = 0;
     if (!(input >> keyword >> present) || keyword != "destructible" ||
@@ -159,21 +202,54 @@ std::optional<DestructibleComponent> parseDestructible(const std::string &line) 
         return std::nullopt;
     }
     DestructibleComponent value;
-    int enabled = 0, material = 0, collision = 0, fractures = 0;
-    if (!(input >> enabled >> material >> value.health >> value.fragmentCount >>
-          value.impulseThreshold >> value.debrisLifetime >> value.debrisFade >> collision >>
-          value.massScale >> value.breakImpulse >> value.spread >> value.splinter >> fractures) ||
-        !(input >> std::ws).eof() || (enabled != 0 && enabled != 1) ||
-        (collision != 0 && collision != 1) || (fractures != 0 && fractures != 1) || material < 0 ||
-        material > static_cast<int>(DestructibleMaterial::Custom))
+    int enabled = 0, anchor = 0;
+    if (!(input >> enabled >> std::quoted(value.preset) >> value.healthScale >> anchor >>
+          value.cellSize) ||
+        !(input >> std::ws).eof() || (enabled != 0 && enabled != 1) || anchor < 0 ||
+        anchor > static_cast<int>(DestructibleAnchor::Free))
         fail("malformed destructible line");
     value.enabled = enabled == 1;
-    value.material = static_cast<DestructibleMaterial>(material);
-    value.debrisCollision = collision == 1;
-    value.fractures = fractures == 1;
+    value.anchor = static_cast<DestructibleAnchor>(anchor);
     if (const char *field = destructibleError(value))
         fail(std::string("destructible ") + field + " is out of range");
     return value;
+}
+
+// `explosive 0` or `explosive 1 <enabled> <radius> <damage> <falloff> <impulse> <delay>
+// "<effect>" "<sound>" <shake>` (ADR 0048).
+std::optional<ExplosiveComponent> parseExplosive(const std::string &line) {
+    std::istringstream input(line);
+    input.imbue(std::locale::classic());
+    std::string keyword;
+    int present = 0;
+    if (!(input >> keyword >> present) || keyword != "explosive" || (present != 0 && present != 1))
+        fail("malformed explosive line: expected 'explosive 0' or 'explosive 1 ...'");
+    if (present == 0) {
+        if (!(input >> std::ws).eof())
+            fail("unexpected trailing data in explosive line");
+        return std::nullopt;
+    }
+    ExplosiveComponent value;
+    int enabled = 0;
+    if (!(input >> enabled >> value.radius >> value.damage >> value.falloff >> value.impulse >>
+          value.delay >> std::quoted(value.effect) >> std::quoted(value.sound) >> value.shake) ||
+        !(input >> std::ws).eof() || (enabled != 0 && enabled != 1))
+        fail("malformed explosive line");
+    value.enabled = enabled == 1;
+    if (const char *field = explosiveError(value))
+        fail(std::string("explosive ") + field + " is out of range");
+    return value;
+}
+
+std::string parsePhysicalMaterialLine(const std::string &line) {
+    std::istringstream input(line);
+    std::string keyword, path;
+    if (!(input >> keyword >> std::quoted(path)) || keyword != "physical-material" ||
+        !(input >> std::ws).eof())
+        fail("malformed physical-material line: expected physical-material \"<path>\"");
+    if (!validAssetReference(path, ".fpsphysmat"))
+        fail("physical material must be empty or a project-relative .fpsphysmat reference");
+    return path;
 }
 
 void requireWorldRange(float value, float minimum, float maximum, const char *field) {
@@ -342,13 +418,15 @@ bool Scene::sameContent(const Scene &other) const {
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
             a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
             a.solidInEditor != b.solidInEditor || a.destructible != b.destructible ||
+            a.explosive != b.explosive ||
+            a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
             a.collider.target != b.collider.target || a.collider.friction != b.collider.friction ||
             a.collider.restitution != b.collider.restitution ||
-            a.collider.surfaceId != b.collider.surfaceId || a.collider.layer != b.collider.layer ||
-            a.collider.mask != b.collider.mask || a.collider.massKg != b.collider.massKg ||
+            a.collider.layer != b.collider.layer || a.collider.mask != b.collider.mask ||
+            a.collider.massKg != b.collider.massKg ||
             a.collider.linearDamping != b.collider.linearDamping ||
             a.collider.angularDamping != b.collider.angularDamping ||
             a.collider.enableGravity != b.collider.enableGravity ||
@@ -580,12 +658,12 @@ void Scene::save(const std::filesystem::path &path) const {
              << (entity.collider.collisionEnabled ? 1 : 0) << ' '
              << (entity.collider.queryEnabled ? 1 : 0) << ' ' << entity.collider.target << ' '
              << entity.collider.friction << ' ' << entity.collider.restitution << ' '
-             << entity.collider.surfaceId << ' ' << entity.collider.layer << ' '
-             << entity.collider.mask << ' ' << entity.collider.massKg << ' '
-             << entity.collider.linearDamping << ' ' << entity.collider.angularDamping << ' '
-             << (entity.collider.enableGravity ? 1 : 0) << ' ' << entity.collider.dragCoefficient
-             << ' ' << entity.collider.initialVelocity.x << ' ' << entity.collider.initialVelocity.y
-             << ' ' << entity.collider.initialVelocity.z << '\n';
+             << entity.collider.layer << ' ' << entity.collider.mask << ' '
+             << entity.collider.massKg << ' ' << entity.collider.linearDamping << ' '
+             << entity.collider.angularDamping << ' ' << (entity.collider.enableGravity ? 1 : 0)
+             << ' ' << entity.collider.dragCoefficient << ' ' << entity.collider.initialVelocity.x
+             << ' ' << entity.collider.initialVelocity.y << ' ' << entity.collider.initialVelocity.z
+             << '\n';
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
@@ -611,13 +689,22 @@ void Scene::save(const std::filesystem::path &path) const {
         if (const auto &d = entity.destructible) {
             if (const char *field = destructibleError(*d))
                 fail(std::string("entity destructible ") + field + " is out of range");
-            text << ' ' << (d->enabled ? 1 : 0) << ' ' << static_cast<int>(d->material) << ' '
-                 << d->health << ' ' << d->fragmentCount << ' ' << d->impulseThreshold << ' '
-                 << d->debrisLifetime << ' ' << d->debrisFade << ' ' << (d->debrisCollision ? 1 : 0)
-                 << ' ' << d->massScale << ' ' << d->breakImpulse << ' ' << d->spread << ' '
-                 << d->splinter << ' ' << (d->fractures ? 1 : 0);
+            text << ' ' << (d->enabled ? 1 : 0) << ' ' << std::quoted(d->preset) << ' '
+                 << d->healthScale << ' ' << static_cast<int>(d->anchor) << ' ' << d->cellSize;
         }
         text << '\n';
+        text << "explosive " << (entity.explosive ? 1 : 0);
+        if (const auto &e = entity.explosive) {
+            if (const char *field = explosiveError(*e))
+                fail(std::string("entity explosive ") + field + " is out of range");
+            text << ' ' << (e->enabled ? 1 : 0) << ' ' << e->radius << ' ' << e->damage << ' '
+                 << e->falloff << ' ' << e->impulse << ' ' << e->delay << ' '
+                 << std::quoted(e->effect) << ' ' << std::quoted(e->sound) << ' ' << e->shake;
+        }
+        text << '\n';
+        if (!validAssetReference(entity.collider.physicalMaterial, ".fpsphysmat"))
+            fail("entity physical material must be a project-relative .fpsphysmat reference");
+        text << "physical-material " << std::quoted(entity.collider.physicalMaterial) << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -770,6 +857,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string destructibleLine;
         if (!std::getline(file, destructibleLine))
             fail("entity destructible block is truncated");
+        std::string explosiveLine, materialLine;
+        if (!std::getline(file, explosiveLine) || !std::getline(file, materialLine))
+            fail("entity explosive/physical-material block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
         }
@@ -802,7 +892,6 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::uint32_t colliderTarget = 0;
         float friction = 0;
         float restitution = 0;
-        std::uint32_t surfaceId = 0;
         std::uint32_t layer = 0;
         std::uint32_t mask = 0;
         float massKg = 0;
@@ -814,8 +903,8 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::istringstream colliderStream(colliderLine);
         std::string colliderKeyword;
         colliderStream >> colliderKeyword >> shape >> motion >> collisionEnabled >> queryEnabled >>
-            colliderTarget >> friction >> restitution >> surfaceId >> layer >> mask >> massKg >>
-            linearDamping >> angularDamping >> gravity >> dragCoefficient >> initialVelocity.x >>
+            colliderTarget >> friction >> restitution >> layer >> mask >> massKg >> linearDamping >>
+            angularDamping >> gravity >> dragCoefficient >> initialVelocity.x >>
             initialVelocity.y >> initialVelocity.z;
         if (!colliderStream || !std::isfinite(friction) || friction < 0 || friction > 4 ||
             !std::isfinite(restitution) || restitution < 0 || restitution > 1 || layer == 0 ||
@@ -849,7 +938,7 @@ Scene Scene::load(const std::filesystem::path &path) {
         collider.target = colliderTarget;
         collider.friction = friction;
         collider.restitution = restitution;
-        collider.surfaceId = surfaceId;
+        collider.physicalMaterial = parsePhysicalMaterialLine(materialLine);
         collider.layer = layer;
         collider.mask = mask;
         collider.massKg = massKg;
@@ -938,6 +1027,7 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("malformed editor line: expected 'editor 0' or 'editor 1'");
         instance->solidInEditor = solid == 1;
         instance->destructible = parseDestructible(destructibleLine);
+        instance->explosive = parseExplosive(explosiveLine);
         lastId = id;
         scene.nextId = id + 1;
     }

@@ -6,31 +6,14 @@
 
 namespace fps::gameplay {
 
-// Presentation sound requests shared by weapon feedback (ADR 0046) and destruction (ADR 0047).
-// WeaponAudio binds each cue to its CC0 clip set; producers never own audio resources.
-enum class SoundCue : std::uint8_t {
-    Shot,
-    DryFire,
-    MagOut,
-    MagIn,
-    Bolt,
-    ImpactConcrete,
-    ImpactWood,
-    ImpactMetal,
-    ImpactTarget,
-    ShellCasing,
-    GlassBreak,
-    WoodBreak,
-    ConcreteBreak,
-    Count
-};
-
+// Presentation sound request (ADR 0048): a Sound Cue asset handle from GameplayContent plus where
+// and how loud. The cue owns its clip variations, volume/pitch ranges, attenuation, bus and
+// priority; `gain` and `pitch` multiply the cue's sampled values. Producers own no audio.
 struct SoundRequest {
-    SoundCue cue = SoundCue::Shot;
+    std::uint32_t cue = 0; // GameplayContent cue handle (0 = silent)
     core::Vec3 position;
     float gain = 1;
     float pitch = 1;
-    bool spatial = true;
 };
 
 } // namespace fps::gameplay

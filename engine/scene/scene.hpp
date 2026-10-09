@@ -37,6 +37,8 @@ struct Entity {
     // Destruction settings (ADR 0047). Empty = inherit the Blueprint's DestructibleComponent, or
     // not destructible for plain actors; a value overrides the Blueprint for this instance.
     std::optional<DestructibleComponent> destructible;
+    // Explosion settings (ADR 0048), with the same inherit/override rule as `destructible`.
+    std::optional<ExplosiveComponent> explosive;
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
@@ -105,7 +107,10 @@ class Scene {
     // block ends with an `editor <solid>` record (ADR 0041). v12 adds optional `world-light` and
     // FXAA's trailing world-post field; v1-v11 migrate with modern lighting defaults. v13 ends
     // each entity block with a `destructible` record (ADR 0047); v12 migrates to `destructible 0`.
-    static constexpr std::uint32_t formatVersion = 13;
+    // v14 (ADR 0048) drops the collider's numeric surface id for a `physical-material "<path>"`
+    // record, stores destructible overrides as a preset reference, and adds an `explosive`
+    // record; v13 surfaces and destructible materials migrate to the legacy asset paths.
+    static constexpr std::uint32_t formatVersion = 14;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

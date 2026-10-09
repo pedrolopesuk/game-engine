@@ -159,6 +159,16 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Visual Script Graph";
     case ResourceKind::AnimationGraph:
         return "Animation Graph";
+    case ResourceKind::PhysicalMaterial:
+        return "Physical Material";
+    case ResourceKind::Effect:
+        return "Effect";
+    case ResourceKind::SoundCue:
+        return "Sound Cue";
+    case ResourceKind::DestructionPreset:
+        return "Destruction Preset";
+    case ResourceKind::ProjectSettings:
+        return "Project Settings";
     }
     return "Unknown";
 }
@@ -288,14 +298,19 @@ struct ResourceManager::Impl {
         ResourceId id;
         id.kind = kind;
         id.relativePath = normalize(relative);
-        const auto prefix = kind == ResourceKind::Image            ? "image://"
-                            : kind == ResourceKind::Mesh           ? "mesh://"
-                            : kind == ResourceKind::Audio          ? "audio://"
-                            : kind == ResourceKind::Navigation     ? "nav://"
-                            : kind == ResourceKind::DataTable      ? "table://"
-                            : kind == ResourceKind::VisualScript   ? "script://"
-                            : kind == ResourceKind::AnimationGraph ? "animgraph://"
-                                                                   : "gameobject://";
+        const auto prefix = kind == ResourceKind::Image               ? "image://"
+                            : kind == ResourceKind::Mesh              ? "mesh://"
+                            : kind == ResourceKind::Audio             ? "audio://"
+                            : kind == ResourceKind::Navigation        ? "nav://"
+                            : kind == ResourceKind::DataTable         ? "table://"
+                            : kind == ResourceKind::VisualScript      ? "script://"
+                            : kind == ResourceKind::AnimationGraph    ? "animgraph://"
+                            : kind == ResourceKind::PhysicalMaterial  ? "physmat://"
+                            : kind == ResourceKind::Effect            ? "fx://"
+                            : kind == ResourceKind::SoundCue          ? "cue://"
+                            : kind == ResourceKind::DestructionPreset ? "destruct://"
+                            : kind == ResourceKind::ProjectSettings   ? "settings://"
+                                                                      : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
     }
@@ -309,6 +324,18 @@ struct ResourceManager::Impl {
         constexpr std::string_view tablePrefix = "table://";
         constexpr std::string_view scriptPrefix = "script://";
         constexpr std::string_view animationGraphPrefix = "animgraph://";
+        constexpr std::pair<std::string_view, ResourceKind> contentPrefixes[]{
+            {"physmat://", ResourceKind::PhysicalMaterial},
+            {"fx://", ResourceKind::Effect},
+            {"cue://", ResourceKind::SoundCue},
+            {"destruct://", ResourceKind::DestructionPreset},
+            {"settings://", ResourceKind::ProjectSettings}};
+        for (const auto &[prefix, contentKind] : contentPrefixes)
+            if (value.starts_with(prefix)) {
+                const auto id = identify(contentKind, value.substr(prefix.size()));
+                if (id.value == value)
+                    return id;
+            }
         if (value.starts_with(imagePrefix)) {
             const auto id = identify(ResourceKind::Image, value.substr(imagePrefix.size()));
             if (id.value == value)
@@ -534,12 +561,17 @@ struct ResourceManager::Impl {
                                            extension == ".jpg" || extension == ".jpeg")
             : kind == ResourceKind::Mesh
                 ? (extension == ".fpsmesh" || extension == ".gltf" || extension == ".glb")
-            : kind == ResourceKind::GameObject   ? extension == ".fpsobj"
-            : kind == ResourceKind::Audio        ? extension == ".wav"
-            : kind == ResourceKind::Navigation   ? extension == ".fpsnav"
-            : kind == ResourceKind::DataTable    ? extension == ".fpstable"
-            : kind == ResourceKind::VisualScript ? extension == ".fpsgraph"
-                                                 : extension == ".fpanim";
+            : kind == ResourceKind::GameObject        ? extension == ".fpsobj"
+            : kind == ResourceKind::Audio             ? extension == ".wav"
+            : kind == ResourceKind::Navigation        ? extension == ".fpsnav"
+            : kind == ResourceKind::DataTable         ? extension == ".fpstable"
+            : kind == ResourceKind::VisualScript      ? extension == ".fpsgraph"
+            : kind == ResourceKind::PhysicalMaterial  ? extension == ".fpsphysmat"
+            : kind == ResourceKind::Effect            ? extension == ".fpsfx"
+            : kind == ResourceKind::SoundCue          ? extension == ".fpscue"
+            : kind == ResourceKind::DestructionPreset ? extension == ".fpsdestruct"
+            : kind == ResourceKind::ProjectSettings   ? extension == ".fpssettings"
+                                                      : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,
                                   std::string("unsupported ") + resourceKindName(kind) +
@@ -1058,8 +1090,8 @@ ResourceManager::loadDataTable(const std::filesystem::path &relativePath) {
 
 ResourceSnapshot<GraphSource>
 ResourceManager::loadGraph(ResourceKind kind, const std::filesystem::path &relativePath) {
-    if (kind != ResourceKind::VisualScript && kind != ResourceKind::AnimationGraph)
-        throw std::invalid_argument("graph resource kind must be VisualScript or AnimationGraph");
+    if (!isTextResourceKind(kind))
+        throw std::invalid_argument("text resource kind must be a graph or gameplay content kind");
     try {
         return impl->load<GraphSource>(identify(kind, relativePath), false, loadGraphSource);
     } catch (const ResourceFailure &error) {
@@ -1068,7 +1100,7 @@ ResourceManager::loadGraph(ResourceKind kind, const std::filesystem::path &relat
                                                                      : ResourceState::Failed;
         result.info.diagnostic = {
             error.code, "load graph", error.what(),
-            "Use a project-relative .fpsgraph or .fpanim under the asset root."};
+            "Use a project-relative graph or gameplay content document under the asset root."};
         result.info.transitions = {ResourceState::Missing, ResourceState::Loading,
                                    result.info.state};
         return result;
@@ -1173,8 +1205,8 @@ ResourceManager::reloadDataTable(const std::filesystem::path &relativePath) {
 
 ResourceSnapshot<GraphSource>
 ResourceManager::reloadGraph(ResourceKind kind, const std::filesystem::path &relativePath) {
-    if (kind != ResourceKind::VisualScript && kind != ResourceKind::AnimationGraph)
-        throw std::invalid_argument("graph resource kind must be VisualScript or AnimationGraph");
+    if (!isTextResourceKind(kind))
+        throw std::invalid_argument("text resource kind must be a graph or gameplay content kind");
     try {
         return impl->load<GraphSource>(identify(kind, relativePath), true, loadGraphSource);
     } catch (const ResourceFailure &error) {

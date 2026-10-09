@@ -1,22 +1,32 @@
 #include "engine/audio/audio-system.hpp"
-#include "engine/physics/world.hpp"
-#include "engine/resources/audio-clip.hpp"
+#include "engine/resources/resource-manager.hpp"
+#include "engine/scene/game-object-blueprint.hpp"
 #include "gameplay/fps/combat.hpp"
-#include "gameplay/fps/weapon-audio.hpp"
+#include "gameplay/fps/destruction.hpp"
+#include "gameplay/fps/effects.hpp"
+#include "gameplay/fps/gameplay-content.hpp"
+#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Data-driven weapon feedback (ADR 0046/0048): the effect runtime plays Effect assets with the
+// counts, lifetimes and pool caps the data specifies; surfaces come only from Physical Materials.
 
 namespace {
 
 using namespace fps::gameplay;
 using fps::core::Vec3;
+namespace scene = fps::scene;
 
 void require(bool condition, const std::string &message) {
     if (!condition)
@@ -28,11 +38,131 @@ float distance(Vec3 a, Vec3 b) {
                      (a.z - b.z) * (a.z - b.z));
 }
 
-FeedbackView viewWithShot(Vec3 end, bool hit, std::uint64_t entity = 0, std::uint32_t target = 0) {
+std::size_t countSounds(std::span<const SoundRequest> sounds, std::uint32_t cue) {
+    return static_cast<std::size_t>(std::count_if(
+        sounds.begin(), sounds.end(), [&](const SoundRequest &s) { return s.cue == cue; }));
+}
+
+// --- Effect runtime driven purely by asset values ---------------------------------------------
+
+scene::EmitterAsset burst(int count, float minLife, float maxLife) {
+    scene::EmitterAsset emitter;
+    emitter.type = scene::EmitterType::Burst;
+    emitter.count = {static_cast<float>(count), static_cast<float>(count)};
+    emitter.lifetime = {minLife, maxLife};
+    emitter.speed = {1, 2};
+    emitter.gravity = 0;
+    return emitter;
+}
+
+void effectRuntimeFollowsAssets() {
+    scene::ProjectSettingsAsset settings;
+    settings.maxParticles = 10;
+    settings.maxDecals = 3;
+    settings.maxTracers = 2;
+    settings.maxFlashParts = 1;
+    auto content = std::make_shared<GameplayContent>(settings);
+    scene::EffectAsset sparks;
+    sparks.name = "Sparks";
+    sparks.emitters.push_back(burst(4, .2f, .3f));
+    const auto sparksHandle = content->addEffect("fx/sparks.fpsfx", sparks);
+    scene::EffectAsset decal;
+    decal.name = "Hole";
+    scene::EmitterAsset hole;
+    hole.type = scene::EmitterType::Decal;
+    hole.lifetime = {0, 0};
+    decal.emitters.push_back(hole);
+    const auto decalHandle = content->addEffect("fx/hole.fpsfx", decal);
+    scene::EffectAsset delayed;
+    delayed.name = "Delayed";
+    auto late = burst(2, 1, 1);
+    late.delay = {.5f, .5f};
+    delayed.emitters.push_back(late);
+    auto never = burst(5, 1, 1);
+    never.probability = 0;
+    delayed.emitters.push_back(never);
+    const auto delayedHandle = content->addEffect("fx/delayed.fpsfx", delayed);
+
+    EffectSystem system(content, 11);
+    EffectSpawn spawn;
+    spawn.effect = sparksHandle;
+    spawn.position = {0, 1, 0};
+    system.spawn(spawn);
+    require(system.activeParticles() == 4, "count comes from the emitter's count range");
+    for (const float life : system.particleLifetimes())
+        require(life >= .2f && life <= .3f, "lifetimes are sampled inside the asset's range");
+    system.spawn(spawn);
+    system.spawn(spawn);
+    require(system.activeParticles() == 10, "the particle pool is capped by project settings");
+    system.advance(.31f);
+    require(system.activeParticles() == 0, "every particle expires by its maximum lifetime");
+
+    spawn.effect = decalHandle;
+    for (int i = 0; i < 5; ++i)
+        system.spawn(spawn);
+    require(system.activeDecals() == 3, "decals recycle inside the settings' decal budget");
+    spawn.decals = false;
+    system.reset();
+    system.spawn(spawn);
+    require(system.activeDecals() == 0, "decal emitters skip movable/breakable surfaces");
+
+    spawn.effect = delayedHandle;
+    spawn.decals = true;
+    system.spawn(spawn);
+    require(system.activeParticles() == 0, "delayed emitters wait; probability 0 never fires");
+    system.advance(.3f);
+    require(system.activeParticles() == 0, "still waiting before the spawn delay");
+    system.advance(.3f);
+    require(system.activeParticles() == 2, "the delayed emitter appears after its delay");
+
+    // Sounds queue with their delay and are emitted once.
+    system.reset();
+    system.playSound(5, {0, 0, 0}, .25f);
+    system.advance(.1f);
+    require(system.sounds().empty() && system.pendingSounds() == 1, "sound waits for its delay");
+    system.advance(.2f);
+    require(system.sounds().size() == 1 && system.sounds()[0].cue == 5, "then plays once");
+    system.advance(.1f);
+    require(system.sounds().empty(), "a played sound is not repeated");
+    bool threw = false;
+    try {
+        system.advance(-1);
+    } catch (const std::invalid_argument &) {
+        threw = true;
+    }
+    require(threw, "negative steps are rejected");
+}
+
+// --- Weapon feedback with the shipped sandbox content -----------------------------------------
+
+struct Shipped {
+    std::shared_ptr<GameplayContent> content;
+    scene::WeaponComponent weapon;
+};
+
+Shipped loadShipped(const std::filesystem::path &assets) {
+    fps::resources::ResourceManager resources(assets);
+    Shipped shipped;
+    shipped.weapon = scene::loadWeaponComponent(resources, "test-rifle.fpsobj");
+    std::vector<std::string> diagnostics;
+    const std::array<scene::WeaponComponent, 1> weapons{shipped.weapon};
+    std::vector<scene::Entity> entities(4);
+    entities[0].collider.physicalMaterial = "physics/materials/target.fpsphysmat";
+    entities[0].destructible = scene::DestructibleComponent{};
+    entities[0].destructible->preset = "destruction/wood.fpsdestruct";
+    entities[1].collider.physicalMaterial = "physics/materials/metal.fpsphysmat";
+    entities[2].collider.physicalMaterial = "physics/materials/glass.fpsphysmat";
+    entities[3].collider.physicalMaterial = "physics/materials/wood.fpsphysmat";
+    shipped.content = loadGameplayContent(resources, entities, weapons, diagnostics);
+    require(diagnostics.empty(), "shipped content loads without diagnostics: " +
+                                     (diagnostics.empty() ? std::string() : diagnostics.front()));
+    return shipped;
+}
+
+FeedbackView viewWithShot(Vec3 end, bool hit, std::uint32_t surface, std::uint64_t entity = 0,
+                          std::uint32_t target = 0) {
     FeedbackView view;
     view.camera.position = {0, 1.6f, 0};
-    view.camera.yaw = 0;
-    view.camera.pitch = 0;
     view.muzzle = {.1f, 1.5f, -.5f};
     view.weapon = {29, 90, false, 0, 0};
     CombatEvents::Shot shot;
@@ -41,6 +171,7 @@ FeedbackView viewWithShot(Vec3 end, bool hit, std::uint64_t entity = 0, std::uin
     shot.direction = {0, 0, -1};
     shot.normal = {0, 0, 1};
     shot.entity = entity;
+    shot.surfaceId = surface;
     shot.target = target;
     shot.damaged = target != 0;
     view.combat.shots = 1;
@@ -48,257 +179,171 @@ FeedbackView viewWithShot(Vec3 end, bool hit, std::uint64_t entity = 0, std::uin
     return view;
 }
 
-std::size_t countSounds(const WeaponFeedback &feedback, SoundCue cue) {
-    const auto sounds = feedback.sounds();
-    return static_cast<std::size_t>(std::count_if(
-        sounds.begin(), sounds.end(), [&](const SoundRequest &s) { return s.cue == cue; }));
-}
-
-fps::scene::Entity box(std::uint64_t id, std::string name, Vec3 position, Vec3 scale,
-                       fps::scene::ColliderMotion motion) {
-    fps::scene::Entity entity;
-    entity.id = id;
-    entity.name = std::move(name);
-    entity.transform.position = position;
-    entity.transform.scale = scale;
-    entity.collider.motion = motion;
-    return entity;
-}
-
-void surfaceClassification() {
-    require(classifySurface(0, 7, "concrete wall") == SurfaceKind::Target,
-            "damageable targets always classify as Target");
-    require(classifySurface(surfaceWood, 0, "Steel Barrel") == SurfaceKind::Wood,
-            "an explicit surface id wins over the name hint");
-    require(classifySurface(surfaceMetal, 0, "") == SurfaceKind::Metal, "surface id 3 is metal");
-    require(classifySurface(surfaceFlesh, 0, "") == SurfaceKind::Target, "surface id 4 is flesh");
-    require(classifySurface(0, 0, "Wooden Crate third-party/polyhaven/wooden_crate_01") ==
-                SurfaceKind::Wood,
-            "crate/wood hints classify as wood");
-    require(classifySurface(0, 0, "Steel Barrel barrel_03.gltf") == SurfaceKind::Metal,
-            "barrel/steel hints classify as metal");
-    require(classifySurface(0, 0, "Arena Wall") == SurfaceKind::Concrete,
-            "unknown static geometry defaults to concrete");
-}
-
-void tracerTravelAndExpiry() {
-    WeaponFeedback feedback(7);
+void weaponEffectsFromAssets(const Shipped &shipped) {
+    const auto &content = *shipped.content;
+    WeaponFeedback feedback(shipped.content, 7);
+    feedback.setWeapon(shipped.weapon);
+    const auto concrete = content.materialHandle("physics/materials/concrete.fpsphysmat");
+    require(concrete != 0 && content.defaultMaterial() == concrete,
+            "the project default physical material is concrete");
     const Vec3 end{.1f, 1.5f, -60.5f};
-    feedback.advance(viewWithShot(end, true), 1.f / 60);
-    require(feedback.activeTracers() == 1, "a shot spawns one tracer");
-    require(feedback.activeFlashes() == 1, "a shot spawns one muzzle flash");
+    feedback.advance(viewWithShot(end, true, concrete), 1.f / 60);
+    const auto *flash = content.effect(content.effectHandle(shipped.weapon.muzzleEffect));
+    require(flash && feedback.activeFlashes() == flash->emitters.size(),
+            "the muzzle flash spawns one part per flash emitter of its asset");
+    require(feedback.activeTracers() == 1, "the tracer asset spawns one streak");
+    require(feedback.activeDecals() == 1, "concrete's decal effect leaves a bullet hole");
+    const auto fire = content.cueHandle(shipped.weapon.fireSound);
+    require(countSounds(feedback.sounds(), fire) == 1, "the weapon's fire cue plays once");
     const Vec3 muzzle{.1f, 1.5f, -.5f};
     const auto first = feedback.tracerHead(0);
-    require(distance(first, muzzle) < 2.f, "the tracer starts at the muzzle, not at the target");
-    require(countSounds(feedback, SoundCue::Shot) == 1, "a shot requests one gunshot sound");
+    require(distance(first, muzzle) < 2.f, "the tracer starts at the muzzle");
     FeedbackView idle;
     idle.camera.position = {0, 1.6f, 0};
     idle.muzzle = muzzle;
     feedback.advance(idle, 1.f / 60);
-    const auto second = feedback.tracerHead(0);
-    const float travelled = distance(second, muzzle) - distance(first, muzzle);
-    require(std::abs(travelled - WeaponFeedback::tracerSpeed / 60) < .05f,
-            "the tracer head travels at tracerSpeed toward the hit");
-    require(feedback.activeFlashes() == 1, "flash is still lit after one frame");
-    for (int i = 0; i < 3; ++i)
+    const auto *tracerAsset = content.effect(content.effectHandle(shipped.weapon.tracerEffect));
+    const float speed = tracerAsset->emitters.front().speed.min;
+    require(std::abs(distance(feedback.tracerHead(0), muzzle) - distance(first, muzzle) -
+                     speed / 60) < .05f,
+            "the tracer head travels at the asset's speed");
+    // Casing cue arrives with its effect's sound delay; impact cue after its distance delay.
+    const auto casing = content.cueHandle("audio/cues/shell-casing.fpscue");
+    const auto impact = content.cueHandle("audio/cues/impact-concrete.fpscue");
+    int casingFrames = 0, impactFrames = 0;
+    for (int frame = 1; frame <= 60; ++frame) {
         feedback.advance(idle, 1.f / 60);
-    require(feedback.activeFlashes() == 0, "muzzle flash expires after ~50 ms");
-    int frames = 0;
-    while (feedback.activeTracers() > 0 && frames < 120) {
-        feedback.advance(idle, 1.f / 60);
-        ++frames;
+        if (countSounds(feedback.sounds(), casing))
+            casingFrames = frame;
+        if (countSounds(feedback.sounds(), impact))
+            impactFrames = frame;
     }
-    require(feedback.activeTracers() == 0, "the tracer expires once it reaches the impact");
-    require(frames >= 4 && frames < 20, "a 60 m tracer is visible for a few frames");
-    // Pausing (zero step) freezes everything.
-    feedback.advance(viewWithShot(end, false), 1.f / 60);
-    const auto before = feedback.tracerHead(0);
-    feedback.advance(idle, 0);
-    require(distance(before, feedback.tracerHead(0)) < 1e-5f, "a zero step freezes tracers");
-    bool threw = false;
-    try {
-        feedback.advance(idle, -1);
-    } catch (const std::invalid_argument &) {
-        threw = true;
-    }
-    require(threw, "negative steps are rejected");
+    require(casingFrames >= 20 && casingFrames <= 35, "the casing lands after .38-.55 s");
+    require(impactFrames >= 5 && impactFrames <= 9, "the impact is heard after ~.12 s");
+    require(feedback.activeFlashes() == 0 && feedback.activeTracers() == 0,
+            "flash and tracer expire by their asset lifetimes");
+    require(feedback.activeDecals() == 1, "a permanent decal (lifetime 0) stays");
 }
 
-void particlesAndDecals() {
-    WeaponFeedback feedback(11);
-    const std::vector<fps::scene::Entity> scene{
-        box(1, "Arena Wall", {0, 1, -10}, {10, 2, .2f}, fps::scene::ColliderMotion::Static),
-        box(2, "Wooden Crate", {2, .5f, -5}, {1, 1, 1}, fps::scene::ColliderMotion::Dynamic)};
-    feedback.setScene(scene);
-    FeedbackView idle;
-    idle.camera.position = {0, 1.6f, 0};
-    idle.muzzle = {.1f, 1.5f, -.5f};
-
-    feedback.advance(viewWithShot({0, 1.5f, -9.9f}, true, 1), 1.f / 60);
-    require(feedback.activeParticles() > 2, "an impact spawns a particle burst");
-    require(feedback.activeDecals() == 1, "a static hit leaves a bullet hole");
-    require(countSounds(feedback, SoundCue::ImpactConcrete) == 0,
-            "impact sound is delayed slightly behind the shot");
-    feedback.advance(idle, .05f);
-    require(countSounds(feedback, SoundCue::ImpactConcrete) == 1,
-            "an untagged wall plays the concrete impact");
-
-    feedback.advance(viewWithShot({2, .5f, -4.5f}, true, 2), 1.f / 60);
-    require(feedback.activeDecals() == 1, "moving props never receive floating decals");
-    feedback.advance(idle, .05f);
-    require(countSounds(feedback, SoundCue::ImpactWood) == 1, "the crate plays a wood impact");
-
-    feedback.advance(viewWithShot({0, 1.5f, -3}, true, 0, 5), 1.f / 60);
-    require(feedback.hitMarkerSeconds() > 0, "a damaging hit shows the hit marker");
-    require(feedback.activeDecals() == 1, "targets never receive decals");
-
-    // Particles fall and expire; decals persist.
-    for (int i = 0; i < 90; ++i)
-        feedback.advance(idle, 1.f / 60);
-    require(feedback.activeParticles() == 0, "every particle expires within its lifetime");
-    require(feedback.activeDecals() == 1, "bullet holes persist");
-    require(feedback.hitMarkerSeconds() == 0, "the hit marker fades");
-    require(countSounds(feedback, SoundCue::ShellCasing) == 0, "casings already landed");
-
-    // Ring buffers stay bounded under sustained fire.
-    for (int i = 0; i < 200; ++i)
-        feedback.advance(viewWithShot({static_cast<float>(i % 20) * .1f, 1.5f, -9.9f}, true, 1),
-                         1.f / 60);
-    require(feedback.activeDecals() == WeaponFeedback::maxDecals,
-            "the decal ring buffer caps at maxDecals");
-    require(feedback.activeParticles() <= WeaponFeedback::maxParticles, "particle pool is capped");
-    require(feedback.activeTracers() <= WeaponFeedback::maxTracers, "tracer pool is capped");
-    const auto &entities = feedback.entities();
-    require(entities.size() <= WeaponFeedback::maxTracers + WeaponFeedback::maxFlashes * 3 +
-                                   WeaponFeedback::maxParticles + WeaponFeedback::maxDecals,
-            "render entities stay within the pool budget");
-    for (const auto &entity : entities) {
-        require(entity.id >= weaponFeedbackBaseId, "feedback entities use the reserved id range");
-        require(entity.collider.shape == fps::scene::ColliderShape::None &&
-                    !entity.collider.queryEnabled,
-                "feedback entities never collide or block shots");
-        require(std::isfinite(entity.transform.rotation.x) &&
-                    std::isfinite(entity.transform.rotation.y) &&
-                    std::isfinite(entity.transform.rotation.z),
-                "feedback orientation is finite");
+void surfacesComeOnlyFromMaterials(const Shipped &shipped) {
+    const auto &content = *shipped.content;
+    // Entity names that used to drive guessing ("crate", "barrel", "window") are irrelevant.
+    std::vector<scene::Entity> entities(3);
+    entities[0].id = 2;
+    entities[0].name = "WoodenCrateBarrelWindow";
+    entities[1].id = 3;
+    entities[1].name = "Wall";
+    entities[1].collider.physicalMaterial = "physics/materials/metal.fpsphysmat";
+    entities[2].id = 4;
+    entities[2].name = "Pane";
+    entities[2].collider.physicalMaterial = "physics/materials/glass.fpsphysmat";
+    content.prepare(entities);
+    const auto concrete = content.materialHandle("physics/materials/concrete.fpsphysmat");
+    const auto metal = content.materialHandle("physics/materials/metal.fpsphysmat");
+    require(entities[0].collider.surfaceId == concrete,
+            "an unassigned collider gets the project default, whatever its name says");
+    require(entities[1].collider.surfaceId == metal &&
+                entities[1].collider.friction == content.material(metal)->friction,
+            "an assigned material decides surface and friction");
+    require(content.material(entities[2].collider.surfaceId)->surface == scene::SurfaceType::Glass,
+            "glass resolves through its material asset");
+    // Feedback chooses impact cues purely from the surface slot.
+    WeaponFeedback feedback(shipped.content, 3);
+    feedback.setWeapon(shipped.weapon);
+    feedback.setScene(entities);
+    const auto metalCue = content.materialLinks(metal).impactSound;
+    const auto concreteCue = content.materialLinks(concrete).impactSound;
+    feedback.advance(viewWithShot({0, 1, -3}, true, metal, 3), 1.f / 60);
+    bool heardMetal = false, heardConcrete = false;
+    for (int frame = 0; frame < 20; ++frame) {
+        heardMetal = heardMetal || countSounds(feedback.sounds(), metalCue) > 0;
+        heardConcrete = heardConcrete || countSounds(feedback.sounds(), concreteCue) > 0;
+        feedback.advance({}, 1.f / 60);
     }
-    const auto shake = feedback.shake();
-    require(shake.fovScale > 1 && std::isfinite(shake.pitch), "sustained fire shakes the camera");
+    require(heardMetal && !heardConcrete, "a metal surface slot plays the metal impact cue");
+    // Targets and movable/breakable surfaces never get decals.
+    const auto target = content.materialHandle("physics/materials/target.fpsphysmat");
     feedback.reset();
-    require(feedback.activeDecals() == 0 && feedback.entities().empty(),
-            "reset clears all effects");
+    feedback.advance(viewWithShot({0, 1, -3}, true, target, 9, 1), 1.f / 60);
+    require(feedback.activeDecals() == 0 && feedback.hitMarkerSeconds() > 0,
+            "target hits show the hit marker and leave no decal");
+    std::vector<scene::Entity> movable(1);
+    movable[0].id = 5;
+    movable[0].collider.motion = scene::ColliderMotion::Dynamic;
+    feedback.setScene(movable);
+    feedback.advance(viewWithShot({0, 1, -3}, true, concrete, 5), 1.f / 60);
+    require(feedback.activeDecals() == 0, "dynamic props get particles only");
+    feedback.advance(viewWithShot({0, 1, -3}, true, concrete, destructionCellBaseId + 3), 1.f / 60);
+    require(feedback.activeDecals() == 0,
+            "runtime destruction bodies (cell runs, debris) never receive decals");
 }
 
-void reloadAndDryFireSounds() {
-    WeaponFeedback feedback(3);
-    FeedbackView view;
-    view.camera.position = {0, 1.6f, 0};
-    view.reloadSeconds = 2;
-    view.weapon = {0, 60, true, 2, 0};
-    std::size_t magOut = 0, magIn = 0, bolt = 0;
-    for (int i = 0; i <= 120; ++i) {
-        view.weapon.reloadRemaining = 2 - i / 60.f;
-        feedback.advance(view, 1.f / 60);
-        magOut += countSounds(feedback, SoundCue::MagOut);
-        magIn += countSounds(feedback, SoundCue::MagIn);
-        bolt += countSounds(feedback, SoundCue::Bolt);
+void tracerEveryAndReloadCues(const Shipped &shipped) {
+    auto weapon = shipped.weapon;
+    weapon.tracerEvery = 3;
+    WeaponFeedback feedback(shipped.content, 5);
+    feedback.setWeapon(weapon);
+    const auto concrete = shipped.content->defaultMaterial();
+    int tracers = 0;
+    for (int shot = 0; shot < 6; ++shot) {
+        const auto before = feedback.activeTracers();
+        feedback.advance(viewWithShot({0, 1.5f, -80}, true, concrete), 1.f / 600);
+        tracers += feedback.activeTracers() > before ? 1 : 0;
     }
-    require(magOut == 1 && magIn == 1 && bolt == 1, "a reload plays mag out, mag in and bolt once");
-    view.weapon = {0, 0, false, 0, 0};
-    view.combat.dryFire = true;
-    feedback.advance(view, 1.f / 60);
-    require(countSounds(feedback, SoundCue::DryFire) == 1, "an empty trigger pull clicks");
+    require(tracers == 2, "tracer-every 3 draws a tracer on shots 1 and 4 only");
+    // Reload choreography cues at the documented marks, each exactly once.
+    const auto &content = *shipped.content;
+    const std::array cues{content.cueHandle(weapon.reloadOutSound),
+                          content.cueHandle(weapon.reloadInSound),
+                          content.cueHandle(weapon.reloadBoltSound)};
+    std::array<int, 3> heard{};
+    FeedbackView reload;
+    reload.weapon.reloading = true;
+    for (int frame = 0; frame <= 120; ++frame) {
+        reload.weapon.reloadRemaining = 2 - frame / 60.f;
+        reload.reloadSeconds = 2;
+        feedback.advance(reload, 1.f / 60);
+        for (std::size_t i = 0; i < cues.size(); ++i)
+            heard[i] += static_cast<int>(countSounds(feedback.sounds(), cues[i]));
+    }
+    require(heard == std::array<int, 3>{1, 1, 1}, "mag out, mag in and bolt play once each");
+    FeedbackView dry;
+    dry.combat.dryFire = true;
+    feedback.advance(dry, 1.f / 60);
+    require(countSounds(feedback.sounds(), content.cueHandle(weapon.dryFireSound)) == 1,
+            "an empty trigger pull plays the dry-fire cue");
+    require(feedback.shake().fovScale >= 1, "shake stays well formed");
 }
 
-void impulsesAndCombatSurface() {
-    using fps::scene::ColliderMotion;
-    std::vector<fps::scene::Entity> scene{
-        box(10, "Floor", {0, -.5f, 0}, {40, 1, 40}, ColliderMotion::Static),
-        box(11, "Crate", {0, .5f, -6}, {1, 1, 1}, ColliderMotion::Dynamic),
-        box(12, "Lift", {3, .5f, -6}, {1, 1, 1}, ColliderMotion::Kinematic),
-        box(13, "Wall", {-3, .5f, -6}, {1, 1, 1}, ColliderMotion::Static)};
-    fps::physics::World world(scene, {{0, 0, 3}});
-    fps::scene::WeaponComponent weapon;
-    weapon.damage = 10;
-    weapon.fireInterval = .1f;
-    weapon.magazine = 2;
-    weapon.reserve = 0;
-    weapon.reloadSeconds = 1;
-    weapon.range = 100;
-    Combat combat(weapon, std::vector<float>{100});
-    const auto events = combat.tick(world, {0, .5f, 0}, {0, 0, -1}, true, false, 1.f / 60);
-    require(events.shots == 1 && events.shotEnds.size() == 1 && events.shotEnds[0].hit,
-            "the shot hits the crate");
-    const auto &shot = events.shotEnds[0];
-    require(shot.entity == 11, "the shot reports the hit entity");
-    require(shot.normal.z > .9f, "the hit normal faces the shooter");
-    require(std::abs(shot.end.z + 5.5f) < .01f, "the hit point is on the crate face");
-
-    require(applyShotImpulses(world, events) == 1, "the dynamic crate is pushed");
-    const auto velocity = world.bodyVelocity(11);
-    require(velocity && velocity->z < -.1f, "the crate moves along the shot");
-
-    CombatEvents others;
-    for (const std::uint64_t entity : {12ull, 13ull, 10ull, 999ull}) {
-        CombatEvents::Shot s;
-        s.hit = true;
-        s.entity = entity;
-        s.end = {0, .5f, -5.5f};
-        s.direction = {0, 0, -1};
-        others.shotEnds.push_back(s);
+void soundCuesFromAssets(const std::filesystem::path &assets, const Shipped &shipped) {
+    fps::resources::ResourceManager resources(assets);
+    SoundCuePlayer player(9);
+    const auto missing = player.load(resources, shipped.content);
+    require(missing.empty(), "every shipped cue clip is a valid CC0 WAV");
+    const auto &content = *shipped.content;
+    for (std::uint32_t cue = 1; cue <= content.cueCount(); ++cue)
+        require(player.loaded(cue), "cue loaded: " + content.cuePath(cue));
+    const auto shot = content.cueHandle(shipped.weapon.fireSound);
+    const auto *asset = content.cue(shot);
+    std::vector<std::size_t> clips;
+    for (int i = 0; i < 4; ++i) {
+        const auto resolved = player.resolve({shot, {1, 2, 3}, 1, 1});
+        require(resolved && !resolved->options.spatial && resolved->options.priority == 20,
+                "the rifle shot cue is non-spatial and top priority");
+        require(resolved->options.gain >= asset->volume.min - 1e-4f &&
+                    resolved->options.gain <= asset->volume.max + 1e-4f &&
+                    resolved->options.pitch >= asset->pitch.min - 1e-4f &&
+                    resolved->options.pitch <= asset->pitch.max + 1e-4f,
+                "volume and pitch are sampled from the cue's ranges");
+        clips.push_back(resolved->clip);
     }
-    require(applyShotImpulses(world, others) == 0,
-            "static, kinematic and unknown bodies never receive impulses");
-    require(!world.applyImpulse(13, {-3, .5f, -5.5f}, {0, 0, -10}),
-            "applyImpulse refuses static bodies");
-
-    const auto light = shotImpulse({0, 0, -1}, 4);
-    const auto heavy = shotImpulse({0, 0, -1}, 400);
-    require(std::abs(light.z / 4) > std::abs(heavy.z / 400),
-            "light props get a larger velocity change than heavy ones");
-    require(std::abs(heavy.z / 400) >= .25f - 1e-4f && std::abs(light.z / 4) <= 6 + 1e-4f,
-            "velocity change stays within the clamp");
-    const auto none = shotImpulse({0, 0, -1}, 0);
-    require(none.x == 0 && none.y == 0 && none.z == 0, "zero mass yields no impulse");
-
-    // Dry fire: empty magazine with no reserve clicks on the press edge only.
-    (void)combat.tick(world, {0, .5f, 0}, {0, 0, -1}, false, false, 1.f / 60);
-    (void)combat.tick(world, {0, .5f, 0}, {0, 0, -1}, true, false, .2f);
-    require(combat.weapon().magazine == 0, "magazine emptied");
-    (void)combat.tick(world, {0, .5f, 0}, {0, 0, -1}, false, false, 1.f / 60);
-    const auto click = combat.tick(world, {0, .5f, 0}, {0, 0, -1}, true, false, 1.f / 60);
-    require(click.dryFire, "pressing the trigger on an empty weapon dry-fires");
-    const auto held = combat.tick(world, {0, .5f, 0}, {0, 0, -1}, true, false, 1.f / 60);
-    require(!held.dryFire, "holding the trigger does not repeat the click");
-}
-
-void audioPitchAndAssets(const std::filesystem::path &assets) {
-    auto clip = std::make_shared<fps::resources::AudioClip>();
-    clip->sampleRate = 48000;
-    clip->frameCount = 4800;
-    clip->durationSeconds = .1;
-    clip->pcm.assign(4800, 1000);
-    fps::audio::AudioSystem audio(false);
-    const auto normal = audio.play(clip, {.pitch = 1});
-    const auto fast = audio.play(clip, {.pitch = 2});
-    require(normal && fast, "pitched voices start");
-    std::vector<float> block(2600 * 2);
-    audio.renderOffline(block);
-    require(audio.state(fast.handle) == fps::audio::PlaybackState::Completed,
-            "pitch 2 plays a clip in half the time");
-    require(audio.state(normal.handle) == fps::audio::PlaybackState::Playing,
-            "pitch 1 keeps the original duration");
-    require(!audio.play(clip, {.pitch = 3}), "out-of-range pitch is rejected");
-
-    for (std::size_t cue = 0; cue < static_cast<std::size_t>(SoundCue::Count); ++cue) {
-        const auto paths = WeaponAudio::clipPaths(static_cast<SoundCue>(cue));
-        require(!paths.empty(), "every sound cue has at least one clip");
-        for (const auto &path : paths) {
-            const auto loaded = fps::resources::loadAudioClip(assets, path);
-            require(loaded.frameCount > 0 && loaded.durationSeconds < 2,
-                    "weapon clip must be a short mono PCM16 WAV: " + path);
-        }
-    }
+    require(clips[0] != clips[1] && clips[0] == clips[2], "round-robin cycles the variations");
+    const auto impact = content.cueHandle("audio/cues/impact-metal.fpscue");
+    const auto resolved = player.resolve({impact, {1, 2, 3}, .5f, 1});
+    require(resolved && resolved->options.spatial &&
+                resolved->options.gain <= content.cue(impact)->volume.max * .5f + 1e-4f,
+            "spatial cues carry position and request gain scaling");
+    require(!player.resolve({0, {}, 1, 1}), "cue 0 is silent");
 }
 
 } // namespace
@@ -306,12 +351,12 @@ void audioPitchAndAssets(const std::filesystem::path &assets) {
 int main(int argc, char **argv) {
     try {
         require(argc == 2, "Usage: fps_weapon_feedback_tests <source-assets-root>");
-        surfaceClassification();
-        tracerTravelAndExpiry();
-        particlesAndDecals();
-        reloadAndDryFireSounds();
-        impulsesAndCombatSurface();
-        audioPitchAndAssets(argv[1]);
+        effectRuntimeFollowsAssets();
+        const auto shipped = loadShipped(argv[1]);
+        weaponEffectsFromAssets(shipped);
+        surfacesComeOnlyFromMaterials(shipped);
+        tracerEveryAndReloadCues(shipped);
+        soundCuesFromAssets(argv[1], shipped);
         std::cout << "weapon feedback verified\n";
         return 0;
     } catch (const std::exception &error) {

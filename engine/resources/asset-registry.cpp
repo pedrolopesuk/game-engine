@@ -61,6 +61,16 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::DataTable;
     if (extension == ".fpsgraph")
         return ResourceKind::VisualScript;
+    if (extension == ".fpsphysmat")
+        return ResourceKind::PhysicalMaterial;
+    if (extension == ".fpsfx")
+        return ResourceKind::Effect;
+    if (extension == ".fpscue")
+        return ResourceKind::SoundCue;
+    if (extension == ".fpsdestruct")
+        return ResourceKind::DestructionPreset;
+    if (extension == ".fpssettings")
+        return ResourceKind::ProjectSettings;
     if (extension == ".fpanim")
         return ResourceKind::AnimationGraph;
     return std::nullopt;
@@ -198,6 +208,44 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::AnimationGraph:
             info = resources.loadGraph(asset.kind, asset.path).info;
             break;
+        case ResourceKind::PhysicalMaterial:
+        case ResourceKind::Effect:
+        case ResourceKind::SoundCue:
+        case ResourceKind::DestructionPreset:
+        case ResourceKind::ProjectSettings: {
+            // ADR 0048 content: parse + range-validate the document, then check that every
+            // asset it references exists in the inventory.
+            const auto text = resources.loadText(asset.kind, asset.path);
+            info = text.info;
+            if (!text)
+                break;
+            try {
+                std::vector<std::pair<std::string, std::string>> referenced;
+                const auto &contents = text.data->contents;
+                if (asset.kind == ResourceKind::PhysicalMaterial)
+                    referenced = scene::references(scene::parsePhysicalMaterial(contents));
+                else if (asset.kind == ResourceKind::Effect)
+                    referenced = scene::references(scene::parseEffect(contents));
+                else if (asset.kind == ResourceKind::SoundCue)
+                    referenced = scene::references(scene::parseSoundCue(contents));
+                else if (asset.kind == ResourceKind::DestructionPreset)
+                    referenced = scene::references(scene::parseDestructionPreset(contents));
+                else
+                    (void)scene::parseProjectSettings(contents);
+                for (const auto &[path, extension] : referenced) {
+                    const auto exists = std::any_of(
+                        entries.begin(), entries.end(), [&](const RegisteredAsset &candidate) {
+                            return candidate.path.generic_string() == path;
+                        });
+                    if (!exists)
+                        issues.push_back({asset.id.value, "missing referenced asset: " + path});
+                }
+            } catch (const std::exception &error) {
+                info = resources.reportFailure(asset.id, "asset validation", error.what(),
+                                               "Repair the document fields and validate again.");
+            }
+            break;
+        }
         }
         if (info.state != ResourceState::Ready) {
             issues.push_back({asset.id.value, info.diagnostic.describe().empty()
@@ -278,7 +326,9 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 filename.find(".content-backup") != std::string::npos)
                 continue;
             const auto extension = lower(it->path().extension().string());
-            if (extension != ".fpsobj" && extension != ".fps" && extension != ".fpstable")
+            if (extension != ".fpsobj" && extension != ".fps" && extension != ".fpstable" &&
+                extension != ".fpsphysmat" && extension != ".fpsfx" && extension != ".fpscue" &&
+                extension != ".fpsdestruct" && extension != ".fpssettings")
                 continue;
             if (it->path() == source)
                 continue;
@@ -319,7 +369,16 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
             else if (extension == ".fpsobj") {
                 auto temporaryRelative = edit.staged.lexically_relative(root);
                 (void)scene::loadGameObjectBlueprint(resources, temporaryRelative);
-            }
+            } else if (extension == ".fpsphysmat")
+                (void)scene::parsePhysicalMaterial(readText(edit.staged));
+            else if (extension == ".fpsfx")
+                (void)scene::parseEffect(readText(edit.staged));
+            else if (extension == ".fpscue")
+                (void)scene::parseSoundCue(readText(edit.staged));
+            else if (extension == ".fpsdestruct")
+                (void)scene::parseDestructionPreset(readText(edit.staged));
+            else if (extension == ".fpssettings")
+                (void)scene::parseProjectSettings(readText(edit.staged));
         }
 
         std::filesystem::create_directories(destination.parent_path());

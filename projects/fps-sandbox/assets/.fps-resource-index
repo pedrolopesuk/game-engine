@@ -22,6 +22,8 @@ dependency "gameobject://gameobjects/arena-floor.fpsobj" "image://third-party/ke
 dependency "gameobject://gameobjects/arena-glass-pane.fpsobj" "image://materials/white.png"
 dependency "gameobject://gameobjects/arena-platform.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
 dependency "gameobject://gameobjects/arena-wall.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
+dependency "gameobject://gameobjects/breach-wall-concrete.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
+dependency "gameobject://gameobjects/breach-wall-wood.fpsobj" "image://third-party/kenney-prototype-textures/dark/texture_02.png"
 dependency "gameobject://gameobjects/signal-emitter.fpsobj" "audio://audio/signal-loop.wav"
 dependency "gameobject://gameobjects/starter-bot.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
 dependency "gameobject://gameobjects/training-target.fpsobj" "image://third-party/kenney-blaster-kit/models/textures/colormap.png"

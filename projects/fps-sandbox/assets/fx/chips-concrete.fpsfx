@@ -1,0 +1,68 @@
+fps-effect 1
+name "Concrete Cracks"
+sound ""
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 10 12
+  delay 0 0
+  lifetime 0.4 0.8
+  size-x 0.02 0.04
+  size-y 0.02 0.04
+  size-z 0.02 0.04
+  uniform-size 1
+  scale-start 1
+  scale-end 1
+  color-start 0.5 0.48 0.45 1
+  color-end 0.5 0.48 0.45 1
+  shade 0.8 1.05
+  emissive-start 0
+  emissive-end 0
+  direction normal
+  speed 1 3
+  spread 0.7
+  normal-bias 0.7
+  upward 0
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset 0.03
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 5 5
+  delay 0 0
+  lifetime 0.8 1.2
+  size-x 0.1 0.16
+  size-y 0.1 0.16
+  size-z 0.1 0.16
+  uniform-size 1
+  scale-start 1
+  scale-end 2.4
+  color-start 0.64 0.62 0.58 1
+  color-end 0.64 0.62 0.58 1
+  shade 1 1
+  emissive-start 0
+  emissive-end 0
+  direction normal
+  speed 0.3 0.9
+  spread 0.6
+  normal-bias 0.7
+  upward 0
+  gravity -0.2
+  drag 2.5
+  stretch 0
+  offset 0.05
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

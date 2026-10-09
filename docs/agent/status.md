@@ -58,6 +58,13 @@
 - **M5 — AI-Native Development System: AFTER M4; not started.** It will use the engine content and
   gameplay primitives established by M4. M6–M8 remain in specification order.
 
+## Showcase/physics - Data-driven materials, effects and BF-style destruction (2026-10-08, ADR 0048)
+
+- Physical Material, Effect, Sound Cue, Destruction Preset and Project Settings assets replace the hardcoded
+  surfaces, weapon effects, weapon audio and destruction presets. Scene v14 / .fpsobj v3 with migrations.
+- Destruction: damage types, stages, local cell holes, structural collapse, explosive chain reactions, debris budget.
+- Pending human verification: Play the sandbox, breach the south ruin and shoot the explosive barrels.
+
 ## Showcase/physics — Destructible objects (2026-10-08, ADR 0047)
 
 - `DestructibleComponent` has Glass/Wood/Concrete/Metal/Custom presets plus health, fragments,

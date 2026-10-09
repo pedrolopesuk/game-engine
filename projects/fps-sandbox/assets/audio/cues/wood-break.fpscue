@@ -1,0 +1,15 @@
+fps-sound-cue 1
+name "Wood Break"
+clip "third-party/weapon-audio/wood-break-01.wav"
+clip "third-party/weapon-audio/wood-break-02.wav"
+clip "third-party/weapon-audio/wood-break-03.wav"
+selection round-robin
+volume 1 1
+pitch 0.9 1.05
+min-distance 1.5
+max-distance 60
+attenuation inverse-distance
+bus sfx
+priority 10
+spatial 1
+distance-delay 0

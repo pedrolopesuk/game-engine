@@ -1,0 +1,15 @@
+fps-sound-cue 1
+name "Metal Dent"
+clip "third-party/weapon-audio/impact-metal-01.wav"
+clip "third-party/weapon-audio/impact-metal-02.wav"
+clip "third-party/weapon-audio/impact-metal-03.wav"
+selection round-robin
+volume 1 1
+pitch 0.7 0.8
+min-distance 1.5
+max-distance 60
+attenuation inverse-distance
+bus sfx
+priority 0
+spatial 1
+distance-delay 0

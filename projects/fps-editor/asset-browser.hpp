@@ -23,6 +23,7 @@
 #include <future>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -377,11 +378,76 @@ class AssetBrowser {
         refresh();
     }
 
+    // ADR 0048 gameplay content kinds, keyed by Content Drawer type label.
+    static std::optional<resources::ResourceKind> contentKind(const std::string &type) {
+        if (type == "Physical Material")
+            return resources::ResourceKind::PhysicalMaterial;
+        if (type == "Effect")
+            return resources::ResourceKind::Effect;
+        if (type == "Sound Cue")
+            return resources::ResourceKind::SoundCue;
+        if (type == "Destruction Preset")
+            return resources::ResourceKind::DestructionPreset;
+        if (type == "Project Settings")
+            return resources::ResourceKind::ProjectSettings;
+        return std::nullopt;
+    }
+
     void validate(std::size_t index) {
         auto &entry = items.at(index);
         try {
             const auto extension = lower(entry.relativePath.extension().string());
             const auto name = lower(entry.relativePath.filename().string());
+            if (const auto kind = contentKind(entry.type);
+                kind && entry.source == 0 && resourceManager) {
+                // Re-read so edits made in the asset editors are what gets validated.
+                const auto resource = resourceManager->reloadGraph(*kind, entry.relativePath);
+                entry.resourceId = resource.info.id.value;
+                entry.status = statusFor(resource.info.state);
+                if (!resource) {
+                    entry.detail = resource.info.diagnostic.describe();
+                    return;
+                }
+                try {
+                    const auto &text = resource.data->contents;
+                    std::string summary;
+                    if (*kind == resources::ResourceKind::PhysicalMaterial) {
+                        const auto material = scene::parsePhysicalMaterial(text);
+                        summary = material.name + "; friction " +
+                                  std::to_string(material.friction) + ", density " +
+                                  std::to_string(material.density) + " kg/m3, bullet x" +
+                                  std::to_string(material.multiplier(scene::DamageType::Bullet)) +
+                                  ", explosive x" +
+                                  std::to_string(material.multiplier(scene::DamageType::Explosive));
+                    } else if (*kind == resources::ResourceKind::Effect) {
+                        const auto effect = scene::parseEffect(text);
+                        summary = effect.name + "; " + std::to_string(effect.emitters.size()) +
+                                  " emitters";
+                    } else if (*kind == resources::ResourceKind::SoundCue) {
+                        const auto cue = scene::parseSoundCue(text);
+                        summary =
+                            cue.name + "; " + std::to_string(cue.clips.size()) + " clip variations";
+                    } else if (*kind == resources::ResourceKind::DestructionPreset) {
+                        const auto preset = scene::parseDestructionPreset(text);
+                        summary = preset.name + "; " +
+                                  scene::destructionModeNames[static_cast<int>(preset.mode)].name +
+                                  " mode, health " + std::to_string(preset.health);
+                    } else {
+                        const auto settings = scene::parseProjectSettings(text);
+                        summary = "default material '" + settings.defaultPhysicalMaterial +
+                                  "'; debris budget " + std::to_string(settings.debrisBudget);
+                    }
+                    entry.detail = "Resource " + entry.resourceId + ": " + summary + ". Ready.";
+                } catch (const std::exception &error) {
+                    const auto id = resourceManager->identify(*kind, entry.relativePath);
+                    const auto info = resourceManager->reportFailure(
+                        id, "validate gameplay content", error.what(),
+                        "Fix the asset in its editor, then Validate again.");
+                    entry.status = statusFor(info.state);
+                    entry.detail = info.diagnostic.describe();
+                }
+                return;
+            }
             if (entry.source == 0 && resourceManager &&
                 (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Audio" ||
                  entry.type == "Navigation" || entry.type == "Data Table" ||
@@ -562,8 +628,9 @@ class AssetBrowser {
                 entry.detail =
                     "No importer for this asset yet. Supported: BMP/PNG/JPEG images, "
                     "PCM16 mono WAV, static triangle GLB/glTF, game-object .fpsobj, player.cfg, "
-                    "weapon.cfg, navigation .fpsnav, .fpstable tables, .fptags registries and .fps "
-                    "scenes.";
+                    "weapon.cfg, navigation .fpsnav, .fpstable tables, .fptags registries, .fps "
+                    "scenes and gameplay content (.fpsphysmat, .fpsfx, .fpscue, .fpsdestruct, "
+                    ".fpssettings).";
                 return;
             }
             entry.status = AssetStatus::Ready;
@@ -579,6 +646,10 @@ class AssetBrowser {
 
     void reload(std::size_t index) {
         auto &entry = items.at(index);
+        if (contentKind(entry.type)) {
+            validate(index); // validation re-reads gameplay content documents
+            return;
+        }
         if (resourceManager && entry.source == 0 &&
             (entry.type == "Image" || entry.type == "3D Model" || entry.type == "Game Object" ||
              entry.type == "Audio" || entry.type == "Navigation" || entry.type == "Data Table" ||
@@ -644,6 +715,8 @@ class AssetBrowser {
         if (entry.type == "Animation Graph")
             return resourceManager->identify(resources::ResourceKind::AnimationGraph,
                                              entry.relativePath);
+        if (const auto kind = contentKind(entry.type))
+            return resourceManager->identify(*kind, entry.relativePath);
         throw std::runtime_error("asset type has no runtime resource identity");
     }
 
@@ -679,6 +752,8 @@ class AssetBrowser {
             return resourceManager
                 ->identify(resources::ResourceKind::AnimationGraph, entry.relativePath)
                 .value;
+        if (resourceManager && contentKind(entry.type))
+            return resourceManager->identify(*contentKind(entry.type), entry.relativePath).value;
         if (entry.type == "Scene")
             return "scene://" + entry.relativePath.generic_string();
         if (entry.type == "Player tuning" || entry.type == "Weapon tuning")
@@ -863,6 +938,16 @@ class AssetBrowser {
             return "Animation Graph";
         if (extension == ".fptags")
             return "Gameplay Tags";
+        if (extension == ".fpsphysmat")
+            return "Physical Material";
+        if (extension == ".fpsfx")
+            return "Effect";
+        if (extension == ".fpscue")
+            return "Sound Cue";
+        if (extension == ".fpsdestruct")
+            return "Destruction Preset";
+        if (extension == ".fpssettings")
+            return "Project Settings";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

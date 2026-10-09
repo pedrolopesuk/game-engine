@@ -1,0 +1,32 @@
+fps-destruction-preset 1
+name "Concrete Block"
+mode fracture
+health 600
+impulse-threshold 20000
+damaged-threshold 0.5
+damaged-tint 0.62 0.6 0.58 1
+damaged-mesh ""
+damaged-effect "fx/chips-concrete.fpsfx"
+dent-effect ""
+dust-effect "fx/dust-concrete.fpsfx"
+break-sound ""
+cell-size 0.5
+max-cells 256
+cell-health 60
+damage-radius 0.3
+anchored 1
+support-distance 0
+collapse-delay 0.35
+cell-fragments 3
+fragments 8
+shape chunks
+splinter 0
+fragment-size 0.02 2
+inherit-velocity 1
+spread 0.3
+break-impulse 1.5
+mass-scale 1
+debris-lifetime 15
+debris-fade 3
+persistence fade
+debris-collision 1

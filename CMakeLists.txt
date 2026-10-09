@@ -204,7 +204,8 @@ target_link_libraries(fps_renderer PUBLIC fps_frame_graph PRIVATE fps_platform f
 set_target_properties(fps_renderer PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_renderer)
 
-add_library(fps_scene STATIC engine/scene/scene.cpp engine/scene/versioned-document.cpp)
+add_library(fps_scene STATIC engine/scene/scene.cpp engine/scene/versioned-document.cpp
+    engine/scene/gameplay-assets.cpp)
 target_include_directories(fps_scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_scene PUBLIC cxx_std_20)
 target_link_libraries(fps_scene PUBLIC fps_core)
@@ -257,7 +258,7 @@ set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
-    gameplay/fps/body-sync.cpp gameplay/fps/destruction.cpp
+    gameplay/fps/body-sync.cpp gameplay/fps/destruction.cpp gameplay/fps/gameplay-content.cpp
     engine/gameplay/gameplay-tags.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
@@ -265,14 +266,14 @@ fps_target_warnings(fps_player)
 
 # Player body/rifle presentation shared by editor Play and the sandbox (ADR 0044).
 add_library(fps_character STATIC gameplay/fps/character-presentation.cpp
-    gameplay/fps/weapon-feedback.cpp)
+    gameplay/fps/weapon-feedback.cpp gameplay/fps/effects.cpp)
 target_link_libraries(fps_character PUBLIC fps_player fps_animation)
 set_target_properties(fps_character PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_character)
 fps_optimize_hot_in_debug(Jolt fps_resources fps_animation fps_physics fps_player fps_character)
 
-# CC0 weapon sound set bound to WeaponFeedback sound cues (ADR 0046).
-add_library(fps_weapon_audio STATIC gameplay/fps/weapon-audio.cpp)
+# Sound Cue asset playback for weapons, impacts, destruction and explosions (ADR 0048).
+add_library(fps_weapon_audio STATIC gameplay/fps/sound-cue-player.cpp)
 target_link_libraries(fps_weapon_audio PUBLIC fps_character fps_audio fps_resources)
 set_target_properties(fps_weapon_audio PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_weapon_audio)
@@ -442,6 +443,12 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.weapon-feedback COMMAND fps_weapon_feedback_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(gameplay.weapon-feedback PROPERTIES TIMEOUT 60)
+    add_executable(fps_gameplay_content_tests tests/unit/gameplay-content-tests.cpp)
+    target_link_libraries(fps_gameplay_content_tests PRIVATE fps_player fps_asset_registry)
+    fps_target_warnings(fps_gameplay_content_tests)
+    add_test(NAME gameplay.content-assets COMMAND fps_gameplay_content_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.content-assets PROPERTIES TIMEOUT 60)
     add_executable(fps_destruction_tests tests/unit/destruction-tests.cpp)
     target_link_libraries(fps_destruction_tests PRIVATE fps_player)
     fps_target_warnings(fps_destruction_tests)

@@ -1,0 +1,18 @@
+fps-sound-cue 1
+name "Explosion"
+clip "third-party/weapon-audio/concrete-break-01.wav"
+clip "third-party/weapon-audio/concrete-break-02.wav"
+clip "third-party/weapon-audio/concrete-break-03.wav"
+clip "third-party/weapon-audio/impact-metal-01.wav"
+clip "third-party/weapon-audio/impact-metal-02.wav"
+clip "third-party/weapon-audio/impact-metal-03.wav"
+selection random
+volume 1.6 2
+pitch 0.5 0.58
+min-distance 4
+max-distance 150
+attenuation inverse-distance
+bus sfx
+priority 30
+spatial 1
+distance-delay 0

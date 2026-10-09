@@ -1,0 +1,68 @@
+fps-effect 1
+name "Concrete Break Dust"
+sound ""
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 14 14
+  delay 0 0
+  lifetime 0.5 1
+  size-x 0.02 0.05
+  size-y 0.02 0.05
+  size-z 0.02 0.05
+  uniform-size 1
+  scale-start 1
+  scale-end 0.5
+  color-start 0.55 0.53 0.5 1
+  color-end 0.55 0.53 0.5 1
+  shade 0.85 1.1
+  emissive-start 0
+  emissive-end 0
+  direction radial
+  speed 1 4
+  spread 0.5
+  normal-bias 0.7
+  upward 0.2
+  gravity 9.81
+  drag 2
+  stretch 0
+  offset 0
+  spin 6
+  volume-spawn 1
+  scale-with-extent 0
+endemitter
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 16 16
+  delay 0 0
+  lifetime 0.9 1.6
+  size-x 0.12 0.22
+  size-y 0.12 0.22
+  size-z 0.12 0.22
+  uniform-size 1
+  scale-start 1
+  scale-end 2.8
+  color-start 0.66 0.64 0.6 1
+  color-end 0.66 0.64 0.6 1
+  shade 1 1
+  emissive-start 0
+  emissive-end 0
+  direction radial
+  speed 0.4 1.6
+  spread 0.5
+  normal-bias 0.7
+  upward 0.4
+  gravity -0.25
+  drag 2
+  stretch 0
+  offset 0
+  spin 6
+  volume-spawn 1
+  scale-with-extent 1
+endemitter

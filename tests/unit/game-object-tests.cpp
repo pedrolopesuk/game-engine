@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
         auto &physicsMaterial = std::get<scene::ColliderComponent>(authored.components[1]);
         physicsMaterial.friction = .65f;
         physicsMaterial.restitution = .3f;
-        physicsMaterial.surfaceId = 7;
+        physicsMaterial.physicalMaterial = "physics/materials/wood.fpsphysmat";
         physicsMaterial.layer = 4;
         physicsMaterial.mask = 5;
         physicsMaterial.massKg = 42.5f;
@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
 
         resources::ResourceManager manager(fixture.path);
         const auto *weaponType = scene::propertyType("weapon");
-        require(weaponType && weaponType->fieldCount == 9 &&
+        require(weaponType && weaponType->fieldCount == 21 &&
                     std::string(weaponType->fields[0].name) == "id" &&
                     weaponType->fields[3].minimum == 0.000001 &&
                     weaponType->fields[3].maximum == 1000.0 &&
@@ -162,7 +162,8 @@ int main(int argc, char **argv) {
                 "collider material fields must expose reflected safety ranges");
         auto reflectedCollider = scene::GameObjectComponent{scene::ColliderComponent{}};
         require(scene::setProperty(reflectedCollider, "friction", .8) &&
-                    scene::setProperty(reflectedCollider, "surface-id", std::int64_t{12}) &&
+                    scene::setProperty(reflectedCollider, "physical-material",
+                                       std::string("physics/materials/wood.fpsphysmat")) &&
                     !scene::setProperty(reflectedCollider, "restitution", 1.1) &&
                     !scene::setProperty(reflectedCollider, "layer", std::int64_t{3}),
                 "reflected collider material values must enforce ranges and single-bit layers");
@@ -297,7 +298,7 @@ int main(int argc, char **argv) {
         const auto legacyMaterial =
             std::get<scene::ColliderComponent>(legacyCollider.components.front());
         require(legacyMaterial.friction == .2f && legacyMaterial.restitution == 0 &&
-                    legacyMaterial.surfaceId == 0 && legacyMaterial.layer == 1 &&
+                    legacyMaterial.physicalMaterial.empty() && legacyMaterial.layer == 1 &&
                     legacyMaterial.mask == 0xffffffffu && legacyMaterial.massKg == 0 &&
                     legacyMaterial.linearDamping == .05f && legacyMaterial.angularDamping == .05f &&
                     legacyMaterial.enableGravity && legacyMaterial.dragCoefficient == 0 &&
@@ -332,7 +333,8 @@ int main(int argc, char **argv) {
             "scene instance identity/Transform and sparse typed overrides must resolve together");
         require(resolvedOverride.entity.collider.friction == .65f &&
                     resolvedOverride.entity.collider.restitution == .3f &&
-                    resolvedOverride.entity.collider.surfaceId == 7 &&
+                    resolvedOverride.entity.collider.physicalMaterial ==
+                        "physics/materials/wood.fpsphysmat" &&
                     resolvedOverride.entity.collider.layer == 4 &&
                     resolvedOverride.entity.collider.mask == 5 &&
                     resolvedOverride.entity.collider.massKg == 42.5f &&
@@ -386,7 +388,7 @@ int main(int argc, char **argv) {
             malformed << "fps-game-object 8\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 8 for fps-game-object; expected 1..2");
+                "unsupported version 8 for fps-game-object; expected 1..3");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,

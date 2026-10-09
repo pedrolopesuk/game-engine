@@ -11,8 +11,11 @@
 
 namespace fps::scene {
 
-// .fpsobj version 2 adds the destructible component (ADR 0047); version 1 still loads.
-inline constexpr std::uint32_t gameObjectFormatVersion = 2;
+// .fpsobj version 2 adds the destructible component (ADR 0047). Version 3 (ADR 0048) keys
+// component fields by name, replaces collider surface ids with physical-material references,
+// turns destructible tuning into a preset reference and adds the explosive component and the
+// weapon effect/sound references. Versions 1 and 2 migrate on load.
+inline constexpr std::uint32_t gameObjectFormatVersion = 3;
 
 struct GameObjectBlueprint {
     std::string displayName;

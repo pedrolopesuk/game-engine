@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Starter Bot"
 component mesh
 mesh ""
@@ -9,8 +9,9 @@ endcomponent
 component collider
 shape 0
 motion 0
-collision 0
-query 0
+collision 1
+query 1
+physical-material "physics/materials/flesh.fpsphysmat"
 endcomponent
 component weapon
 id "starter-bot-rifle"
@@ -22,4 +23,16 @@ magazine 12
 reserve 120
 reload-seconds 1.5
 range 30
+damage-type 0
+muzzle-effect "fx/muzzle-flash.fpsfx"
+tracer-effect "fx/rifle-tracer.fpsfx"
+tracer-every 1
+casing-effect "fx/rifle-casing.fpsfx"
+fire-sound "audio/cues/rifle-shot.fpscue"
+dry-fire-sound "audio/cues/dry-fire.fpscue"
+reload-out-sound "audio/cues/reload-mag-out.fpscue"
+reload-in-sound "audio/cues/reload-mag-in.fpscue"
+reload-bolt-sound "audio/cues/reload-bolt.fpscue"
+shake 0.55
+fov-kick 0.008
 endcomponent

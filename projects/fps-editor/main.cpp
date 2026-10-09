@@ -15,8 +15,9 @@
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
+#include "gameplay/fps/gameplay-content.hpp"
 #include "gameplay/fps/player.hpp"
-#include "gameplay/fps/weapon-audio.hpp"
+#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -32,6 +33,7 @@
 #include "projects/fps-editor/editor-layout.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
+#include "projects/fps-editor/gameplay-asset-editors.hpp"
 #include "projects/fps-editor/multi-edit.hpp"
 #include "projects/fps-editor/placement.hpp"
 #include "projects/fps-editor/project.hpp"
@@ -744,20 +746,12 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     changed |= ui::dragFloat("##collision-restitution", &collider.restitution, defaults.restitution,
                              .01f, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
                              "Bounciness: 0 = no bounce, 1 = perfectly elastic.");
-    ui::propertyLabel("Surface Id", labelWidth);
-    int surface = static_cast<int>(collider.surfaceId);
-    if (mix.surfaceId)
-        ImGui::SetNextItemWidth(-64);
-    const bool surfaceEdited = ImGui::InputInt("##collision-surface", &surface, 1, 10);
-    if (mix.surfaceId) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("(mixed)");
-    }
-    if (surfaceEdited && surface >= 0) {
-        collider.surfaceId = static_cast<std::uint32_t>(surface);
-        changed = true;
-    }
-    ImGui::SetItemTooltip("Gameplay surface type (footsteps, impact effects).");
+    ui::propertyLabel("Physical Material", labelWidth);
+    changed |= fps::editor::assetPicker("##collision-physical-material", collider.physicalMaterial,
+                                        ".fpsphysmat", "(Project Default)", mix.physicalMaterial);
+    ImGui::SetItemTooltip("Physical Material asset: surface type, impact effects and sounds, "
+                          "bullet penetration and damage resistance. When set, its friction, "
+                          "restitution and density replace the values above in Play.");
 
     // ADR 0038: body physics only affects simulated (Dynamic) bodies.
     if (collider.motion == fps::scene::ColliderMotion::Dynamic) {
@@ -843,15 +837,15 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
     return changed;
 }
 
-// Chaos-style destruction settings (ADR 0047) shared by scene actors, Blueprint components and
-// the read-only inherited view. Picking a Material preset fills every field with its defaults;
-// every field stays editable afterwards and the material keeps driving sounds and particles.
+// Destruction settings (ADR 0048) shared by scene actors, Blueprint components and the read-only
+// inherited view: a Destruction Preset asset reference plus per-object overrides. The preset
+// (opened from the Content Drawer) owns stages, cells, structure and debris tuning.
 bool drawDestructibleFields(fps::scene::DestructibleComponent &value, float labelWidth,
                             bool editable, const fps::editor::DestructibleMixed *mixed = nullptr) {
     namespace ui = fps::editor::ui;
     const fps::editor::DestructibleMixed unmixed{};
     const auto &mix = mixed ? *mixed : unmixed;
-    const auto defaults = fps::scene::destructiblePreset(value.material);
+    const fps::scene::DestructibleComponent defaults{};
     bool changed = false;
     ImGui::BeginDisabled(!editable);
     ui::propertyLabel("Enabled", labelWidth);
@@ -859,82 +853,86 @@ bool drawDestructibleFields(fps::scene::DestructibleComponent &value, float labe
     changed |= ImGui::Checkbox("##destructible-enabled", &value.enabled);
     ImGui::PopItemFlag();
     ImGui::SetItemTooltip("Off keeps the settings but the object never breaks in Play.");
-    static constexpr const char *materials[]{"Glass", "Wood", "Concrete", "Metal", "Custom"};
-    int material = static_cast<int>(value.material);
-    ui::propertyLabel("Material Preset", labelWidth);
-    ui::setNextFieldMixed(mix.material);
-    if (ui::combo("##destructible-material", &material, materials, IM_ARRAYSIZE(materials))) {
-        const bool enabled = value.enabled;
-        value =
-            fps::scene::destructiblePreset(static_cast<fps::scene::DestructibleMaterial>(material));
-        value.enabled = enabled;
+    ui::propertyLabel("Preset", labelWidth);
+    changed |= fps::editor::assetPicker("##destructible-preset", value.preset, ".fpsdestruct",
+                                        "(choose a preset)", mix.preset);
+    ImGui::SetItemTooltip("Destruction Preset asset: mode (fracture, dent or local cells), "
+                          "health, damage stages, structure, fragments and debris.");
+    ui::propertyLabel("Health Scale", labelWidth);
+    ui::setNextFieldMixed(mix.healthScale);
+    changed |= ui::dragFloat("##destructible-health-scale", &value.healthScale,
+                             defaults.healthScale, .01f, .01f, 100, "x%.2f",
+                             ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
+                             "Multiplies the preset's object and cell health for this object.");
+    static constexpr const char *anchors[]{"Preset", "Anchored to ground", "Free standing"};
+    int anchor = static_cast<int>(value.anchor);
+    ui::propertyLabel("Anchoring", labelWidth);
+    ui::setNextFieldMixed(mix.anchor);
+    if (ui::combo("##destructible-anchor", &anchor, anchors, IM_ARRAYSIZE(anchors))) {
+        value.anchor = static_cast<fps::scene::DestructibleAnchor>(anchor);
         changed = true;
     }
-    ImGui::SetItemTooltip("Fills every field with the material's defaults. Glass: fragile, many "
-                          "sharp shards. Wood: splintered planks. Concrete: tough chunks and "
-                          "dust. Metal: dents and sparks, never fractures.");
-    ui::propertyLabel("Health", labelWidth);
-    ui::setNextFieldMixed(mix.health);
-    changed |= ui::dragFloat("##destructible-health", &value.health, defaults.health, 1, 1, 100000,
-                             "%.0f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
-                             "Damage absorbed before the object breaks (a rifle shot deals its "
-                             "weapon damage).");
-    ui::propertyLabel("Can Fracture", labelWidth);
-    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.fractures);
-    changed |= ImGui::Checkbox("##destructible-fractures", &value.fractures);
+    ImGui::SetItemTooltip("Cells mode: anchored bottom cells carry the structure; free-standing "
+                          "objects keep only their largest connected piece.");
+    ui::propertyLabel("Cell Size (m)", labelWidth);
+    bool overrideCells = value.cellSize > 0;
+    if (ImGui::Checkbox("Override##destructible-cell-override", &overrideCells)) {
+        value.cellSize = overrideCells ? .5f : 0.f;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (overrideCells) {
+        ImGui::SetNextItemWidth(-1);
+        ui::setNextFieldMixed(mix.cellSize);
+        changed |= ui::dragFloat("##destructible-cell-size", &value.cellSize, .5f, .01f, .1f, 10,
+                                 "%.2f m", ImGuiSliderFlags_AlwaysClamp,
+                                 "Size of one destruction cell for this object.");
+    } else {
+        ImGui::TextDisabled("Preset");
+    }
+    ImGui::EndDisabled();
+    return changed;
+}
+
+bool drawExplosiveFields(fps::scene::ExplosiveComponent &value, float labelWidth, bool editable,
+                         const fps::editor::ExplosiveMixed *mixed = nullptr) {
+    namespace ui = fps::editor::ui;
+    const fps::editor::ExplosiveMixed unmixed{};
+    const auto &mix = mixed ? *mixed : unmixed;
+    const fps::scene::ExplosiveComponent defaults{};
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    ui::propertyLabel("Enabled", labelWidth);
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.enabled);
+    changed |= ImGui::Checkbox("##explosive-enabled", &value.enabled);
     ImGui::PopItemFlag();
-    ImGui::SetItemTooltip(
-        "Off: reaching zero health only dents (spark burst) and restores health.");
-    ui::propertyLabel("Fragments", labelWidth);
-    ui::setNextFieldMixed(mix.fragmentCount);
-    changed |= ui::dragInt("##destructible-fragments", &value.fragmentCount, defaults.fragmentCount,
-                           .2f, 2, 64, "%d", ImGuiSliderFlags_AlwaysClamp,
-                           "Pieces the bounds are sliced into (2..64).");
-    ui::propertyLabel("Impulse Threshold", labelWidth);
-    ui::setNextFieldMixed(mix.impulseThreshold);
-    changed |= ui::dragFloat(
-        "##destructible-impulse", &value.impulseThreshold, defaults.impulseThreshold, 1, 0, 1000000,
-        "%.0f N s", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
-        "A single contact stronger than this breaks the object (like Chaos strain). 0 = only "
-        "damage breaks it.");
-    ImGui::Dummy({0, 2});
-    ImGui::TextDisabled("Debris");
-    ui::propertyLabel("Lifetime (s)", labelWidth);
-    ui::setNextFieldMixed(mix.debrisLifetime);
+    ImGui::SetItemTooltip("Detonates when the object's destructible is destroyed.");
+    const auto number = [&](const char *label, const char *id, float &field, float reset,
+                            float speed, float minimum, float maximum, const char *format,
+                            bool fieldMixed, const char *tooltip) {
+        ui::propertyLabel(label, labelWidth);
+        ui::setNextFieldMixed(fieldMixed);
+        changed |= ui::dragFloat(id, &field, reset, speed, minimum, maximum, format,
+                                 ImGuiSliderFlags_AlwaysClamp, tooltip);
+    };
+    number("Radius (m)", "##explosive-radius", value.radius, defaults.radius, .05f, .1f, 100,
+           "%.2f", mix.radius, "Blast radius for damage and impulse.");
+    number("Damage", "##explosive-damage", value.damage, defaults.damage, 1, 0, 100000, "%.0f",
+           mix.damage, "Explosive damage at the centre (scaled by each material's resistance).");
+    number("Falloff", "##explosive-falloff", value.falloff, defaults.falloff, .02f, 0, 8, "%.2f",
+           mix.falloff, "Exponent of (1 - distance / radius). 0 = full damage in the radius.");
+    number("Impulse (N s)", "##explosive-impulse", value.impulse, defaults.impulse, 5, 0, 1000000,
+           "%.0f", mix.impulse, "Push applied to Dynamic bodies at the centre.");
+    number("Delay (s)", "##explosive-delay", value.delay, defaults.delay, .01f, 0, 10, "%.2f",
+           mix.delay, "Fuse after destruction; staggers chain reactions.");
+    number("Camera Shake", "##explosive-shake", value.shake, defaults.shake, .01f, 0, 4, "%.2f",
+           mix.shake, "Shake energy for a viewer at the centre.");
+    ui::propertyLabel("Effect", labelWidth);
+    changed |= fps::editor::assetPicker("##explosive-effect", value.effect, ".fpsfx", "(None)",
+                                        mix.effect);
+    ui::propertyLabel("Sound", labelWidth);
     changed |=
-        ui::dragFloat("##destructible-lifetime", &value.debrisLifetime, defaults.debrisLifetime,
-                      .05f, .1f, 120, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Fade (s)", labelWidth);
-    ui::setNextFieldMixed(mix.debrisFade);
-    changed |= ui::dragFloat("##destructible-fade", &value.debrisFade, defaults.debrisFade, .02f, 0,
-                             10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
-                             "Final seconds over which each piece shrinks away.");
-    ui::propertyLabel("Collision", labelWidth);
-    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mix.debrisCollision);
-    changed |= ImGui::Checkbox("##destructible-collision", &value.debrisCollision);
-    ImGui::PopItemFlag();
-    ImGui::SetItemTooltip("On: pieces block the player and bullets. Off: they only land on the "
-                          "floor and ignore everything else.");
-    ui::propertyLabel("Mass Scale", labelWidth);
-    ui::setNextFieldMixed(mix.massScale);
-    changed |= ui::dragFloat("##destructible-mass", &value.massScale, defaults.massScale, .01f,
-                             .01f, 10, "%.2f", ImGuiSliderFlags_AlwaysClamp,
-                             "Multiplies each piece's mass (material density x volume).");
-    ui::propertyLabel("Break Impulse", labelWidth);
-    ui::setNextFieldMixed(mix.breakImpulse);
-    changed |= ui::dragFloat("##destructible-break-impulse", &value.breakImpulse,
-                             defaults.breakImpulse, .05f, 0, 50, "%.2f m/s",
-                             ImGuiSliderFlags_AlwaysClamp, "Outward launch speed of the pieces.");
-    ui::propertyLabel("Spread", labelWidth);
-    ui::setNextFieldMixed(mix.spread);
-    changed |= ui::dragFloat("##destructible-spread", &value.spread, defaults.spread, .01f, 0, 1,
-                             "%.2f", ImGuiSliderFlags_AlwaysClamp,
-                             "0 = clean radial burst, 1 = fully random directions and spin.");
-    ui::propertyLabel("Splinter", labelWidth);
-    ui::setNextFieldMixed(mix.splinter);
-    changed |= ui::dragFloat("##destructible-splinter", &value.splinter, defaults.splinter, .01f, 0,
-                             1, "%.2f", ImGuiSliderFlags_AlwaysClamp,
-                             "0 = chunky blocks, 1 = long splinters along the longest axis.");
+        fps::editor::assetPicker("##explosive-sound", value.sound, ".fpscue", "(None)", mix.sound);
     ImGui::EndDisabled();
     return changed;
 }
@@ -1258,7 +1256,11 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                                  (kindFilter == 5 && entry.type == "Scene") ||
                                  (kindFilter == 6 && entry.type == "Data Table") ||
                                  (kindFilter == 7 && entry.type == "Visual Script Graph") ||
-                                 (kindFilter == 8 && entry.type == "Animation Graph");
+                                 (kindFilter == 8 && entry.type == "Animation Graph") ||
+                                 (kindFilter == 9 && entry.type == "Physical Material") ||
+                                 (kindFilter == 10 && entry.type == "Effect") ||
+                                 (kindFilter == 11 && entry.type == "Sound Cue") ||
+                                 (kindFilter == 12 && entry.type == "Destruction Preset");
         const bool stateMatches =
             validationFilter == 0 ||
             (validationFilter == 1 && entry.status == fps::editor::AssetStatus::Ready) ||
@@ -1371,6 +1373,32 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     if (ImGui::Button("New Blueprint", {0, 28}))
         createBlueprintRequested = true;
     ImGui::SameLine();
+    // ADR 0048: data-driven gameplay content is created here and edited in Details-style forms.
+    ImGui::BeginDisabled(selectedSource != 0);
+    if (ImGui::Button("Create", {0, 28}))
+        ImGui::OpenPopup("create-gameplay-asset");
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("create-gameplay-asset")) {
+        for (const auto kind :
+             {fps::editor::GameplayAssetKind::PhysicalMaterial,
+              fps::editor::GameplayAssetKind::Effect, fps::editor::GameplayAssetKind::SoundCue,
+              fps::editor::GameplayAssetKind::DestructionPreset,
+              fps::editor::GameplayAssetKind::ProjectSettings})
+            if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
+                try {
+                    fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
+                    const auto created = fps::editor::createGameplayAsset(browser.sourcePath(0),
+                                                                          selectedFolder, kind);
+                    browser.refresh();
+                    editDataPath = created;
+                    status = "Created " + created.generic_string();
+                } catch (const std::exception &error) {
+                    status = std::string("Create failed: ") + error.what();
+                }
+            }
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     if (collections) {
         if (ImGui::BeginCombo("##asset-collection", selectedCollection.empty()
                                                         ? "Collections"
@@ -1462,9 +1490,19 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                                      IM_ARRAYSIZE(filter.InputBuf)))
             filter.Build();
         ImGui::SameLine();
-        constexpr const char *kindNames[]{"All kinds",  "Images",        "Meshes",
-                                          "Blueprints", "Audio",         "Scenes",
-                                          "Tables",     "Script Graphs", "Animation Graphs"};
+        constexpr const char *kindNames[]{"All kinds",
+                                          "Images",
+                                          "Meshes",
+                                          "Blueprints",
+                                          "Audio",
+                                          "Scenes",
+                                          "Tables",
+                                          "Script Graphs",
+                                          "Animation Graphs",
+                                          "Physical Materials",
+                                          "Effects",
+                                          "Sound Cues",
+                                          "Destruction Presets"};
         ImGui::SetNextItemWidth(104);
         ImGui::Combo("##asset-kind", &kindFilter, kindNames, IM_ARRAYSIZE(kindNames));
         ImGui::SameLine();
@@ -1597,6 +1635,13 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (ImGui::InvisibleButton("asset", {cardWidth, cardHeight}))
             selectedPath = identity;
         const bool hovered = ImGui::IsItemHovered();
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && asset.source == 0) {
+            if (asset.type == "Game Object")
+                openBlueprintPath = asset.relativePath;
+            else if (asset.type == "Data Table" || asset.type == "Gameplay Tags" ||
+                     fps::editor::gameplayAssetKind(asset.relativePath))
+                editDataPath = asset.relativePath;
+        }
         // Tiles scrolled out of the grid keep their layout slot but emit no draw geometry.
         const bool tileVisible = ImGui::IsItemVisible();
         if (ImGui::BeginPopupContextItem("asset-context")) {
@@ -1617,6 +1662,11 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             if ((asset.type == "Data Table" || asset.type == "Gameplay Tags") && projectAsset &&
                 ImGui::MenuItem(asset.type == "Data Table" ? "Edit Data Table"
                                                            : "Edit Gameplay Tags"))
+                editDataPath = asset.relativePath;
+            if (const auto kind = fps::editor::gameplayAssetKind(asset.relativePath);
+                kind && projectAsset &&
+                ImGui::MenuItem(
+                    (std::string("Edit ") + fps::editor::gameplayAssetLabel(*kind)).c_str()))
                 editDataPath = asset.relativePath;
             if (ImGui::MenuItem("Validate"))
                 validate(index);
@@ -2205,7 +2255,8 @@ int main() {
         std::vector<fps::scene::Entity> characterEntities;
         // Tracers, flash, impacts, decals, shake and weapon sounds for Play (ADR 0046).
         fps::gameplay::WeaponFeedback playFeedback;
-        fps::gameplay::WeaponAudio weaponAudio;
+        fps::gameplay::SoundCuePlayer cuePlayer;
+        std::shared_ptr<const fps::gameplay::GameplayContent> playContent;
         struct ResolvedInstanceCache {
             fps::scene::GameObjectInstance instance;
             std::uint32_t target = 0;
@@ -2349,6 +2400,7 @@ int main() {
         // One clipboard per copied selection root (ADR 0042).
         std::vector<fps::editor::EntityClipboard> entityClipboard;
         std::filesystem::path requestedDataEdit;
+        std::vector<fps::editor::GameplayAssetEditor> gameplayEditors;
         fps::editor::DataTableEditor dataTableEditor;
         fps::editor::GameplayTagEditor gameplayTagEditor;
         std::uint64_t contextEntity = 0;
@@ -3178,8 +3230,6 @@ int main() {
                     const auto firing =
                         renderer.resourceManager().loadAudio("audio/rifle-shot.wav");
                     firingClip = firing ? firing.data : nullptr;
-                    for (const auto &missing : weaponAudio.load(renderer.resourceManager()))
-                        log.info("subsystem=audio event=weapon-clip-unavailable detail=" + missing);
                     if (!firing)
                         log.info("subsystem=audio event=firing-resource-unavailable detail=" +
                                  firing.info.diagnostic.describe());
@@ -3261,9 +3311,30 @@ int main() {
                         }
                         *candidateScene.find(entityId) = resolved.entity;
                     }
+                    // ADR 0048: content is reloaded at every Play so asset edits apply.
+                    std::vector<std::string> contentDiagnostics;
+                    const std::array<fps::scene::WeaponComponent, 1> playWeapons{loadedWeapon};
+                    for (const auto kind : {fps::resources::ResourceKind::PhysicalMaterial,
+                                            fps::resources::ResourceKind::Effect,
+                                            fps::resources::ResourceKind::SoundCue,
+                                            fps::resources::ResourceKind::DestructionPreset,
+                                            fps::resources::ResourceKind::ProjectSettings})
+                        for (const auto &info : renderer.resourceManager().resources())
+                            if (info.id.kind == kind)
+                                (void)renderer.resourceManager().invalidate(info.id);
+                    auto candidateContent = fps::gameplay::loadGameplayContent(
+                        renderer.resourceManager(), candidateScene.worldEntities(), playWeapons,
+                        contentDiagnostics);
+                    for (const auto &diagnostic : contentDiagnostics)
+                        log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
+                    if (!contentDiagnostics.empty())
+                        status = "Content: " + contentDiagnostics.front();
+                    for (const auto &missing :
+                         cuePlayer.load(renderer.resourceManager(), candidateContent))
+                        log.info("subsystem=audio event=cue-clip-unavailable detail=" + missing);
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
-                        candidateScene.world().physics);
+                        candidateScene.world().physics, candidateContent);
                     candidateGraphRuntime.start(renderer.resourceManager(),
                                                 candidateScene.worldEntities());
                     if (!candidateGraphRuntime.diagnostics().empty())
@@ -3300,7 +3371,9 @@ int main() {
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
-                    playFeedback.reset();
+                    playContent = candidateContent;
+                    playFeedback = fps::gameplay::WeaponFeedback(playContent);
+                    playFeedback.setWeapon(loadedWeapon);
                     playFeedback.setScene(runtimeScene.worldEntities());
                     animationSystem = std::move(candidateAnimations);
                     graphRuntime = std::move(candidateGraphRuntime);
@@ -4357,7 +4430,23 @@ int main() {
                 requestedDataEdit.clear();
                 const auto absolute = assetBrowser.sourcePath(0) / relative;
                 try {
-                    if (relative.extension() == ".fpstable")
+                    if (fps::editor::gameplayAssetKind(relative)) {
+                        auto existing = std::find_if(
+                            gameplayEditors.begin(), gameplayEditors.end(),
+                            [&](const auto &editor) { return editor.relative == relative; });
+                        if (existing == gameplayEditors.end()) {
+                            fps::editor::GameplayAssetEditor editor;
+                            editor.openFile(absolute, relative);
+                            gameplayEditors.push_back(std::move(editor));
+                        } else {
+                            existing->open = true;
+                            ImGui::SetWindowFocus(
+                                (std::string(fps::editor::gameplayAssetLabel(existing->kind)) +
+                                 " - " + relative.generic_string() + "###gameplay-asset-" +
+                                 relative.generic_string())
+                                    .c_str());
+                        }
+                    } else if (relative.extension() == ".fpstable")
                         dataTableEditor.openFile(absolute, relative);
                     else
                         gameplayTagEditor.openFile(absolute, relative);
@@ -4377,6 +4466,13 @@ int main() {
                 reloadEdited(dataTableEditor.relative);
             if (fps::editor::drawGameplayTagEditor(gameplayTagEditor, status))
                 reloadEdited(gameplayTagEditor.relative);
+            fps::editor::assetCatalog().setRoot(assetBrowser.sourcePath(0));
+            for (auto &editor : gameplayEditors)
+                if (fps::editor::drawGameplayAssetEditor(editor, status)) {
+                    reloadEdited(editor.relative);
+                    fps::editor::assetCatalog().invalidate();
+                }
+            std::erase_if(gameplayEditors, [](const auto &editor) { return !editor.open; });
 
             const fps::editor::Viewport viewport{viewportLeft, viewportTop, viewportWidth,
                                                  viewportHeight};
@@ -4974,6 +5070,23 @@ int main() {
                             }
                         }
                     }
+                    const bool showMaterial = !inspectorFilter.IsActive() ||
+                                              inspectorFilter.PassFilter("Physical Material") ||
+                                              inspectorFilter.PassFilter("Surface") ||
+                                              inspectorFilter.PassFilter("Material");
+                    if (shared.physicalMaterial && entity->gameObject && showMaterial &&
+                        ui::section("Physical Material")) {
+                        // Plain actors pick it in Collision; instances may override the
+                        // Blueprint collider's material here (ADR 0048).
+                        fieldLabel("Override");
+                        if (fps::editor::assetPicker("##instance-physical-material",
+                                                     entity->collider.physicalMaterial,
+                                                     ".fpsphysmat", "(Blueprint material)",
+                                                     mixed.collider.physicalMaterial))
+                            inspectorChanged = true;
+                        ImGui::SetItemTooltip("Empty: use the Blueprint collider's material (or "
+                                              "the project default).");
+                    }
                     const bool showDestruction =
                         !inspectorFilter.IsActive() || inspectorFilter.PassFilter("Destructible") ||
                         inspectorFilter.PassFilter("Destruction") ||
@@ -5004,11 +5117,17 @@ int main() {
                         fieldLabel(entity->gameObject ? "Override" : "Destructible");
                         ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.destructible.present);
                         if (ImGui::Checkbox("##destructible-own", &own)) {
-                            if (own)
-                                entity->destructible =
-                                    inherited.value_or(fps::scene::destructiblePreset(
-                                        fps::scene::DestructibleMaterial::Wood));
-                            else
+                            if (own) {
+                                auto initial =
+                                    inherited.value_or(fps::scene::DestructibleComponent{});
+                                if (initial.preset.empty()) {
+                                    const auto &presets =
+                                        fps::editor::assetCatalog().files(".fpsdestruct");
+                                    if (!presets.empty())
+                                        initial.preset = presets.front();
+                                }
+                                entity->destructible = initial;
+                            } else
                                 entity->destructible.reset();
                             inspectorChanged = true;
                         }
@@ -5028,6 +5147,51 @@ int main() {
                             ImGui::TextDisabled("Inherited from the Blueprint.");
                         } else {
                             ImGui::TextDisabled("Not destructible.");
+                        }
+                    }
+                    const bool showExplosive = !inspectorFilter.IsActive() ||
+                                               inspectorFilter.PassFilter("Explosive") ||
+                                               inspectorFilter.PassFilter("Explosion");
+                    if (shared.explosive && showExplosive && ui::section("Explosive", false)) {
+                        // ADR 0048: same inherit/override rule as Destructible.
+                        std::optional<fps::scene::ExplosiveComponent> inherited;
+                        if (entity->gameObject) {
+                            try {
+                                for (const auto &component :
+                                     fps::scene::loadGameObjectBlueprint(
+                                         renderer.resourceManager(),
+                                         entity->gameObject->blueprintResource)
+                                         .components)
+                                    if (const auto *value =
+                                            std::get_if<fps::scene::ExplosiveComponent>(&component))
+                                        inherited = *value;
+                            } catch (const std::exception &) {
+                            }
+                        }
+                        bool own = entity->explosive.has_value();
+                        fieldLabel(entity->gameObject ? "Override" : "Explosive");
+                        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed.explosive.present);
+                        if (ImGui::Checkbox("##explosive-own", &own)) {
+                            if (own)
+                                entity->explosive =
+                                    inherited.value_or(fps::scene::ExplosiveComponent{});
+                            else
+                                entity->explosive.reset();
+                            inspectorChanged = true;
+                        }
+                        ImGui::PopItemFlag();
+                        ImGui::SetItemTooltip("Checked: this actor explodes when its destructible "
+                                              "is destroyed (needs a Destructible).");
+                        if (entity->explosive) {
+                            if (drawExplosiveFields(*entity->explosive, labelWidth, true,
+                                                    multi ? &mixed.explosive : nullptr))
+                                inspectorChanged = true;
+                        } else if (inherited) {
+                            auto view = *inherited;
+                            (void)drawExplosiveFields(view, labelWidth, false);
+                            ImGui::TextDisabled("Inherited from the Blueprint.");
+                        } else {
+                            ImGui::TextDisabled("Not explosive.");
                         }
                     }
                     if (entity->gameObject && (!multi || shared.gameObject) &&
@@ -5605,6 +5769,9 @@ int main() {
                                 else if constexpr (std::is_same_v<
                                                        T, fps::scene::DestructibleComponent>)
                                     return "Destructible";
+                                else if constexpr (std::is_same_v<T,
+                                                                  fps::scene::ExplosiveComponent>)
+                                    return "Explosive";
                                 else
                                     return "Audio Emitter";
                             },
@@ -5667,6 +5834,11 @@ int main() {
                                                &component)) {
                                 blueprintChanged |=
                                     drawDestructibleFields(*destructible, labelWidth, true);
+                            } else if (auto *explosive =
+                                           std::get_if<fps::scene::ExplosiveComponent>(
+                                               &component)) {
+                                blueprintChanged |=
+                                    drawExplosiveFields(*explosive, labelWidth, true);
                             } else if (auto *weaponComponent =
                                            std::get_if<fps::scene::WeaponComponent>(&component)) {
                                 auto reflected = fps::scene::GameObjectComponent{*weaponComponent};
@@ -5695,6 +5867,15 @@ int main() {
                                         textField(label.c_str(), text, capacity);
                                         changed =
                                             text != std::get<std::string>(field.get(reflected));
+                                        value = std::move(text);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Resource) {
+                                        auto text = std::get<std::string>(value);
+                                        const std::string_view key(field.name);
+                                        fieldLabel(label.c_str());
+                                        changed = fps::editor::assetPicker(
+                                            id.c_str(), text,
+                                            key.ends_with("effect") ? ".fpsfx" : ".fpscue");
                                         value = std::move(text);
                                     } else if (field.type ==
                                                fps::scene::ComponentPropertyType::Number) {
@@ -6022,8 +6203,17 @@ int main() {
                     }
                     if (!hasComponent(fps::scene::DestructibleComponent{}) &&
                         ImGui::Button("Add Destructible")) {
+                        fps::scene::DestructibleComponent destructible;
+                        const auto &presets = fps::editor::assetCatalog().files(".fpsdestruct");
+                        if (!presets.empty())
+                            destructible.preset = presets.front();
+                        blueprintDocument.blueprint.components.emplace_back(destructible);
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::ExplosiveComponent{}) &&
+                        ImGui::Button("Add Explosive")) {
                         blueprintDocument.blueprint.components.emplace_back(
-                            fps::scene::destructiblePreset(fps::scene::DestructibleMaterial::Wood));
+                            fps::scene::ExplosiveComponent{});
                         blueprintChanged = true;
                     }
                     const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
@@ -6793,16 +6983,21 @@ int main() {
                 frame = player->advance(playInput, deltaSeconds);
                 // Runtime copy only: the authored document is never touched, so Stop restores it.
                 fps::gameplay::applyBodyTransforms(runtimeScene, frame.bodies);
-                // ADR 0047: broken destructibles leave the runtime copy; their debris is drawn
-                // below with the other presentation entities.
-                for (const auto brokenId : frame.destruction.broken)
-                    if (runtimeScene.find(brokenId))
-                        (void)runtimeScene.destroy(brokenId);
-                for (const auto &broken : frame.destruction.breaks)
+                // ADR 0047/0048: replaced destructibles leave the runtime copy; damaged copies,
+                // cell runs and debris are drawn below with the other presentation entities.
+                for (const auto hiddenId : frame.destruction.hidden)
+                    if (runtimeScene.find(hiddenId))
+                        (void)runtimeScene.destroy(hiddenId);
+                for (const auto &event : frame.destruction.events)
                     log.info("subsystem=destruction event=" +
-                             std::string(broken.fractured ? "break" : "dent") +
-                             " entity=" + std::to_string(broken.entity) +
-                             " fragments=" + std::to_string(broken.fragments));
+                             std::string(fps::gameplay::destructionEventName(event.kind)) +
+                             " entity=" + std::to_string(event.entity) +
+                             " fragments=" + std::to_string(event.fragments) +
+                             " cells=" + std::to_string(event.cells));
+                for (const auto &effect : frame.destruction.effects)
+                    playFeedback.spawn(effect);
+                for (const auto &explosion : frame.destruction.explosions)
+                    playFeedback.addShake(explosion.position, explosion.shake, explosion.radius);
                 graphRuntime.advance(deltaSeconds);
                 for (const auto &hit : frame.combat.damageEvents)
                     graphRuntime.hit(hit.target, hit.damage);
@@ -6830,8 +7025,8 @@ int main() {
                         std::cout << "editor: bot hit target " << botFrame.target << '\n'
                                   << std::flush;
                 }
-                if (frame.combat.shots > 0 && firingClip &&
-                    !weaponAudio.loaded(fps::gameplay::SoundCue::Shot)) {
+                if (frame.combat.shots > 0 && firingClip && playContent &&
+                    !cuePlayer.loaded(playContent->cueHandle(weapon.fireSound))) {
                     for (int shot = 0; shot < frame.combat.shots; ++shot) {
                         const auto played =
                             audio.playOneShot(firingClip, frame.camera.position, .9f);
@@ -6886,11 +7081,11 @@ int main() {
                     const auto &effects = playFeedback.entities();
                     characterEntities.insert(characterEntities.end(), effects.begin(),
                                              effects.end());
-                    weaponAudio.play(audio, playFeedback.sounds(), oneShotPlayback);
+                    cuePlayer.play(audio, playFeedback.sounds(), oneShotPlayback);
                     characterEntities.insert(characterEntities.end(),
                                              frame.destruction.debris.begin(),
                                              frame.destruction.debris.end());
-                    weaponAudio.play(audio, frame.destruction.sounds, oneShotPlayback);
+                    cuePlayer.play(audio, frame.destruction.sounds, oneShotPlayback);
                     const auto shake = playFeedback.shake();
                     playCamera->pitch = std::clamp(playCamera->pitch + shake.pitch, -1.5f, 1.5f);
                     playCamera->yaw += shake.yaw;

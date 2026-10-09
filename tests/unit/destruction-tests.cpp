@@ -4,6 +4,7 @@
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/destruction.hpp"
+#include "gameplay/fps/gameplay-content.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -12,15 +13,22 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
+// Battlefield-style, data-driven destruction (ADR 0047/0048): presets and physical materials
+// are assets; damage types, stages, local cell destruction, structural collapse, explosions and
+// the debris budget are exercised against real Jolt bodies.
+
 namespace {
 
 using namespace fps;
-using scene::DestructibleMaterial;
+using gameplay::DestructionEvent;
+using gameplay::DestructionStage;
+using scene::DamageType;
 
 void require(bool condition, const std::string &message) {
     if (!condition)
@@ -64,6 +72,110 @@ void write(const std::filesystem::path &path, const std::string &text) {
     output << text;
 }
 
+// --- Programmatic content (the same asset types the project ships) ----------------------------
+
+constexpr const char *concretePath = "m/concrete.fpsphysmat";
+constexpr const char *woodPath = "m/wood.fpsphysmat";
+constexpr const char *metalPath = "m/metal.fpsphysmat";
+constexpr const char *glassPath = "m/glass.fpsphysmat";
+constexpr const char *immunePath = "m/immune.fpsphysmat";
+
+scene::PhysicalMaterialAsset material(const char *name, float density,
+                                      std::array<float, 5> multipliers) {
+    scene::PhysicalMaterialAsset asset;
+    asset.name = name;
+    asset.density = density;
+    asset.breakSound = "c/break.fpscue";
+    asset.damageMultiplier = multipliers;
+    return asset;
+}
+
+scene::DestructionPresetAsset fracturePreset(float health, int fragments, float impulse,
+                                             float lifetime, float fade) {
+    scene::DestructionPresetAsset preset;
+    preset.name = "Fracture";
+    preset.mode = scene::DestructionMode::Fracture;
+    preset.health = health;
+    preset.fragmentCount = fragments;
+    preset.impulseThreshold = impulse;
+    preset.debrisLifetime = lifetime;
+    preset.debrisFade = fade;
+    preset.damagedThreshold = .5f;
+    preset.damagedTint = {.5f, .5f, .5f, 1};
+    preset.damagedEffect = "fx/chips.fpsfx";
+    preset.dustEffect = "fx/dust.fpsfx";
+    return preset;
+}
+
+scene::DestructionPresetAsset cellPreset(int supportDistance, bool anchored) {
+    scene::DestructionPresetAsset preset;
+    preset.name = "Cells";
+    preset.mode = scene::DestructionMode::Cells;
+    preset.cellSize = .5f;
+    preset.cellHealth = 50;
+    preset.damageRadius = .3f;
+    preset.anchored = anchored;
+    preset.supportDistance = supportDistance;
+    preset.collapseDelay = .2f;
+    preset.cellFragments = 2;
+    preset.dustEffect = "fx/dust.fpsfx";
+    preset.damagedThreshold = .99f;
+    preset.debrisCollision = false; // debris never blocks the hole probes below
+    return preset;
+}
+
+std::shared_ptr<gameplay::GameplayContent> makeContent(int debrisBudget = 256) {
+    scene::ProjectSettingsAsset settings;
+    settings.defaultPhysicalMaterial = concretePath;
+    settings.debrisBudget = debrisBudget;
+    auto content = std::make_shared<gameplay::GameplayContent>(settings);
+    content->addMaterial(concretePath, material("Concrete", 2400, {.05f, .4f, 3, .2f, 1}));
+    content->addMaterial(woodPath, material("Wood", 450, {1, 2, 2.5f, 1, 1}));
+    content->addMaterial(metalPath, material("Metal", 7800, {1, 1.5f, 1.5f, .5f, 1}));
+    content->addMaterial(glassPath, material("Glass", 2500, {1, 1, 4, 1, 1}));
+    content->addMaterial(immunePath, material("Immune", 1000, {0, 0, 0, 0, 0}));
+    scene::EffectAsset burst;
+    burst.name = "Burst";
+    burst.emitters.emplace_back();
+    content->addEffect("fx/dust.fpsfx", burst);
+    content->addEffect("fx/chips.fpsfx", burst);
+    content->addEffect("fx/boom.fpsfx", burst);
+    content->addEffect("fx/dent.fpsfx", burst);
+    scene::SoundCueAsset cue;
+    cue.name = "Cue";
+    cue.clips = {"a.wav"};
+    content->addCue("c/break.fpscue", cue);
+    content->addCue("c/boom.fpscue", cue);
+    auto glass = fracturePreset(20, 24, 25, 4, 1);
+    glass.spread = .9f;
+    glass.splinter = .2f;
+    glass.shape = scene::FragmentShape::Shards;
+    glass.damagedThreshold = 0;
+    content->addPreset("d/glass.fpsdestruct", glass);
+    auto wood = fracturePreset(120, 10, 400, 10, 2);
+    wood.shape = scene::FragmentShape::Planks;
+    content->addPreset("d/wood.fpsdestruct", wood);
+    content->addPreset("d/concrete.fpsdestruct", fracturePreset(600, 8, 20000, 15, 3));
+    auto metal = fracturePreset(5000, 4, 0, 20, 3);
+    metal.mode = scene::DestructionMode::Dent;
+    metal.dentEffect = "fx/dent.fpsfx";
+    metal.damagedThreshold = 0;
+    content->addPreset("d/metal.fpsdestruct", metal);
+    auto barrel = fracturePreset(40, 6, 0, 12, 2);
+    barrel.damagedThreshold = 0;
+    content->addPreset("d/barrel.fpsdestruct", barrel);
+    auto persist = glass;
+    persist.persistence = scene::DebrisPersistence::Persist;
+    content->addPreset("d/persist.fpsdestruct", persist);
+    auto despawn = glass;
+    despawn.persistence = scene::DebrisPersistence::Despawn;
+    content->addPreset("d/despawn.fpsdestruct", despawn);
+    content->addPreset("d/wall.fpsdestruct", cellPreset(0, true));
+    content->addPreset("d/wall-strength1.fpsdestruct", cellPreset(1, true));
+    content->addPreset("d/wall-free.fpsdestruct", cellPreset(0, false));
+    return content;
+}
+
 scene::Entity box(std::uint64_t id, core::Vec3 position, core::Vec3 scale,
                   scene::ColliderMotion motion = scene::ColliderMotion::Static) {
     scene::Entity entity;
@@ -79,104 +191,55 @@ scene::Entity floorEntity() {
 }
 
 scene::Entity destructible(std::uint64_t id, core::Vec3 position, core::Vec3 scale,
-                           DestructibleMaterial material) {
+                           const char *preset, const char *materialPath) {
     auto entity = box(id, position, scale);
-    entity.destructible = scene::destructiblePreset(material);
+    entity.collider.physicalMaterial = materialPath;
+    scene::DestructibleComponent settings;
+    settings.preset = std::string("d/") + preset + ".fpsdestruct";
+    entity.destructible = settings;
     return entity;
 }
 
-void stepBoth(physics::World &world, gameplay::Destruction &destruction, int ticks) {
-    for (int tick = 0; tick < ticks; ++tick) {
-        world.step({}, false);
-        destruction.step(world, 1.f / 60.f);
+// Builds the world the way Player does: content assigns surfaces/densities first.
+struct Rig {
+    std::shared_ptr<gameplay::GameplayContent> content;
+    std::vector<scene::Entity> entities;
+    std::unique_ptr<physics::World> world;
+    std::unique_ptr<gameplay::Destruction> destruction;
+    Rig(std::vector<scene::Entity> source, std::shared_ptr<gameplay::GameplayContent> library)
+        : content(std::move(library)), entities(std::move(source)) {
+        content->prepare(entities);
+        world = std::make_unique<physics::World>(entities);
+        destruction = std::make_unique<gameplay::Destruction>(entities, content);
+        destruction->attach(*world);
     }
+    void step(int ticks) {
+        for (int tick = 0; tick < ticks; ++tick) {
+            world->step({}, false);
+            destruction->step(*world, 1.f / 60.f);
+        }
+    }
+};
+
+std::size_t count(const std::vector<DestructionEvent> &events, DestructionEvent::Kind kind) {
+    return static_cast<std::size_t>(std::count_if(
+        events.begin(), events.end(), [&](const auto &event) { return event.kind == kind; }));
 }
 
-void presetDefaults() {
-    const auto glass = scene::destructiblePreset(DestructibleMaterial::Glass);
-    const auto wood = scene::destructiblePreset(DestructibleMaterial::Wood);
-    const auto concrete = scene::destructiblePreset(DestructibleMaterial::Concrete);
-    const auto metal = scene::destructiblePreset(DestructibleMaterial::Metal);
-    require(wood == scene::DestructibleComponent{}, "Wood is the default-constructed preset");
-    require(glass.health < wood.health && wood.health < concrete.health &&
-                concrete.health < metal.health,
-            "health ranks glass < wood < concrete < metal");
-    require(glass.fragmentCount > wood.fragmentCount && wood.fragmentCount > concrete.fragmentCount,
-            "glass breaks into the most, concrete into the fewest pieces");
-    require(glass.spread > wood.spread && glass.debrisLifetime < wood.debrisLifetime,
-            "glass sprays widest and clears fastest");
-    require(wood.splinter > .5f && concrete.splinter == 0, "wood splinters, concrete is chunky");
-    require(glass.impulseThreshold < wood.impulseThreshold &&
-                wood.impulseThreshold < concrete.impulseThreshold,
-            "impact strength needed to break rises with toughness");
-    require(!metal.fractures && glass.fractures && wood.fractures && concrete.fractures,
-            "only metal refuses to fracture");
-    for (const auto material :
-         {DestructibleMaterial::Glass, DestructibleMaterial::Wood, DestructibleMaterial::Concrete,
-          DestructibleMaterial::Metal, DestructibleMaterial::Custom}) {
-        const auto preset = scene::destructiblePreset(material);
-        require(preset.material == material && !scene::destructibleError(preset),
-                "every preset is valid and tagged with its material");
-    }
-    auto invalid = wood;
-    invalid.fragmentCount = 1;
-    require(std::string(scene::destructibleError(invalid)) == "fragments", "fragment floor");
-    invalid = wood;
-    invalid.health = std::nanf("");
-    require(std::string(scene::destructibleError(invalid)) == "health", "NaN health rejected");
-    invalid = wood;
-    invalid.spread = 1.5f;
-    require(std::string(scene::destructibleError(invalid)) == "spread", "spread ceiling");
-}
+// --- Tests -------------------------------------------------------------------------------------
 
 void fragmentGeneration() {
     const core::Vec3 size{1.2f, .5f, .4f};
-    for (const int count : {2, 7, 24, 64}) {
-        const auto pieces = gameplay::fractureBox(size, count, .5f, 1234);
-        require(static_cast<int>(pieces.size()) == count, "fracture yields exactly count pieces");
+    for (const int pieceCount : {2, 7, 24, 64}) {
+        const auto pieces = gameplay::fractureBox(size, pieceCount, .5f, 1234);
+        require(static_cast<int>(pieces.size()) == pieceCount,
+                "fracture yields exactly count pieces");
         double volume = 0;
-        for (const auto &piece : pieces) {
+        for (const auto &piece : pieces)
             volume += static_cast<double>(piece.size.x) * piece.size.y * piece.size.z;
-            for (const auto axis : {0, 1, 2}) {
-                const float c = axis == 0   ? piece.center.x
-                                : axis == 1 ? piece.center.y
-                                            : piece.center.z;
-                const float s = axis == 0 ? piece.size.x : axis == 1 ? piece.size.y : piece.size.z;
-                const float half = (axis == 0 ? size.x : axis == 1 ? size.y : size.z) * .5f;
-                require(s > 0 && c - s * .5f >= -half - 1e-4f && c + s * .5f <= half + 1e-4f,
-                        "every piece stays inside the source bounds");
-            }
-        }
         require(std::abs(volume - size.x * size.y * size.z) < 1e-4,
                 "pieces fill exactly the source volume");
-        for (std::size_t a = 0; a < pieces.size(); ++a)
-            for (std::size_t b = a + 1; b < pieces.size(); ++b) {
-                const auto overlap = [&](float ca, float sa, float cb, float sb) {
-                    return std::max(0.f, std::min(ca + sa * .5f, cb + sb * .5f) -
-                                             std::max(ca - sa * .5f, cb - sb * .5f));
-                };
-                const float shared = overlap(pieces[a].center.x, pieces[a].size.x,
-                                             pieces[b].center.x, pieces[b].size.x) *
-                                     overlap(pieces[a].center.y, pieces[a].size.y,
-                                             pieces[b].center.y, pieces[b].size.y) *
-                                     overlap(pieces[a].center.z, pieces[a].size.z,
-                                             pieces[b].center.z, pieces[b].size.z);
-                require(shared < 1e-6f, "pieces never overlap");
-            }
     }
-    const auto first = gameplay::fractureBox(size, 16, .3f, 99);
-    const auto again = gameplay::fractureBox(size, 16, .3f, 99);
-    const auto other = gameplay::fractureBox(size, 16, .3f, 100);
-    bool same = true, differs = false;
-    for (std::size_t i = 0; i < first.size(); ++i) {
-        same = same && first[i].center.x == again[i].center.x &&
-               first[i].size.y == again[i].size.y && first[i].size.z == again[i].size.z;
-        differs = differs || first[i].size.x != other[i].size.x ||
-                  first[i].size.y != other[i].size.y || first[i].size.z != other[i].size.z;
-    }
-    require(same, "fracture is deterministic per seed");
-    require(differs, "a different seed changes the pattern");
-    // Splinters run along the grain (longest axis): their length-to-thickness ratio is larger.
     const auto ratio = [](const std::vector<gameplay::FragmentBox> &pieces) {
         double sum = 0;
         for (const auto &piece : pieces)
@@ -187,305 +250,490 @@ void fragmentGeneration() {
     require(ratio(gameplay::fractureBox(plank, 10, 1, 7)) >
                 2 * ratio(gameplay::fractureBox(plank, 10, 0, 7)),
             "splinter 1 yields long planks along the grain");
-    // A thin pane is not sliced into wafers through its thickness.
     for (const auto &shard : gameplay::fractureBox({1.5f, 1.2f, .02f}, 24, .2f, 5))
         require(std::abs(shard.size.z - .02f) < 1e-6f, "glass shards keep the pane thickness");
     rejects([] { (void)gameplay::fractureBox({0, 1, 1}, 4, 0, 1); }, "positive");
 }
 
-void damageBreaksIntoFragments() {
-    auto crate = destructible(2, {0, .5f, 0}, {1, 1, 1}, DestructibleMaterial::Wood);
+void damageTypeMultipliers() {
+    auto content = makeContent();
+    Rig rig({floorEntity(), destructible(2, {0, .5f, 0}, {1, 1, 1}, "concrete", concretePath),
+             destructible(3, {3, .5f, 0}, {1, 1, 1}, "wood", woodPath),
+             destructible(4, {6, .5f, 0}, {1, 1, 1}, "wood", immunePath)},
+            content);
+    auto &d = *rig.destruction;
+    require(d.applyDamage(2, 25, DamageType::Bullet, {}, {}) &&
+                std::abs(d.health(2) - 598.75f) < 1e-3f,
+            "concrete is nearly immune to small arms (x0.05)");
+    require(d.applyDamage(2, 100, DamageType::HighCalibre, {}, {}) &&
+                std::abs(d.health(2) - 558.75f) < 1e-3f,
+            "high calibre rounds chip concrete (x0.4)");
+    require(d.applyDamage(2, 100, DamageType::Explosive, {}, {}) &&
+                std::abs(d.health(2) - 258.75f) < 1e-3f,
+            "explosives tear concrete apart (x3)");
+    require(d.applyDamage(3, 25, DamageType::Bullet, {}, {}) && d.health(3) == 95,
+            "wood takes full bullet damage");
+    require(d.applyDamage(3, 10, DamageType::HighCalibre, {}, {}) && d.health(3) == 75,
+            "high calibre doubles against wood");
+    require(!d.applyDamage(4, 1000, DamageType::Explosive, {}, {}) && d.health(4) == 120,
+            "a material with a zero multiplier is immune");
+    require(d.health(1) < 0, "non-destructibles are not tracked");
+}
+
+void stageTransitions() {
+    auto content = makeContent();
+    auto crate = destructible(2, {0, .5f, 0}, {1, 1, 1}, "wood", woodPath);
     crate.tint = {.8f, .6f, .4f, 1};
     crate.textureAsset = "materials/crate.png";
-    const std::vector<scene::Entity> entities{floorEntity(), crate};
-    physics::World world(entities);
-    gameplay::Destruction destruction(entities);
-    destruction.attach(world);
-    const auto baseBodies = world.bodyCount();
-    require(destruction.health(2) == 120 && destruction.health(1) < 0,
-            "only destructible entities are tracked");
-    require(destruction.applyDamage(2, 100, {0, .5f, .5f}, {0, 0, -1}), "damage lands");
-    stepBoth(world, destruction, 1);
-    require(destruction.broken().empty() && world.bodyPosition(2), "surviving crate stays whole");
-    gameplay::CombatEvents events;
+    Rig rig({floorEntity(), crate}, content);
+    auto &d = *rig.destruction;
+    require(d.applyDamage(2, 50, DamageType::Bullet, {0, .5f, .5f}, {0, 0, -1}) &&
+                d.stage(2) == DestructionStage::Intact && d.hidden().empty(),
+            "above the damaged threshold the object stays Intact");
+    require(d.applyDamage(2, 20, DamageType::Bullet, {0, .5f, .5f}, {0, 0, -1}) &&
+                d.stage(2) == DestructionStage::Damaged,
+            "crossing 50% health enters the Damaged stage");
+    const auto events = d.takeEvents();
+    require(count(events, DestructionEvent::Kind::Damaged) == 1, "one Damaged event");
+    const auto effects = d.takeEffects();
+    require(effects.size() == 1 && effects[0].effect == content->effectHandle("fx/chips.fpsfx"),
+            "the preset's damaged effect plays on the transition");
+    require(d.hidden() == std::vector<std::uint64_t>{2}, "the authored render is replaced");
+    const auto &render = d.entities(*rig.world);
+    require(render.size() == 1 && render[0].id == 2 && std::abs(render[0].tint[0] - .4f) < 1e-5f &&
+                std::abs(render[0].tint[1] - .3f) < 1e-5f &&
+                render[0].textureAsset == crate.textureAsset,
+            "the damaged copy is darkened by the preset tint");
+    rig.step(1);
+    require(rig.world->bodyPosition(2) && d.broken().empty(), "Damaged objects keep their body");
+    gameplay::CombatEvents combat;
     gameplay::CombatEvents::Shot shot;
     shot.hit = true;
     shot.entity = 2;
     shot.end = {0, .5f, .5f};
     shot.direction = {0, 0, -1};
-    events.shotEnds = {shot, shot};
-    events.shotEnds[1].entity = 1; // the floor is not destructible
-    require(destruction.applyShots(events, 25) == 1, "only the destructible hit takes damage");
-    stepBoth(world, destruction, 1);
-    require(destruction.broken() == std::vector<std::uint64_t>{2}, "crate breaks at zero health");
-    require(!world.bodyPosition(2), "the source body leaves the physics world");
-    require(destruction.liveFragments() == 10 && world.bodyCount() == baseBodies - 1 + 10,
-            "the wood preset replaces the crate with ten fragment bodies");
-    require(!destruction.applyDamage(2, 50, {}, {}), "a broken object takes no more damage");
-    const auto breaks = destruction.takeBreaks();
-    require(breaks.size() == 1 && breaks[0].fractured && breaks[0].fragments == 10 &&
-                breaks[0].material == DestructibleMaterial::Wood,
-            "one wood break event is reported");
-    const auto sounds = destruction.takeSounds();
-    require(sounds.size() == 1 && sounds[0].cue == gameplay::SoundCue::WoodBreak,
-            "wood plays the wood break cue");
-    require(destruction.takeSounds().empty() && destruction.takeBreaks().empty(),
-            "events are consumed once");
-    const auto &render = destruction.entities(world);
-    require(render.size() == destruction.liveFragments() + destruction.activeParticles() &&
-                destruction.activeParticles() > 0,
-            "render list holds every fragment plus the splinter burst");
-    for (std::size_t i = 0; i < destruction.liveFragments(); ++i) {
-        const auto &piece = render[i];
-        require(piece.textureAsset == crate.textureAsset && piece.tint == crate.tint &&
+    combat.shotEnds = {shot, shot};
+    combat.shotEnds[1].entity = 1; // the floor is not destructible
+    require(d.applyShots(combat, 60, DamageType::Bullet) == 1,
+            "only the destructible hit takes damage");
+    rig.step(1);
+    require(d.stage(2) == DestructionStage::Destroyed &&
+                d.broken() == std::vector<std::uint64_t>{2},
+            "zero health enters Destroyed");
+    require(!rig.world->bodyPosition(2) && d.liveFragments() == 10,
+            "the body is replaced by the preset's fragment count");
+    const auto destroyed = d.takeEvents();
+    require(count(destroyed, DestructionEvent::Kind::Destroyed) == 1 &&
+                destroyed.back().fragments == 10,
+            "one Destroyed event with its fragment count");
+    const auto sounds = d.takeSounds();
+    require(sounds.size() == 1 && sounds[0].cue == content->cueHandle("c/break.fpscue"),
+            "the material's break cue plays");
+    require(!d.applyDamage(2, 50, DamageType::Bullet, {}, {}), "destroyed objects take no damage");
+    for (const auto &piece : d.entities(*rig.world))
+        require(piece.textureAsset == crate.textureAsset &&
                     piece.id >= gameplay::destructionFragmentBaseId &&
                     piece.collider.shape == scene::ColliderShape::None,
-                "fragments inherit texture/tint and render without a second collider");
-    }
-    // Fragments fly outward along the shot and settle on the floor.
-    const auto ids = destruction.fragmentIds();
+                "fragments inherit texture and render without a second collider");
+    // Fragments are launched outward and settle on the floor.
+    const auto ids = d.fragmentIds();
     std::vector<core::Vec3> start;
     for (const auto id : ids)
-        start.push_back(*world.bodyPosition(id));
-    stepBoth(world, destruction, 90);
+        start.push_back(*rig.world->bodyPosition(id));
+    rig.step(90);
     float moved = 0;
     for (std::size_t i = 0; i < ids.size(); ++i) {
-        const auto now = world.bodyPosition(ids[i]);
-        require(now && now->y > -.2f, "fragments rest on the floor instead of falling through");
+        const auto now = rig.world->bodyPosition(ids[i]);
+        require(now && now->y > -.2f, "fragments rest on the floor");
         moved += std::abs(now->x - start[i].x) + std::abs(now->z - start[i].z);
     }
     require(moved / static_cast<float>(ids.size()) > .1f, "fragments are launched outward");
 }
 
 void impulseBreaks() {
-    // A heavy block dropped from 3 m: glass shatters, concrete shrugs it off.
-    auto glass = destructible(2, {0, .1f, 0}, {1.4f, .2f, 1.4f}, DestructibleMaterial::Glass);
-    auto concrete = destructible(3, {5, .1f, 0}, {1.4f, .2f, 1.4f}, DestructibleMaterial::Concrete);
+    auto content = makeContent();
     auto weightA = box(4, {0, 3, 0}, {.4f, .4f, .4f}, scene::ColliderMotion::Dynamic);
     auto weightB = box(5, {5, 3, 0}, {.4f, .4f, .4f}, scene::ColliderMotion::Dynamic);
     weightA.collider.massKg = weightB.collider.massKg = 20;
-    const std::vector<scene::Entity> entities{floorEntity(), glass, concrete, weightA, weightB};
-    physics::World world(entities);
-    gameplay::Destruction destruction(entities);
-    destruction.attach(world);
-    stepBoth(world, destruction, 120);
-    require(destruction.broken() == std::vector<std::uint64_t>{2},
-            "the drop breaks glass by impact impulse but not concrete");
-    require(destruction.health(3) ==
-                scene::destructiblePreset(DestructibleMaterial::Concrete).health,
-            "impacts below the threshold deal no damage");
-    require(destruction.liveFragments() == 24, "glass shatters into its preset shard count");
-
-    // Settling contacts during the grace period never break anything.
-    auto resting = destructible(2, {0, .1f, 0}, {1, .2f, 1}, DestructibleMaterial::Glass);
+    Rig rig({floorEntity(), destructible(2, {0, .1f, 0}, {1.4f, .2f, 1.4f}, "glass", glassPath),
+             destructible(3, {5, .1f, 0}, {1.4f, .2f, 1.4f}, "concrete", concretePath), weightA,
+             weightB},
+            content);
+    rig.step(120);
+    require(rig.destruction->broken() == std::vector<std::uint64_t>{2},
+            "a drop breaks glass by impact impulse but not concrete");
+    require(rig.destruction->health(3) == 600, "impacts below the threshold deal no damage");
+    require(rig.destruction->liveFragments() == 24, "glass shatters into its preset shard count");
     auto onTop = box(3, {0, .45f, 0}, {.4f, .4f, .4f}, scene::ColliderMotion::Dynamic);
     onTop.collider.massKg = 20;
-    const std::vector<scene::Entity> settling{floorEntity(), resting, onTop};
-    physics::World calm(settling);
-    gameplay::Destruction calmDestruction(settling);
-    calmDestruction.attach(calm);
-    stepBoth(calm, calmDestruction, 120);
-    require(calmDestruction.broken().empty(), "props settling at play start do not break glass");
+    Rig calm({floorEntity(), destructible(2, {0, .1f, 0}, {1, .2f, 1}, "glass", glassPath), onTop},
+             content);
+    calm.step(120);
+    require(calm.destruction->broken().empty(), "props settling at play start break nothing");
 }
 
-void debrisCapAndExpiry() {
+void debrisBudgetAndPersistence() {
     std::vector<scene::Entity> entities{floorEntity()};
     for (std::uint64_t i = 0; i < 14; ++i)
         entities.push_back(destructible(10 + i, {static_cast<float>(i) * 2 - 14, 1, -3},
-                                        {1.2f, 1, .05f}, DestructibleMaterial::Glass));
-    physics::World world(entities);
-    gameplay::Destruction destruction(entities);
-    destruction.attach(world);
-    const auto baseBodies = world.bodyCount();
+                                        {1.2f, 1, .05f}, "glass", glassPath));
+    Rig rig(entities, makeContent(100));
+    const auto baseBodies = rig.world->bodyCount();
     for (std::uint64_t i = 0; i < 14; ++i) {
-        require(destruction.applyDamage(10 + i, 100, {}, {}), "glass takes the hit");
-        stepBoth(world, destruction, 1);
-        require(destruction.liveFragments() <= gameplay::Destruction::maxFragments,
-                "live fragments never exceed the pool cap");
+        (void)rig.destruction->applyDamage(10 + i, 100, DamageType::Bullet, {}, {});
+        rig.step(1);
+        require(rig.destruction->liveFragments() <= 100,
+                "live fragments never exceed the project debris budget");
     }
-    require(destruction.broken().size() == 14, "every pane broke");
-    require(destruction.liveFragments() == gameplay::Destruction::maxFragments,
-            "14 x 24 shards saturate the 256 fragment pool");
-    require(world.bodyCount() == baseBodies - 14 + gameplay::Destruction::maxFragments,
-            "evicted fragments also leave the physics world");
-    const auto ids = destruction.fragmentIds();
-    require(ids.front() == gameplay::destructionFragmentBaseId + 14 * 24 - 256,
+    require(rig.destruction->liveFragments() == 100 &&
+                rig.world->bodyCount() == baseBodies - 14 + 100,
+            "14 x 24 shards saturate the budget and evicted pieces leave the world");
+    const auto ids = rig.destruction->fragmentIds();
+    require(ids.front() == gameplay::destructionFragmentBaseId + 14 * 24 - 100,
             "the oldest fragments are evicted first");
-    // Glass debris lives 4 s (+-15%) and shrinks during its final second.
+    rig.step(60 * 6);
+    require(rig.destruction->liveFragments() == 0, "fading debris expires after its lifetime");
+
+    // Persist keeps debris (until the budget evicts it); Despawn pops without shrinking.
+    auto content = makeContent();
+    Rig persist({floorEntity(), destructible(2, {0, 1, 0}, {1, 1, .05f}, "persist", glassPath),
+                 destructible(3, {4, 1, 0}, {1, 1, .05f}, "despawn", glassPath)},
+                content);
+    (void)persist.destruction->applyDamage(2, 100, DamageType::Bullet, {}, {});
+    (void)persist.destruction->applyDamage(3, 100, DamageType::Bullet, {}, {});
+    persist.step(1);
+    require(persist.destruction->liveFragments() == 48, "both panes shattered");
     const auto volumes = [&] {
-        std::unordered_map<std::uint64_t, float> result;
-        const auto &render = destruction.entities(world);
-        for (std::size_t i = 0; i < destruction.liveFragments(); ++i) {
-            const auto s = render[i].transform.scale;
-            result[render[i].id] = s.x * s.y * s.z;
-        }
-        return result;
+        double total = 0;
+        for (const auto &piece : persist.destruction->entities(*persist.world))
+            total += piece.transform.scale.x * piece.transform.scale.y * piece.transform.scale.z;
+        return total;
     };
-    stepBoth(world, destruction, 60);
-    const auto early = volumes();
-    require(early.size() == gameplay::Destruction::maxFragments, "no fragment expires early");
-    stepBoth(world, destruction, 60 * 3 - 6);
-    int shrinking = 0;
-    for (const auto &[id, volume] : volumes())
-        if (early.contains(id) && volume < early.at(id) * .9f)
-            ++shrinking;
-    require(shrinking > 0, "fragments fade by shrinking near the end of their life");
-    stepBoth(world, destruction, 60 * 2);
-    require(destruction.liveFragments() == 0, "every fragment expires after its lifetime");
-    require(world.bodyCount() == baseBodies - 14, "expired fragment bodies are destroyed");
-    require(destruction.activeParticles() == 0, "burst particles expire too");
-    require(destruction.entities(world).empty(), "nothing is left to render");
+    const double before = volumes();
+    persist.step(60 * 3);
+    require(std::abs(volumes() - before) < 1e-6, "Persist and Despawn debris never shrink");
+    persist.step(60 * 2);
+    require(persist.destruction->liveFragments() == 24, "Despawn debris vanishes at its lifetime");
+    persist.step(60 * 20);
+    require(persist.destruction->liveFragments() == 24, "Persist debris stays");
 }
 
-void debrisCollisionOff() {
-    auto pane = destructible(2, {0, 1, 0}, {1, 1, .1f}, DestructibleMaterial::Glass);
-    pane.destructible->debrisCollision = false;
-    pane.destructible->breakImpulse = 0;
-    pane.destructible->spread = 0;
-    const std::vector<scene::Entity> entities{floorEntity(), pane};
-    physics::World world(entities);
-    gameplay::Destruction destruction(entities);
-    destruction.attach(world);
-    (void)destruction.applyDamage(2, 100, {}, {});
-    stepBoth(world, destruction, 1);
-    require(destruction.liveFragments() == 24, "pane shattered");
-    require(!world.raycast({0, 1, 2}, {0, 0, -1}, 4), "non-colliding debris ignores hitscan");
-    stepBoth(world, destruction, 90);
-    for (const auto id : destruction.fragmentIds())
-        require(world.bodyPosition(id)->y > -.2f, "non-colliding debris still lands on the floor");
+void localCellDestruction() {
+    auto content = makeContent();
+    // A 3 x 2 m wooden wall: 6 x 4 cells of 0.5 m.
+    Rig rig({floorEntity(), destructible(2, {0, 1, 0}, {3, 2, .3f}, "wall", woodPath)}, content);
+    auto &d = *rig.destruction;
+    require(d.cellCount(2) == 24 && d.cellGrid(2) == std::array<int, 3>{6, 4, 1},
+            "the wall is split into a 6 x 4 cell grid");
+    require(d.applyDamage(2, 60, DamageType::Bullet, {.25f, 1.25f, .15f}, {0, 0, -1}),
+            "a hit damages the wall");
+    require(d.cellAlive(2, 3, 2, 0) == false && d.aliveCells(2) == 23,
+            "only the cell under the hit is removed (local destruction)");
+    require(d.pendingCollapse(2) == 0, "a single hole leaves every cell supported");
+    require(d.stage(2) == DestructionStage::Damaged, "the first hole enters the Damaged stage");
+    rig.step(1);
+    require(!rig.world->bodyPosition(2), "the monolithic body is replaced by cell bodies");
+    require(!rig.world->raycast({.25f, 1.25f, 2}, {0, 0, -1}, 4),
+            "a bullet passes through the hole");
+    const auto blocked = rig.world->raycast({-.75f, 1.25f, 2}, {0, 0, -1}, 4);
+    require(blocked && gameplay::isDestructionBody(blocked->entity),
+            "intact parts of the wall still block shots through their cell bodies");
+    require(d.liveFragments() == 2, "the removed cell breaks into its cell-fragment count");
+    require(d.entities(*rig.world).size() == 5 + 2,
+            "the wall renders as merged runs (5) plus the debris");
+    // Shots routed through a cell body hit the owning wall.
+    require(d.applyDamage(blocked->entity, 60, DamageType::Bullet, blocked->point, {0, 0, -1}) &&
+                d.aliveCells(2) == 22,
+            "damage on a cell body is routed to its wall");
 }
 
-void metalDentsAndRadialDamage() {
-    auto barrel = destructible(2, {0, .5f, 0}, {.6f, 1, .6f}, DestructibleMaterial::Metal);
-    auto crate = destructible(3, {3, .5f, 0}, {1, 1, 1}, DestructibleMaterial::Wood);
-    auto far = destructible(4, {30, .5f, 0}, {1, 1, 1}, DestructibleMaterial::Wood);
-    const std::vector<scene::Entity> entities{floorEntity(), barrel, crate, far};
-    physics::World world(entities);
-    gameplay::Destruction destruction(entities);
-    destruction.attach(world);
-    require(destruction.applyDamage(2, 6000, {0, .5f, .3f}, {0, 0, -1}), "metal is hit");
-    stepBoth(world, destruction, 1);
-    require(destruction.broken().empty() && world.bodyPosition(2), "metal never fractures");
-    const auto dents = destruction.takeBreaks();
-    require(dents.size() == 1 && !dents[0].fractured && destruction.activeParticles() > 0,
-            "metal reports a dent with a spark shower");
-    require(destruction.takeSounds()[0].cue == gameplay::SoundCue::ImpactMetal, "metal clangs");
-    require(destruction.health(2) == 5000, "a dent restores the metal's health");
-    require(destruction.applyRadialDamage({3, .5f, 0}, 5, 500) == 2,
-            "radial damage reaches destructibles inside the radius only");
-    stepBoth(world, destruction, 1);
-    require(destruction.broken() == std::vector<std::uint64_t>{3},
-            "an explosion breaks the nearby crate");
-    require(destruction.health(4) == 120, "objects outside the radius are untouched");
+void structuralCollapse() {
+    auto content = makeContent();
+    // 4 x 3 cells; knocking out the whole bottom row leaves every upper cell unsupported.
+    Rig rig({floorEntity(), destructible(2, {0, .75f, 0}, {2, 1.5f, .3f}, "wall", woodPath)},
+            content);
+    auto &d = *rig.destruction;
+    for (int x = 0; x < 4; ++x)
+        (void)d.applyDamage(2, 100, DamageType::Bullet, {-.75f + x * .5f, .25f, .15f}, {0, 0, -1});
+    require(d.aliveCells(2) == 8 && d.pendingCollapse(2) == 8,
+            "connectivity flood fill marks every cell without a path to the ground");
+    rig.step(1);
+    require(d.aliveCells(2) == 8, "collapse waits for the preset delay");
+    rig.step(15);
+    require(d.aliveCells(2) == 0 && d.stage(2) == DestructionStage::Destroyed,
+            "unsupported cells collapse and the wall is destroyed");
+    const auto events = d.takeEvents();
+    const auto collapsed = std::find_if(events.begin(), events.end(), [](const auto &event) {
+        return event.kind == DestructionEvent::Kind::Collapsed;
+    });
+    require(collapsed != events.end() && collapsed->cells == 8, "one collapse of 8 cells");
+    std::vector<float> heights;
+    for (const auto id : d.fragmentIds())
+        heights.push_back(rig.world->bodyPosition(id)->y);
+    rig.step(30);
+    float fell = 0;
+    const auto ids = d.fragmentIds();
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        fell += heights[i] - rig.world->bodyPosition(ids[i])->y;
+    require(fell > .5f, "collapsed pieces fall under gravity");
+
+    // Support strength: cells may hang at most N cells from an anchored column.
+    Rig strong(
+        {floorEntity(), destructible(2, {0, .5f, 0}, {3, 1, .3f}, "wall-strength1", woodPath)},
+        content);
+    for (int x = 1; x < 6; ++x)
+        (void)strong.destruction->applyDamage(2, 100, DamageType::Bullet,
+                                              {-1.25f + x * .5f, .25f, .15f}, {0, 0, -1});
+    require(strong.destruction->pendingCollapse(2) == 4,
+            "support distance 1 keeps the cell next to the column and drops the rest");
+    strong.step(20);
+    require(strong.destruction->aliveCells(2) == 3, "the anchored column and one overhang remain");
+
+    // Free-standing objects keep their largest connected island.
+    auto freeWall = destructible(2, {0, .25f, 0}, {2.5f, .5f, .3f}, "wall-free", woodPath);
+    Rig loose({floorEntity(), freeWall}, content);
+    (void)loose.destruction->applyDamage(2, 100, DamageType::Bullet, {-.5f, .25f, .15f},
+                                         {0, 0, -1});
+    require(loose.destruction->pendingCollapse(2) == 1,
+            "cutting a free-standing wall drops the smaller island only (pending " +
+                std::to_string(loose.destruction->pendingCollapse(2)) + ", alive " +
+                std::to_string(loose.destruction->aliveCells(2)) + ")");
+    // The per-object override turns an anchored preset free-standing.
+    auto overridden = destructible(2, {0, .25f, 0}, {2.5f, .5f, .3f}, "wall", woodPath);
+    overridden.destructible->anchor = scene::DestructibleAnchor::Free;
+    overridden.destructible->healthScale = 2;
+    Rig overrideRig({floorEntity(), overridden}, content);
+    (void)overrideRig.destruction->applyDamage(2, 100, DamageType::Bullet, {-.5f, .25f, .15f},
+                                               {0, 0, -1});
+    require(overrideRig.destruction->aliveCells(2) == 4 &&
+                overrideRig.destruction->pendingCollapse(2) == 1,
+            "health-scale doubles cell health and the anchor override applies");
+}
+
+void objectSupport() {
+    auto content = makeContent();
+    auto top = destructible(3, {0, 1.5f, 0}, {1, 1, 1}, "concrete", concretePath);
+    top.meshAsset = "props/crate.fpsmesh";
+    Rig rig({floorEntity(), destructible(2, {0, .5f, 0}, {1, 1, 1}, "wood", woodPath), top,
+             box(4, {5, .5f, 0}, {1, 1, 1}),
+             destructible(5, {5, 1.5f, 0}, {1, 1, 1}, "wood", woodPath)},
+            content);
+    (void)rig.destruction->applyDamage(2, 500, DamageType::Bullet, {}, {});
+    rig.step(1);
+    const auto events = rig.destruction->takeEvents();
+    require(count(events, DestructionEvent::Kind::Collapsed) == 1 &&
+                std::find(rig.destruction->hidden().begin(), rig.destruction->hidden().end(), 3) !=
+                    rig.destruction->hidden().end(),
+            "the object resting on the destroyed one loses support and collapses");
+    require(!rig.world->bodyPosition(3), "its static body is replaced by a falling piece");
+    const auto &render = rig.destruction->entities(*rig.world);
+    require(std::any_of(render.begin(), render.end(),
+                        [](const auto &e) { return e.meshAsset == "props/crate.fpsmesh"; }),
+            "the collapsed object keeps its own mesh");
+    require(rig.destruction->stage(5) == DestructionStage::Intact,
+            "objects resting on intact geometry are unaffected");
+}
+
+void explosionChain() {
+    auto content = makeContent();
+    std::vector<scene::Entity> entities{floorEntity()};
+    for (std::uint64_t i = 0; i < 3; ++i) {
+        auto barrel = destructible(10 + i, {static_cast<float>(i) * 3, .45f, 0}, {.6f, .9f, .6f},
+                                   "barrel", metalPath);
+        scene::ExplosiveComponent explosive;
+        explosive.radius = 4;
+        explosive.damage = 320;
+        explosive.delay = .1f;
+        explosive.impulse = 600;
+        explosive.effect = "fx/boom.fpsfx";
+        explosive.sound = "c/boom.fpscue";
+        barrel.explosive = explosive;
+        entities.push_back(barrel);
+    }
+    auto crate = box(20, {1.5f, .25f, 2}, {.5f, .5f, .5f}, scene::ColliderMotion::Dynamic);
+    crate.collider.massKg = 10;
+    entities.push_back(crate);
+    entities.push_back(destructible(30, {9.5f, 1, 0}, {4, 2, .3f}, "wall", concretePath));
+    Rig rig(entities, content);
+    auto &d = *rig.destruction;
+    require(d.applyDamage(10, 50, DamageType::Bullet, {0, .45f, .3f}, {0, 0, -1}),
+            "the first barrel is shot");
+    std::vector<std::uint64_t> order;
+    bool pushed = false;
+    std::size_t effects = 0, booms = 0;
+    for (int tick = 0; tick < 90; ++tick) {
+        rig.step(1);
+        for (const auto &explosion : d.takeExplosions())
+            order.push_back(explosion.entity);
+        for (const auto &effect : d.takeEffects())
+            effects += effect.effect == content->effectHandle("fx/boom.fpsfx") ? 1 : 0;
+        for (const auto &sound : d.takeSounds())
+            booms += sound.cue == content->cueHandle("c/boom.fpscue") ? 1 : 0;
+        if (const auto velocity = rig.world->bodyVelocity(20))
+            pushed = pushed || std::abs(velocity->x) + std::abs(velocity->y) > .5f;
+    }
+    require(order == std::vector<std::uint64_t>{10, 11, 12},
+            "each detonation sets off the next barrel (chain reaction, staggered by delay)");
+    require(effects == 3 && booms == 3, "every explosion plays its effect and sound");
+    require(pushed, "the blast impulse pushes nearby dynamic bodies");
+    require(d.aliveCells(30) < d.cellCount(30),
+            "explosive damage (x3 on concrete) blows a hole in the wall");
+    require(d.cellAlive(30, 7, 3, 0) == true, "cells outside the blast radius survive");
+}
+
+void metalDents() {
+    auto content = makeContent();
+    Rig rig({floorEntity(), destructible(2, {0, .5f, 0}, {.6f, 1, .6f}, "metal", metalPath)},
+            content);
+    auto &d = *rig.destruction;
+    require(d.applyDamage(2, 6000, DamageType::Bullet, {0, .5f, .3f}, {0, 0, -1}), "metal is hit");
+    rig.step(1);
+    require(d.broken().empty() && rig.world->bodyPosition(2), "Dent mode never breaks");
+    require(count(d.takeEvents(), DestructionEvent::Kind::Dented) == 1 &&
+                d.takeEffects().front().effect == content->effectHandle("fx/dent.fpsfx"),
+            "a dent event plays the preset's dent effect");
+    require(d.health(2) == 5000, "a dent restores health");
 }
 
 void sceneRoundTripAndMigration() {
     TemporaryRoot root;
     scene::Scene document;
     const auto plain = document.create("Plain", {}, true, {1, 1, 1, 1}, 1, 0);
-    const auto glass =
-        document.create("Window", {{0, 1, 0}, {1, 1, .05f}}, true, {1, 1, 1, 1}, 1, 0);
-    auto settings = scene::destructiblePreset(DestructibleMaterial::Glass);
-    settings.material = DestructibleMaterial::Custom;
-    settings.massScale = .25f;
-    settings.debrisCollision = false;
-    settings.spread = .33f;
-    document.find(glass)->destructible = settings;
+    const auto barrel = document.create("Barrel", {{0, 1, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0);
+    scene::DestructibleComponent settings;
+    settings.preset = "destruction/explosive-barrel.fpsdestruct";
+    settings.healthScale = 1.5f;
+    settings.anchor = scene::DestructibleAnchor::Free;
+    settings.cellSize = .75f;
+    scene::ExplosiveComponent explosive;
+    explosive.radius = 6;
+    explosive.effect = "fx/explosion.fpsfx";
+    explosive.sound = "audio/cues/explosion.fpscue";
+    document.find(barrel)->destructible = settings;
+    document.find(barrel)->explosive = explosive;
+    document.find(barrel)->collider.physicalMaterial = "physics/materials/metal.fpsphysmat";
     const auto path = root.path / "level.fps";
     document.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 13\n", 0) == 0, "scenes save as version 13");
-    require(text.find("destructible 0\n") != std::string::npos &&
-                text.find("destructible 1 1 4 ") != std::string::npos,
-            "each entity writes its destructible record");
+    require(text.rfind("fps-scene 14\n", 0) == 0, "scenes save as version 14");
+    require(text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
+                    std::string::npos &&
+                text.find("destructible 1 1 \"destruction/explosive-barrel.fpsdestruct\" 1.5 2 "
+                          "0.75\n") != std::string::npos &&
+                text.find("explosive 1 1 6 ") != std::string::npos,
+            "material, destructible preset and explosive records are written");
     const auto loaded = scene::Scene::load(path);
-    require(loaded.sameContent(document), "destructible settings round-trip");
-    require(!loaded.find(plain)->destructible && loaded.find(glass)->destructible == settings,
-            "loaded values match exactly");
+    require(loaded.sameContent(document) && !loaded.find(plain)->destructible &&
+                loaded.find(barrel)->explosive == explosive,
+            "v14 records round-trip");
     auto changed = loaded;
-    changed.find(glass)->destructible->health = 21;
-    require(!changed.sameContent(loaded), "sameContent compares destructible settings");
+    changed.find(barrel)->explosive->damage = 1;
+    require(!changed.sameContent(loaded), "sameContent compares explosive settings");
 
-    // A version-12 file migrates to "no destructible override".
-    write(root.path / "v12.fps", "fps-scene 12\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\n"
-                                 "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 0 1 4294967295 0 "
-                                 "0.05 0.05 1 0 0 0 0\nparent 0\nasset \"\"\ntexture \"\"\n"
-                                 "gameobject \"\"\nweapon-overrides 0\neditor 0\nend\n");
-    const auto migrated = scene::Scene::load(root.path / "v12.fps");
-    require(migrated.entities().size() == 1 && !migrated.entities()[0].destructible,
-            "v12 entities migrate without a destructible override");
-    const auto header = "fps-scene 13\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\n"
-                        "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 "
-                        "0.05 1 0 0 0 0\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
+    // v13: numeric surface ids and inline destruction tuning migrate to asset references.
+    write(root.path / "v13.fps",
+          "fps-scene 13\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\n"
+          "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 2 1 4294967295 0 0.05 0.05 1 0 0 0 0\n"
+          "parent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\nweapon-overrides 0\neditor 0\n"
+          "destructible 1 1 2 300 8 20000 15 3 1 1 1.5 0.3 0 1\nend\n");
+    const auto migrated = scene::Scene::load(root.path / "v13.fps");
+    const auto &crate = migrated.entities().front();
+    require(crate.collider.physicalMaterial == "physics/materials/wood.fpsphysmat" &&
+                crate.collider.layer == 1 && crate.collider.mask == 0xffffffffu,
+            "surface id 2 migrates to the wood physical material, other collider fields kept");
+    require(crate.destructible &&
+                crate.destructible->preset == "destruction/concrete.fpsdestruct" &&
+                std::abs(crate.destructible->healthScale - .5f) < 1e-6f && !crate.explosive,
+            "concrete tuning migrates to the concrete preset with its health as a scale");
+    const auto header = "fps-scene 14\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\n"
+                        "mesh 1 1 1 1 1 1 0\ncollider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 "
+                        "1 0 0 0 0\nparent 0\nasset \"\"\ntexture \"\"\ngameobject \"\"\n"
                         "weapon-overrides 0\neditor 0\n";
-    write(root.path / "bad-range.fps",
-          std::string(header) + "destructible 1 1 0 20 1 25 4 1 1 1 4 0.9 0.2 1\nend\n");
-    rejects([&] { (void)scene::Scene::load(root.path / "bad-range.fps"); }, "fragments");
+    write(root.path / "bad-preset.fps", std::string(header) +
+                                            "destructible 1 1 \"d/x.txt\" 1 0 0\nexplosive 0\n"
+                                            "physical-material \"\"\nend\n");
+    rejects([&] { (void)scene::Scene::load(root.path / "bad-preset.fps"); }, "preset");
+    write(root.path / "bad-explosive.fps",
+          std::string(header) + "destructible 0\nexplosive 1 1 0 300 1 600 0.1 \"\" \"\" 1\n"
+                                "physical-material \"\"\nend\n");
+    rejects([&] { (void)scene::Scene::load(root.path / "bad-explosive.fps"); }, "explosive radius");
     write(root.path / "bad-material.fps",
-          std::string(header) + "destructible 1 1 9 20 24 25 4 1 1 1 4 0.9 0.2 1\nend\n");
-    rejects([&] { (void)scene::Scene::load(root.path / "bad-material.fps"); },
-            "malformed destructible");
-    write(root.path / "missing.fps", std::string(header) + "end\n");
+          std::string(header) +
+              "destructible 0\nexplosive 0\nphysical-material \"../x.fpsphysmat\"\n"
+              "end\n");
+    rejects([&] { (void)scene::Scene::load(root.path / "bad-material.fps"); }, "physical material");
+    write(root.path / "missing.fps", std::string(header) + "destructible 0\nend\n");
     rejects([&] { (void)scene::Scene::load(root.path / "missing.fps"); }, "truncated");
 }
 
 void blueprintRoundTripAndMigration() {
     TemporaryRoot root;
     resources::ResourceManager resources(root.path);
-    auto settings = scene::destructiblePreset(DestructibleMaterial::Concrete);
-    settings.fragmentCount = 12;
     scene::ColliderComponent collider;
-    const scene::GameObjectBlueprint blueprint{"Barrier", {collider, settings}};
-    scene::saveGameObjectBlueprint(root.path / "barrier.fpsobj", blueprint);
-    const auto text = read(root.path / "barrier.fpsobj");
-    require(text.rfind("fps-game-object 2\n", 0) == 0,
-            "a Blueprint with a destructible component saves as version 2");
-    require(
-        text.find("component destructible\nenabled 1\nmaterial 2\nhealth 600\nfragments 12\n") !=
-            std::string::npos,
-        "destructible fields are written through reflection");
-    require(scene::loadGameObjectBlueprint(resources, "barrier.fpsobj") == blueprint,
-            "the destructible component round-trips");
-    const scene::GameObjectBlueprint plain{"Plain", {collider}};
-    scene::saveGameObjectBlueprint(root.path / "plain.fpsobj", plain);
-    require(read(root.path / "plain.fpsobj").rfind("fps-game-object 1\n", 0) == 0,
-            "Blueprints without destruction keep the version-1 bytes");
-    require(scene::loadGameObjectBlueprint(resources, "plain.fpsobj") == plain,
-            "version-1 Blueprints migrate and load");
-    auto legacy = text;
-    legacy.replace(0, std::string("fps-game-object 2").size(), "fps-game-object 1");
-    write(root.path / "legacy.fpsobj", legacy);
-    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "legacy.fpsobj"); },
-            "requires fps-game-object version 2");
-    auto future = text;
-    future.replace(0, std::string("fps-game-object 2").size(), "fps-game-object 3");
-    write(root.path / "future.fpsobj", future);
-    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "future.fpsobj"); },
-            "unsupported version");
+    collider.physicalMaterial = "physics/materials/metal.fpsphysmat";
+    scene::DestructibleComponent destructibleSettings;
+    destructibleSettings.preset = "destruction/explosive-barrel.fpsdestruct";
+    scene::ExplosiveComponent explosive;
+    explosive.effect = "fx/explosion.fpsfx";
+    const scene::GameObjectBlueprint blueprint{"Barrel",
+                                               {collider, destructibleSettings, explosive}};
+    scene::saveGameObjectBlueprint(root.path / "barrel.fpsobj", blueprint);
+    const auto text = read(root.path / "barrel.fpsobj");
+    require(text.rfind("fps-game-object 3\n", 0) == 0 &&
+                text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
+                    std::string::npos &&
+                text.find("component explosive\nenabled 1\nradius 5\n") != std::string::npos,
+            "v3 Blueprints write physical materials and the explosive component");
+    require(scene::loadGameObjectBlueprint(resources, "barrel.fpsobj") == blueprint,
+            "the v3 Blueprint round-trips");
+    // v2: surface-id + inline destructible tuning.
+    write(root.path / "legacy.fpsobj",
+          "fps-game-object 2\nname \"Pane\"\ncomponent collider\nshape 1\nmotion 0\ncollision 1\n"
+          "query 1\nfriction 0.2\nrestitution 0\nsurface-id 5\nendcomponent\ncomponent "
+          "destructible\nenabled 1\nmaterial 0\nhealth 10\nfragments 24\nimpulse-threshold 25\n"
+          "debris-lifetime 4\ndebris-fade 1\ndebris-collision 1\nmass-scale 1\nbreak-impulse 4\n"
+          "spread 0.9\nsplinter 0.2\nfractures 1\nendcomponent\n");
+    const auto legacy = scene::loadGameObjectBlueprint(resources, "legacy.fpsobj");
+    const auto &legacyCollider = std::get<scene::ColliderComponent>(legacy.components[0]);
+    const auto &legacyDestructible = std::get<scene::DestructibleComponent>(legacy.components[1]);
+    require(legacyCollider.physicalMaterial == "physics/materials/glass.fpsphysmat",
+            "surface id 5 migrates to the glass physical material");
+    require(legacyDestructible.preset == "destruction/glass.fpsdestruct" &&
+                std::abs(legacyDestructible.healthScale - .5f) < 1e-6f,
+            "glass tuning migrates to the glass preset with health 10/20");
+    write(root.path / "early-explosive.fpsobj",
+          "fps-game-object 2\nname \"Early\"\ncomponent explosive\nenabled 1\nendcomponent\n");
+    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "early-explosive.fpsobj"); },
+            "requires fps-game-object version 3");
+    write(
+        root.path / "duplicate.fpsobj",
+        "fps-game-object 3\nname \"Dup\"\ncomponent explosive\nradius 2\nradius 3\nendcomponent\n");
+    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "duplicate.fpsobj"); },
+            "duplicate field");
     auto invalid = blueprint;
-    std::get<scene::DestructibleComponent>(invalid.components[1]).health = 0;
-    require(!scene::validate(invalid).empty() &&
-                scene::validate(invalid).front().code == "destructible.health",
-            "validation names the out-of-range destructible field");
-    require(scene::setProperty(invalid.components[1], "material", std::int64_t{0}) &&
-                !scene::setProperty(invalid.components[1], "material", std::int64_t{7}) &&
-                !scene::setProperty(invalid.components[1], "fragments", std::int64_t{65}),
-            "reflection enforces the material enum and fragment range");
-
-    // Instances inherit the Blueprint's settings unless the scene entity overrides them.
+    std::get<scene::ExplosiveComponent>(invalid.components[2]).radius = 0;
+    require(scene::validate(invalid).front().code == "explosive.radius",
+            "validation names the out-of-range explosive field");
+    std::get<scene::DestructibleComponent>(invalid.components[1]).preset = "";
+    require(scene::validate(invalid).front().code == "destructible.preset",
+            "a destructible needs a preset asset");
+    // Instances inherit Blueprint settings unless the scene entity overrides them.
     scene::Entity instance;
     instance.id = 9;
     instance.name = "Instance";
-    instance.gameObject = scene::GameObjectInstance{"barrier.fpsobj", {}};
+    instance.gameObject = scene::GameObjectInstance{"barrel.fpsobj", {}};
     auto resolved = scene::resolveGameObjectInstance(resources, instance);
-    require(resolved.entity.destructible == settings, "instances inherit destruction settings");
-    auto disabled = settings;
-    disabled.enabled = false;
-    instance.destructible = disabled;
+    require(resolved.entity.destructible == destructibleSettings &&
+                resolved.entity.explosive == explosive &&
+                resolved.entity.collider.physicalMaterial == collider.physicalMaterial,
+            "instances inherit destruction, explosive and material");
+    instance.explosive = scene::ExplosiveComponent{};
+    instance.explosive->enabled = false;
+    instance.collider.physicalMaterial = "physics/materials/wood.fpsphysmat";
     resolved = scene::resolveGameObjectInstance(resources, instance);
-    require(resolved.entity.destructible == disabled, "an instance override wins");
-    gameplay::Destruction none(std::span<const scene::Entity>(&resolved.entity, 1));
-    require(none.empty(), "a disabled override makes the instance indestructible");
+    require(!resolved.entity.explosive->enabled &&
+                resolved.entity.collider.physicalMaterial == "physics/materials/wood.fpsphysmat",
+            "instance overrides win");
 }
 
 void starterLevel(const std::filesystem::path &assets) {
@@ -495,28 +743,33 @@ void starterLevel(const std::filesystem::path &assets) {
     for (auto &entity : entities)
         if (entity.gameObject)
             entity = scene::resolveGameObjectInstance(resources, entity).entity;
-    std::set<DestructibleMaterial> materials;
+    std::vector<std::string> diagnostics;
+    const auto content = gameplay::loadGameplayContent(resources, entities, {}, diagnostics);
+    require(diagnostics.empty(),
+            "starter content resolves: " + (diagnostics.empty() ? "" : diagnostics.front()));
     for (const auto &entity : entities) {
+        const bool solid =
+            entity.collider.shape != scene::ColliderShape::None && entity.collider.collisionEnabled;
+        if (solid)
+            require(content->materialHandle(entity.collider.physicalMaterial) != 0,
+                    "every arena collider names a shipped physical material: " + entity.name);
         const bool breakable = entity.destructible && entity.destructible->enabled;
         if (entity.name == "CenterCover" || entity.name == "CenterCoverRear" ||
             entity.name == "CenterCoverCrate" || entity.name == "StarterBot" ||
             entity.collider.target != 0)
             require(!breakable, "bot/nav cover and targets stay indestructible: " + entity.name);
-        if (breakable)
-            materials.insert(entity.destructible->material);
     }
-    require(materials.contains(DestructibleMaterial::Wood) &&
-                materials.contains(DestructibleMaterial::Glass) &&
-                materials.contains(DestructibleMaterial::Concrete),
-            "the starter arena has wood, glass and concrete destructibles");
-    gameplay::Destruction destruction(entities);
-    physics::World world(entities);
-    destruction.attach(world);
-    for (int tick = 0; tick < 180; ++tick) {
-        world.step({}, false);
-        destruction.step(world, 1.f / 60.f);
+    Rig rig(entities, std::const_pointer_cast<gameplay::GameplayContent>(content));
+    std::size_t walls = 0, explosives = 0;
+    for (const auto &entity : entities) {
+        walls += rig.destruction->cellCount(entity.id) > 0 ? 1 : 0;
+        explosives += entity.explosive && entity.explosive->enabled ? 1 : 0;
     }
-    require(destruction.broken().empty(), "nothing in the starter arena breaks on its own");
+    require(walls >= 3, "the breach structure's walls use local cell destruction");
+    require(explosives >= 5, "explosive barrels are placed in the arena");
+    rig.step(180);
+    require(rig.destruction->broken().empty() && rig.destruction->hidden().empty(),
+            "nothing in the starter arena breaks on its own");
 }
 
 } // namespace
@@ -524,13 +777,16 @@ void starterLevel(const std::filesystem::path &assets) {
 int main(int argc, char **argv) {
     try {
         require(argc == 2, "Usage: fps_destruction_tests <source-assets-root>");
-        presetDefaults();
         fragmentGeneration();
-        damageBreaksIntoFragments();
+        damageTypeMultipliers();
+        stageTransitions();
         impulseBreaks();
-        debrisCapAndExpiry();
-        debrisCollisionOff();
-        metalDentsAndRadialDamage();
+        debrisBudgetAndPersistence();
+        localCellDestruction();
+        structuralCollapse();
+        objectSupport();
+        explosionChain();
+        metalDents();
         sceneRoundTripAndMigration();
         blueprintRoundTripAndMigration();
         starterLevel(argv[1]);

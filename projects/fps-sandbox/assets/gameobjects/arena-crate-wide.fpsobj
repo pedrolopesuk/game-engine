@@ -1,4 +1,4 @@
-fps-game-object 2
+fps-game-object 3
 name "Long Wooden Crate"
 component mesh
 mesh "third-party/polyhaven/wooden_crate_02/wooden_crate_02.gltf"
@@ -11,19 +11,12 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/wood.fpsphysmat"
 endcomponent
 component destructible
 enabled 1
-material 1
-health 120
-fragments 10
-impulse-threshold 400
-debris-lifetime 10
-debris-fade 2
-debris-collision 1
-mass-scale 1
-break-impulse 2.5
-spread 0.5
-splinter 0.8
-fractures 1
+preset "destruction/wood.fpsdestruct"
+health-scale 1
+anchor 0
+cell-size 0
 endcomponent
