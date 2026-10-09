@@ -5,6 +5,15 @@
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
 
+- **Lights, Sound Emitters and viewport icons (ADR 0050, 2026-10-09):** LightComponent
+  (Directional/Point/Spot) in Blueprints (`.fpsobj` v4) and on scene actors (scene v16, also an
+  `audio` record for Sound Emitter actors; v15 migrates); a Directional Light actor drives the sun;
+  up to 64 forward-shaded local lights per frame (importance selection, inverse-square + window,
+  spot cones); `.fpsfx` v2 transient lights on the muzzle flash and explosion. Editor: icons for
+  mesh-less actors (click/multi-select/gizmo, View > Show Icons), radius/cone/arrow helpers,
+  Create > Light / Audio, Details sections with Alt+click reset and multi-edit, Blueprint Add
+  Light. Starter arena: ruin lamps + target spotlight (68 entities). Local-light shadows,
+  clustering and a sky light are not implemented. Native editor visual check pending.
 - **Blueprint instance Collider overrides (ADR 0049, 2026-10-09):** level Details edits an
   instance's inherited Collider per field (override color + reset arrow, Reset all, multi-edit);
   scene v15 `collider-overrides` record (v14 migrates); resolver/cache apply and invalidate;

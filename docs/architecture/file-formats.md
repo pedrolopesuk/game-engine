@@ -10,11 +10,11 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049 (scene v15) |
-| `.fpsobj` | Game Object Blueprint | Blueprint `.uasset` | ADRs 0037, 0048 (v3) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050 (scene v16) |
+| `.fpsobj` | Game Object Blueprint (incl. Light component) | Blueprint `.uasset` | ADRs 0037, 0048, 0050 (v4) |
 | `.fpsgraph` | Visual script graph | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADR 0030 |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
-| `.fpsfx` | Effect (emitter list) | Niagara System `.uasset` | ADR 0048 |
+| `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
 | `.fpscue` | Sound Cue | Sound Cue / MetaSound `.uasset` | ADR 0048 |
 | `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048 |
 | `.fpsmesh` | Cooked mesh | Static/Skeletal Mesh `.uasset` | `resources.md` |
@@ -22,7 +22,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
 | `.fpsinput` | Input actions and contexts | Input Action / Input Mapping Context `.uasset` | issue #16 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
-| `project.fpssettings` | Project settings (defaults, effect pools, debris budget) | `Config/Default*.ini` | ADR 0048 |
+| `project.fpssettings` | Project settings (defaults, effect pools and lights, debris budget) | `Config/Default*.ini` | ADRs 0048, 0050 |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
 ## Generated / editor-state files (do not hand-edit)

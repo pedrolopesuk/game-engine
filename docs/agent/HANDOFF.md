@@ -55,6 +55,7 @@ Release 43/43, GPU 45/45.
 | VSync toggle (`r.VSync`), frame profiler, Debug hot-module optimisation | done | — |
 | Data-driven content: Physical Materials (`.fpsphysmat`), effects (`.fpsfx`), sound cues (`.fpscue`), destruction presets (`.fpsdestruct`), project settings; BF-style destruction (damage types, stages, cell holes, structural collapse, explosives); schema-driven asset editors; `.fpsobj` v3, scene v14 | done | 0048 |
 | Blueprint instance Collider overrides (per-field, reset to Blueprint, multi-edit), Edit Blueprint from Details, Play banner in Blueprint editor; scene v15 | done | 0049 |
+| Lights: Directional (drives the sun) / Point / Spot components (64 forward lights, inverse-square + spot cones), effect lights on muzzle flash and explosions, Sound Emitter actors, editor viewport icons + helpers, Create > Light / Audio; scene v16, `.fpsobj` v4, `.fpsfx` v2 | done (branch `feat/lights-and-viewport-icons`) | 0050 |
 
 Nothing in flight. Last full gate on merged `main`: Debug 43/43, Release 43/43, GPU 45/45.
 Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.
@@ -70,8 +71,8 @@ asset editors have no live preview.
    assets (Unreal: Character BP + Anim BP + sockets).
 2. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
    sounds). Check licence and format before import.
-3. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no point lights (no muzzle light), no
-   GPU skinning, no true additive blending/decal materials.
+3. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no local-light shadows or light
+   clustering (ADR 0050), no GPU skinning, no true additive blending/decal materials.
 4. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
    restart keeps things broken (Stop restores).
 5. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.
