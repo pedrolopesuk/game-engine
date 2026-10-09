@@ -205,44 +205,77 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
             state.magazine -= 1;
             state.cooldownRemaining = config.fireInterval;
             ++events.shots;
-            const auto hit = world.raycast(origin, forward, config.range, physics::QueryFilter{});
-            if (!hit) {
-                CombatEvents::Shot miss;
-                miss.end = {origin.x + direction.x * config.range,
-                            origin.y + direction.y * config.range,
-                            origin.z + direction.z * config.range};
-                miss.direction = direction;
-                miss.normal = {-direction.x, -direction.y, -direction.z};
-                events.shotEnds.push_back(miss);
-                continue;
-            }
-            CombatEvents::Shot shot;
-            shot.end = hit->point;
-            shot.hit = true;
-            shot.direction = direction;
-            shot.normal = hit->normal;
-            shot.entity = hit->entity;
-            shot.surfaceId = hit->surfaceId;
-            shot.target = hit->target;
-            events.shotEnds.push_back(shot);
-            events.lastHitDistance = hit->distance;
-            if (hit->target == 0) {
-                continue;
-            }
-            const auto found =
-                std::find_if(targetList.begin(), targetList.end(),
-                             [&](const TargetState &t) { return t.id == hit->target; });
-            if (found == targetList.end() || !found->alive) {
-                continue;
-            }
-            events.shotEnds.back().damaged = true;
-            ++events.hits;
-            found->health -= config.damage;
-            events.damageEvents.push_back({found->id, config.damage});
-            if (found->health <= 0) {
-                found->health = 0;
-                found->alive = false;
-                ++events.kills;
+            core::Vec3 from = origin;
+            float remaining = config.range;
+            float damageScale = 1;
+            bool continued = false;
+            // At most two penetrations per round keep the cost bounded.
+            for (int segment = 0; segment < 3; ++segment) {
+                const auto hit = world.raycast(from, direction, remaining, physics::QueryFilter{});
+                if (!hit) {
+                    if (!continued) {
+                        CombatEvents::Shot miss;
+                        miss.end = {origin.x + direction.x * config.range,
+                                    origin.y + direction.y * config.range,
+                                    origin.z + direction.z * config.range};
+                        miss.direction = direction;
+                        miss.normal = {-direction.x, -direction.y, -direction.z};
+                        events.shotEnds.push_back(miss);
+                    }
+                    break;
+                }
+                CombatEvents::Shot shot;
+                shot.end = hit->point;
+                shot.hit = true;
+                shot.direction = direction;
+                shot.normal = hit->normal;
+                shot.entity = hit->entity;
+                shot.surfaceId = hit->surfaceId;
+                shot.target = hit->target;
+                shot.continued = continued;
+                shot.damageScale = damageScale;
+                events.shotEnds.push_back(shot);
+                events.lastHitDistance = hit->distance;
+                if (hit->target != 0) {
+                    const auto found =
+                        std::find_if(targetList.begin(), targetList.end(),
+                                     [&](const TargetState &t) { return t.id == hit->target; });
+                    if (found != targetList.end() && found->alive) {
+                        const float damage = config.damage * damageScale;
+                        events.shotEnds.back().damaged = true;
+                        ++events.hits;
+                        found->health -= damage;
+                        events.damageEvents.push_back({found->id, damage});
+                        if (found->health <= 0) {
+                            found->health = 0;
+                            found->alive = false;
+                            ++events.kills;
+                        }
+                    }
+                    break; // targets stop the round
+                }
+                const std::size_t slot =
+                    hit->surfaceId < penetration.size() ? hit->surfaceId : std::size_t{0};
+                if (slot >= penetration.size() || penetration[slot].depth <= 0)
+                    break;
+                // Probe past the entry by the material's penetration depth and cast back: the
+                // first surface met is the exit face when the material is thin enough.
+                const float depth = penetration[slot].depth;
+                const core::Vec3 probe{hit->point.x + direction.x * depth,
+                                       hit->point.y + direction.y * depth,
+                                       hit->point.z + direction.z * depth};
+                const auto back = world.raycast(probe, {-direction.x, -direction.y, -direction.z},
+                                                depth, physics::QueryFilter{});
+                if (!back || back->entity != hit->entity || back->distance < 1e-3f)
+                    break;
+                remaining -= hit->distance + depth - back->distance + .01f;
+                if (remaining <= 0)
+                    break;
+                const float exit = back->distance - .01f;
+                from = {probe.x - direction.x * exit, probe.y - direction.y * exit,
+                        probe.z - direction.z * exit};
+                damageScale *= penetration[slot].damage;
+                continued = true;
             }
         }
         // Deterministic empty-reload: an emptied magazine always reloads when reserve remains,
@@ -282,6 +315,10 @@ int applyShotImpulses(physics::World &world, const CombatEvents &events) {
             ++pushed;
     }
     return pushed;
+}
+
+void Combat::setPenetration(std::vector<Penetration> bySurface) {
+    penetration = std::move(bySurface);
 }
 
 const WeaponState &Combat::weapon() const {

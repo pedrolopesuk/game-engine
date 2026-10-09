@@ -54,6 +54,11 @@ struct CombatEvents {
         std::uint32_t surfaceId = 0;    // physics material surface id
         std::uint32_t target = 0;       // damageable target id hit (0 = world geometry)
         bool damaged = false;           // a live target took damage from this shot
+        // Penetration (ADR 0048): a segment after the round passed through a surface whose
+        // Physical Material allows it. It shares the original shot (no new muzzle effects) and
+        // carries the remaining damage fraction.
+        bool continued = false;
+        float damageScale = 1;
     };
     std::vector<Shot> shotEnds;
 };
@@ -80,6 +85,13 @@ class Combat {
     Combat(const scene::WeaponComponent &config, std::vector<TargetState> targets);
     CombatEvents tick(const physics::World &world, core::Vec3 origin, core::Vec3 forward,
                       bool fireHeld, bool reloadPressed, float seconds);
+    // Bullet penetration per runtime surface slot (index = physics surface id; slot 0 is the
+    // project default material). Depth is metres of material passed, damage the fraction kept.
+    struct Penetration {
+        float depth = 0;
+        float damage = .5f;
+    };
+    void setPenetration(std::vector<Penetration> bySurface);
     const WeaponState &weapon() const;
     const std::vector<TargetState> &targets() const;
     void reset();
@@ -88,6 +100,7 @@ class Combat {
     scene::WeaponComponent config;
     WeaponState state;
     std::vector<TargetState> targetList;
+    std::vector<Penetration> penetration;
     bool triggerHeld = false;
 };
 
