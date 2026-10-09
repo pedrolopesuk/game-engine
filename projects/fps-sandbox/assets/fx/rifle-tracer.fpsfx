@@ -1,0 +1,37 @@
+fps-effect 1
+name "Rifle Tracer"
+sound ""
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type tracer
+  mesh "builtin:cube"
+  probability 1
+  count 1 1
+  delay 0 0
+  lifetime 1 1
+  size-x 0.012 0.012
+  size-y 0.02 0.02
+  size-z 3.5 3.5
+  uniform-size 0
+  scale-start 1
+  scale-end 1
+  color-start 1 0.78 0.42 1
+  color-end 1 0.78 0.42 1
+  shade 1 1
+  emissive-start 6
+  emissive-end 6
+  direction normal
+  speed 420 420
+  spread 0.5
+  normal-bias 0.7
+  upward 0
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset 0
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

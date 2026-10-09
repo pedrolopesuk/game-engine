@@ -1,0 +1,37 @@
+fps-effect 1
+name "Bullet Hole Wood"
+sound ""
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type decal
+  mesh "builtin:cylinder"
+  probability 1
+  count 1 1
+  delay 0 0
+  lifetime 0 0
+  size-x 0.035 0.045
+  size-y 0.002 0.002
+  size-z 0.02 0.02
+  uniform-size 1
+  scale-start 1
+  scale-end 1
+  color-start 0.06 0.04 0.025 1
+  color-end 0.06 0.04 0.025 1
+  shade 1 1
+  emissive-start 0
+  emissive-end 0
+  direction normal
+  speed 0 0
+  spread 0.5
+  normal-bias 0.7
+  upward 0
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset 0.002
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

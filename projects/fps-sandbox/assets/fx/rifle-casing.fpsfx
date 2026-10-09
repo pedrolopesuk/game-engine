@@ -1,0 +1,37 @@
+fps-effect 1
+name "Rifle Shell Casing"
+sound "audio/cues/shell-casing.fpscue"
+sound-delay 0.38 0.55
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 1 1
+  delay 0 0
+  lifetime 0.6 0.6
+  size-x 0.008 0.008
+  size-y 0.008 0.008
+  size-z 0.024 0.024
+  uniform-size 0
+  scale-start 1
+  scale-end 1
+  color-start 0.78 0.58 0.24 1
+  color-end 0.78 0.58 0.24 1
+  shade 1 1
+  emissive-start 0
+  emissive-end 0
+  direction eject
+  speed 2.6 3.7
+  spread 0.15
+  normal-bias 0.7
+  upward 0.6
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset -0.35
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

@@ -1,0 +1,32 @@
+fps-destruction-preset 1
+name "Glass Pane"
+mode fracture
+health 20
+impulse-threshold 25
+damaged-threshold 0
+damaged-tint 1 1 1 1
+damaged-mesh ""
+damaged-effect ""
+dent-effect ""
+dust-effect "fx/dust-glass.fpsfx"
+break-sound ""
+cell-size 0.5
+max-cells 256
+cell-health 60
+damage-radius 0.3
+anchored 1
+support-distance 0
+collapse-delay 0.35
+cell-fragments 3
+fragments 24
+shape shards
+splinter 0.2
+fragment-size 0.02 2
+inherit-velocity 1
+spread 0.9
+break-impulse 4
+mass-scale 1
+debris-lifetime 4
+debris-fade 1
+persistence fade
+debris-collision 1

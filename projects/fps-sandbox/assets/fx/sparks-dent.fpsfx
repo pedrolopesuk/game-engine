@@ -1,0 +1,37 @@
+fps-effect 1
+name "Metal Dent Sparks"
+sound "audio/cues/metal-dent.fpscue"
+sound-delay 0 0
+sound-volume 1
+scale-jitter 1 1
+emitter
+  type burst
+  mesh "builtin:cube"
+  probability 1
+  count 18 18
+  delay 0 0
+  lifetime 0.15 0.4
+  size-x 0.008 0.014
+  size-y 0.008 0.014
+  size-z 0.032 0.056
+  uniform-size 1
+  scale-start 1
+  scale-end 0.4
+  color-start 1 0.66 0.25 1
+  color-end 1 0.66 0.25 1
+  shade 1 1
+  emissive-start 5
+  emissive-end 0
+  direction radial
+  speed 4 10
+  spread 0.5
+  normal-bias 0.7
+  upward 0.2
+  gravity 9.81
+  drag 2.5
+  stretch 0
+  offset 0
+  spin 0
+  volume-spawn 0
+  scale-with-extent 0
+endemitter

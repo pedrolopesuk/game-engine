@@ -1,0 +1,18 @@
+fps-physical-material 1
+name "Training Target"
+surface custom
+friction 0.5
+restitution 0.1
+density 1200
+impact-effect "fx/impact-metal.fpsfx"
+decal-effect ""
+impact-sound "audio/cues/impact-target.fpscue"
+footstep-sound ""
+break-sound ""
+penetration-depth 0
+penetration-damage 0.5
+damage-bullet 1
+damage-high-calibre 1
+damage-explosive 1
+damage-melee 1
+damage-impact 1

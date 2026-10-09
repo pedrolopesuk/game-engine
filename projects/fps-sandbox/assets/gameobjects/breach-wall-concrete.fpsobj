@@ -1,0 +1,22 @@
+fps-game-object 3
+name "Breachable Concrete Wall"
+component mesh
+mesh ""
+texture "third-party/kenney-prototype-textures/Light/texture_02.png"
+tint 0.6 0.59 0.56 1
+tiling 1
+endcomponent
+component collider
+shape 1
+motion 0
+collision 1
+query 1
+physical-material "physics/materials/concrete.fpsphysmat"
+endcomponent
+component destructible
+enabled 1
+preset "destruction/concrete-wall.fpsdestruct"
+health-scale 1
+anchor 0
+cell-size 0
+endcomponent

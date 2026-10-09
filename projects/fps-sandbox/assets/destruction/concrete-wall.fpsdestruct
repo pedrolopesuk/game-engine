@@ -1,0 +1,32 @@
+fps-destruction-preset 1
+name "Concrete Wall (BF breach)"
+mode cells
+health 2000
+impulse-threshold 0
+damaged-threshold 0.9
+damaged-tint 0.78 0.76 0.73 1
+damaged-mesh ""
+damaged-effect "fx/chips-concrete.fpsfx"
+dent-effect ""
+dust-effect "fx/dust-concrete.fpsfx"
+break-sound ""
+cell-size 0.5
+max-cells 256
+cell-health 90
+damage-radius 0.35
+anchored 1
+support-distance 3
+collapse-delay 0.4
+cell-fragments 3
+shape chunks
+fragments 8
+splinter 0
+fragment-size 0.02 2
+inherit-velocity 1
+spread 0.5
+break-impulse 2.5
+mass-scale 1
+debris-lifetime 14
+debris-fade 3
+persistence fade
+debris-collision 1

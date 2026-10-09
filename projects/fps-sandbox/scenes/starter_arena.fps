@@ -1,11 +1,11 @@
-fps-scene 13
+fps-scene 14
 world-post 1 2 1.08 1 0 1
 world-physics -9.81 1.225
 world-light 0.25 0.42 0.88 1 0.9 0.78 1.35 1 0.34 0.4 0.5 0.27 0.26 0.24 0.6 0.74 0.9 0.08 0.22 0.43
 entity 1 ArenaFloor
 transform 0 -0.1 -2 24 0.2 26 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -13,11 +13,13 @@ gameobject "gameobjects/arena-floor.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 2 WestBoundary
 transform -12 0.6 -2 0.3 1.2 26 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -25,11 +27,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 3 EastBoundary
 transform 12 0.6 -2 0.3 1.2 26 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -37,11 +41,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 4 RearBoundaryWest
 transform -6 0.6 -14.8 12 1.2 0.3 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -49,11 +55,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 5 RearBoundaryEast
 transform 6 0.6 -14.8 12 1.2 0.3 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -61,11 +69,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 6 FrontBoundary
 transform 0 0.6 10.8 24 1.2 0.3 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -73,11 +83,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 7 CenterCover
 transform -1.5 0.65 -3.37 1.7 1.3 0.44 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -85,11 +97,13 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 8 WestCover
 transform -3.8 0.415 -2.5 1.55 0.83 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -97,11 +111,13 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 9 EastCover
 transform 3.8 0.555 -5.5 1.57 1.11 0.44 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -109,11 +125,13 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 10 TargetWest
 transform -4 1.4 -9.2 1 1.4 0.25 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 1 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 1 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -121,11 +139,13 @@ gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 11 TargetCenter
 transform 0 1.4 -9.2 1 1.4 0.25 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 2 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 2 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -133,11 +153,13 @@ gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 12 TargetEast
 transform 4 1.4 -9.2 1 1.4 0.25 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 3 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 3 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -145,11 +167,13 @@ gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 13 WavingBanner
 transform 9 1.2 -8 1 1.6 1 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -157,11 +181,13 @@ gameobject "gameobjects/animated-flag.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 14 LoopingSignal
 transform 10 0 1 1 1 1 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -169,11 +195,13 @@ gameobject "gameobjects/signal-emitter.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 15 StarterBot
 transform -5 0 -1 0.7 1.6 0.7 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -181,11 +209,13 @@ gameobject "gameobjects/starter-bot.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 16 TallBlockWest
 transform -10 2.1 -7 1.4 4.2 1.4 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -193,11 +223,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 17 TallBlockEast
 transform 10 2.1 -7 1.4 4.2 1.4 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -205,11 +237,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 18 TargetBackstop
 transform 0 2.15 -11.8 12 4.3 0.35 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -217,11 +251,13 @@ gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 19 RaisedPlatform
 transform 7 0.75 4 4.8 1.5 4.8 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -229,11 +265,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 20 AccessRamp
 transform 7 0.75 1.25 2.5 0.28 3.3 0.44 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -241,11 +279,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 21 StairTread01
 transform 2.5 0.15 4 0.6 0.3 2.5 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -253,11 +293,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 22 StairTread02
 transform 3.1 0.3 4 0.6 0.6 2.5 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -265,11 +307,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 23 StairTread03
 transform 3.7 0.45 4 0.6 0.9 2.5 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -277,11 +321,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 24 StairTread04
 transform 4.3 0.6 4 0.6 1.2 2.5 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -289,11 +335,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 25 StairTread05
 transform 4.9 0.75 4 0.6 1.5 2.5 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -301,11 +349,13 @@ gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 26 StackedCrateWest
 transform -9 0.64 2 0.83 0.35 0.41 0 0.25 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -313,11 +363,13 @@ gameobject "gameobjects/arena-crate-small.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 27 MilitaryCrateEast
 transform 9 0.2325 -2.5 1.24 0.465 0.52 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -325,11 +377,13 @@ gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 28 LongCrateWest
 transform -9 0.23 -5 0.53 0.46 1.17 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -337,11 +391,13 @@ gameobject "gameobjects/arena-crate-wide.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 29 PhysicsCrateWestA
 transform -7.5 1.2 0.5 0.83 0.35 0.41 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 2 1 1 0 0.2 0.35 0 1 4294967295 3 0.08 0.08 1 0 0 0 0
+collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -349,11 +405,13 @@ gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 30 PhysicsCrateWestB
 transform -8.4 2.2 1.4 0.83 0.35 0.41 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 2 1 1 0 0.2 0.35 0 1 4294967295 3 0.08 0.08 1 0 0 0 0
+collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -361,11 +419,13 @@ gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 31 PhysicsCrateEastA
 transform 8.3 1.2 2.5 0.83 0.35 0.41 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 2 1 1 0 0.2 0.35 0 1 4294967295 3 0.08 0.08 1 0 0 0 0
+collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -373,11 +433,13 @@ gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 32 PhysicsCrateEastB
 transform 9.2 2 3.5 0.83 0.35 0.41 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 2 1 1 0 0.2 0.35 0 1 4294967295 3 0.08 0.08 1 0 0 0 0
+collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -385,11 +447,13 @@ gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 33 TargetLaneWestAccent
 transform -6.2 0.025 -7.2 0.08 0.05 6 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -397,11 +461,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 34 TargetLaneEastAccent
 transform 6.2 0.025 -7.2 0.08 0.05 6 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -409,11 +475,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 35 TargetFrameWestAccent
 transform -5.7 1.8 -11.5 0.2 2.8 0.2 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -421,11 +489,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 36 TargetFrameEastAccent
 transform 5.7 1.8 -11.5 0.2 2.8 0.2 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -433,11 +503,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 37 TargetPadWest
 transform -4 0.06 -9.2 1.3 0.12 1.1 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -445,11 +517,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 38 TargetPadCenter
 transform 0 0.06 -9.2 1.3 0.12 1.1 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -457,11 +531,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 39 TargetPadEast
 transform 4 0.06 -9.2 1.3 0.12 1.1 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 0 0 0 0 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -469,11 +545,13 @@ gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 40 BarrelCornerNorthWestA
 transform -11.2 0.465 -13.9 0.63 0.93 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -481,11 +559,13 @@ gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 41 BarrelCornerNorthWestB
 transform -10.45 0.44 -14.05 0.56 0.88 0.56 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -493,11 +573,13 @@ gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 42 BarrelCornerNorthWestC
 transform -11.15 0.465 -13.15 0.63 0.93 0.64 0 0.6 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -505,11 +587,13 @@ gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 43 BarrelCornerNorthEastA
 transform 11.2 0.44 -13.9 0.56 0.88 0.56 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -517,11 +601,13 @@ gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 44 BarrelCornerNorthEastB
 transform 10.5 0.465 -14 0.63 0.93 0.64 0 1.2 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -529,11 +615,13 @@ gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 45 BarrelEastLane
 transform 9.6 0.465 -3.4 0.63 0.93 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -541,11 +629,13 @@ gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 46 BarrelWestLane
 transform -9.9 0.44 -5.9 0.56 0.88 0.56 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -553,11 +643,13 @@ gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 47 BarrelSouthWest
 transform -11.1 0.465 7.8 0.63 0.93 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -565,11 +657,13 @@ gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 48 BarrelSouthEast
 transform 11.1 0.44 7.8 0.56 0.88 0.56 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -577,11 +671,13 @@ gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 49 CrateStackWestBase
 transform -9 0.2325 2 1.24 0.465 0.52 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -589,11 +685,13 @@ gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 50 CenterCoverRear
 transform -1.5 0.65 -4.63 1.7 1.3 0.44 0 3.14159 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -601,23 +699,27 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 51 CenterCoverCrate
 transform -1.5 0.2325 -4 1.24 0.465 0.52 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
 gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
-destructible 1 0 1 120 10 400 10 2 1 1 2.5 0.5 0.8 1
+destructible 1 0 "destruction/wood.fpsdestruct" 1 0 0
+explosive 0
+physical-material ""
 end
 entity 52 CrateSouthWest
 transform -9.9 0.2325 7.8 1.24 0.465 0.52 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -625,11 +727,13 @@ gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 53 CrateSouthEast
 transform 10.3 0.23 7.6 0.53 0.46 1.17 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -637,11 +741,13 @@ gameobject "gameobjects/arena-crate-wide.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 54 CrateNorthEast
 transform 11.25 0.175 -12.5 0.83 0.35 0.41 0 1.5708 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -649,11 +755,13 @@ gameobject "gameobjects/arena-crate-small.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 55 BarrierSouthWest
 transform -5.5 0.415 7.5 1.55 0.83 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -661,11 +769,13 @@ gameobject "gameobjects/arena-barrier-low.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 56 BarrierSouthEast
 transform 1 0.415 7.5 1.55 0.83 0.64 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -673,11 +783,13 @@ gameobject "gameobjects/arena-barrier-low.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 57 BarrierMidEast
 transform 7.4 0.555 -7.6 1.57 1.11 0.44 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -685,11 +797,13 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 58 BarrierMidWest
 transform -6.9 0.555 -6.4 1.57 1.11 0.44 0 1.5708 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -697,11 +811,13 @@ gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 59 GlassPaneWest01
 transform -6.6 0.9 2.9 0.04 1.8 1.2 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -709,11 +825,13 @@ gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 60 GlassPaneWest02
 transform -6.6 0.9 4.1 0.04 1.8 1.2 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -721,11 +839,13 @@ gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
 end
 entity 61 GlassPaneWest03
 transform -6.6 0.9 5.3 0.04 1.8 1.2 0 0 0
 mesh 1 1 1 1 1 1 0
-collider 1 0 1 1 0 0.2 0 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
@@ -733,4 +853,62 @@ gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
 destructible 0
+explosive 0
+physical-material ""
+end
+entity 62 BreachWallNorth
+transform -2.2 1.25 5.8 3.4 2.5 0.3 0 0 0
+mesh 1 1 1 1 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+gameobject "gameobjects/breach-wall-concrete.fpsobj"
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+end
+entity 63 BreachWallSouth
+transform -2.2 1.25 9.6 3.4 2.5 0.3 0 0 0
+mesh 1 1 1 1 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+gameobject "gameobjects/breach-wall-concrete.fpsobj"
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+end
+entity 64 BreachWallWest
+transform -3.775 1.25 7.7 0.25 2.5 3.5 0 0 0
+mesh 1 1 1 1 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+gameobject "gameobjects/breach-wall-wood.fpsobj"
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+end
+entity 65 BarrelBreach
+transform -0.95 0.44 5.3 0.56 0.88 0.56 0 0 0
+mesh 1 1 1 1 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+gameobject "gameobjects/arena-barrel-explosive.fpsobj"
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
 end

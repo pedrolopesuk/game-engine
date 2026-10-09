@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Rifle A"
 component weapon
 id "rifle-a"
@@ -10,4 +10,16 @@ magazine 30
 reserve 90
 reload-seconds 2
 range 100
+damage-type 0
+muzzle-effect "fx/muzzle-flash.fpsfx"
+tracer-effect "fx/rifle-tracer.fpsfx"
+tracer-every 1
+casing-effect "fx/rifle-casing.fpsfx"
+fire-sound "audio/cues/rifle-shot.fpscue"
+dry-fire-sound "audio/cues/dry-fire.fpscue"
+reload-out-sound "audio/cues/reload-mag-out.fpscue"
+reload-in-sound "audio/cues/reload-mag-in.fpscue"
+reload-bolt-sound "audio/cues/reload-bolt.fpscue"
+shake 0.55
+fov-kick 0.008
 endcomponent

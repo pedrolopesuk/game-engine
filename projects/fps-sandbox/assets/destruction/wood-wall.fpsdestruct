@@ -1,0 +1,32 @@
+fps-destruction-preset 1
+name "Wooden Wall (planks)"
+mode cells
+health 600
+impulse-threshold 0
+damaged-threshold 0.9
+damaged-tint 0.8 0.74 0.68 1
+damaged-mesh ""
+damaged-effect "fx/chips-wood.fpsfx"
+dent-effect ""
+dust-effect "fx/dust-wood.fpsfx"
+break-sound ""
+cell-size 0.4
+max-cells 256
+cell-health 55
+damage-radius 0.25
+anchored 1
+support-distance 2
+collapse-delay 0.3
+cell-fragments 3
+shape planks
+fragments 8
+splinter 0
+fragment-size 0.02 2
+inherit-velocity 1
+spread 0.5
+break-impulse 2.5
+mass-scale 1
+debris-lifetime 14
+debris-fade 3
+persistence fade
+debris-collision 1

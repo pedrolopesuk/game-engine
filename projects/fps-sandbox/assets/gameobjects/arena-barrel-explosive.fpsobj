@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Explosive Barrel"
 component mesh
 mesh "third-party/polyhaven/barrel_01/Barrel_01.gltf"
@@ -11,4 +11,23 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/metal.fpsphysmat"
+endcomponent
+component destructible
+enabled 1
+preset "destruction/explosive-barrel.fpsdestruct"
+health-scale 1
+anchor 0
+cell-size 0
+endcomponent
+component explosive
+enabled 1
+radius 5
+damage 320
+falloff 1
+impulse 900
+delay 0.15
+effect "fx/explosion.fpsfx"
+sound "audio/cues/explosion.fpscue"
+shake 1
 endcomponent

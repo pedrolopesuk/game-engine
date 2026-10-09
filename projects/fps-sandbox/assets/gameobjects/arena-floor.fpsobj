@@ -1,4 +1,4 @@
-fps-game-object 1
+fps-game-object 3
 name "Arena Floor"
 component mesh
 mesh ""
@@ -11,4 +11,5 @@ shape 1
 motion 0
 collision 1
 query 1
+physical-material "physics/materials/concrete.fpsphysmat"
 endcomponent
