@@ -186,7 +186,7 @@ int main() {
                     limitedDepth.failure().find("call-depth") != std::string::npos,
                 "recursive native re-entry must be stopped by the call-depth budget");
 
-        const auto future = std::string("fps-graph 2") + serialized.substr(serialized.find('\n'));
+        const auto future = std::string("fps-graph 3") + serialized.substr(serialized.find('\n'));
         bool rejected = false;
         try {
             (void)deserialize(future);
