@@ -4,6 +4,8 @@
 - Status: Proposed - needs human review
 - Owner: FPS Engine project
 - Scope: showcase/lighting first vertical slice
+- Amended by: ADR 0053 (the single 2048 sun map is replaced by cascaded shadow maps; FXAA is
+  limited by the Anti-Aliasing scalability group)
 
 ## Context
 

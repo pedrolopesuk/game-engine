@@ -1,4 +1,4 @@
-# Agent handoff — 2026-10-08
+# Agent handoff — 2026-10-10
 
 Start here if you are a new agent (OpenCode, ChatGPT/Codex, Claude). Then read `AGENTS.md`,
 `SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`. File extensions and
@@ -34,10 +34,18 @@ Release 43/43, GPU 45/45.
 - Use **Release** for playtesting: ~155–175 FPS at 1920×1037 on the owner's RTX 5070. Debug runs
   ~45 FPS by design (unoptimised editor + Vulkan validation); hot modules are already optimised in
   Debug via `FPS_OPTIMIZE_HOT_DEBUG`.
-- Diagnostics env vars: `FPS_ENGINE_PROFILE=1` (frame CPU split every 2 s on stderr),
+- Diagnostics env vars: `FPS_ENGINE_PROFILE=1` (frame CPU split, GPU pass times and sun cascade
+  stats every 2 s on stderr; the sandbox prints the GPU/shadow part too),
+  `FPS_ENGINE_PROFILE_ORBIT=<rad/s>` (editor flies the viewport camera in a circle),
+  `FPS_ENGINE_VIDEO_SETTINGS=<file>` (use this `user.fpsvideo`), `FPS_ENGINE_VIDEO_CVARS="sg.ShadowQuality
+  0;r.ScreenPercentage 50"` (console variables for this run, editor and sandbox),
   `FPS_ENGINE_TEST_AUTOPLAY=1` (editor starts Play), `FPS_ENGINE_VULKAN_VALIDATION=1` (validation in
   Release), `FPS_ENGINE_TEST_PROJECT` / `FPS_ENGINE_TEST_SCENE` (skip starter auto-open).
-- Editor console: `help`, `r.VSync 0|1` (VSync is off by default, as in Unreal).
+- Editor console: `help` lists everything, including the Unreal-named video variables `r.VSync`,
+  `r.ScreenPercentage`, `t.MaxFPS`, `r.FullScreenMode`, `fov`, `scalability`, `sg.*Quality`
+  (VSync is off by default, as in Unreal). Settings > Engine Scalability, the viewport
+  "Scalability" dropdown and Settings > Video Settings... edit the same `user.fpsvideo`; the sandbox
+  opens an in-game menu with Esc.
 
 ## What exists now (showcase work, 2026-10-06 → 10-08)
 
@@ -57,8 +65,9 @@ Release 43/43, GPU 45/45.
 | Blueprint instance Collider overrides (per-field, reset to Blueprint, multi-edit), Edit Blueprint from Details, Play banner in Blueprint editor; scene v15 | done | 0049 |
 | Lights: Directional (drives the sun) / Point / Spot components (64 forward lights, inverse-square + spot cones), effect lights on muzzle flash and explosions, Sound Emitter actors, editor viewport icons + helpers, Create > Light / Audio; scene v16, `.fpsobj` v4, `.fpsfx` v2 | done (branch `feat/lights-and-viewport-icons`) | 0050 |
 | Point/Spot shadows (spot map, 6-face point cube in a depth array, PCF, Shadow Bias/Slope Bias, project budget `max-shadowed-lights`/`shadow-resolution`/`shadow-layers`, per-layer cache), clustered forward lighting (16x9x24 froxels, 256 lights), Sky Light (replaces World Settings ambient), up to 4 directional lights + Atmosphere Sun mark, lighting warnings (Details, Output Log, Build > Map Check), depth-aware viewport icons; scene v17, `.fpsobj` v5 | done (branch `worktree-agent-a0de49e2797e95c01`) | 0051 |
+| Cascaded sun shadows (1-4 cascades, practical splits, texel-snapped sphere fits, 10 % slack reuse, static/dynamic caster cache, per-light Dynamic Shadow Distance/Num Cascades/Distribution Exponent/Transition Fraction), Engine Scalability (Low..Cinematic + 8 `sg.*Quality` groups), `user.fpsvideo` (resolution scale, `t.MaxFPS`, VSync, window mode, FOV), editor Settings menu + toolbar dropdown + Video Settings panel, sandbox Esc menu, GPU pass timings; scene v18, `.fpsobj` v6, `shadow.vert` removed | done (branch `worktree-agent-a3f877d78efe7b133`) | 0053 |
 
-Nothing in flight. Last full gate on the ADR 0051 branch: Debug 44/44, Release 44/44, GPU 46/46 (merged `main` before it: 43/43, 43/43, 45/45).
+Nothing in flight. Last full gate on the ADR 0053 branch: Debug 46/46, Release 46/46, GPU 48/48 (ADR 0051 branch before it: 44/44, 44/44, 46/46).
 Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.
 
 Destruction/content limits (ADR 0048): no recorded explosion sound (pitched CC0 clips); cell walls
@@ -73,8 +82,9 @@ asset editors have no live preview.
 2. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
    sounds). Check licence and format before import.
 3. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no GPU skinning, no true
-   additive blending/decal materials, no cascaded sun shadows (one 2048 map), no sky cubemap
-   capture/reflections, local shadows are opaque-only and CPU-clustered (ADR 0051).
+   additive blending/decal materials, no sky cubemap capture/reflections (reflections are a
+   sky-only fresnel term, ADR 0053), local shadows are opaque-only and CPU-clustered (ADR 0051),
+   no TAA/SSR/Lumen (the scalability slots exist), only the primary directional light has cascades.
 4. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
    restart keeps things broken (Stop restores).
 5. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.
