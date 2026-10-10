@@ -1,0 +1,9 @@
+fps-game-mode 1
+name "FPS"
+default-pawn "gameobjects/fps-character.fpsobj"
+default-controller player
+hud-widget "ui/hud.fpsui"
+camera-mode first-person
+respawn-enabled 0
+respawn-delay 3
+maximum-respawns 0

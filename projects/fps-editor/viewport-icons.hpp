@@ -26,11 +26,14 @@ enum class ViewportIconKind : std::uint8_t {
     PointLight,
     SpotLight,
     SkyLight,
+    PlayerStart,
 };
 
 // Icon for a resolved (Blueprint-applied) entity, or nullopt when its mesh already shows it.
 // Lights win over sound emitters; any other mesh-less actor gets the generic actor icon.
 inline std::optional<ViewportIconKind> iconKind(const scene::Entity &resolved) {
+    if (resolved.playerStart)
+        return ViewportIconKind::PlayerStart;
     if (resolved.light) {
         switch (resolved.light->type) {
         case scene::LightType::Directional:

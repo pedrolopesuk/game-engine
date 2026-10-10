@@ -23,6 +23,7 @@ namespace fps::ui {
 struct GameUiConfig {
     renderer::Renderer *renderer = nullptr;
     std::filesystem::path assetRoot;
+    std::string gameModeAsset; // optional level override; empty uses project.fpssettings
     // The live settings the settings nodes edit. The host applies them (renderer, window).
     renderer::VideoSettings *video = nullptr;
     std::function<void()> applyVideo;

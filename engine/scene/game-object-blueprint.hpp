@@ -20,8 +20,9 @@ namespace fps::scene {
 // the `sky` light type; v4 documents migrate unchanged (omitted fields keep their defaults).
 // v6 (ADR 0053) adds the light fields dynamic-shadow-distance, num-cascades,
 // cascade-distribution-exponent and cascade-transition-fraction; v5 documents migrate unchanged.
-// v7 (ADR 0054) adds the mesh `material` field; v6 documents migrate unchanged.
-inline constexpr std::uint32_t gameObjectFormatVersion = 7;
+// v7 (ADR 0054) adds the mesh `material` field; v6 migrates unchanged. v8 (ADR 0057) adds
+// CharacterComponent, CameraComponent and MovementComponent; v7 files migrate unchanged.
+inline constexpr std::uint32_t gameObjectFormatVersion = 8;
 
 struct GameObjectBlueprint {
     std::string displayName;

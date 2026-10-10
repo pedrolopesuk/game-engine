@@ -1,23 +1,26 @@
 # Current implementation status
 
-## Roadmap status — 2026-10-08
+## Roadmap status — 2026-10-10
 
-- **Issue #15 — genre-agnostic gameplay framework foundation (ADR 0056, 2026-10-10):** generic
-  gameplay content loading/destruction, VFX, sound-cue playback, physics body write-back, and
-  reusable rotation-frame/quaternion/two-bone IK math now live under `engine/gameplay/`, `engine/vfx/`,
-  `engine/audio/`, `engine/physics/`, and `engine/animation/`. Destruction no longer depends on FPS
-  `CombatEvents`; the FPS Player translates hitscan impacts to the shared damage API. CMake has
-  separate `fps_gameplay`, `fps_vfx`, and `fps_audio_cues` targets. Scene/.fpsobj and gameplay asset
-  formats are unchanged. This is a shared-runtime ownership foundation, not delivery of the complete
-  framework: Pawn/Character, possession/controllers, GameMode/GameState/PlayerState, camera modes,
-  data-driven movement, `.fpsgamemode`/movement formats, editor workflows, script nodes, PlayerStart,
-  and the third-person proof remain unimplemented. Automated build/test and format results for this
-  Verification: Debug CTest **49/49**, Release CTest **49/49**, Release `--gpu-tests` **51/51**;
-  clang-format **20.1.8**, `python scripts/check-format.py`, and `git diff --check` pass.
-  **Pending human verification:** launch
-  Release `fps_editor`, open the starter project, Play, move/jump/fire/reload, Stop and confirm the
-  authored scene is preserved; then launch Release `fps_sandbox`, press Space and exercise movement,
-  weapon effects/audio and destruction. No GUI/visual check has been performed for this change.
+- **Issue #15 — genre-agnostic gameplay framework (ADR 0057, 2026-10-10):** steps 1–5 implemented.
+  Generic systems stay in engine modules (ADR 0056); `CharacterMovement`, Pawn/Character components,
+  Controller possession, GameMode spawning/respawn, GameState/PlayerState, PlayerStart, and four
+  Camera Manager modes are now real runtime consumers. `.fpsgamemode`/`.fpsmove` v1 assets, `.fpsobj`
+  v8, Scene v20 and `project.fpssettings` v2 are versioned with in-memory migrations. FPS now uses
+  the shared movement component and a Pawn Blueprint containing its mannequin, camera, movement and
+  hitscan WeaponComponent data. The Third-Person GameMode/Pawn and
+  `scenes/third-person-test.fps` use the same mannequin, shared walk/jump, spring-arm camera and no
+  combat component. The editor exposes GameMode/movement asset forms, Pawn components, World Settings
+  override and a PlayerStart Create menu/icon. Generic gameplay script natives are available through
+  `GameplayScriptContext`. Debug CTest **50/50**, Release CTest **50/50**, and Release
+  `--gpu-tests` **52/52** pass. `clang-format 20.1.8`, `python scripts/check-format.py`,
+  `git diff --check`, and Release asset validation (**239 assets, 0 issues**) pass.
+
+  **Pending human verification:** open `build\windows-release\fps_editor.exe`, open the starter
+  project, Play and verify movement/look/fire/reload, Stop and scene preservation; open
+  `projects/fps-sandbox/scenes/third-person-test.fps` in the editor, verify the Third-Person mode
+  spawns at its PlayerStart, the mannequin animates and moves, the spring arm retracts against cover,
+  and Stop preserves the authored level. No GUI/visual verification has been performed.
 
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
@@ -134,8 +137,8 @@
   during Play. Native visual check pending.
 - **M0–M3: COMPLETE.** M3 includes the professional editor UI pass; its independent Debug/Release,
   CTest, native GUI, formatting, and diff results are in `validation-editor-ui-visual.md`.
-- **M4 — Content & Gameplay Foundation: IMPLEMENTED.** M4.1–M4.8 and M4-VS1 are implemented;
-  M4.8 clean-machine and rendered-play verification remains pending for acceptance.
+- **M4 — Content & Gameplay Foundation:** M4.1–M4.7 and M4-VS1 are implemented; M4.8 packaged
+  sandbox is next. Native M4 acceptance checks remain tracked separately.
 - **Most recent completed work:** R6 issue #38, Audio mixer, streaming & compressed formats first
   slice. **Active user-authorized branch slice:** showcase/level, the starter-scene refresh and
   world-space grid mapping (ADR 0044), building on the lighting/image-quality foundation (ADR 0043);
@@ -791,7 +794,7 @@ Starter Bot move and fire at the arena targets; open the starter project in `fps
 observe the runtime bot, then Stop and confirm the authored scene is unchanged. Visually inspect bot
 movement and target response in both applications.
 
-## M4.8 Packaged Sandbox — implemented; clean-machine and rendered-play verification pending
+## M4.8 Packaged Sandbox — partial implementation; milestone acceptance pending
 
 `scripts\package.cmd [windows-debug|windows-release] [output-directory]` creates a relocatable
 loose-file package from the selected CMake build output (default Release). It contains

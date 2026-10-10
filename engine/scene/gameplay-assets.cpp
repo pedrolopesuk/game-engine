@@ -214,6 +214,26 @@ std::vector<std::string> validate(const ProjectSettingsAsset &asset) {
     return schema::validate(copy);
 }
 
+std::vector<std::string> validate(const MovementTuningAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    if (asset.sprintSpeed < asset.walkSpeed)
+        errors.push_back("sprint-speed: must be greater than or equal to walk speed");
+    return errors;
+}
+
+std::vector<std::string> validate(const GameModeAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    if (asset.defaultPawn.empty() || !validAssetReference(asset.defaultPawn, ".fpsobj"))
+        errors.push_back("default-pawn: must reference a project-relative .fpsobj");
+    return errors;
+}
+
 // --- documents ---------------------------------------------------------------------------------
 
 PhysicalMaterialAsset parsePhysicalMaterial(std::string_view text) {
@@ -240,11 +260,36 @@ std::string serializeDestructionPreset(const DestructionPresetAsset &asset) {
 }
 
 ProjectSettingsAsset parseProjectSettings(std::string_view text) {
-    return parseFlat<ProjectSettingsAsset>(text, "fps-project-settings",
-                                           projectSettingsFormatVersion);
+    ProjectSettingsAsset asset;
+    std::vector<std::string> seen;
+    static const std::vector<DocumentMigration> migrations{
+        {1, [](std::string_view body) { return std::string(body); }}};
+    readDocument(
+        text, "fps-project-settings", projectSettingsFormatVersion,
+        [&](const std::string &key, std::istringstream &rest) {
+            return schema::readRecord(asset, key, rest, seen);
+        },
+        migrations);
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-project-settings invalid: " + errors.front());
+    return asset;
 }
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset) {
     return serializeFlat(asset, "fps-project-settings", projectSettingsFormatVersion);
+}
+
+MovementTuningAsset parseMovementTuning(std::string_view text) {
+    return parseFlat<MovementTuningAsset>(text, "fps-movement", movementTuningFormatVersion);
+}
+std::string serializeMovementTuning(const MovementTuningAsset &asset) {
+    return serializeFlat(asset, "fps-movement", movementTuningFormatVersion);
+}
+GameModeAsset parseGameMode(std::string_view text) {
+    return parseFlat<GameModeAsset>(text, "fps-game-mode", gameModeFormatVersion);
+}
+std::string serializeGameMode(const GameModeAsset &asset) {
+    return serializeFlat(asset, "fps-game-mode", gameModeFormatVersion);
 }
 
 CharacterAsset parseCharacter(std::string_view text) {
@@ -395,6 +440,17 @@ std::vector<std::pair<std::string, std::string>> references(const CharacterAsset
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset) {
+    auto result = collect(asset);
+    std::erase_if(result, [](const auto &reference) { return reference.second == ".ttf"; });
+    return result;
+}
+std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const MovementTuningAsset &asset) {
     return collect(asset);
 }
 

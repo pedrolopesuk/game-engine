@@ -232,6 +232,26 @@ constexpr PropertyFieldDescriptor lightFields[]{
           "Cascaded Shadow Maps", 0.0, 0.5),
     ENUM_FIELD(LightComponent, skySource, "sky-source", "Light", skySourceValues),
     FIELD(LightComponent, lowerColor, "lower-color", Number, "Light", 0.0, 1.0)};
+constexpr EnumValueDescriptor cameraModeValues[]{
+    {"first-person", 0}, {"third-person", 1}, {"top-down", 2}, {"orbit", 3}};
+constexpr EnumValueDescriptor movementModeValues[]{
+    {"walk", 0}, {"fall", 1}, {"fly", 2}, {"swim", 3}};
+constexpr PropertyFieldDescriptor characterFields[]{
+    FIELD(CharacterComponent, characterResource, "character", Resource, "Character", std::nullopt,
+          std::nullopt),
+    FIELD(CharacterComponent, capsuleRadius, "capsule-radius", Number, "Collision", 0.1, 2.0),
+    FIELD(CharacterComponent, capsuleHeight, "capsule-height", Number, "Collision", 0.5, 5.0)};
+constexpr PropertyFieldDescriptor cameraFields[]{
+    ENUM_FIELD(CameraComponent, mode, "mode", "Camera", cameraModeValues),
+    FIELD(CameraComponent, fieldOfView, "field-of-view", Number, "Camera", 60.0, 120.0),
+    FIELD(CameraComponent, springArmLength, "spring-arm-length", Number, "Camera", 0.0, 50.0),
+    FIELD(CameraComponent, targetHeight, "target-height", Number, "Camera", -5.0, 10.0),
+    FIELD(CameraComponent, topDownHeight, "top-down-height", Number, "Camera", 1.0, 100.0),
+    FIELD(CameraComponent, orbitSpeed, "orbit-speed", Number, "Camera", -10.0, 10.0)};
+constexpr PropertyFieldDescriptor movementFields[]{
+    FIELD(MovementComponent, tuningResource, "tuning", Resource, "Movement", std::nullopt,
+          std::nullopt),
+    ENUM_FIELD(MovementComponent, mode, "mode", "Movement", movementModeValues)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -242,7 +262,10 @@ constexpr PropertyTypeDescriptor types[]{
     {"script", "Scripting", scriptFields, std::size(scriptFields)},
     {"destructible", "Destruction", destructibleFields, std::size(destructibleFields)},
     {"explosive", "Explosive", explosiveFields, std::size(explosiveFields)},
-    {"light", "Light", lightFields, std::size(lightFields)}};
+    {"light", "Light", lightFields, std::size(lightFields)},
+    {"character", "Character", characterFields, std::size(characterFields)},
+    {"camera", "Camera", cameraFields, std::size(cameraFields)},
+    {"movement", "Movement", movementFields, std::size(movementFields)}};
 
 } // namespace
 
@@ -267,6 +290,12 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "explosive";
             else if constexpr (std::is_same_v<T, LightComponent>)
                 name = "light";
+            else if constexpr (std::is_same_v<T, CharacterComponent>)
+                name = "character";
+            else if constexpr (std::is_same_v<T, CameraComponent>)
+                name = "camera";
+            else if constexpr (std::is_same_v<T, MovementComponent>)
+                name = "movement";
             else
                 name = "script";
             return propertyType(name);

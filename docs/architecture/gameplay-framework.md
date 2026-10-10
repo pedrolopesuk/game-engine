@@ -1,68 +1,76 @@
-# Gameplay framework
+# Gameplay framework: generic first, FPS as first consumer
 
-**Status:** issue #15 foundation extraction. The shared-runtime ownership below is implemented;
-the Pawn/Controller/GameMode runtime and second genre described in the roadmap are not yet present.
-See ADR 0056. FPS remains the first consumer and its current startup/Play path is unchanged.
+Issue #15 builds on the ownership boundaries in ADR 0056. `engine/gameplay/` owns shared player
+composition, movement policy, possession, game rules, camera policy and generic gameplay script
+bindings. `gameplay/fps/` remains responsible for FPS combat, bots, recoil, weapon feedback and
+first-person character presentation.
 
-## Current shared-runtime boundary
+## Runtime vocabulary
 
-| Responsibility | Engine owner | FPS-specific consumer |
-|---|---|---|
-| Physical Material, Effect, Sound Cue, Destruction Preset and project gameplay-content loading | `engine/gameplay/` | `gameplay/fps/Player` and `WeaponFeedback` |
-| Destruction health/stages, fractures, cells, collapse and explosive runtime | `engine/gameplay/` | FPS hitscan translates hit records to generic damage calls |
-| Effect requests, pooled particles/tracers/decals/lights and delayed sounds | `engine/vfx/` | FPS weapon feedback and generic destruction |
-| Sound Cue resolution and playback requests | `engine/audio/` | FPS weapons/destruction and sandbox/editor Play hosts |
-| Physics body pose synchronization | `engine/physics/` | Sandbox/editor Play apply simulation poses to runtime scenes |
-| Skeletal playback and mesh deformation | `engine/animation/` | FPS character presentation consumes engine poses |
-| Rotation-frame/quaternion math, frame alignment and two-bone IK | `engine/animation/` | First-person character/weapon presentation |
+- **Pawn**: a Scene entity whose `.fpsobj` composes Character, Camera and Movement components. The
+  entity id is stable for the lifetime of that Scene instance.
+- **Character**: a Pawn configured with an engine CharacterVirtual capsule and optional skeletal
+  presentation. Its authored capsule radius/height are applied to the physics world.
+- **Controller**: PlayerController or AIController. Possession stores a validated Scene entity id;
+  unpossess clears it.
+- **GameMode**: validated `.fpsgamemode` rules and default classes. It resolves and validates its
+  Pawn Blueprint, then creates a transient Pawn entity at PlayerStart (or the legacy default spawn).
+- **GameState / PlayerState**: runtime-only match state and per-controller score/team values. The
+  framework does not serialize transient match results into a level.
+- **Camera Manager**: shared first-person, third-person spring-arm, top-down and orbit policies.
+  Third-person camera placement sweeps a sphere from the target to the desired arm endpoint.
+- **CharacterMovement**: converts input intent and `.fpsmove` tuning into fixed-step movement
+  commands. `physics::World` remains the collision solver and applies the configured capsule, slope,
+  step and gravity values.
 
-Authored gameplay data continues to use ResourceManager-backed, versioned text assets. These moves
-do not alter scene or `.fpsobj` serialization. Renderer, physics-library, platform, and editor types
-remain behind their existing engine interfaces.
+`GameMode::spawnDefaultPawn` and `GameMode::respawn` use `ResourceManager` and a copied Scene while
+validating; failed Blueprint/resource resolution leaves the authored Scene and controller unchanged.
+PlayerStart selection is deterministic: lowest stable entity id first. Respawn obeys the authored
+enable flag, delay and maximum-respawn count (`-1` means unlimited).
 
-## Adding a genre (target workflow)
+## Make a new genre
 
-The workflow below is the intended issue #15 architecture, not a claim that those classes already
-exist. The implementation must provide each step through a real runtime/editor consumer before the
-framework is considered delivered.
+1. Create a Pawn Blueprint (`.fpsobj`) with one Character, Camera and Movement component. Add a
+   Mesh/Animation component when the genre needs an animated third-person body. Point Movement to a
+   `.fpsmove` asset; choose Walk, Fall, Fly or Swim. Keep weapon/combat components out of genres that
+   do not use them.
+2. Create a GameMode (`.fpsgamemode`) that names that Pawn, its Player/AI Controller class, HUD
+   Widget, camera mode and respawn policy. The GameMode must reference a valid Pawn Blueprint.
+3. Place a PlayerStart in the level. In the editor use **Create > Player Start**; move/rotate it like
+   another actor. The viewport icon remains selectable even though the marker has no render mesh.
+4. In World Settings > Gameplay choose a per-level GameMode override, or set `default-game-mode` in
+   `project.fpssettings`. Empty World Settings override means project default.
+5. Add genuinely genre-specific behavior in a consumer module. Reuse Controller possession,
+   CharacterMovement, GameState and Camera Manager; do not put shared systems under
+   `gameplay/fps/`.
 
-1. **Compose a Pawn or Character.** Use a `.fpsobj` Blueprint for mesh, collider/capsule, camera,
-   movement, and optional genre components. A Pawn is the possessable gameplay body; Character is
-   the capsule-and-movement specialization. Keep component values typed, validated, and serialized
-   through the existing versioned Blueprint/migration path.
-2. **Provide a Controller.** A PlayerController converts the configured input actions to commands
-   and possesses a Pawn. An AIController makes decisions from supported gameplay interfaces and
-   possesses the same Pawn contract. Possession owns the controller-to-pawn relationship; it does not
-   duplicate movement or presentation code.
-3. **Select rules in GameMode.** A versioned GameMode definition chooses default Pawn, Controller,
-   and HUD Widget classes plus spawn/respawn policy. The level's World Settings override takes
-   precedence over the project default. GameMode spawns at authored PlayerStart actors and possesses
-   the selected Pawn.
-4. **Publish shared match/player state.** GameState owns match-wide rules/state; PlayerState owns
-   per-player score/team. Neither belongs to a HUD widget or a genre-specific controller.
-5. **Choose a camera policy.** Camera Manager owns first-person, third-person spring-arm-with-
-   collision, top-down, and orbit presentation modes and changes the active view target without
-   changing Pawn movement.
-6. **Add genre behavior as data-backed components.** A new genre should consume engine movement,
-   camera, possession, and content services. FPS-specific hitscan, recoil, and first-person view-model
-   code stays in `gameplay/fps/`; a third-person character should be able to use the same movement
-   and animation foundations without carrying weapon behavior.
+The shipped `game-modes/fps.fpsgamemode` is the first template. It selects the FPS Pawn Blueprint,
+which composes the mannequin, first-person camera, shared FPS movement tuning and the existing
+WeaponComponent data. FPS hitscan and presentation remain in `gameplay/fps/`.
 
-Required proof after those contracts are implemented: the starter FPS GameMode must preserve its
-existing spawn, movement, weapon, HUD and reset behavior; a second third-person GameMode must spawn,
-possess, walk and jump in an authored test level; automated tests must exercise both selections and
-their movement. Editor Play and the sandbox must load the same definitions through ResourceManager.
+The proof mode `game-modes/third-person.fpsgamemode` selects a second Pawn Blueprint using the same
+mannequin GLB, idle clip, third-person spring-arm camera and shared walk/jump movement. It has no
+WeaponComponent and its `.fpsmove` uses the same legacy-compatible movement values. Open
+`projects/fps-sandbox/scenes/third-person-test.fps` in the editor; its World Settings override picks
+the Third Person GameMode.
 
-## Implementation boundary and next work
+## Script natives
 
-Current `.fpsobj` components do not yet include Character, Camera, or Movement components, and the
-runtime does not yet have Pawn possession, GameMode selection, GameState/PlayerState, PlayerStart, or
-camera-manager modes. There is no `.fpsgamemode` asset, movement-tuning asset, World Settings
-override, project default GameMode setting, associated Content Drawer/editor authoring flow, or
-framework script nodes. Those are follow-up implementation work; adding declarations without the
-runtime/editor paths and tests would be scaffolding rather than a gameplay framework.
+`makeGameplayBindings` registers typed runtime calls: `Possess`, `Unpossess`, `GetPlayerPawn`,
+`GetPlayerController`, `SpawnActor`, `SetViewTarget`, `SetCameraMode`, `Respawn`, `GetScore` and
+`SetScore`. Bindings use the active runtime Scene, ResourceManager, Controller, GameState and camera
+mode through `GameplayScriptContext`; invalid entity ids/classes return false or zero, and actor
+spawn resolves the requested Blueprint before mutating the world.
 
-When introducing those formats, keep them UTF-8 text with signature/version headers, reject unknown
-versions and invalid references, migrate legacy documents in memory, and add round-trip/rejection
-tests before exposing Create/Open editor actions. `.fpsobj` is currently v7 and scene is v19; any
-component/World Settings change must use the next format version with minimal documented migrations.
+## Data and migration boundaries
+
+See `file-formats.md` and ADR 0057 for `.fpsgamemode` v1, `.fpsmove` v1, `.fpsobj` v8, Scene v20 and
+`project.fpssettings` v2. Scene and project migration is in-memory; save writes only the current
+version. Movement uses 60 Hz fixed simulation through the existing physics CharacterVirtual. The
+FPS tuning asset uses zero acceleration/deceleration to preserve direct legacy input response, and
+the automated trajectory regression compares legacy and component commands at every tick.
+
+Intentional limits: no multiplayer, character animation authoring, general-purpose state machine,
+visual scripting editor for gameplay graphs, arbitrary component reflection or advanced bot
+framework is introduced here. The current framework provides real runtime consumers and data
+assets rather than empty interface placeholders.

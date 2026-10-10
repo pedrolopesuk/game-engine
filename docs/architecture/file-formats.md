@@ -10,8 +10,8 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054 (scene v19: per-actor `material`) |
-| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054 (v7: mesh `material`; unchanged by ADR 0056) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057 (scene v20: GameMode override and PlayerStart markers) |
+| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera and Movement components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057 (v8: Pawn composition components) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
@@ -21,12 +21,14 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpschar` | Character (body mesh, clips, IK joints, first-person camera) | Character Blueprint + Animation Blueprint inputs | ADR 0052 |
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
+| `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
+| `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
 | `.fpsmesh` | Cooked mesh | Static/Skeletal Mesh `.uasset` | `resources.md` |
 | `.fpstable` | Data table | Data Table `.uasset` | `gameplay-data.md`, ADR 0025 |
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
 | `.fpsinput` | Input actions and contexts (`gameplay`, and `ui` for menu navigation) | Input Action / Input Mapping Context `.uasset` | issue #16, ADRs 0033, 0055 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
-| `project.fpssettings` | Project settings (defaults, default character/weapon, effect pools and lights, debris budget, local light shadow budget) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052 |
+| `project.fpssettings` | Project settings (including default GameMode, character/weapon, effect pools and lights) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052, 0057 (v2; v1 migrates) |
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
@@ -93,9 +95,23 @@ VSync off, windowed, FOV 90) and log the reason. Saved atomically.
 
 ADR 0056 moves existing gameplay asset loaders and consumers into engine gameplay, VFX, audio,
 physics, and animation modules. It changes no authored format or version: `.fpsphysmat`, `.fpsfx`,
-`.fpscue`, `.fpsdestruct`, `.fpsobj` v7, and scene v19 retain their current signatures, fields,
-migrations, and ResourceManager loading behavior. No `.fpsgamemode` or movement-tuning format is
-registered until its runtime and editor workflows are implemented and tested.
+`.fpscue`, and `.fpsdestruct` retain their signatures and ResourceManager loading behavior.
+
+### Gameplay framework (ADR 0057)
+
+- `.fpsgamemode` (`fps-game-mode 1`) declares a display name, required project-relative default
+  `.fpsobj`, default controller (`player` or `ai`), optional `.fpsui` HUD, camera mode
+  (`first-person`, `third-person`, `top-down`, `orbit`), and respawn enable/delay/maximum count.
+- `.fpsmove` (`fps-movement 1`) declares finite walk/sprint speed, acceleration/deceleration,
+  jump speed, gravity, air control, step height, maximum slope, fly speed and swim speed.
+- `.fpsobj` **v8** adds typed `character`, `camera` and `movement` component blocks; v7 files migrate
+  unchanged. Pawn compositions may also use the existing typed `mesh`, `animation` and `weapon`
+  components.
+- Scene **v20** adds `world-game-mode "<.fpsgamemode path>"` and a `player-start 0|1` field in
+  every entity block. v19 adds default non-PlayerStart markers on migration. The World Settings
+  override may be empty to use the project default.
+- `project.fpssettings` **v2** adds `default-game-mode`; v1 migrates with an empty default to retain
+  legacy behavior.
 
 ## Generated / editor-state files (do not hand-edit)
 

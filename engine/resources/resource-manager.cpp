@@ -175,6 +175,10 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Weapon";
     case ResourceKind::Widget:
         return "Widget Blueprint";
+    case ResourceKind::GameMode:
+        return "Game Mode";
+    case ResourceKind::MovementTuning:
+        return "Movement Tuning";
     }
     return "Unknown";
 }
@@ -319,6 +323,8 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::Character         ? "character://"
                             : kind == ResourceKind::Weapon            ? "weapon://"
                             : kind == ResourceKind::Widget            ? "ui://"
+                            : kind == ResourceKind::GameMode          ? "gamemode://"
+                            : kind == ResourceKind::MovementTuning    ? "movement://"
                                                                       : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
@@ -341,7 +347,9 @@ struct ResourceManager::Impl {
             {"settings://", ResourceKind::ProjectSettings},
             {"character://", ResourceKind::Character},
             {"weapon://", ResourceKind::Weapon},
-            {"ui://", ResourceKind::Widget}};
+            {"ui://", ResourceKind::Widget},
+            {"gamemode://", ResourceKind::GameMode},
+            {"movement://", ResourceKind::MovementTuning}};
         for (const auto &[prefix, contentKind] : contentPrefixes)
             if (value.starts_with(prefix)) {
                 const auto id = identify(contentKind, value.substr(prefix.size()));
@@ -586,6 +594,8 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::Character         ? extension == ".fpschar"
             : kind == ResourceKind::Weapon            ? extension == ".fpsweapon"
             : kind == ResourceKind::Widget            ? extension == ".fpsui"
+            : kind == ResourceKind::GameMode          ? extension == ".fpsgamemode"
+            : kind == ResourceKind::MovementTuning    ? extension == ".fpsmove"
                                                       : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,

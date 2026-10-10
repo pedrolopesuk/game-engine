@@ -184,6 +184,18 @@ scene::ProjectSettingsAsset loadProjectSettings(resources::ResourceManager &reso
             if (!text)
                 throw std::runtime_error(text.info.diagnostic.describe());
             settings = scene::parseProjectSettings(text.data->contents);
+            const auto settingsId = resources.identify(resources::ResourceKind::ProjectSettings,
+                                                       scene::projectSettingsFile);
+            const auto addDependency = [&](resources::ResourceKind kind, const std::string &path) {
+                if (!path.empty())
+                    resources.registerDependency(settingsId, resources.identify(kind, path));
+            };
+            addDependency(resources::ResourceKind::PhysicalMaterial,
+                          settings.defaultPhysicalMaterial);
+            addDependency(resources::ResourceKind::Character, settings.defaultCharacter);
+            addDependency(resources::ResourceKind::Weapon, settings.defaultWeapon);
+            addDependency(resources::ResourceKind::VisualScript, settings.gameModeGraph);
+            addDependency(resources::ResourceKind::GameMode, settings.defaultGameMode);
         } catch (const std::exception &error) {
             diagnostics.push_back(std::string(scene::projectSettingsFile) + ": " + error.what() +
                                   " (engine defaults used)");

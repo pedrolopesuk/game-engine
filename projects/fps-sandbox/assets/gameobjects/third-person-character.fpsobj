@@ -1,0 +1,32 @@
+fps-game-object 8
+name "Third Person Character"
+component mesh
+mesh "third-party/quaternius-ual/mannequin.glb"
+texture "materials/white.png"
+material ""
+tint 0.78 0.76 0.74 1
+tiling 1
+endcomponent
+component animation
+clip "Idle_Loop"
+playback-speed 1
+loop 1
+graph ""
+endcomponent
+component character
+character "characters/mannequin.fpschar"
+capsule-radius 0.3
+capsule-height 1.8
+endcomponent
+component camera
+mode 1
+field-of-view 90
+spring-arm-length 4
+target-height 1.5
+top-down-height 12
+orbit-speed 0.5
+endcomponent
+component movement
+tuning "movement/third-person.fpsmove"
+mode 0
+endcomponent

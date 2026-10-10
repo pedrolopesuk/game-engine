@@ -15,7 +15,8 @@ namespace fps::gameplay {
 // One runtime-world owner shared by sandbox and editor Play. Script VM state is transient.
 class GameplayGraphRuntime {
   public:
-    void start(resources::ResourceManager &resources, const std::vector<scene::Entity> &entities);
+    void start(resources::ResourceManager &resources, const std::vector<scene::Entity> &entities,
+               script::Bindings bindings = {});
     void advance(double deltaSeconds);
     void hit(std::uint64_t entity, float damage);
     void stop();

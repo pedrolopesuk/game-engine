@@ -385,10 +385,10 @@ int main(int argc, char **argv) {
 
         {
             std::ofstream malformed(fixture.path / "future.fpsobj", std::ios::binary);
-            malformed << "fps-game-object 8\nname \"Future\"\n";
+            malformed << "fps-game-object 9\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 8 for fps-game-object; expected 1..7");
+                "unsupported version 9 for fps-game-object; expected 1..8");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,
@@ -418,8 +418,11 @@ int main(int argc, char **argv) {
             return std::string(std::istreambuf_iterator<char>(input),
                                std::istreambuf_iterator<char>());
         };
-        require(readBytes(copiedLegacy) == readBytes(compatibilityPath),
-                "reflected serialization must preserve existing .fpsobj bytes");
+        require(readBytes(copiedLegacy).starts_with("fps-game-object 7\n") &&
+                    readBytes(compatibilityPath).starts_with("fps-game-object 8\n") &&
+                    scene::loadGameObjectBlueprint(manager, "compatibility-round-trip.fpsobj") ==
+                        legacyBlueprint,
+                "v7 Blueprints must migrate to v8 and retain their typed components on save");
 
         const auto missing = manager.loadGameObject("missing.fpsobj");
         require(missing.info.state == resources::ResourceState::Missing &&

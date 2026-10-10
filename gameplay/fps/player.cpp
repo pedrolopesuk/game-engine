@@ -1,5 +1,6 @@
 #include "gameplay/fps/player.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/scene/arena.hpp"
 
 #include <algorithm>
@@ -26,9 +27,39 @@ void validate(const PlayerConfig &config) {
     };
     if (!inRange(config.speed, .1f, 10) || !inRange(config.sprintSpeed, config.speed, 20) ||
         !inRange(config.jumpSpeed, 1, 10) || !inRange(config.gravity, 1, 50) ||
-        !inRange(config.sensitivity, .0001f, .02f)) {
+        !inRange(config.sensitivity, .0001f, .02f) || !inRange(config.acceleration, 0, 500) ||
+        !inRange(config.deceleration, 0, 500) || !inRange(config.airControl, 0, 1) ||
+        !inRange(config.stepHeight, 0, 1) || !inRange(config.maxSlopeDegrees, 0, 89) ||
+        !inRange(config.capsuleRadius, .1f, 2) ||
+        !inRange(config.capsuleHeight, config.capsuleRadius * 2, 5) ||
+        static_cast<unsigned>(config.movementMode) >
+            static_cast<unsigned>(scene::MovementMode::Swim)) {
         fail("speed/sprint/jump/gravity/sensitivity are outside supported finite ranges");
     }
+}
+
+scene::MovementTuningAsset movementTuning(const PlayerConfig &config) {
+    scene::MovementTuningAsset tuning;
+    tuning.walkSpeed = config.speed;
+    tuning.sprintSpeed = config.sprintSpeed;
+    tuning.acceleration = config.acceleration;
+    tuning.deceleration = config.deceleration;
+    tuning.jumpSpeed = config.jumpSpeed;
+    tuning.gravity = config.gravity;
+    tuning.airControl = config.airControl;
+    tuning.stepHeight = config.stepHeight;
+    tuning.maxSlopeDegrees = config.maxSlopeDegrees;
+    return tuning;
+}
+
+physics::CharacterSettings characterSettings(const PlayerConfig &config,
+                                             const scene::WorldPhysics &world = {}) {
+    physics::CharacterSettings settings{config.spawn, config.gravity, config.jumpSpeed, world};
+    settings.stepHeight = config.stepHeight;
+    settings.maxSlopeDegrees = config.maxSlopeDegrees;
+    settings.capsuleRadius = config.capsuleRadius;
+    settings.capsuleHeight = config.capsuleHeight;
+    return settings;
 }
 
 std::string_view trim(std::string_view text) {
@@ -132,6 +163,7 @@ std::vector<TargetState> targetsFromScene(std::span<const scene::Entity> entitie
 
 struct Player::Impl {
     PlayerConfig config;
+    CharacterMovement movement;
     physics::World world;
     Combat combat;
     gameplay::Destruction destruction{std::span<const scene::Entity>{}, nullptr};
@@ -148,7 +180,7 @@ struct Player::Impl {
     bool reload = false;
 
     explicit Impl(const PlayerConfig &config, const scene::WeaponComponent &weapon)
-        : config(config), world({{0, 0, 3}, config.gravity, config.jumpSpeed}),
+        : config(config), movement(movementTuning(config)), world(characterSettings(config)),
           combat(weapon, std::vector<float>(scene::arenaTargets.size(), 100.0f)) {
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
@@ -157,10 +189,9 @@ struct Player::Impl {
     Impl(const std::vector<scene::Entity> &entities, const PlayerConfig &config,
          const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics,
          const std::shared_ptr<const GameplayContent> &content)
-        : config(config),
-          world(entities, {{0, 0, 3}, config.gravity, config.jumpSpeed, worldPhysics}),
-          destruction(entities, content), weaponDamage(weapon.damage),
-          damageType(weapon.damageType) {
+        : config(config), movement(movementTuning(config)),
+          world(entities, characterSettings(config, worldPhysics)), destruction(entities, content),
+          weaponDamage(weapon.damage), damageType(weapon.damageType) {
         destruction.attach(world);
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
@@ -200,19 +231,18 @@ struct Player::Impl {
         } else {
             jump = jump || input.action(core::InputAction::Jump).pressed;
             reset = reset || input.action(core::InputAction::Reset).pressed;
-            reload = reload || input.action(core::InputAction::Reload).pressed;
+            reload =
+                reload || (config.enableCombat && input.action(core::InputAction::Reload).pressed);
         }
-        const bool fireHeld = input.action(core::InputAction::Fire).held;
+        const bool fireHeld = config.enableCombat && input.action(core::InputAction::Fire).held;
         const float x = static_cast<float>(input.moveX());
         const float forward = static_cast<float>(input.moveY());
-        const float length = std::max(1.0f, std::sqrt(x * x + forward * forward));
-        const float speed =
-            input.action(core::InputAction::Sprint).held ? config.sprintSpeed : config.speed;
         CombatEvents combatEvents;
         for (unsigned tick = 0; tick < plan.count; ++tick) {
             previous = world.state().feet;
             if (reset) {
                 world.reset();
+                movement.reset();
                 combat.reset();
                 health = 100;
                 alive = true;
@@ -233,10 +263,13 @@ struct Player::Impl {
                 jump = false;
                 reload = false;
             } else {
-                const core::Vec3 horizontal{
-                    (x * std::cos(camera.yaw) - forward * std::sin(camera.yaw)) * speed / length, 0,
-                    (-x * std::sin(camera.yaw) - forward * std::cos(camera.yaw)) * speed / length};
-                world.step(horizontal, jump);
+                const float verticalIntent = input.action(core::InputAction::Jump).held ? 1.f : 0.f;
+                const auto command = movement.command(
+                    x, forward, verticalIntent, input.action(core::InputAction::Sprint).held, jump,
+                    world.state().grounded, config.movementMode, camera.yaw,
+                    static_cast<float>(core::simulationStepSeconds));
+                world.step({command.horizontalVelocity, command.jump, command.gravityScale,
+                            command.verticalInput, command.overrideVerticalVelocity});
                 const auto feet = world.state().feet;
                 const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
                 const core::Vec3 aim{-std::sin(camera.yaw) * std::cos(camera.pitch),
@@ -328,6 +361,12 @@ Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &conf
 Player::~Player() = default;
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {
     return impl->advance(input, clampedSeconds);
+}
+const physics::World &Player::physicsWorld() const noexcept {
+    return impl->world;
+}
+physics::World &Player::physicsWorld() noexcept {
+    return impl->world;
 }
 int Player::applyRadialDamage(core::Vec3 center, float radius, float damage, scene::DamageType type,
                               float falloff) {

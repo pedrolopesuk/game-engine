@@ -5,7 +5,8 @@
 - `GameObjectBlueprint` is reusable authored defaults stored as a project resource.
 - A component is one explicit, strongly typed capability/data record. The closed set currently
   includes `MeshComponent`, `ColliderComponent`, `WeaponComponent`, `AnimationComponent`,
-  `AudioEmitterComponent`, and `ScriptComponent`.
+  `AudioEmitterComponent`, `ScriptComponent`, `CharacterComponent`, `CameraComponent`, and
+  `MovementComponent`.
 - `Entity` remains a scene-local identity. A Blueprint-backed entity stores its resource path and
   sparse typed overrides; its hierarchy and `Transform` remain instance state, not Blueprint data.
 - `Scene` owns entities and serializes their Blueprint references/overrides.
@@ -13,14 +14,15 @@
   layer does not execute firing, damage, movement or interaction.
 
 The engine retains a closed C++ variant and typed component structs. `engine/scene/property-reflection`
-registers the six supported component types with typed member accessors and descriptors for serialized
+registers the supported component types with typed member accessors and descriptors for serialized
 name, value kind, category, numeric range and enum values. It is an engine-owned reflection layer over
 the declared fields, not an arbitrary property bag or replacement ECS. The runtime descriptors and
 codecs contain no editor toolkit types; editor controls can add presentation metadata separately.
 Component-level resource/path and cross-field constraints remain explicit validation rules.
 
-The version-1 `.fpsobj` reader/writer enumerates descriptors for field parsing, generic type/range/enum
-validation and serialization. It preserves the header, field order, names, quoting and shortest
+The versioned `.fpsobj` reader/writer enumerates descriptors for field parsing, generic type/range/enum
+validation and serialization. Version 8 adds Character, Camera and Movement component records; v1-v7
+migrate in memory without changing their composition. It preserves field order, names, quoting and shortest
 round-trip float spelling so checked-in version-1 assets remain byte-identical after load/save. Unknown
 component names and unknown property names fail with actionable diagnostics. Game-object component
 Inspector controls enumerate Weapon fields from the same descriptors; mesh, collider, animation,
@@ -58,11 +60,15 @@ component source, while the entity retains its scene identity and placement.
 - `AnimationComponent`: existing clip playback fields plus optional project-relative `.fpanim`; graph
   playback supersedes the clip when assigned.
 - `ScriptComponent`: required project-relative `.fpsgraph`; execution state remains runtime-only.
+- `CharacterComponent`: `.fpschar` reference and capsule radius/height used by the physics character.
+- `CameraComponent`: first-/third-person, top-down or orbit mode with view/arm tuning.
+- `MovementComponent`: `.fpsmove` tuning reference plus Walk/Fall/Fly/Swim mode.
 
 The version-1 `weapon.cfg` reader remains only as migration compatibility and returns the same typed
 `WeaponComponent`. The sandbox and editor Play path load `test-rifle.fpsobj` through ResourceManager.
-Additional gameplay components are introduced with their actual runtime consumers; no door, pickup,
-vehicle, bot or game-mode definition family is established in this slice.
+The Character/Camera/Movement components are consumed by the generic Gameplay Framework (ADR 0057);
+the `WeaponComponent` remains FPS-specific behavior backed by the shared composition/asset model.
+No door, pickup or vehicle component is implied by this closed set.
 
 ## M4.3 editor authoring workflow
 

@@ -154,8 +154,9 @@ void shippedDefault(const std::filesystem::path &assets) {
             "default material is not stable when re-saved");
 }
 
-// Scene v19 stores the actor's render material after its texture; v18 scenes migrate to the
-// engine default (empty) and bad references are rejected.
+// Scene v20 stores the actor's render material after its texture and PlayerStart markers at the
+// end of actors; older scene versions migrate to the engine default and bad references are
+// rejected.
 void sceneMaterialSlot() {
     const auto root = std::filesystem::temp_directory_path() /
                       ("fps-material-scene-" +
@@ -168,18 +169,33 @@ void sceneMaterialSlot() {
         scene::Scene level;
         const auto id = level.create("MetalBox", {}, true, {1, 1, 1, 1}, 1, 0, {});
         level.find(id)->materialAsset = "materials/polished-metal.fpsmat";
-        level.save(root / "v19.fps");
-        const auto text = scene::readTextAsset(root / "v19.fps");
-        require(text.rfind("fps-scene 19\n", 0) == 0 &&
+        level.save(root / "v20.fps");
+        const auto text = scene::readTextAsset(root / "v20.fps");
+        require(text.rfind("fps-scene 20\n", 0) == 0 &&
                     text.find("texture \"\"\nmaterial \"materials/polished-metal.fpsmat\"\n") !=
                         std::string::npos,
-                "scene v19 writes the material record after the texture record");
-        const auto loaded = scene::Scene::load(root / "v19.fps");
+                "scene v20 writes the material record after the texture record");
+        const auto loaded = scene::Scene::load(root / "v20.fps");
         require(loaded.sameContent(level) &&
                     loaded.find(id)->materialAsset == "materials/polished-metal.fpsmat",
                 "the material slot round-trips");
 
-        auto v18 = text;
+        auto v19 = text;
+        v19.replace(0, std::string("fps-scene 20").size(), "fps-scene 19");
+        const auto eraseLine = [](std::string &document, const std::string &prefix) {
+            for (auto at = document.find(prefix); at != std::string::npos;
+                 at = document.find(prefix)) {
+                const auto end = document.find('\n', at);
+                document.erase(at, end - at + 1);
+            }
+        };
+        eraseLine(v19, "world-game-mode ");
+        eraseLine(v19, "player-start ");
+        write("v19.fps", v19);
+        require(scene::Scene::load(root / "v19.fps").find(id)->materialAsset ==
+                    "materials/polished-metal.fpsmat",
+                "v19 scenes migrate to the current scene while retaining render materials");
+        auto v18 = v19;
         v18.replace(0, std::string("fps-scene 19").size(), "fps-scene 18");
         v18.erase(v18.find("material \""),
                   v18.find('\n', v18.find("material \"")) - v18.find("material \"") + 1);

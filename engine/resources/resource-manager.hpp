@@ -35,7 +35,10 @@ enum class ResourceKind : std::uint8_t {
     Character,
     Weapon,
     // ADR 0055: Widget Blueprint (.fpsui) text documents parsed by engine/ui.
-    Widget
+    Widget,
+    // Issue #15: data-driven game modes and character movement tuning.
+    GameMode,
+    MovementTuning
 };
 
 // True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
@@ -44,7 +47,8 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::PhysicalMaterial || kind == ResourceKind::Effect ||
            kind == ResourceKind::SoundCue || kind == ResourceKind::DestructionPreset ||
            kind == ResourceKind::ProjectSettings || kind == ResourceKind::Character ||
-           kind == ResourceKind::Weapon || kind == ResourceKind::Widget;
+           kind == ResourceKind::Weapon || kind == ResourceKind::Widget ||
+           kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };

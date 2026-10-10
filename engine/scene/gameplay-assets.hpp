@@ -47,6 +47,12 @@ inline constexpr EnumName damageTypeNames[]{
     {"bullet", 0}, {"high-calibre", 1}, {"explosive", 2}, {"melee", 3}, {"impact", 4}};
 const char *damageTypeName(DamageType type) noexcept;
 
+enum class CameraMode : std::uint8_t { FirstPerson = 0, ThirdPerson = 1, TopDown = 2, Orbit = 3 };
+inline constexpr EnumName cameraModeNames[]{
+    {"first-person", 0}, {"third-person", 1}, {"top-down", 2}, {"orbit", 3}};
+enum class MovementMode : std::uint8_t { Walk = 0, Fall = 1, Fly = 2, Swim = 3 };
+inline constexpr EnumName movementModeNames[]{{"walk", 0}, {"fall", 1}, {"fly", 2}, {"swim", 3}};
+
 // ---------------------------------------------------------------------------------------------
 // Physical material (Unreal Physical Material)
 
@@ -872,7 +878,7 @@ struct WeaponPresentationAsset {
 // ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
-inline constexpr std::uint32_t projectSettingsFormatVersion = 1;
+inline constexpr std::uint32_t projectSettingsFormatVersion = 2;
 inline constexpr const char *projectSettingsFile = "project.fpssettings";
 
 struct ProjectSettingsAsset {
@@ -886,6 +892,7 @@ struct ProjectSettingsAsset {
     // input actions as `Input.<action>.Pressed` events and creates the HUD and menus.
     std::string defaultFont;
     std::string gameModeGraph;
+    std::string defaultGameMode; // .fpsgamemode; empty preserves the legacy game-mode graph path
     int maxTracers = 12;
     int maxFlashParts = 6;
     int maxParticles = 288;
@@ -924,6 +931,11 @@ struct ProjectSettingsAsset {
                             "actions such as Pause.",
                  .extension = ".fpsgraph",
                  .category = "UI"});
+        v.field("default-game-mode", defaultGameMode,
+                {.label = "Default Game Mode",
+                 .tooltip = "Game Mode asset used when a level has no override.",
+                 .extension = ".fpsgamemode",
+                 .category = "Gameplay"});
         v.field("max-tracers", maxTracers,
                 {.label = "Max Tracers", .minimum = 0, .maximum = 256, .category = "FX Pools"});
         v.field("max-flash-parts", maxFlashParts,
@@ -967,6 +979,98 @@ struct ProjectSettingsAsset {
     bool operator==(const ProjectSettingsAsset &) const = default;
 };
 
+inline constexpr std::uint32_t movementTuningFormatVersion = 1;
+struct MovementTuningAsset {
+    std::string name = "Default Character Movement";
+    float walkSpeed = 4;
+    float sprintSpeed = 8;
+    float acceleration = 0; // zero means direct velocity control, matching the starter FPS
+    float deceleration = 0;
+    float jumpSpeed = 5;
+    float gravity = 9.81f;
+    float airControl = 1;
+    float stepHeight = .15f;
+    float maxSlopeDegrees = 45;
+    float flySpeed = 8;
+    float swimSpeed = 3;
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name", .category = "General"});
+        v.field("walk-speed", walkSpeed,
+                {.label = "Walk Speed (m/s)", .minimum = .1f, .maximum = 50, .category = "Ground"});
+        v.field(
+            "sprint-speed", sprintSpeed,
+            {.label = "Sprint Speed (m/s)", .minimum = .1f, .maximum = 100, .category = "Ground"});
+        v.field(
+            "acceleration", acceleration,
+            {.label = "Acceleration (m/s2)", .minimum = 0, .maximum = 500, .category = "Ground"});
+        v.field(
+            "deceleration", deceleration,
+            {.label = "Deceleration (m/s2)", .minimum = 0, .maximum = 500, .category = "Ground"});
+        v.field("jump-speed", jumpSpeed,
+                {.label = "Jump Speed (m/s)", .minimum = 1, .maximum = 50, .category = "Vertical"});
+        v.field("gravity", gravity,
+                {.label = "Gravity (m/s2)", .minimum = 0, .maximum = 100, .category = "Vertical"});
+        v.field("air-control", airControl,
+                {.label = "Air Control", .minimum = 0, .maximum = 1, .category = "Air"});
+        v.field("step-height", stepHeight,
+                {.label = "Step Height (m)", .minimum = 0, .maximum = 1, .category = "Ground"});
+        v.field("max-slope-degrees", maxSlopeDegrees,
+                {.label = "Maximum Slope (degrees)",
+                 .minimum = 0,
+                 .maximum = 89,
+                 .category = "Ground"});
+        v.field("fly-speed", flySpeed,
+                {.label = "Fly Speed (m/s)",
+                 .minimum = .1f,
+                 .maximum = 100,
+                 .category = "Alternate Modes"});
+        v.field("swim-speed", swimSpeed,
+                {.label = "Swim Speed (m/s)",
+                 .minimum = .1f,
+                 .maximum = 50,
+                 .category = "Alternate Modes"});
+    }
+    bool operator==(const MovementTuningAsset &) const = default;
+};
+
+enum class ControllerClass : std::uint8_t { Player = 0, AI = 1 };
+inline constexpr EnumName controllerClassNames[]{{"player", 0}, {"ai", 1}};
+inline constexpr std::uint32_t gameModeFormatVersion = 1;
+struct GameModeAsset {
+    std::string name = "Game Mode";
+    std::string defaultPawn; // required .fpsobj
+    ControllerClass defaultController = ControllerClass::Player;
+    std::string hudWidget; // optional .fpsui
+    CameraMode cameraMode = CameraMode::FirstPerson;
+    bool respawnEnabled = false;
+    float respawnDelay = 3;
+    int maximumRespawns = 0; // -1 = unlimited when respawn is enabled
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name", .category = "General"});
+        v.field("default-pawn", defaultPawn,
+                {.label = "Default Pawn Blueprint", .extension = ".fpsobj", .category = "Classes"});
+        v.field("default-controller", defaultController,
+                {.label = "Default Controller",
+                 .enumNames = controllerClassNames,
+                 .category = "Classes"});
+        v.field("hud-widget", hudWidget,
+                {.label = "HUD Widget", .extension = ".fpsui", .category = "Classes"});
+        v.field("camera-mode", cameraMode,
+                {.label = "Camera Mode", .enumNames = cameraModeNames, .category = "Camera"});
+        v.field("respawn-enabled", respawnEnabled,
+                {.label = "Enable Respawn", .category = "Respawn"});
+        v.field(
+            "respawn-delay", respawnDelay,
+            {.label = "Respawn Delay (s)", .minimum = 0, .maximum = 3600, .category = "Respawn"});
+        v.field(
+            "maximum-respawns", maximumRespawns,
+            {.label = "Maximum Respawns", .minimum = -1, .maximum = 100000, .category = "Respawn"});
+    }
+    bool operator==(const GameModeAsset &) const = default;
+};
+
 // ---------------------------------------------------------------------------------------------
 // Text IO. parse* throw std::runtime_error naming the field; serialize* validate first and
 // throw std::invalid_argument for out-of-range data. Documents migrate through
@@ -986,6 +1090,10 @@ WeaponPresentationAsset parseWeaponPresentation(std::string_view text);
 std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset);
 ProjectSettingsAsset parseProjectSettings(std::string_view text);
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset);
+MovementTuningAsset parseMovementTuning(std::string_view text);
+std::string serializeMovementTuning(const MovementTuningAsset &asset);
+GameModeAsset parseGameMode(std::string_view text);
+std::string serializeGameMode(const GameModeAsset &asset);
 
 std::vector<std::string> validate(const PhysicalMaterialAsset &asset);
 std::vector<std::string> validate(const SoundCueAsset &asset);
@@ -994,6 +1102,8 @@ std::vector<std::string> validate(const DestructionPresetAsset &asset);
 std::vector<std::string> validate(const CharacterAsset &asset);
 std::vector<std::string> validate(const WeaponPresentationAsset &asset);
 std::vector<std::string> validate(const ProjectSettingsAsset &asset);
+std::vector<std::string> validate(const MovementTuningAsset &asset);
+std::vector<std::string> validate(const GameModeAsset &asset);
 
 // Every non-empty resource reference (path, extension) an asset names.
 std::vector<std::pair<std::string, std::string>> references(const PhysicalMaterialAsset &asset);
@@ -1002,6 +1112,9 @@ std::vector<std::pair<std::string, std::string>> references(const DestructionPre
 std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const MovementTuningAsset &asset);
 
 // Atomic temp-file + rename save shared by every gameplay asset writer.
 void saveTextAsset(const std::filesystem::path &path, const std::string &contents);

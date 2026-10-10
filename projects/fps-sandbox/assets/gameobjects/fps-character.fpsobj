@@ -1,0 +1,42 @@
+fps-game-object 8
+name "FPS Character"
+component character
+character "characters/mannequin.fpschar"
+capsule-radius 0.3
+capsule-height 1.8
+endcomponent
+component camera
+mode 0
+field-of-view 90
+spring-arm-length 4
+target-height 1.5
+top-down-height 12
+orbit-speed 0.5
+endcomponent
+component movement
+tuning "movement/fps-standard.fpsmove"
+mode 0
+endcomponent
+component weapon
+id "test-rifle"
+name "Test Rifle"
+fire-mode 0
+damage 25
+fire-interval 0.1
+magazine 30
+reserve 90
+reload-seconds 2
+range 100
+damage-type 0
+muzzle-effect "fx/muzzle-flash.fpsfx"
+tracer-effect "fx/rifle-tracer.fpsfx"
+tracer-every 1
+casing-effect "fx/rifle-casing.fpsfx"
+fire-sound "audio/cues/rifle-shot.fpscue"
+dry-fire-sound "audio/cues/dry-fire.fpscue"
+reload-out-sound "audio/cues/reload-mag-out.fpscue"
+reload-in-sound "audio/cues/reload-mag-in.fpscue"
+reload-bolt-sound "audio/cues/reload-bolt.fpscue"
+shake 0.55
+fov-kick 0.008
+endcomponent

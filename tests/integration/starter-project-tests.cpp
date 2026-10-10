@@ -1,6 +1,7 @@
 #include "engine/animation/animation-system.hpp"
 #include "engine/audio/audio-system.hpp"
 #include "engine/core/input.hpp"
+#include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -78,12 +79,25 @@ int main(int argc, char **argv) {
             editor::ProjectDocument::load(std::filesystem::path(argv[1]) / "starter.fpsproj");
         resources::ResourceManager resources(project.assetRoot());
         auto authored = scene::Scene::load(project.sceneFile());
+        const auto thirdPersonLevel =
+            scene::Scene::load(std::filesystem::path(argv[1]) / "scenes" / "third-person-test.fps");
+        require(thirdPersonLevel.world().gameModeOverride ==
+                        "game-modes/third-person.fpsgamemode" &&
+                    std::count_if(thirdPersonLevel.entities().begin(),
+                                  thirdPersonLevel.entities().end(),
+                                  [](const auto &entity) { return entity.playerStart; }) == 1,
+                "third-person test level must select its GameMode and provide a PlayerStart");
+        const auto thirdPersonMode =
+            gameplay::loadGameMode(resources, "game-modes/third-person.fpsgamemode");
+        require(thirdPersonMode.cameraMode == scene::CameraMode::ThirdPerson &&
+                    thirdPersonMode.hudWidget == "ui/third-person-hud.fpsui",
+                "third-person GameMode must select its data-authored camera and HUD");
         require(authored.entities().size() == 68,
                 "starter scene must contain the showcase layout, "
                 "targets, props, banner, emitter, lights and bot");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
         require(authoredSceneBytes.starts_with("fps-scene 19\n"),
-                "the starter scene must be stored in the current v19 format");
+                "the existing starter scene must load through the v19-to-v20 migration");
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),

@@ -106,6 +106,22 @@ void GameUi::begin() {
     host.log = [this](const std::string &message) {
         forward("subsystem=ui event=script " + message);
     };
+    const auto modePath =
+        config.gameModeAsset.empty() ? settings.defaultGameMode : config.gameModeAsset;
+    if (!modePath.empty()) {
+        const auto source = resources.loadText(resources::ResourceKind::GameMode, modePath);
+        if (source) {
+            try {
+                host.defaultHudWidget = scene::parseGameMode(source.data->contents).hudWidget;
+            } catch (const std::exception &error) {
+                forward("subsystem=ui event=game-mode-asset-invalid detail=" +
+                        std::string(error.what()));
+            }
+        } else {
+            forward("subsystem=ui event=game-mode-asset-unavailable detail=" +
+                    source.info.diagnostic.describe());
+        }
+    }
     host.loadWidget = [&resources](const std::string &path,
                                    std::string &diagnostic) -> std::optional<UiAsset> {
         const auto text = resources.loadText(resources::ResourceKind::Widget, path);

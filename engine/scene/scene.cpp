@@ -195,6 +195,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "collider-overrides 0\n"; // Inherit every collider field (ADR 0049).
             if (fromVersion == 15)
                 output << "light 0\naudio 0\n"; // Inherit the Blueprint's (ADR 0050).
+            if (fromVersion == 19)
+                output << "player-start 0\n"; // New actor marker (ADR 0057).
             meshLine.clear();
         }
         output << line << '\n';
@@ -540,7 +542,8 @@ bool Scene::sameContent(const Scene &other) const {
             a.textureAsset != b.textureAsset || a.materialAsset != b.materialAsset ||
             a.gameObject != b.gameObject || a.solidInEditor != b.solidInEditor ||
             a.destructible != b.destructible || a.explosive != b.explosive || a.light != b.light ||
-            a.audio != b.audio || a.collider.physicalMaterial != b.collider.physicalMaterial ||
+            a.audio != b.audio || a.playerStart != b.playerStart ||
+            a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
@@ -730,6 +733,8 @@ void validateWorldSettings(const WorldSettings &settings) {
     requireWorldColor(lighting.groundAmbient, "ground ambient");
     requireWorldColor(lighting.horizonColor, "horizon color");
     requireWorldColor(lighting.zenithColor, "zenith color");
+    if (!validAssetReference(settings.gameModeOverride, ".fpsgamemode"))
+        fail("world game mode override must be empty or a project-relative .fpsgamemode");
 }
 
 void Scene::save(const std::filesystem::path &path) const {
@@ -754,6 +759,7 @@ void Scene::save(const std::filesystem::path &path) const {
          << lighting.horizonColor.x << ' ' << lighting.horizonColor.y << ' '
          << lighting.horizonColor.z << ' ' << lighting.zenithColor.x << ' '
          << lighting.zenithColor.y << ' ' << lighting.zenithColor.z << '\n';
+    text << "world-game-mode " << std::quoted(worldSettings.gameModeOverride) << '\n';
     std::vector<const Entity *> orderedEntities;
     orderedEntities.reserve(items.size());
     for (const auto &entity : items)
@@ -871,6 +877,7 @@ void Scene::save(const std::filesystem::path &path) const {
                  << ' ' << a->priority;
         }
         text << '\n';
+        text << "player-start " << (entity.playerStart ? 1 : 0) << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -983,6 +990,13 @@ Scene Scene::load(const std::filesystem::path &path) {
             validateWorldSettings(scene.worldSettings);
             continue;
         }
+        if (keyword == "world-game-mode") {
+            if (!(entityLine >> std::quoted(scene.worldSettings.gameModeOverride)) ||
+                !(entityLine >> std::ws).eof())
+                fail("malformed world-game-mode line");
+            validateWorldSettings(scene.worldSettings);
+            continue;
+        }
         if (keyword != "entity") {
             fail("unexpected keyword " + keyword);
         }
@@ -1032,8 +1046,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string colliderOverridesLine;
         if (!std::getline(file, colliderOverridesLine))
             fail("entity collider-overrides block is truncated");
-        std::string lightLine, audioLine;
-        if (!std::getline(file, lightLine) || !std::getline(file, audioLine))
+        std::string lightLine, audioLine, playerStartLine;
+        if (!std::getline(file, lightLine) || !std::getline(file, audioLine) ||
+            !std::getline(file, playerStartLine))
             fail("entity light/audio block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
@@ -1218,6 +1233,14 @@ Scene Scene::load(const std::filesystem::path &path) {
         }
         instance->light = parseLight(lightLine);
         instance->audio = parseAudio(audioLine);
+        std::istringstream playerStartStream(playerStartLine);
+        std::string playerStartKeyword;
+        int playerStart = 0;
+        if (!(playerStartStream >> playerStartKeyword >> playerStart) ||
+            playerStartKeyword != "player-start" || (playerStart != 0 && playerStart != 1) ||
+            !(playerStartStream >> std::ws).eof())
+            fail("malformed player-start line: expected 'player-start 0' or 'player-start 1'");
+        instance->playerStart = playerStart == 1;
         lastId = id;
         scene.nextId = id + 1;
     }

@@ -232,7 +232,9 @@ script::Bindings makeUiBindings(UiManager &ui, UiHostCallbacks &host) {
     };
 
     add("CreateWidget", [&ui, &host, note](const std::vector<Value> &a) {
-        const auto path = str(a, 0);
+        auto path = str(a, 0);
+        if (path == "ui/hud.fpsui" && !host.defaultHudWidget.empty())
+            path = host.defaultHudWidget;
         std::string diagnostic;
         if (!host.loadWidget) {
             note("CreateWidget: the host cannot load widgets");

@@ -396,7 +396,9 @@ enum class GameplayAssetKind : int {
     DestructionPreset = 3,
     ProjectSettings = 4,
     Character = 5,
-    Weapon = 6
+    Weapon = 6,
+    GameMode = 7,
+    MovementTuning = 8
 };
 
 inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem::path &path) {
@@ -415,26 +417,31 @@ inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem:
         return GameplayAssetKind::Character;
     if (extension == ".fpsweapon")
         return GameplayAssetKind::Weapon;
+    if (extension == ".fpsgamemode")
+        return GameplayAssetKind::GameMode;
+    if (extension == ".fpsmove")
+        return GameplayAssetKind::MovementTuning;
     return std::nullopt;
 }
 
 inline const char *gameplayAssetLabel(GameplayAssetKind kind) {
     constexpr const char *labels[]{
-        "Physical Material", "Effect",    "Sound Cue", "Destruction Preset",
-        "Project Settings",  "Character", "Weapon"};
+        "Physical Material", "Effect", "Sound Cue", "Destruction Preset", "Project Settings",
+        "Character",         "Weapon", "Game Mode", "Movement Tuning"};
     return labels[static_cast<int>(kind)];
 }
 
 inline const char *gameplayAssetExtension(GameplayAssetKind kind) {
-    constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",   ".fpscue",   ".fpsdestruct",
-                                       ".fpssettings", ".fpschar", ".fpsweapon"};
+    constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",       ".fpscue",
+                                       ".fpsdestruct", ".fpssettings", ".fpschar",
+                                       ".fpsweapon",   ".fpsgamemode", ".fpsmove"};
     return extensions[static_cast<int>(kind)];
 }
 
 using GameplayAssetValue =
     std::variant<scene::PhysicalMaterialAsset, scene::EffectAsset, scene::SoundCueAsset,
                  scene::DestructionPresetAsset, scene::ProjectSettingsAsset, scene::CharacterAsset,
-                 scene::WeaponPresentationAsset>;
+                 scene::WeaponPresentationAsset, scene::GameModeAsset, scene::MovementTuningAsset>;
 
 inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string_view text) {
     switch (kind) {
@@ -452,6 +459,10 @@ inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string
         return scene::parseCharacter(text);
     case GameplayAssetKind::Weapon:
         return scene::parseWeaponPresentation(text);
+    case GameplayAssetKind::GameMode:
+        return scene::parseGameMode(text);
+    case GameplayAssetKind::MovementTuning:
+        return scene::parseMovementTuning(text);
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -472,6 +483,10 @@ inline std::string serializeGameplayAsset(const GameplayAssetValue &value) {
                 return scene::serializeCharacter(asset);
             else if constexpr (std::is_same_v<T, scene::WeaponPresentationAsset>)
                 return scene::serializeWeaponPresentation(asset);
+            else if constexpr (std::is_same_v<T, scene::GameModeAsset>)
+                return scene::serializeGameMode(asset);
+            else if constexpr (std::is_same_v<T, scene::MovementTuningAsset>)
+                return scene::serializeMovementTuning(asset);
             else
                 return scene::serializeProjectSettings(asset);
         },
@@ -531,6 +546,30 @@ inline GameplayAssetValue defaultGameplayAsset(GameplayAssetKind kind, const std
         asset.name = name;
         return asset;
     }
+    case GameplayAssetKind::GameMode: {
+        const auto &pawns = assetCatalog().files(".fpsobj");
+        const auto pawn = std::find_if(pawns.begin(), pawns.end(), [&](const auto &path) {
+            try {
+                const auto contents = scene::readTextAsset(assetCatalog().assetRoot() / path);
+                return contents.find("component character\n") != std::string::npos &&
+                       contents.find("component camera\n") != std::string::npos &&
+                       contents.find("component movement\n") != std::string::npos;
+            } catch (const std::exception &) {
+                return false;
+            }
+        });
+        if (pawn == pawns.end())
+            throw std::runtime_error("a Game Mode needs a Pawn Blueprint; create one first");
+        scene::GameModeAsset asset;
+        asset.name = name;
+        asset.defaultPawn = *pawn;
+        return asset;
+    }
+    case GameplayAssetKind::MovementTuning: {
+        scene::MovementTuningAsset asset;
+        asset.name = name;
+        return asset;
+    }
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -548,6 +587,8 @@ inline std::filesystem::path createGameplayAsset(const std::filesystem::path &as
                  : kind == GameplayAssetKind::SoundCue       ? "audio/cues"
                  : kind == GameplayAssetKind::Character      ? "characters"
                  : kind == GameplayAssetKind::Weapon         ? "weapons"
+                 : kind == GameplayAssetKind::GameMode       ? "game-modes"
+                 : kind == GameplayAssetKind::MovementTuning ? "movement"
                                                              : "destruction";
     std::string stem = kind == GameplayAssetKind::ProjectSettings ? "project" : "new-";
     if (kind != GameplayAssetKind::ProjectSettings) {

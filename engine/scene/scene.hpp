@@ -48,6 +48,7 @@ struct Entity {
     // Sound emitter (ADR 0050), same inherit/override rule. Create > Audio > Sound Emitter makes
     // a plain actor carrying one; an empty clip is silent.
     std::optional<AudioEmitterComponent> audio;
+    bool playerStart = false; // spawn marker created by the level editor
 };
 
 // Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
@@ -98,6 +99,7 @@ struct WorldSettings {
     WorldPostProcess postProcess;
     WorldPhysics physics;
     WorldLighting lighting;
+    std::string gameModeOverride; // project-relative .fpsgamemode; empty uses project default
     bool operator==(const WorldSettings &) const = default;
 };
 
@@ -128,7 +130,8 @@ class Scene {
     // v18 (ADR 0053) appends `<dynamic-shadow-distance> <num-cascades>
     // <cascade-distribution-exponent> <cascade-transition-fraction>` to a present `light` record;
     // v17 migrates with the defaults `80 3 3 0.1`.
-    static constexpr std::uint32_t formatVersion = 19;
+    // v20 (ADR 0057) adds optional `world-game-mode` and one `player-start` record per entity.
+    static constexpr std::uint32_t formatVersion = 20;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

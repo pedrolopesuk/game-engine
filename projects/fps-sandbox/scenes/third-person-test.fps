@@ -1,0 +1,81 @@
+fps-scene 20
+world-post 1 2 1.08000004 1 0 1
+world-physics -9.81000042 1.22500002
+world-light 0.5 0.707106769 0.5 1 0.879999995 0.720000029 1.35000002 1 0.180000007 0.239999995 0.340000004 0.0700000003 0.0649999976 0.0549999997 0.600000024 0.74000001 0.899999976 0.0799999982 0.219999999 0.430000007
+world-game-mode "game-modes/third-person.fpsgamemode"
+entity 1 Floor
+transform 0 -0.5 0 16 1 16 0 0 0
+mesh 1 0.42 0.44 0.47 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+material ""
+gameobject ""
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+collider-overrides 0
+light 0
+audio 0
+player-start 0
+end
+entity 2 LowCover
+transform 0 0.5 1 2 1 0.5 0 0 0
+mesh 1 0.32 0.34 0.37 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+material ""
+gameobject ""
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+collider-overrides 0
+light 0
+audio 0
+player-start 0
+end
+entity 3 BackWall
+transform 0 1.5 -6 16 3 0.5 0 0 0
+mesh 1 0.48 0.5 0.52 1 1 0
+collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+material ""
+gameobject ""
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+collider-overrides 0
+light 0
+audio 0
+player-start 0
+end
+entity 4 PlayerStart
+transform 0 0 4 1 1 1 0 0 0
+mesh 0 1 1 1 1 1 0
+collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
+parent 0
+asset ""
+texture ""
+material ""
+gameobject ""
+weapon-overrides 0
+editor 0
+destructible 0
+explosive 0
+physical-material ""
+collider-overrides 0
+light 0
+audio 0
+player-start 1
+end

@@ -4,6 +4,7 @@
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
 #include "engine/gameplay/gameplay-content.hpp"
+#include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/physics/body-sync.hpp"
@@ -1199,6 +1200,8 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
         const bool selected = selection.contains(icon.id);
         const bool hovered = std::abs(mouse.x - c.x) <= r && std::abs(mouse.y - c.y) <= r;
         ImU32 glyph = IM_COL32(235, 235, 240, 255);
+        if (icon.kind == fps::editor::ViewportIconKind::PlayerStart)
+            glyph = IM_COL32(82, 220, 190, 255);
         for (const auto &entity : resolved)
             if (entity.id == icon.id && entity.light) {
                 const auto &color = entity.light->color;
@@ -1271,6 +1274,12 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
         case fps::editor::ViewportIconKind::Actor:
             draw->AddQuad({c.x, c.y - s * .8f}, {c.x + s * .8f, c.y}, {c.x, c.y + s * .8f},
                           {c.x - s * .8f, c.y}, glyph, 1.6f);
+            break;
+        case fps::editor::ViewportIconKind::PlayerStart:
+            draw->AddCircleFilled(c, s * .22f, glyph);
+            draw->AddLine({c.x, c.y + s * .12f}, {c.x, c.y + s * .85f}, glyph, 2.f);
+            draw->AddLine({c.x, c.y + s * .28f}, {c.x + s * .65f, c.y + s * .05f}, glyph, 2.f);
+            draw->AddLine({c.x + s * .65f, c.y + s * .05f}, {c.x, c.y - s * .2f}, glyph, 2.f);
             break;
         }
     }
@@ -1791,7 +1800,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
               fps::editor::GameplayAssetKind::Effect, fps::editor::GameplayAssetKind::SoundCue,
               fps::editor::GameplayAssetKind::DestructionPreset,
               fps::editor::GameplayAssetKind::ProjectSettings,
-              fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon})
+              fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon,
+              fps::editor::GameplayAssetKind::GameMode,
+              fps::editor::GameplayAssetKind::MovementTuning})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
@@ -2709,6 +2720,8 @@ int main() {
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
+            fps::animation::PlaybackSettings settings;
+            std::shared_ptr<const fps::resources::Mesh> resource;
         };
         fps::animation::AnimationSystem animationSystem;
         fps::gameplay::GameplayGraphRuntime graphRuntime;
@@ -2721,6 +2734,20 @@ int main() {
         bool playing = false;
         std::unique_ptr<fps::core::Camera> playCamera;
         std::unique_ptr<fps::gameplay::Player> player;
+        std::unique_ptr<fps::gameplay::GameMode> playGameMode;
+        std::string playGameModeAssetPath;
+        std::unique_ptr<fps::gameplay::Controller> playController;
+        fps::scene::CameraComponent playPawnCamera;
+        fps::scene::CharacterComponent playPawnCharacter;
+        fps::scene::CharacterAsset playPawnCharacterAsset;
+        fps::gameplay::CameraManager playCameraManager;
+        std::uint64_t playPawnId = 0;
+        fps::gameplay::GameState playGameState;
+        std::shared_ptr<fps::gameplay::GameplayScriptContext> playScriptContext;
+        fps::gameplay::PlayerConfig playTuning;
+        int playRespawnsUsed = 0;
+        double playDefeatedSeconds = 0;
+        bool playDefeated = false;
         // Play-mode body + rifle presentation shared with the sandbox (ADR 0044).
         std::unique_ptr<fps::gameplay::CharacterPresentation> playCharacter;
         std::vector<fps::scene::Entity> characterEntities;
@@ -3648,6 +3675,21 @@ int main() {
                 runtimeScene = fps::scene::Scene{};
                 playCamera.reset();
                 player.reset();
+                if (playController)
+                    playController->unpossess();
+                playScriptContext.reset();
+                playGameMode.reset();
+                playGameModeAssetPath.clear();
+                playController.reset();
+                playPawnId = 0;
+                playRespawnsUsed = 0;
+                playDefeatedSeconds = 0;
+                playDefeated = false;
+                playGameState = {};
+                playPawnCamera = {};
+                playPawnCharacter = {};
+                playPawnCharacterAsset = {};
+                playCameraManager.reset();
                 if (playCharacter) {
                     renderer.setAnimatedMesh(fps::gameplay::characterBodyId,
                                              "third-party/quaternius-ual/mannequin.glb", {});
@@ -3797,6 +3839,19 @@ int main() {
                          std::to_string(selected));
                 log.flush();
             };
+            const auto addPlayerStart = [&] {
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                selected = scene.create("PlayerStart", {{0, 0, 3}, {1, 1, 1}}, false, {1, 1, 1, 1},
+                                        1, 0, fps::scene::disabledCollider());
+                scene.find(selected)->playerStart = true;
+                selection.selectOnly(selected);
+                sceneDirty = true;
+                status = "Added PlayerStart #" + std::to_string(selected);
+                log.info("subsystem=editor event=player-start-created id=" +
+                         std::to_string(selected));
+                log.flush();
+            };
             // ADR 0051 lighting warnings: ambiguous directional/sky setups and shadow-budget
             // fallbacks. Output Log lines are added when the set changes; Build > Map Check lists
             // them all on demand.
@@ -3907,15 +3962,15 @@ int main() {
             };
             const auto startPlaying = [&] {
                 try {
-                    const auto tuning = fps::gameplay::loadPlayerConfig(assets);
+                    auto tuning = fps::gameplay::loadPlayerConfig(assets);
                     const auto firing =
                         renderer.resourceManager().loadAudio("audio/rifle-shot.wav");
                     firingClip = firing ? firing.data : nullptr;
                     if (!firing)
                         log.info("subsystem=audio event=firing-resource-unavailable detail=" +
                                  firing.info.diagnostic.describe());
-                    const auto loadedWeapon = fps::scene::loadWeaponComponent(
-                        renderer.resourceManager(), "test-rifle.fpsobj");
+                    auto loadedWeapon = fps::scene::loadWeaponComponent(renderer.resourceManager(),
+                                                                        "test-rifle.fpsobj");
                     auto candidateScene = scene;
                     fps::animation::AnimationSystem candidateAnimations;
                     fps::gameplay::GameplayGraphRuntime candidateGraphRuntime;
@@ -4019,6 +4074,116 @@ int main() {
                         log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
                     if (!contentDiagnostics.empty())
                         status = "Content: " + contentDiagnostics.front();
+                    std::unique_ptr<fps::gameplay::GameMode> candidateMode;
+                    std::unique_ptr<fps::gameplay::Controller> candidateController;
+                    fps::scene::CameraComponent candidatePawnCamera;
+                    fps::scene::CharacterComponent candidatePawnCharacter;
+                    fps::scene::CharacterAsset candidatePawnCharacterAsset;
+                    std::uint64_t candidatePawnId = 0;
+                    const auto modePath = candidateScene.world().gameModeOverride.empty()
+                                              ? candidateContent->settings().defaultGameMode
+                                              : candidateScene.world().gameModeOverride;
+                    if (!modePath.empty()) {
+                        playGameModeAssetPath = modePath;
+                        candidateMode = std::make_unique<fps::gameplay::GameMode>(
+                            fps::gameplay::loadGameMode(renderer.resourceManager(), modePath));
+                        candidateController =
+                            candidateMode->defaultController() == fps::scene::ControllerClass::AI
+                                ? std::unique_ptr<fps::gameplay::Controller>(
+                                      std::make_unique<fps::gameplay::AIController>())
+                                : std::unique_ptr<fps::gameplay::Controller>(
+                                      std::make_unique<fps::gameplay::PlayerController>());
+                        const auto spawned = candidateMode->spawnDefaultPawn(
+                            candidateScene, renderer.resourceManager(), *candidateController);
+                        if (const auto weaponComponent = std::find_if(
+                                spawned.composition.components.begin(),
+                                spawned.composition.components.end(),
+                                [](const auto &part) {
+                                    return std::holds_alternative<fps::scene::WeaponComponent>(
+                                        part);
+                                });
+                            weaponComponent != spawned.composition.components.end())
+                            loadedWeapon = std::get<fps::scene::WeaponComponent>(*weaponComponent);
+                        candidatePawnId = spawned.entity;
+                        candidatePawnCamera.mode = candidateMode->asset().cameraMode;
+                        const auto pawnComposition = fps::scene::loadGameObjectBlueprint(
+                            renderer.resourceManager(), candidateMode->asset().defaultPawn);
+                        const fps::scene::MovementComponent *movement = nullptr;
+                        const fps::scene::CameraComponent *camera = nullptr;
+                        const fps::scene::CharacterComponent *character = nullptr;
+                        for (const auto &part : pawnComposition.components) {
+                            if (const auto *value =
+                                    std::get_if<fps::scene::MovementComponent>(&part))
+                                movement = value;
+                            if (const auto *value = std::get_if<fps::scene::CameraComponent>(&part))
+                                camera = value;
+                            if (const auto *value =
+                                    std::get_if<fps::scene::CharacterComponent>(&part))
+                                character = value;
+                        }
+                        if (!movement || !camera || !character)
+                            throw std::runtime_error("Game Mode default Pawn needs Character, "
+                                                     "Camera and Movement components");
+                        candidatePawnCamera = *camera;
+                        candidatePawnCharacter = *character;
+                        const auto characterText = renderer.resourceManager().loadText(
+                            fps::resources::ResourceKind::Character, character->characterResource);
+                        if (!characterText)
+                            throw std::runtime_error("Pawn Character asset failed to load: " +
+                                                     characterText.info.diagnostic.describe());
+                        candidatePawnCharacterAsset =
+                            fps::scene::parseCharacter(characterText.data->contents);
+                        candidatePawnCamera.mode = candidateMode->asset().cameraMode;
+                        const auto movementTuning = fps::gameplay::loadMovementTuning(
+                            renderer.resourceManager(), movement->tuningResource);
+                        tuning.speed = movementTuning.walkSpeed;
+                        tuning.sprintSpeed = movementTuning.sprintSpeed;
+                        tuning.jumpSpeed = movementTuning.jumpSpeed;
+                        tuning.gravity = movementTuning.gravity;
+                        tuning.acceleration = movementTuning.acceleration;
+                        tuning.deceleration = movementTuning.deceleration;
+                        tuning.airControl = movementTuning.airControl;
+                        tuning.stepHeight = movementTuning.stepHeight;
+                        tuning.maxSlopeDegrees = movementTuning.maxSlopeDegrees;
+                        tuning.capsuleRadius = character->capsuleRadius;
+                        tuning.capsuleHeight = character->capsuleHeight;
+                        tuning.movementMode = movement->mode;
+                        tuning.spawn = spawned.position;
+                        tuning.enableCombat =
+                            candidatePawnCamera.mode == fps::scene::CameraMode::FirstPerson;
+                        const auto resolvedPawn = fps::scene::resolveGameObjectInstance(
+                            renderer.resourceManager(), *candidateScene.find(candidatePawnId));
+                        *candidateScene.find(candidatePawnId) = resolvedPawn.entity;
+                        const fps::scene::MeshComponent *meshComponent = nullptr;
+                        const fps::scene::AnimationComponent *animationComponent = nullptr;
+                        for (const auto &part : resolvedPawn.composition.components) {
+                            if (const auto *mesh = std::get_if<fps::scene::MeshComponent>(&part))
+                                meshComponent = mesh;
+                            if (const auto *animation =
+                                    std::get_if<fps::scene::AnimationComponent>(&part))
+                                animationComponent = animation;
+                        }
+                        if (candidatePawnCamera.mode != fps::scene::CameraMode::FirstPerson) {
+                            if (!meshComponent || !animationComponent)
+                                throw std::runtime_error(
+                                    "non-FPS Pawn needs a skeletal Mesh and Animation component");
+                            const auto mesh =
+                                renderer.resourceManager().loadMesh(meshComponent->meshResource);
+                            if (!mesh)
+                                throw std::runtime_error("Pawn mesh failed to load: " +
+                                                         mesh.info.diagnostic.describe());
+                            candidateAnimations.play(candidatePawnId, mesh.data,
+                                                     {animationComponent->clip,
+                                                      animationComponent->playbackSpeed,
+                                                      animationComponent->loop});
+                            candidateAnimatedActors.push_back(
+                                {candidatePawnId,
+                                 meshComponent->meshResource,
+                                 {animationComponent->clip, animationComponent->playbackSpeed,
+                                  animationComponent->loop},
+                                 mesh.data});
+                        }
+                    }
                     for (const auto &missing :
                          cuePlayer.load(renderer.resourceManager(), candidateContent))
                         log.info("subsystem=audio event=cue-clip-unavailable detail=" + missing);
@@ -4030,10 +4195,6 @@ int main() {
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
                         candidateScene.world().physics, candidateContent);
-                    candidateGraphRuntime.start(renderer.resourceManager(),
-                                                candidateScene.worldEntities());
-                    if (!candidateGraphRuntime.diagnostics().empty())
-                        status = "Script graph: " + candidateGraphRuntime.diagnostics().front();
                     std::unique_ptr<fps::gameplay::Bot> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
                     if (candidateBotId != 0) {
@@ -4062,8 +4223,15 @@ int main() {
                         candidateBot = std::make_unique<fps::gameplay::Bot>(
                             botEntities, *candidateNavigation, spawn, botConfig, botWeapon);
                     }
-                    const auto initialFrame =
+                    auto initialFrame =
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
+                    fps::gameplay::CameraManager candidateCameraManager;
+                    if (candidateMode &&
+                        candidatePawnCamera.mode != fps::scene::CameraMode::FirstPerson)
+                        initialFrame.camera = candidateCameraManager.update(
+                            initialFrame.state.feet, initialFrame.camera.yaw,
+                            initialFrame.camera.pitch, candidatePawnCamera,
+                            &candidatePlayer->physicsWorld(), 0);
                     auto candidateCamera = std::make_unique<fps::core::Camera>(initialFrame.camera);
                     runtimeScene = std::move(candidateScene);
                     playContent = candidateContent;
@@ -4072,6 +4240,13 @@ int main() {
                     playFeedback.setScene(runtimeScene.worldEntities());
                     animationSystem = std::move(candidateAnimations);
                     graphRuntime = std::move(candidateGraphRuntime);
+                    playGameMode = std::move(candidateMode);
+                    playController = std::move(candidateController);
+                    playPawnCamera = candidatePawnCamera;
+                    playPawnCharacter = candidatePawnCharacter;
+                    playPawnCharacterAsset = candidatePawnCharacterAsset;
+                    playPawnId = candidatePawnId;
+                    playCameraManager.reset();
                     graphLogCursor = 0;
                     graphDiagnosticCursor = 0;
                     animatedActors = std::move(candidateAnimatedActors);
@@ -4079,12 +4254,60 @@ int main() {
                     for (const auto &started : candidateEmitterPlayback)
                         emitterPlayback.emplace(started.first, started.second);
                     player = std::move(candidatePlayer);
+                    playTuning = tuning;
+                    playRespawnsUsed = 0;
+                    playDefeatedSeconds = 0;
+                    playDefeated = false;
+                    playGameState = {};
+                    playScriptContext = std::make_shared<fps::gameplay::GameplayScriptContext>();
+                    playScriptContext->world = &runtimeScene;
+                    playScriptContext->resources = &renderer.resourceManager();
+                    playScriptContext->controller = playController.get();
+                    playScriptContext->state = &playGameState;
+                    playScriptContext->cameraMode = &playPawnCamera.mode;
+                    playScriptContext->actorSpawned = [&](std::uint64_t entityId) {
+                        const auto *entity = runtimeScene.find(entityId);
+                        if (player && entity && entity->collider.collisionEnabled &&
+                            entity->collider.shape != fps::scene::ColliderShape::None)
+                            (void)player->physicsWorld().addBody(*entity);
+                    };
+                    playScriptContext->respawn = [&] {
+                        if (!playGameMode || !playController ||
+                            !playGameMode->canRespawn(playRespawnsUsed) || !playDefeated)
+                            return false;
+                        const auto defeated = playPawnId;
+                        const auto spawned = playGameMode->respawn(
+                            runtimeScene, renderer.resourceManager(), *playController, defeated,
+                            playRespawnsUsed, playDefeatedSeconds);
+                        if (!spawned)
+                            return false;
+                        ++playRespawnsUsed;
+                        playDefeatedSeconds = 0;
+                        playPawnId = spawned->entity;
+                        playTuning.spawn = spawned->position;
+                        player = std::make_unique<fps::gameplay::Player>(
+                            runtimeScene.worldEntities(), playTuning, weapon,
+                            runtimeScene.world().physics, playContent);
+                        playCameraManager.reset();
+                        return true;
+                    };
+                    graphRuntime.start(renderer.resourceManager(), runtimeScene.worldEntities(),
+                                       fps::gameplay::makeGameplayBindings(playScriptContext));
+                    if (!graphRuntime.diagnostics().empty())
+                        status = "Script graph: " + graphRuntime.diagnostics().front();
                     std::vector<std::string> characterDiagnostics;
-                    if (auto characterAssets = fps::gameplay::loadPlayerCharacter(
-                            renderer.resourceManager(), playContent->settings(),
-                            characterDiagnostics))
-                        playCharacter = std::make_unique<fps::gameplay::CharacterPresentation>(
-                            std::move(*characterAssets));
+                    if (!playGameMode ||
+                        playPawnCamera.mode == fps::scene::CameraMode::FirstPerson) {
+                        auto presentationSettings = playContent->settings();
+                        if (!playPawnCharacter.characterResource.empty())
+                            presentationSettings.defaultCharacter =
+                                playPawnCharacter.characterResource;
+                        if (auto characterAssets = fps::gameplay::loadPlayerCharacter(
+                                renderer.resourceManager(), presentationSettings,
+                                characterDiagnostics))
+                            playCharacter = std::make_unique<fps::gameplay::CharacterPresentation>(
+                                std::move(*characterAssets));
+                    }
                     for (const auto &diagnostic : characterDiagnostics) {
                         std::cout << "editor: " << diagnostic << '\n' << std::flush;
                         log.info("subsystem=character event=asset-diagnostic detail=" + diagnostic);
@@ -4135,6 +4358,7 @@ int main() {
                     return;
                 }
                 paused = !paused;
+                playGameState.paused = paused;
                 for (const auto &actor : animatedActors)
                     animationSystem.pause(actor.id, paused);
                 for (const auto &[entityId, handle] : emitterPlayback) {
@@ -5305,6 +5529,8 @@ int main() {
                                 addSoundEmitter();
                             ImGui::EndMenu();
                         }
+                        if (ImGui::MenuItem("Player Start"))
+                            addPlayerStart();
                         ImGui::EndMenu();
                     }
                     if (ImGui::MenuItem("Paste", "Ctrl+V", false, !entityClipboard.empty()))
@@ -5672,6 +5898,18 @@ int main() {
                         inspectorFilter.PassFilter("Post") || inspectorFilter.PassFilter("FXAA") ||
                         inspectorFilter.PassFilter("Exposure") ||
                         inspectorFilter.PassFilter("Tonemap");
+                    const bool showGameplay = !inspectorFilter.IsActive() ||
+                                              inspectorFilter.PassFilter("World") ||
+                                              inspectorFilter.PassFilter("Game Mode") ||
+                                              inspectorFilter.PassFilter("Player Start");
+                    if (showGameplay && ui::section("World Settings  /  Gameplay")) {
+                        auto &overridePath = scene.world().gameModeOverride;
+                        ui::propertyLabel("Game Mode Override", worldLabelWidth);
+                        if (fps::editor::assetPicker("##world-game-mode", overridePath,
+                                                     ".fpsgamemode", "(Project Default)"))
+                            inspectorChanged = true;
+                        ImGui::TextDisabled("Empty uses the Game Mode set in Project Settings.");
+                    }
                     if (showWorld && ui::section("World Settings  /  Post Process")) {
                         auto &post = scene.world().postProcess;
                         static constexpr const char *tonemappers[]{"None (clamp)", "Reinhard",
@@ -7017,6 +7255,13 @@ int main() {
                                     return "Explosive";
                                 else if constexpr (std::is_same_v<T, fps::scene::LightComponent>)
                                     return "Light";
+                                else if constexpr (std::is_same_v<T,
+                                                                  fps::scene::CharacterComponent>)
+                                    return "Character";
+                                else if constexpr (std::is_same_v<T, fps::scene::CameraComponent>)
+                                    return "Camera";
+                                else if constexpr (std::is_same_v<T, fps::scene::MovementComponent>)
+                                    return "Movement";
                                 else
                                     return "Audio Emitter";
                             },
@@ -7186,6 +7431,83 @@ int main() {
                                     }
                                 }
                                 *weaponComponent = std::get<fps::scene::WeaponComponent>(reflected);
+                            } else if (std::holds_alternative<fps::scene::CharacterComponent>(
+                                           component) ||
+                                       std::holds_alternative<fps::scene::CameraComponent>(
+                                           component) ||
+                                       std::holds_alternative<fps::scene::MovementComponent>(
+                                           component)) {
+                                const auto *type = fps::scene::propertyType(component);
+                                const auto defaults = std::visit(
+                                    [](const auto &value) -> fps::scene::GameObjectComponent {
+                                        using T = std::decay_t<decltype(value)>;
+                                        return T{};
+                                    },
+                                    component);
+                                ImGui::TextDisabled("%s properties", type->category);
+                                for (std::size_t propertyIndex = 0;
+                                     propertyIndex < type->fieldCount; ++propertyIndex) {
+                                    const auto &field = type->fields[propertyIndex];
+                                    std::string label(field.name);
+                                    std::replace(label.begin(), label.end(), '-', ' ');
+                                    std::transform(
+                                        label.begin(), label.end(), label.begin(), [](char c) {
+                                            return static_cast<char>(
+                                                std::toupper(static_cast<unsigned char>(c)));
+                                        });
+                                    const std::string id = "##pawn-" + std::string(field.name);
+                                    auto value = field.get(component);
+                                    bool changed = false;
+                                    if (field.type == fps::scene::ComponentPropertyType::Resource) {
+                                        auto path = std::get<std::string>(value);
+                                        const char *extension =
+                                            std::string_view(type->name) == "character" ? ".fpschar"
+                                            : std::string_view(type->name) == "movement"
+                                                ? ".fpsmove"
+                                                : ".fpsui";
+                                        fieldLabel(label.c_str());
+                                        changed =
+                                            fps::editor::assetPicker(id.c_str(), path, extension);
+                                        value = std::move(path);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Number) {
+                                        float number = static_cast<float>(std::get<double>(value));
+                                        fieldLabel(label.c_str());
+                                        changed = ui::dragFloat(
+                                            id.c_str(), &number,
+                                            static_cast<float>(
+                                                std::get<double>(field.get(defaults))),
+                                            .05f,
+                                            static_cast<float>(field.minimum.value_or(-100000)),
+                                            static_cast<float>(field.maximum.value_or(100000)),
+                                            "%.3f");
+                                        value = static_cast<double>(number);
+                                    } else if (field.type ==
+                                               fps::scene::ComponentPropertyType::Enum) {
+                                        int selectedValue =
+                                            static_cast<int>(std::get<std::int64_t>(value));
+                                        fieldLabel(label.c_str());
+                                        if (ui::beginCombo(id.c_str(),
+                                                           field.enumValues[selectedValue].name)) {
+                                            for (std::size_t option = 0;
+                                                 option < field.enumValueCount; ++option)
+                                                if (ImGui::Selectable(
+                                                        field.enumValues[option].name,
+                                                        field.enumValues[option].value ==
+                                                            selectedValue)) {
+                                                    selectedValue = static_cast<int>(
+                                                        field.enumValues[option].value);
+                                                    changed = true;
+                                                }
+                                            ImGui::EndCombo();
+                                        }
+                                        value = static_cast<std::int64_t>(selectedValue);
+                                    }
+                                    if (changed) {
+                                        (void)fps::scene::setProperty(component, field.name, value);
+                                        blueprintChanged = true;
+                                    }
+                                }
                             } else if (auto *animation =
                                            std::get_if<fps::scene::AnimationComponent>(
                                                &component)) {
@@ -7486,6 +7808,24 @@ int main() {
                     if (!hasComponent(fps::scene::LightComponent{}) && ImGui::Button("Add Light")) {
                         blueprintDocument.blueprint.components.emplace_back(
                             fps::editor::defaultLight(fps::scene::LightType::Point));
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::CharacterComponent{}) &&
+                        ImGui::Button("Add Character")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::CharacterComponent{});
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::CameraComponent{}) &&
+                        ImGui::Button("Add Camera")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::CameraComponent{});
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::MovementComponent{}) &&
+                        ImGui::Button("Add Movement")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::MovementComponent{});
                         blueprintChanged = true;
                     }
                     const auto blueprintErrors = fps::scene::validate(blueprintDocument.blueprint);
@@ -8277,6 +8617,32 @@ int main() {
                 const auto playInput = inputManager.buildInputState("gameplay");
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(playInput, deltaSeconds);
+                playGameState.elapsedSeconds += deltaSeconds;
+                if (frame.alive)
+                    playDefeatedSeconds = 0;
+                else
+                    playDefeatedSeconds += deltaSeconds;
+                playDefeated = !frame.alive;
+                if (playDefeated && playGameMode && playGameMode->asset().respawnEnabled &&
+                    playDefeatedSeconds >= playGameMode->asset().respawnDelay &&
+                    playScriptContext && playScriptContext->respawn)
+                    (void)playScriptContext->respawn();
+                if (playGameMode && playPawnCamera.mode != fps::scene::CameraMode::FirstPerson) {
+                    auto target = frame.state.feet;
+                    if (playScriptContext && playScriptContext->viewTarget != 0)
+                        if (const auto *view = runtimeScene.find(playScriptContext->viewTarget))
+                            target = runtimeScene.worldTransform(view->id).position;
+                    frame.camera = playCameraManager.update(target, frame.camera.yaw,
+                                                            frame.camera.pitch, playPawnCamera,
+                                                            &player->physicsWorld(), deltaSeconds);
+                    if (playPawnId != 0)
+                        if (const auto *pawn = runtimeScene.find(playPawnId)) {
+                            auto transform = runtimeScene.worldTransform(pawn->id);
+                            transform.position = frame.state.feet;
+                            transform.rotation.y = frame.camera.yaw;
+                            runtimeScene.setWorldTransform(pawn->id, transform);
+                        }
+                }
                 // Runtime copy only: the authored document is never touched, so Stop restores it.
                 fps::physics::applyBodyTransforms(runtimeScene, frame.bodies);
                 // ADR 0047/0048: replaced destructibles leave the runtime copy; damaged copies,
@@ -8336,6 +8702,23 @@ int main() {
                      {std::sin(frame.camera.yaw) * cosinePitch, std::sin(frame.camera.pitch),
                       -std::cos(frame.camera.yaw) * cosinePitch},
                      {0, 1, 0}});
+                if (playGameMode && playPawnId != 0 && !playCharacter &&
+                    playPawnCamera.mode != fps::scene::CameraMode::FirstPerson) {
+                    const float horizontalSpeed =
+                        std::hypot(frame.state.velocity.x, frame.state.velocity.z);
+                    const auto &characterAsset = playPawnCharacterAsset;
+                    const std::string &clip = !frame.state.grounded   ? characterAsset.jumpClip
+                                              : horizontalSpeed > .2f ? characterAsset.walkClip
+                                                                      : characterAsset.idleClip;
+                    const auto actor = std::find_if(
+                        animatedActors.begin(), animatedActors.end(),
+                        [&](const auto &candidate) { return candidate.id == playPawnId; });
+                    if (actor != animatedActors.end() && actor->settings.clip != clip &&
+                        actor->resource) {
+                        actor->settings.clip = clip;
+                        animationSystem.play(actor->id, actor->resource, actor->settings);
+                    }
+                }
                 animationSystem.advance(deltaSeconds);
                 for (const auto &actor : animatedActors) {
                     const auto vertices = animationSystem.deform(actor.id);
@@ -8417,12 +8800,14 @@ int main() {
                         ? std::clamp(1.f - frame.weapon.reloadRemaining / weapon.reloadSeconds, 0.f,
                                      1.f)
                         : -1.f;
-                lastHud = {.crosshair = true,
+                const bool combatEnabled =
+                    !playGameMode || playPawnCamera.mode == fps::scene::CameraMode::FirstPerson;
+                lastHud = {.crosshair = combatEnabled,
                            .hitMarkerSeconds = hitMarker,
                            .reloadProgress = reloadProgress,
-                           .magazine = frame.weapon.magazine,
-                           .reserve = frame.weapon.reserve,
-                           .targetHealth = targetHealth};
+                           .magazine = combatEnabled ? frame.weapon.magazine : -1,
+                           .reserve = combatEnabled ? frame.weapon.reserve : -1,
+                           .targetHealth = combatEnabled ? targetHealth : -1};
                 if (frame.combat.startedReload) {
                     std::cout << "editor: reload started (mag=" << frame.weapon.magazine
                               << " reserve=" << frame.weapon.reserve << ")\n"
@@ -8442,6 +8827,7 @@ int main() {
                     fps::ui::GameUiConfig uiConfig;
                     uiConfig.renderer = &renderer;
                     uiConfig.assetRoot = assetBrowser.sourcePath(0);
+                    uiConfig.gameModeAsset = playGameModeAssetPath;
                     uiConfig.video = &videoSettings;
                     uiConfig.applyVideo = applyVideoSettings;
                     uiConfig.saveVideo = [&] {

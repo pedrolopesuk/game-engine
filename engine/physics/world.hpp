@@ -18,6 +18,18 @@ struct CharacterSettings {
     // Jolt's system gravity to Dynamic bodies) and air density for collider quadratic drag. The
     // character keeps its own `gravity` tuning above.
     scene::WorldPhysics world;
+    float stepHeight = 0;
+    float maxSlopeDegrees = 45;
+    float capsuleRadius = .3f;
+    float capsuleHeight = 1.8f;
+};
+
+struct CharacterMove {
+    core::Vec3 horizontalVelocity{};
+    bool jump = false;
+    float gravityScale = 1;
+    float verticalInput = 0;
+    bool overrideVerticalVelocity = false;
 };
 
 struct CharacterState {
@@ -122,6 +134,7 @@ class World {
     // Exactly one 60 Hz tick. Horizontal velocity is world-space m/s; jump is one command,
     // consumed even when rejected in air. Gravity/collision are always simulated.
     void step(core::Vec3 horizontalVelocity, bool jump);
+    void step(const CharacterMove &move);
     void reset();
     CharacterState state() const;
     // Nearest hit along normalized direction up to maxDistance; world targets report their id.

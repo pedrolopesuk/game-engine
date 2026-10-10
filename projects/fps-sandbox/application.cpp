@@ -8,6 +8,7 @@
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
 #include "engine/gameplay/gameplay-content.hpp"
+#include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/modules/module-registry.hpp"
@@ -34,6 +35,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -307,6 +309,22 @@ void runApplication(const ApplicationOptions &options) {
         std::vector<scene::Entity> characterScene;
         std::vector<scene::Entity> runtimeEntities;
         std::vector<scene::Entity> playStartEntities;
+        std::unique_ptr<scene::Scene> runtimeWorld;
+        std::unique_ptr<gameplay::GameMode> activeGameMode;
+        std::string activeGameModePath;
+        std::unique_ptr<gameplay::Controller> activeController;
+        gameplay::GameState gameState;
+        std::shared_ptr<gameplay::GameplayScriptContext> gameplayScriptContext;
+        scene::CameraComponent activePawnCamera;
+        scene::CharacterComponent activePawnCharacter;
+        scene::CharacterAsset activePawnCharacterAsset;
+        std::optional<scene::WeaponComponent> activePawnWeapon;
+        scene::MovementMode activePawnMovementMode = scene::MovementMode::Walk;
+        gameplay::CameraManager cameraManager;
+        std::optional<scene::MovementTuningAsset> activeMovementTuning;
+        std::uint64_t pawnEntityId = 0;
+        int respawnsUsed = 0;
+        double defeatedSeconds = 0;
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
@@ -392,13 +410,60 @@ void runApplication(const ApplicationOptions &options) {
             {
                 // ADR 0051: the local light shadow budget comes from project.fpssettings.
                 std::vector<std::string> settingsDiagnostics;
-                const auto lighting =
+                const auto settings =
                     gameplay::loadProjectSettings(renderer->resourceManager(), settingsDiagnostics);
                 for (const auto &diagnostic : settingsDiagnostics)
                     log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
-                renderer->setShadowSettings({static_cast<std::uint32_t>(lighting.maxShadowedLights),
-                                             static_cast<std::uint32_t>(lighting.shadowResolution),
-                                             static_cast<std::uint32_t>(lighting.shadowLayers)});
+                renderer->setShadowSettings({static_cast<std::uint32_t>(settings.maxShadowedLights),
+                                             static_cast<std::uint32_t>(settings.shadowResolution),
+                                             static_cast<std::uint32_t>(settings.shadowLayers)});
+                const auto modePath = authoredScene.world().gameModeOverride.empty()
+                                          ? settings.defaultGameMode
+                                          : authoredScene.world().gameModeOverride;
+                if (!modePath.empty()) {
+                    activeGameModePath = modePath;
+                    activeGameMode = std::make_unique<gameplay::GameMode>(
+                        gameplay::loadGameMode(renderer->resourceManager(), modePath));
+                    const auto pawn = scene::loadGameObjectBlueprint(
+                        renderer->resourceManager(), activeGameMode->asset().defaultPawn);
+                    for (const auto &component : pawn.components) {
+                        if (const auto *pawnCharacter =
+                                std::get_if<scene::CharacterComponent>(&component))
+                            activePawnCharacter = *pawnCharacter;
+                        if (const auto *camera = std::get_if<scene::CameraComponent>(&component))
+                            activePawnCamera = *camera;
+                        if (const auto *movement =
+                                std::get_if<scene::MovementComponent>(&component)) {
+                            activePawnMovementMode = movement->mode;
+                            activeMovementTuning = gameplay::loadMovementTuning(
+                                renderer->resourceManager(), movement->tuningResource);
+                        }
+                        if (const auto *weapon = std::get_if<scene::WeaponComponent>(&component))
+                            activePawnWeapon = *weapon;
+                    }
+                    if (!activePawnCharacter.characterResource.empty()) {
+                        const auto characterText = renderer->resourceManager().loadText(
+                            resources::ResourceKind::Character,
+                            activePawnCharacter.characterResource);
+                        if (!characterText)
+                            throw std::runtime_error("Pawn Character asset failed to load: " +
+                                                     characterText.info.diagnostic.describe());
+                        activePawnCharacterAsset =
+                            scene::parseCharacter(characterText.data->contents);
+                    }
+                    if (!activeMovementTuning)
+                        throw std::runtime_error(
+                            "Game Mode default pawn has no MovementComponent with tuning data");
+                    activePawnCamera.mode = activeGameMode->asset().cameraMode;
+                    activeController =
+                        activeGameMode->defaultController() == scene::ControllerClass::AI
+                            ? std::unique_ptr<gameplay::Controller>(
+                                  std::make_unique<gameplay::AIController>())
+                            : std::unique_ptr<gameplay::Controller>(
+                                  std::make_unique<gameplay::PlayerController>());
+                    log.info("subsystem=gameplay event=game-mode-loaded path=" + modePath +
+                             " pawn=" + activeGameMode->asset().defaultPawn);
+                }
             }
             runtimeEntities = resolveScene(renderer->resourceManager(), authoredScene);
             auto sceneRelative = project.scene.lexically_relative(project.assets.parent_path());
@@ -476,7 +541,24 @@ void runApplication(const ApplicationOptions &options) {
                 }
             }
             playerTuning = gameplay::loadPlayerConfig(project.assets);
-            starterWeapon = scene::loadWeaponComponent(renderer->resourceManager(), options.weapon);
+            if (activeMovementTuning) {
+                playerTuning.speed = activeMovementTuning->walkSpeed;
+                playerTuning.sprintSpeed = activeMovementTuning->sprintSpeed;
+                playerTuning.jumpSpeed = activeMovementTuning->jumpSpeed;
+                playerTuning.gravity = activeMovementTuning->gravity;
+                playerTuning.acceleration = activeMovementTuning->acceleration;
+                playerTuning.deceleration = activeMovementTuning->deceleration;
+                playerTuning.airControl = activeMovementTuning->airControl;
+                playerTuning.stepHeight = activeMovementTuning->stepHeight;
+                playerTuning.maxSlopeDegrees = activeMovementTuning->maxSlopeDegrees;
+                playerTuning.capsuleRadius = activePawnCharacter.capsuleRadius;
+                playerTuning.capsuleHeight = activePawnCharacter.capsuleHeight;
+                playerTuning.movementMode = activePawnMovementMode;
+            }
+            starterWeapon =
+                activePawnWeapon
+                    ? *activePawnWeapon
+                    : scene::loadWeaponComponent(renderer->resourceManager(), options.weapon);
             if (botEntityId == 0)
                 throw std::runtime_error("starter scene is missing its Starter Bot instance");
             const auto botSpawnEntity =
@@ -539,6 +621,7 @@ void runApplication(const ApplicationOptions &options) {
         const bool profile = platform::environmentVariable("FPS_ENGINE_PROFILE").has_value();
         const auto setPaused = [&](bool value) {
             paused = value;
+            gameState.paused = value;
             for (const auto &actor : animatedActors)
                 animationSystem.pause(actor.id, paused);
             for (const auto handle : activeAudio)
@@ -551,6 +634,7 @@ void runApplication(const ApplicationOptions &options) {
             ui::GameUiConfig uiConfig;
             uiConfig.renderer = renderer.get();
             uiConfig.assetRoot = project.assets;
+            uiConfig.gameModeAsset = activeGameModePath;
             uiConfig.video = &videoSettings;
             uiConfig.applyVideo = applyVideoSettings;
             uiConfig.saveVideo = [&]() {
@@ -640,18 +724,69 @@ void runApplication(const ApplicationOptions &options) {
                 const auto &startAction = gameInput.action(InputAction::Jump);
                 if (!started && !uiBlocksInput && startAction.pressed) {
                     playStartEntities = runtimeEntities;
+                    if (!runtimeWorld)
+                        runtimeWorld = std::make_unique<scene::Scene>(authoredScene);
+                    if (activeGameMode) {
+                        if (!activeController)
+                            throw std::runtime_error(
+                                "Game Mode has no default controller instance");
+                        const auto spawned = activeGameMode->spawnDefaultPawn(
+                            *runtimeWorld, renderer->resourceManager(), *activeController);
+                        pawnEntityId = spawned.entity;
+                        respawnsUsed = 0;
+                        playerTuning.spawn = spawned.position;
+                        playerTuning.enableCombat =
+                            activeGameMode->asset().cameraMode == scene::CameraMode::FirstPerson;
+                        runtimeEntities = resolveScene(renderer->resourceManager(), *runtimeWorld);
+                        renderer->setScenario(runtimeEntities);
+                        cameraManager.reset();
+                    }
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
                         gameplayContent);
                     std::vector<std::string> characterDiagnostics;
-                    if (auto assets = gameplay::loadPlayerCharacter(renderer->resourceManager(),
-                                                                    gameplayContent->settings(),
-                                                                    characterDiagnostics)) {
-                        character =
-                            std::make_unique<gameplay::CharacterPresentation>(std::move(*assets));
-                        log.info("subsystem=character event=ready");
-                    } else {
-                        log.info("subsystem=character event=unavailable");
+                    if (!activeGameMode ||
+                        activePawnCamera.mode == scene::CameraMode::FirstPerson) {
+                        auto presentationSettings = gameplayContent->settings();
+                        if (!activePawnCharacter.characterResource.empty())
+                            presentationSettings.defaultCharacter =
+                                activePawnCharacter.characterResource;
+                        if (auto assets = gameplay::loadPlayerCharacter(renderer->resourceManager(),
+                                                                        presentationSettings,
+                                                                        characterDiagnostics)) {
+                            character = std::make_unique<gameplay::CharacterPresentation>(
+                                std::move(*assets));
+                            log.info("subsystem=character event=ready");
+                        } else {
+                            log.info("subsystem=character event=unavailable");
+                        }
+                    } else if (runtimeWorld && pawnEntityId != 0) {
+                        const auto resolved = scene::resolveGameObjectInstance(
+                            renderer->resourceManager(), *runtimeWorld->find(pawnEntityId));
+                        const scene::MeshComponent *mesh = nullptr;
+                        const scene::AnimationComponent *animation = nullptr;
+                        for (const auto &component : resolved.composition.components) {
+                            if (const auto *value = std::get_if<scene::MeshComponent>(&component))
+                                mesh = value;
+                            if (const auto *value =
+                                    std::get_if<scene::AnimationComponent>(&component))
+                                animation = value;
+                        }
+                        if (!mesh || !animation)
+                            throw std::runtime_error("third-person pawn requires a skeletal Mesh "
+                                                     "and Animation component");
+                        const auto meshResource =
+                            renderer->resourceManager().loadMesh(mesh->meshResource);
+                        if (!meshResource)
+                            throw std::runtime_error("third-person pawn mesh failed to load: " +
+                                                     meshResource.info.diagnostic.describe());
+                        animatedActors.push_back(
+                            {pawnEntityId,
+                             mesh->meshResource,
+                             {animation->clip, animation->playbackSpeed, animation->loop},
+                             meshResource.data,
+                             std::nullopt});
+                        log.info("subsystem=gameplay event=third-person-pawn-ready");
                     }
                     for (const auto &diagnostic : characterDiagnostics)
                         log.info("subsystem=character event=asset-diagnostic detail=" + diagnostic);
@@ -672,7 +807,86 @@ void runApplication(const ApplicationOptions &options) {
                     const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
                                                           botConfig, botWeapon);
-                    graphRuntime.start(renderer->resourceManager(), runtimeEntities);
+                    gameplayScriptContext = std::make_shared<gameplay::GameplayScriptContext>();
+                    gameplayScriptContext->world = runtimeWorld.get();
+                    gameplayScriptContext->resources = &renderer->resourceManager();
+                    gameplayScriptContext->controller = activeController.get();
+                    gameplayScriptContext->state = &gameState;
+                    gameplayScriptContext->cameraMode = &activePawnCamera.mode;
+                    gameplayScriptContext->worldChanged = [&] {
+                        if (!runtimeWorld)
+                            return;
+                        runtimeEntities = resolveScene(renderer->resourceManager(), *runtimeWorld);
+                        renderer->setScenario(runtimeEntities);
+                    };
+                    gameplayScriptContext->actorSpawned = [&](std::uint64_t entityId) {
+                        if (!player)
+                            return;
+                        const auto entity =
+                            std::find_if(runtimeEntities.begin(), runtimeEntities.end(),
+                                         [&](const auto &value) { return value.id == entityId; });
+                        if (entity != runtimeEntities.end() && entity->collider.collisionEnabled &&
+                            entity->collider.shape != scene::ColliderShape::None)
+                            (void)player->physicsWorld().addBody(*entity);
+                    };
+                    gameplayScriptContext->respawn = [&]() {
+                        if (!activeGameMode || !activeController || !runtimeWorld ||
+                            !activeGameMode->canRespawn(respawnsUsed) || playerFrame.alive)
+                            return false;
+                        const auto defeated = pawnEntityId;
+                        const auto spawned = activeGameMode->respawn(
+                            *runtimeWorld, renderer->resourceManager(), *activeController, defeated,
+                            respawnsUsed, defeatedSeconds);
+                        if (!spawned)
+                            return false;
+                        ++respawnsUsed;
+                        defeatedSeconds = 0;
+                        if (defeated != 0) {
+                            animationSystem.remove(defeated);
+                            std::erase_if(animatedActors, [&](const AnimatedActor &actor) {
+                                return actor.id == defeated;
+                            });
+                        }
+                        pawnEntityId = spawned->entity;
+                        playerTuning.spawn = spawned->position;
+                        runtimeEntities = resolveScene(renderer->resourceManager(), *runtimeWorld);
+                        if (activePawnCamera.mode != scene::CameraMode::FirstPerson) {
+                            const auto resolved = scene::resolveGameObjectInstance(
+                                renderer->resourceManager(), *runtimeWorld->find(pawnEntityId));
+                            const scene::MeshComponent *mesh = nullptr;
+                            const scene::AnimationComponent *animation = nullptr;
+                            for (const auto &part : resolved.composition.components) {
+                                if (const auto *value = std::get_if<scene::MeshComponent>(&part))
+                                    mesh = value;
+                                if (const auto *value =
+                                        std::get_if<scene::AnimationComponent>(&part))
+                                    animation = value;
+                            }
+                            if (mesh && animation) {
+                                const auto resource =
+                                    renderer->resourceManager().loadMesh(mesh->meshResource);
+                                if (!resource)
+                                    return false;
+                                animationSystem.play(
+                                    pawnEntityId, resource.data,
+                                    {animation->clip, animation->playbackSpeed, animation->loop});
+                                animatedActors.push_back(
+                                    {pawnEntityId,
+                                     mesh->meshResource,
+                                     {animation->clip, animation->playbackSpeed, animation->loop},
+                                     resource.data,
+                                     std::nullopt});
+                            }
+                        }
+                        player = std::make_unique<gameplay::Player>(
+                            runtimeEntities, playerTuning, starterWeapon,
+                            authoredScene.world().physics, gameplayContent);
+                        renderer->setScenario(runtimeEntities);
+                        cameraManager.reset();
+                        return true;
+                    };
+                    graphRuntime.start(renderer->resourceManager(), runtimeEntities,
+                                       gameplay::makeGameplayBindings(gameplayScriptContext));
                     weaponFeedback = gameplay::WeaponFeedback(gameplayContent);
                     weaponFeedback.setWeapon(starterWeapon);
                     weaponFeedback.setScene(runtimeEntities);
@@ -718,6 +932,7 @@ void runApplication(const ApplicationOptions &options) {
                      requestReturn)) {
                     requestReturn = false;
                     graphRuntime.stop();
+                    gameplayScriptContext.reset();
                     audio.stopAll();
                     activeAudio.clear();
                     emitterPlayback.clear();
@@ -738,6 +953,18 @@ void runApplication(const ApplicationOptions &options) {
                         animationSystem.remove(actor.id);
                         renderer->setAnimatedMesh(actor.id, actor.mesh, {});
                     }
+                    if (pawnEntityId != 0) {
+                        std::erase_if(animatedActors, [&](const AnimatedActor &actor) {
+                            return actor.id == pawnEntityId;
+                        });
+                        if (activeController)
+                            activeController->unpossess();
+                        pawnEntityId = 0;
+                        respawnsUsed = 0;
+                        defeatedSeconds = 0;
+                        runtimeWorld.reset();
+                        playerTuning.spawn = {0, 0, 3};
+                    }
                     started = false;
                     paused = false;
                     camera = startCamera;
@@ -748,7 +975,38 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=game event=returned-to-start");
                 }
                 if (started && !paused && player) {
+                    gameState.elapsedSeconds += frame.clampedSeconds;
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
+                    if (playerFrame.alive)
+                        defeatedSeconds = 0;
+                    else
+                        defeatedSeconds += frame.clampedSeconds;
+                    if (!playerFrame.alive && activeGameMode &&
+                        activeGameMode->asset().respawnEnabled &&
+                        defeatedSeconds >= activeGameMode->asset().respawnDelay &&
+                        gameplayScriptContext && gameplayScriptContext->respawn)
+                        (void)gameplayScriptContext->respawn();
+                    if (activeGameMode && activePawnCamera.mode != scene::CameraMode::FirstPerson) {
+                        auto cameraTarget = playerFrame.state.feet;
+                        if (gameplayScriptContext && gameplayScriptContext->viewTarget != 0 &&
+                            runtimeWorld)
+                            if (const auto *view =
+                                    runtimeWorld->find(gameplayScriptContext->viewTarget))
+                                cameraTarget = runtimeWorld->worldTransform(view->id).position;
+                        playerFrame.camera = cameraManager.update(
+                            cameraTarget, playerFrame.camera.yaw, playerFrame.camera.pitch,
+                            activePawnCamera, &player->physicsWorld(), frame.clampedSeconds);
+                        bool pawnMoved = false;
+                        for (auto &entity : runtimeEntities)
+                            if (entity.id == pawnEntityId) {
+                                entity.transform.position = playerFrame.state.feet;
+                                entity.transform.rotation.y = playerFrame.camera.yaw;
+                                pawnMoved = true;
+                                break;
+                            }
+                        if (pawnMoved)
+                            renderer->setScenario(runtimeEntities);
+                    }
                     if (physics::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
                         renderer->setScenario(runtimeEntities);
                     // ADR 0047/0048: replaced destructibles leave the runtime scene (Return
@@ -812,6 +1070,23 @@ void runApplication(const ApplicationOptions &options) {
                     renderer->setScenario(runtimeEntities);
                 }
                 if (started && !paused && !animatedActors.empty()) {
+                    if (activeGameMode && pawnEntityId != 0 && !character &&
+                        activePawnCamera.mode != scene::CameraMode::FirstPerson) {
+                        const float horizontalSpeed =
+                            std::hypot(playerFrame.state.velocity.x, playerFrame.state.velocity.z);
+                        const auto &characterAsset = activePawnCharacterAsset;
+                        const std::string &clip = !playerFrame.state.grounded
+                                                      ? characterAsset.jumpClip
+                                                  : horizontalSpeed > .2f ? characterAsset.walkClip
+                                                                          : characterAsset.idleClip;
+                        const auto actor = std::find_if(
+                            animatedActors.begin(), animatedActors.end(),
+                            [&](const auto &candidate) { return candidate.id == pawnEntityId; });
+                        if (actor != animatedActors.end() && actor->settings.clip != clip) {
+                            actor->settings.clip = clip;
+                            animationSystem.play(actor->id, actor->resource, actor->settings);
+                        }
+                    }
                     animationSystem.advance(frame.clampedSeconds);
                     for (const auto &actor : animatedActors) {
                         const auto vertices = animationSystem.deform(actor.id);

@@ -82,15 +82,17 @@ the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved
 | Point/Spot shadows (spot map, 6-face point cube in a depth array, PCF, Shadow Bias/Slope Bias, project budget `max-shadowed-lights`/`shadow-resolution`/`shadow-layers`, per-layer cache), clustered forward lighting (16x9x24 froxels, 256 lights), Sky Light (replaces World Settings ambient), up to 4 directional lights + Atmosphere Sun mark, lighting warnings (Details, Output Log, Build > Map Check), depth-aware viewport icons; scene v17, `.fpsobj` v5 | done (branch `worktree-agent-a0de49e2797e95c01`) | 0051 |
 | Cascaded sun shadows (1-4 cascades, practical splits, texel-snapped sphere fits, 10 % slack reuse, static/dynamic caster cache, per-light Dynamic Shadow Distance/Num Cascades/Distribution Exponent/Transition Fraction), Engine Scalability (Low..Cinematic + 8 `sg.*Quality` groups), `user.fpsvideo` (resolution scale, `t.MaxFPS`, VSync, window mode, FOV), editor Settings menu + toolbar dropdown + Video Settings panel, sandbox Esc menu, GPU pass timings; scene v18, `.fpsobj` v6, `shadow.vert` removed | done (branch `worktree-agent-a3f877d78efe7b133`) | 0053 |
 | Runtime UI framework: `.fpsui` Widget Blueprints (Canvas Panel, boxes, Overlay, Border, Size Box, Spacer, Text, Image, Button, Slider, Check Box, Combo Box, Progress Bar), measure/arrange layout with DPI scale, hover/press/focus, keyboard + gamepad navigation, input modes, bindings and `{Variable}` text, widget events into `.fpsgraph` (graph v2: call arguments/results/event payloads), UI/settings script nodes, Inter TTF via stb_truetype, `ui` input context, Pause as data (game-mode graph), pause menu + HUD as widgets (hardcoded Esc menu removed), UI Designer in the editor (palette, hierarchy, canvas preview, Details, Graph tab, undo through EditorTransactions); `docs/architecture/ui.md` | done (branch `worktree-agent-abc3d7fc9c0561fed`) | 0055 |
-| Issue #15 gameplay-framework foundation: gameplay content/destruction, pooled VFX, sound cues, physics body-sync, reusable rotation-frame/quaternion math and two-bone IK extracted from `gameplay/fps/` into engine modules; FPS remains the consumer | implemented foundation; framework runtime/editor and second genre pending | 0056 |
+| Issue #15 genre-agnostic framework: Pawn/Character composition, Player/AI Controller possession, GameMode/GameState/PlayerState, PlayerStart spawn/respawn, Camera Manager (first/third/top-down/orbit), data-driven CharacterMovement, `.fpsgamemode`/`.fpsmove`, `.fpsobj` v8, scene v20, settings v2, editor Create/Details/World Settings, gameplay script natives, FPS template and Third-Person proof level | implemented; Debug 50/50, Release 50/50, GPU 52/52; native play/visual review pending | 0057 |
 
-Current branch work: issue #15 generic gameplay-runtime ownership foundation (ADR 0056). This does
-not yet implement Pawn/Controller/GameMode, data-driven movement, new gameplay asset/editor flows,
-framework script nodes or the second playable genre. Foundation gates passed: Debug 49/49, Release
-49/49, Release `--gpu-tests` 51/51; clang-format 20.1.8, `check-format.py`, and `git diff --check`
-passed. Last full gate on merged `main` (ADRs 0052 + 0053): see the latest merge commit; branch gates
-were Debug 46/46, Release 46/46, GPU 48/48.
-Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.
+Current branch work: issue #15 implementation beyond the ADR 0056 ownership foundation. The FPS
+starter consumes the shared movement component and GameMode/Pawn assets; World Settings can select
+the shipped Third-Person mode in `scenes/third-person-test.fps`. Debug **50/50**, Release **50/50**,
+and Release `--gpu-tests` **52/52** pass. `clang-format 20.1.8`, `python scripts/check-format.py`,
+`git diff --check`, and Release asset validation (**239 assets, 0 issues**) pass.
+**Pending human verification:** launch the FPS starter; open the
+Third-Person test scene in `fps_editor`, Play, inspect the mannequin and spring-arm collision, walk/
+jump, then Stop and verify the authored scene is unchanged. Also confirm FPS movement/look/fire/reload
+still match the established sandbox behavior. No GUI or visual check is claimed yet.
 
 Destruction/content limits (ADR 0048): no recorded explosion sound (pitched CC0 clips); cell walls
 must be boxes; bot physics/nav ignore runtime destruction; explosions don't damage player/targets;

@@ -433,16 +433,19 @@ struct World::Impl {
     }
 
     void initializeCharacter(const CharacterSettings &spawn) {
-        JPH::RotatedTranslatedShapeSettings shape(JPH::Vec3(0, .9f, 0), JPH::Quat::sIdentity(),
-                                                  new JPH::CapsuleShape(.6f, .3f));
+        const float radius = tuning.capsuleRadius;
+        const float halfHeight = (tuning.capsuleHeight - radius * 2) * .5f;
+        JPH::RotatedTranslatedShapeSettings shape(JPH::Vec3(0, tuning.capsuleHeight * .5f, 0),
+                                                  JPH::Quat::sIdentity(),
+                                                  new JPH::CapsuleShape(halfHeight, radius));
         const auto result = shape.Create();
         if (result.HasError()) {
             throw std::runtime_error("physics standing capsule creation failed");
         }
         JPH::CharacterVirtualSettings config;
         config.mShape = result.Get();
-        config.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -.3f);
-        config.mMaxSlopeAngle = JPH::DegreesToRadians(45.0f);
+        config.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -radius);
+        config.mMaxSlopeAngle = JPH::DegreesToRadians(tuning.maxSlopeDegrees);
         character = new JPH::CharacterVirtual(
             &config, JPH::RVec3(spawn.spawn.x, spawn.spawn.y, spawn.spawn.z),
             JPH::Quat::sIdentity(), &system);
@@ -469,7 +472,7 @@ struct World::Impl {
                                    allocator);
     }
 
-    void step(core::Vec3 horizontal, bool jump) {
+    void step(const CharacterMove &move) {
         constexpr auto seconds = static_cast<float>(core::simulationStepSeconds);
         if (!dragBodies.empty()) {
             // Quadratic air drag as a force (ADR 0039): equal-size bodies feel the same force,
@@ -491,12 +494,16 @@ struct World::Impl {
         float vertical = character->GetLinearVelocity().GetY();
         if (character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround &&
             vertical <= 0) {
-            vertical = jump ? tuning.jumpSpeed : 0;
+            vertical = move.jump ? tuning.jumpSpeed : 0;
         }
-        vertical -= tuning.gravity * seconds;
-        character->SetLinearVelocity({horizontal.x, vertical, horizontal.z});
+        if (move.overrideVerticalVelocity)
+            vertical = move.verticalInput;
+        else
+            vertical -= tuning.gravity * move.gravityScale * seconds;
+        character->SetLinearVelocity(
+            {move.horizontalVelocity.x, vertical, move.horizontalVelocity.z});
         JPH::CharacterVirtual::ExtendedUpdateSettings update;
-        update.mWalkStairsStepUp = JPH::Vec3::sZero();
+        update.mWalkStairsStepUp = JPH::Vec3(0, tuning.stepHeight, 0);
         update.mStickToFloorStepDown = JPH::Vec3(0, -.15f, 0);
         character->ExtendedUpdate(seconds, JPH::Vec3(0, -tuning.gravity, 0), update,
                                   system.GetDefaultBroadPhaseLayerFilter(characterQueryLayer),
@@ -511,7 +518,13 @@ void validateCharacter(const CharacterSettings &settings) {
     if (!finite(settings.spawn) || std::abs(settings.spawn.x) > 100 ||
         std::abs(settings.spawn.y) > 100 || std::abs(settings.spawn.z) > 100 ||
         !std::isfinite(settings.gravity) || settings.gravity < 1 || settings.gravity > 50 ||
-        !std::isfinite(settings.jumpSpeed) || settings.jumpSpeed < 1 || settings.jumpSpeed > 10) {
+        !std::isfinite(settings.jumpSpeed) || settings.jumpSpeed < 1 || settings.jumpSpeed > 10 ||
+        !std::isfinite(settings.stepHeight) || settings.stepHeight < 0 || settings.stepHeight > 1 ||
+        !std::isfinite(settings.maxSlopeDegrees) || settings.maxSlopeDegrees < 0 ||
+        settings.maxSlopeDegrees > 89 || !std::isfinite(settings.capsuleRadius) ||
+        settings.capsuleRadius < .1f || settings.capsuleRadius > 2 ||
+        !std::isfinite(settings.capsuleHeight) ||
+        settings.capsuleHeight < settings.capsuleRadius * 2 || settings.capsuleHeight > 5) {
         throw std::runtime_error("physics character spawn/gravity/jump settings are invalid");
     }
     if (!std::isfinite(settings.world.gravity) || std::abs(settings.world.gravity) > 100 ||
@@ -558,7 +571,16 @@ void World::step(core::Vec3 horizontalVelocity, bool jump) {
         throw std::runtime_error(
             "physics horizontal velocity must be finite, planar and within 20 m/s per axis");
     }
-    impl->step(horizontalVelocity, jump);
+    impl->step({horizontalVelocity, jump});
+}
+
+void World::step(const CharacterMove &move) {
+    if (!finite(move.horizontalVelocity) || std::abs(move.horizontalVelocity.x) > 100 ||
+        std::abs(move.horizontalVelocity.z) > 100 || move.horizontalVelocity.y != 0 ||
+        !std::isfinite(move.gravityScale) || move.gravityScale < 0 || move.gravityScale > 4 ||
+        !std::isfinite(move.verticalInput) || std::abs(move.verticalInput) > 100)
+        throw std::invalid_argument("physics character move command is outside supported ranges");
+    impl->step(move);
 }
 
 void World::reset() {

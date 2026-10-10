@@ -8,7 +8,8 @@
 namespace fps::gameplay {
 
 void GameplayGraphRuntime::start(resources::ResourceManager &resources,
-                                 const std::vector<scene::Entity> &entities) {
+                                 const std::vector<scene::Entity> &entities,
+                                 script::Bindings bindings) {
     stop();
     for (const auto &instance : entities) {
         if (!instance.gameObject)
@@ -32,7 +33,7 @@ void GameplayGraphRuntime::start(resources::ResourceManager &resources,
                 continue;
             }
             auto graph = script::deserialize(source.data->contents);
-            auto program = script::compile(graph);
+            auto program = script::compile(graph, bindings);
             if (!program.valid()) {
                 const auto &failure = program.diagnostics.front();
                 const auto id = resources.identify(resources::ResourceKind::VisualScript,
@@ -45,7 +46,8 @@ void GameplayGraphRuntime::start(resources::ResourceManager &resources,
                 continue;
             }
             ActiveScript active;
-            active.instance = std::make_unique<script::Instance>(std::move(program));
+            active.instance =
+                std::make_unique<script::Instance>(std::move(program), script::Limits{}, bindings);
             auto [found, inserted] = scripts.emplace(instance.id, std::move(active));
             if (inserted)
                 emit(instance.id, "OnBegin");

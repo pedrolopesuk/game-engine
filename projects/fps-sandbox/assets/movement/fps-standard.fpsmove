@@ -1,0 +1,13 @@
+fps-movement 1
+name "FPS Standard"
+walk-speed 4
+sprint-speed 8
+acceleration 0
+deceleration 0
+jump-speed 5
+gravity 9.81
+air-control 1
+step-height 0
+max-slope-degrees 45
+fly-speed 8
+swim-speed 3

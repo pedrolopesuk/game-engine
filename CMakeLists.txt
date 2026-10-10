@@ -303,10 +303,12 @@ set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
 add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
-    engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp)
+    engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
+    engine/gameplay/gameplay-framework.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)
-target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene)
+target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene fps_game_objects
+    fps_script)
 set_target_properties(fps_gameplay PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_gameplay)
 
@@ -617,6 +619,13 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_gameplay_data_tests)
     add_test(NAME gameplay.tags-and-data-tables COMMAND fps_gameplay_data_tests)
     set_tests_properties(gameplay.tags-and-data-tables PROPERTIES TIMEOUT 30)
+    add_executable(fps_gameplay_framework_tests tests/unit/gameplay-framework-tests.cpp)
+    target_link_libraries(fps_gameplay_framework_tests PRIVATE fps_gameplay)
+    add_dependencies(fps_gameplay_framework_tests fps_starter_project)
+    fps_target_warnings(fps_gameplay_framework_tests)
+    add_test(NAME gameplay.framework COMMAND fps_gameplay_framework_tests
+        "${CMAKE_BINARY_DIR}/starter-project/assets")
+    set_tests_properties(gameplay.framework PROPERTIES TIMEOUT 30)
     add_executable(fps_animation_tests tests/unit/animation-tests.cpp)
     target_link_libraries(fps_animation_tests PRIVATE fps_animation)
     fps_target_warnings(fps_animation_tests)

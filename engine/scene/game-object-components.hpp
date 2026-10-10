@@ -72,6 +72,30 @@ struct ScriptComponent {
     bool operator==(const ScriptComponent &) const = default;
 };
 
+// Composition data for a generic controllable pawn. Runtime state remains in engine/gameplay.
+struct CharacterComponent {
+    std::string characterResource; // .fpschar presentation data
+    float capsuleRadius = .3f;
+    float capsuleHeight = 1.8f;
+    bool operator==(const CharacterComponent &) const = default;
+};
+
+struct CameraComponent {
+    CameraMode mode = CameraMode::FirstPerson;
+    float fieldOfView = 90;
+    float springArmLength = 4;
+    float targetHeight = 1.5f;
+    float topDownHeight = 12;
+    float orbitSpeed = .5f;
+    bool operator==(const CameraComponent &) const = default;
+};
+
+struct MovementComponent {
+    std::string tuningResource; // .fpsmove
+    MovementMode mode = MovementMode::Walk;
+    bool operator==(const MovementComponent &) const = default;
+};
+
 enum class AudioEmitterBus : std::uint8_t { Sfx = 0, Ambient = 1 };
 enum class AudioAttenuationCurve : std::uint8_t { InverseDistance = 0, Linear = 1 };
 
@@ -490,9 +514,10 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
-using GameObjectComponent = std::variant<MeshComponent, ColliderComponent, WeaponComponent,
-                                         AnimationComponent, AudioEmitterComponent, ScriptComponent,
-                                         DestructibleComponent, ExplosiveComponent, LightComponent>;
+using GameObjectComponent =
+    std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
+                 AudioEmitterComponent, ScriptComponent, DestructibleComponent, ExplosiveComponent,
+                 LightComponent, CharacterComponent, CameraComponent, MovementComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

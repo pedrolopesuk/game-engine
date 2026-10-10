@@ -15,12 +15,24 @@
 namespace fps::gameplay {
 
 struct PlayerConfig {
+    core::Vec3 spawn{0, 0, 3};
     float speed = 4;
     float sprintSpeed = 8;
     float jumpSpeed = 5;
     float gravity = 9.81f;
     float sensitivity = .0025f;
     bool invertLook = false;
+    // Shared movement policy values. Legacy player.cfg leaves these at behavior-preserving
+    // defaults.
+    float acceleration = 0;
+    float deceleration = 0;
+    float airControl = 1;
+    float stepHeight = 0;
+    float maxSlopeDegrees = 45;
+    bool enableCombat = true;
+    float capsuleRadius = .3f;
+    float capsuleHeight = 1.8f;
+    scene::MovementMode movementMode = scene::MovementMode::Walk;
 };
 
 // Reads required version-1 tuning from player.cfg inside the supplied runtime asset root.
@@ -73,6 +85,8 @@ class Player {
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
     PlayerFrame advance(const core::InputState &input, double clampedSeconds);
+    physics::World &physicsWorld() noexcept;
+    const physics::World &physicsWorld() const noexcept;
     // Damages destructibles around `center` (explosions; ADR 0047). Returns how many were hit.
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);

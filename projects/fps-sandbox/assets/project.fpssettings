@@ -1,9 +1,10 @@
-fps-project-settings 1
+fps-project-settings 2
 default-physical-material "physics/materials/concrete.fpsphysmat"
 default-character "characters/mannequin.fpschar"
 default-weapon "weapons/m4.fpsweapon"
 default-font "fonts/Inter.ttf"
 game-mode-graph "ui/game-mode.fpsgraph"
+default-game-mode "game-modes/fps.fpsgamemode"
 max-tracers 12
 max-flash-parts 6
 max-particles 384

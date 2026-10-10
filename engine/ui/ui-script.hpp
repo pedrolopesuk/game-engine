@@ -29,6 +29,9 @@ struct UiHostCallbacks {
     // Project-relative `.fpsui` loader for Create Widget.
     std::function<std::optional<UiAsset>(const std::string &path, std::string &diagnostic)>
         loadWidget;
+    // Optional `.fpsgamemode` HUD class. The standard starter graph's HUD factory uses this
+    // override, while pause/menu widgets remain graph-authored.
+    std::string defaultHudWidget;
     std::function<void(const std::string &)> log;
 };
 

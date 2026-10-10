@@ -125,6 +125,12 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return ExplosiveComponent{};
     if (name == "light")
         return LightComponent{};
+    if (name == "character")
+        return CharacterComponent{};
+    if (name == "camera")
+        return CameraComponent{};
+    if (name == "movement")
+        return MovementComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -277,7 +283,7 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
              audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0, explosiveCount = 0,
-             lightCount = 0;
+             lightCount = 0, characterCount = 0, cameraCount = 0, movementCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -427,6 +433,22 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (const char *field = lightError(value))
                         add(std::string("light.") + field,
                             "light value is outside its supported range");
+                } else if constexpr (std::is_same_v<T, CharacterComponent>) {
+                    ++characterCount;
+                    if (!validResourcePath(value.characterResource, ".fpschar"))
+                        add("character.resource",
+                            "character reference must be a project-relative .fpschar");
+                    if (!std::isfinite(value.capsuleRadius) || value.capsuleRadius < .1f ||
+                        value.capsuleRadius > 2 || !std::isfinite(value.capsuleHeight) ||
+                        value.capsuleHeight < value.capsuleRadius * 2 || value.capsuleHeight > 5)
+                        add("character.capsule", "capsule dimensions are outside supported ranges");
+                } else if constexpr (std::is_same_v<T, CameraComponent>) {
+                    ++cameraCount;
+                } else if constexpr (std::is_same_v<T, MovementComponent>) {
+                    ++movementCount;
+                    if (!validResourcePath(value.tuningResource, ".fpsmove"))
+                        add("movement.tuning",
+                            "movement tuning must be a project-relative .fpsmove");
                 }
             },
             component);
@@ -473,6 +495,12 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.explosive", "only one ExplosiveComponent is currently supported");
     if (lightCount > 1)
         add("component.light", "only one LightComponent is currently supported");
+    if (characterCount > 1)
+        add("component.character", "only one CharacterComponent is currently supported");
+    if (cameraCount > 1)
+        add("component.camera", "only one CameraComponent is currently supported");
+    if (movementCount > 1)
+        add("component.movement", "only one MovementComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -554,7 +582,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             // v5 -> v6 adds light fields with defaults (ADR 0053); records are unchanged.
             {5, [](std::string_view body) { return std::string(body); }},
             // v6 -> v7 adds the mesh `material` field (ADR 0054); records are unchanged.
-            {6, [](std::string_view body) { return std::string(body); }}};
+            {6, [](std::string_view body) { return std::string(body); }},
+            // v7 -> v8 registers Character, Camera and Movement composition components.
+            {7, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -589,6 +619,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
                 fail("the explosive component requires fps-game-object version 3");
             if (type == "light" && sourceVersion < 4)
                 fail("the light component requires fps-game-object version 4");
+            if ((type == "character" || type == "camera" || type == "movement") &&
+                sourceVersion < 8)
+                fail("the pawn components require fps-game-object version 8");
             result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
@@ -666,6 +699,28 @@ ResolvedGameObject resolveGameObjectInstance(resources::ResourceManager &resourc
                     throw std::runtime_error("script graph dependency unavailable: " +
                                              graph.info.diagnostic.describe());
                 dependencies.push_back(graph.info.id);
+            }
+            if (const auto *character = std::get_if<CharacterComponent>(&component)) {
+                if (!character->characterResource.empty()) {
+                    const auto source = resources.loadText(resources::ResourceKind::Character,
+                                                           character->characterResource);
+                    if (!source)
+                        throw std::runtime_error("character dependency unavailable: " +
+                                                 source.info.diagnostic.describe());
+                    (void)parseCharacter(source.data->contents);
+                    dependencies.push_back(source.info.id);
+                }
+            }
+            if (const auto *movement = std::get_if<MovementComponent>(&component)) {
+                if (!movement->tuningResource.empty()) {
+                    const auto source = resources.loadText(resources::ResourceKind::MovementTuning,
+                                                           movement->tuningResource);
+                    if (!source)
+                        throw std::runtime_error("movement tuning dependency unavailable: " +
+                                                 source.info.diagnostic.describe());
+                    (void)parseMovementTuning(source.data->contents);
+                    dependencies.push_back(source.info.id);
+                }
             }
         }
         const auto animation = std::find_if(

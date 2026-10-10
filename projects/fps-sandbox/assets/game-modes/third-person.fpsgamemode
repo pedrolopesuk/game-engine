@@ -1,0 +1,9 @@
+fps-game-mode 1
+name "Third Person"
+default-pawn "gameobjects/third-person-character.fpsobj"
+default-controller player
+hud-widget "ui/third-person-hud.fpsui"
+camera-mode third-person
+respawn-enabled 0
+respawn-delay 3
+maximum-respawns 0
