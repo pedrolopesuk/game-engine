@@ -1,6 +1,7 @@
-// ADR 0050/0051: light components (scene v17 + .fpsobj v5 + migrations), Sound Emitter records, sun
-// override, per-frame light selection and falloff, transient effect lights (.fpsfx v2) and the
-// editor's icon hit-testing.
+// ADR 0050/0051/0053: light components (scene v18 + .fpsobj v6 + migrations), Sound Emitter
+// records, sun override, per-frame light selection and falloff, transient effect lights (.fpsfx v2)
+// and the editor's icon hit-testing.
+#include "engine/renderer/cascades.hpp"
 #include "engine/renderer/lighting.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -25,6 +26,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -109,7 +111,7 @@ void sceneFormat(const TemporaryRoot &root) {
     const auto path = root.path / "lights.fps";
     level.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 17\n", 0) == 0, "scenes save as version 17");
+    require(text.rfind("fps-scene 18\n", 0) == 0, "scenes save as version 18");
     require(text.find("\nlight 1 2 1 1 0.5 0.25 42.5 9 0.200000003 15 30 0 0.5 0.5 0 0 0.07") !=
                 std::string::npos,
             "a spot light record must follow collider-overrides and end with the v17 fields");
@@ -165,7 +167,7 @@ void blueprintFormat(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint lamp{"Lamp", {light}};
     scene::saveGameObjectBlueprint(root.path / "lamp.fpsobj", lamp);
     const auto text = read(root.path / "lamp.fpsobj");
-    require(text.rfind("fps-game-object 5\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 6\n", 0) == 0 &&
                 text.find("component light\ntype 1\nenabled 1\ncolor 1 ") != std::string::npos,
             "v5 Blueprints write the light component");
     require(scene::loadGameObjectBlueprint(resources, "lamp.fpsobj") == lamp,
@@ -840,7 +842,7 @@ void lightFormatsV17(const TemporaryRoot &root) {
     require(lamp.castShadows, "new Point lights cast shadows like Unreal's default");
     level.save(root.path / "v17.fps");
     const auto text = read(root.path / "v17.fps");
-    require(text.rfind("fps-scene 17\n", 0) == 0 &&
+    require(text.rfind("fps-scene 18\n", 0) == 0 &&
                 text.find("\nlight 1 3 1 0.5 0.25 0.75 2 ") != std::string::npos,
             "a Sky Light is stored as light type 3");
     const auto loaded = scene::Scene::load(root.path / "v17.fps");
@@ -905,7 +907,7 @@ void blueprintFormatV5(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint skyBlueprint{"Sky", {sky}};
     scene::saveGameObjectBlueprint(root.path / "sky.fpsobj", skyBlueprint);
     const auto text = read(root.path / "sky.fpsobj");
-    require(text.rfind("fps-game-object 5\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 6\n", 0) == 0 &&
                 text.find("type 3\n") != std::string::npos &&
                 text.find("sky-source 1\n") != std::string::npos &&
                 text.find("lower-color 0.0625 0.125 0.25 1\n") != std::string::npos &&
@@ -1049,6 +1051,175 @@ void createdSkyLight() {
             "multi-edit propagates sky light fields");
 }
 
+// ADR 0053: the Directional Light's cascaded shadow map fields in scene v18 and .fpsobj v6.
+void cascadeFields(const TemporaryRoot &root) {
+    // Defaults and the shared ranges: scene validation and the renderer agree.
+    const scene::LightComponent defaults;
+    require(defaults.dynamicShadowDistance == 80 && defaults.numCascades == 3 &&
+                defaults.cascadeDistributionExponent == 3 &&
+                defaults.cascadeTransitionFraction == .1f && !scene::lightError(defaults),
+            "a new light uses Unreal-like cascade defaults: 80 m, 3 cascades, exponent 3, 0.1");
+    const renderer::CascadeSettings rendererDefaults;
+    require(rendererDefaults.count == static_cast<unsigned>(defaults.numCascades) &&
+                rendererDefaults.distance == defaults.dynamicShadowDistance &&
+                rendererDefaults.exponent == defaults.cascadeDistributionExponent &&
+                rendererDefaults.transitionFraction == defaults.cascadeTransitionFraction,
+            "the renderer's cascade defaults match the light component's");
+    const auto field = [&](auto edit) {
+        auto light = defaults;
+        edit(light);
+        const char *error = scene::lightError(light);
+        return std::string(error ? error : "");
+    };
+    require(field([](auto &l) { l.dynamicShadowDistance = .5f; }) == "dynamic-shadow-distance" &&
+                field([](auto &l) { l.dynamicShadowDistance = 2001; }) ==
+                    "dynamic-shadow-distance" &&
+                field([](auto &l) { l.dynamicShadowDistance = 2000; }).empty() &&
+                field([](auto &l) { l.dynamicShadowDistance = 1; }).empty() &&
+                field([](auto &l) { l.numCascades = 0; }) == "num-cascades" &&
+                field([](auto &l) { l.numCascades = 5; }) == "num-cascades" &&
+                field([](auto &l) { l.numCascades = 4; }).empty() &&
+                field([](auto &l) { l.cascadeDistributionExponent = .9f; }) ==
+                    "cascade-distribution-exponent" &&
+                field([](auto &l) { l.cascadeDistributionExponent = 4.1f; }) ==
+                    "cascade-distribution-exponent" &&
+                field([](auto &l) { l.cascadeTransitionFraction = -.1f; }) ==
+                    "cascade-transition-fraction" &&
+                field([](auto &l) { l.cascadeTransitionFraction = .51f; }) ==
+                    "cascade-transition-fraction" &&
+                field([](auto &l) { l.cascadeTransitionFraction = std::nanf(""); }) ==
+                    "cascade-transition-fraction",
+            "cascade fields are range checked and named");
+    for (const auto &[count, distance, exponent, transition] :
+         {std::tuple{1, 1.f, 1.f, 0.f}, std::tuple{4, 2000.f, 4.f, .5f}}) {
+        scene::LightComponent edge;
+        edge.numCascades = count;
+        edge.dynamicShadowDistance = distance;
+        edge.cascadeDistributionExponent = exponent;
+        edge.cascadeTransitionFraction = transition;
+        require(!scene::lightError(edge) &&
+                    !renderer::cascadeSettingsError(
+                        {static_cast<unsigned>(count), distance, exponent, transition}),
+                "the scene and renderer accept the same cascade range boundaries");
+    }
+
+    // Scene v18 round trip and text.
+    scene::Scene level;
+    const auto sunId =
+        level.create("Sun", {{0, 9, 0}, {1, 1, 1}}, false, {1, 1, 1, 1}, 1, 0, noCollider());
+    auto sun = scene::LightComponent{};
+    sun.type = scene::LightType::Directional;
+    sun.castShadows = true;
+    sun.atmosphereSun = true;
+    sun.dynamicShadowDistance = 150.5f;
+    sun.numCascades = 4;
+    sun.cascadeDistributionExponent = 2.5f;
+    sun.cascadeTransitionFraction = .25f;
+    level.find(sunId)->light = sun;
+    level.save(root.path / "v18.fps");
+    const auto text = read(root.path / "v18.fps");
+    require(text.rfind("fps-scene 18\n", 0) == 0 &&
+                text.find(" 150.5 4 2.5 0.25\n") != std::string::npos,
+            "scene v18 stores the four cascade fields at the end of the light record");
+    const auto loaded = scene::Scene::load(root.path / "v18.fps");
+    require(loaded.sameContent(level) && loaded.find(sunId)->light == sun,
+            "cascade fields round-trip through the scene file");
+
+    // Out-of-range values and truncated records are rejected with the field name.
+    const std::string base =
+        "fps-scene 18\nentity 4 Crate\ntransform 0 0 0 1 1 1 0 0 0\nmesh 1 1 1 1 1 1 0\n"
+        "collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0\nparent 0\nasset \"\"\n"
+        "texture \"\"\ngameobject \"\"\nweapon-overrides 0\neditor 0\ndestructible 0\n"
+        "explosive 0\nphysical-material \"\"\ncollider-overrides 0\n";
+    const auto withLight = [&](const std::string &tail) {
+        return base + "light 1 0 1 1 1 1 8 5 0 20 35 1 0.5 0.5 1 0 0.07 0.065 0.055 " + tail +
+               "\naudio 0\nend\n";
+    };
+    write(root.path / "ok18.fps", withLight("80 3 3 0.1"));
+    require(scene::Scene::load(root.path / "ok18.fps").entities().front().light->atmosphereSun,
+            "a hand-written v18 light record loads");
+    write(root.path / "distance.fps", withLight("0.5 3 3 0.1"));
+    rejects([&] { (void)scene::Scene::load(root.path / "distance.fps"); },
+            "dynamic-shadow-distance");
+    write(root.path / "cascades.fps", withLight("80 9 3 0.1"));
+    rejects([&] { (void)scene::Scene::load(root.path / "cascades.fps"); }, "num-cascades");
+    write(root.path / "exponent.fps", withLight("80 3 7 0.1"));
+    rejects([&] { (void)scene::Scene::load(root.path / "exponent.fps"); },
+            "cascade-distribution-exponent");
+    write(root.path / "transition.fps", withLight("80 3 3 0.9"));
+    rejects([&] { (void)scene::Scene::load(root.path / "transition.fps"); },
+            "cascade-transition-fraction");
+    write(root.path / "short18.fps", withLight("80 3"));
+    rejects([&] { (void)scene::Scene::load(root.path / "short18.fps"); }, "malformed light");
+    write(root.path / "float-count.fps", withLight("80 2.5 3 0.1"));
+    rejects([&] { (void)scene::Scene::load(root.path / "float-count.fps"); }, "malformed light");
+
+    // v17 migration: the light record gains the default cascade settings; `light 0` stays empty.
+    std::string v17 = base;
+    v17.replace(0, std::string("fps-scene 18").size(), "fps-scene 17");
+    write(root.path / "v17.fps",
+          v17 + "light 1 0 1 1 1 1 8 5 0 20 35 1 0.5 0.5 1 0 0.07 0.065 0.055\naudio 0\nend\n");
+    const auto migrated = scene::Scene::load(root.path / "v17.fps");
+    const auto &light = *migrated.entities().front().light;
+    require(light.type == scene::LightType::Directional && light.atmosphereSun &&
+                light.dynamicShadowDistance == 80 && light.numCascades == 3 &&
+                light.cascadeDistributionExponent == 3 && light.cascadeTransitionFraction == .1f,
+            "v17 light records migrate with the default cascade settings");
+    write(root.path / "v17-none.fps", v17 + "light 0\naudio 0\nend\n");
+    require(!scene::Scene::load(root.path / "v17-none.fps").entities().front().light,
+            "a v17 'light 0' record stays empty");
+    // A v16 scene chains 16 -> 17 -> 18.
+    std::string v16 = base;
+    v16.replace(0, std::string("fps-scene 18").size(), "fps-scene 16");
+    write(root.path / "v16c.fps", v16 + "light 1 0 1 1 1 1 8 5 0 20 35 1\naudio 0\nend\n");
+    const auto chained = scene::Scene::load(root.path / "v16c.fps").entities().front().light;
+    require(chained && chained->numCascades == 3 && chained->dynamicShadowDistance == 80,
+            "older scenes migrate through every step");
+
+    // .fpsobj v6.
+    resources::ResourceManager resources(root.path);
+    const scene::GameObjectBlueprint blueprint{"Sun", {sun}};
+    scene::saveGameObjectBlueprint(root.path / "sun6.fpsobj", blueprint);
+    const auto blueprintText = read(root.path / "sun6.fpsobj");
+    require(blueprintText.rfind("fps-game-object 6\n", 0) == 0 &&
+                blueprintText.find("dynamic-shadow-distance 150.5\n") != std::string::npos &&
+                blueprintText.find("num-cascades 4\n") != std::string::npos &&
+                blueprintText.find("cascade-distribution-exponent 2.5\n") != std::string::npos &&
+                blueprintText.find("cascade-transition-fraction 0.25\n") != std::string::npos,
+            ".fpsobj v6 writes the cascade fields");
+    require(scene::loadGameObjectBlueprint(resources, "sun6.fpsobj") == blueprint,
+            "cascade fields round-trip through a Blueprint");
+    write(root.path / "v5.fpsobj",
+          "fps-game-object 5\nname \"Old\"\ncomponent light\ntype 0\nintensity 3\n"
+          "endcomponent\n");
+    const auto old = scene::loadGameObjectBlueprint(resources, "v5.fpsobj");
+    const auto &oldLight = std::get<scene::LightComponent>(old.components.front());
+    require(oldLight.numCascades == 3 && oldLight.dynamicShadowDistance == 80 &&
+                oldLight.intensity == 3,
+            "v5 Blueprints load with the default cascade settings");
+    write(root.path / "bad-cascades.fpsobj",
+          "fps-game-object 6\nname \"Bad\"\ncomponent light\nnum-cascades 9\nendcomponent\n");
+    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "bad-cascades.fpsobj"); },
+            "light.num-cascades");
+    write(root.path / "bad-distance.fpsobj", "fps-game-object 6\nname \"Bad\"\ncomponent light\n"
+                                             "dynamic-shadow-distance 99999\nendcomponent\n");
+    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "bad-distance.fpsobj"); },
+            "light.dynamic-shadow-distance");
+    write(root.path / "future.fpsobj", "fps-game-object 7\nname \"Future\"\n");
+    rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "future.fpsobj"); },
+            "expected 1..6");
+
+    // The primary sun's fields reach the renderer through scene-lights.
+    scene::Entity entity;
+    entity.id = 1;
+    entity.light = sun;
+    const std::array<scene::Entity, 1> entities{entity};
+    const auto setup = scene::gatherLightingSetup(entities);
+    require(setup.sun && setup.sun->light->numCascades == 4 &&
+                setup.sun->light->dynamicShadowDistance == 150.5f,
+            "the primary sun exposes its cascade settings");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1067,9 +1238,11 @@ int main(int argc, char **argv) {
         directionalLightsAndSky();
         lightFormatsV17(root);
         blueprintFormatV5(root);
+        cascadeFields(root);
         iconOcclusion();
         createdSkyLight();
-        std::cout << "Light components, scene v17/.fpsobj v5/.fpsfx v2 formats, sun override, "
+        std::cout << "Light components, scene v18/.fpsobj v6/.fpsfx v2 formats, cascade fields, "
+                     "sun override, "
                      "light selection, falloff, effect lights, icon picking and occlusion, "
                      "clustered lighting, local shadows, multiple directional lights and sky "
                      "light passed\n";

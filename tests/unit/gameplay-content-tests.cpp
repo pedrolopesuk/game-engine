@@ -202,6 +202,31 @@ void destructionPresetAndSettingsFormat() {
     rejects(
         [] { (void)scene::parseProjectSettings("fps-project-settings 1\ndebris-budget 5000\n"); },
         "debris-budget");
+    {
+        // Effects scalability (ADR 0053) scales the FX pools from the project's own values.
+        scene::ProjectSettingsAsset pools;
+        pools.maxTracers = 12;
+        pools.maxFlashParts = 6;
+        pools.maxParticles = 288;
+        pools.maxDecals = 64;
+        pools.maxEffectLights = 0;
+        gameplay::GameplayContent content(pools);
+        content.setEffectPoolScale(0.25f);
+        require(content.settings().maxTracers == 3 && content.settings().maxFlashParts == 2 &&
+                    content.settings().maxParticles == 72 && content.settings().maxDecals == 16 &&
+                    content.settings().maxEffectLights == 0,
+                "Low scales the FX pools and keeps a disabled pool disabled");
+        content.setEffectPoolScale(2.0f);
+        require(content.settings().maxParticles == 576 && content.settings().maxTracers == 24,
+                "scaling is relative to the project values, not compounded");
+        content.setEffectPoolScale(1.0f);
+        require(content.settings().maxTracers == 12 && content.settings().maxParticles == 288 &&
+                    content.settings().maxDecals == 64,
+                "scale 1 restores the project pools");
+        content.setEffectPoolScale(0.001f);
+        require(content.settings().maxTracers == 1 && content.settings().maxDecals == 1,
+                "a pool that is on never scales to zero");
+    }
     require(scene::legacySurfaceMaterialPath(3) == "physics/materials/metal.fpsphysmat" &&
                 scene::legacySurfaceMaterialPath(0).empty() &&
                 scene::legacySurfaceMaterialPath(42).empty() &&

@@ -15,6 +15,8 @@ namespace fps::platform {
 
 // Engine-owned filesystem path to runtime assets/shaders; independent of working directory.
 std::filesystem::path executableDirectory();
+// Value of an environment variable, or nullopt when it is not set.
+std::optional<std::string> environmentVariable(const char *name);
 
 namespace detail {
 struct WindowAccess;
@@ -25,6 +27,15 @@ struct WindowConfig {
     int width = 1280;
     int height = 720;
     bool vulkan = false;
+};
+
+// How the window occupies the display (ADR 0053).
+enum class DisplayMode {
+    Windowed,
+    // Borderless window covering the whole display it is on.
+    Borderless,
+    // Desktop fullscreen at the display's current video mode (no mode switch).
+    Fullscreen
 };
 
 enum class WindowEventType {
@@ -73,6 +84,11 @@ class Window {
     // Editor tooling: hide/show the OS cursor (e.g. during an infinite numeric-field drag).
     void setCursorVisible(bool visible);
     void setTitle(std::string_view title);
+    // Switches between windowed, borderless and fullscreen. Leaving windowed remembers the
+    // window's position and size and returning restores them. Returns false and keeps the
+    // current mode when the platform refuses. The swapchain follows through the Resized event.
+    bool setDisplayMode(DisplayMode mode);
+    DisplayMode displayMode() const;
     void idle();
     // Editor/tooling hook for raw SDL key events (keycode, pressed). Cleared by passing nullptr.
     // State (InputState) remains engine-typed; this only exposes key transitions for UI plumbing.

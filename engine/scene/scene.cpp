@@ -135,6 +135,11 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
             const auto end = line.find_last_not_of(" \t\r");
             line = line.substr(0, end + 1) + " 0.5 0.5 0 0 0.07 0.065 0.055";
         }
+        if (fromVersion == 17 && line.rfind("light 1 ", 0) == 0) {
+            // ADR 0053: the default cascaded shadow map settings of a Directional Light.
+            const auto end = line.find_last_not_of(" \t\r");
+            line = line.substr(0, end + 1) + " 80 3 3 0.1";
+        }
         if (fromVersion == 1 && line.rfind("transform ", 0) == 0)
             line += " 0 0 0";
         if (fromVersion == 7 && line.rfind("collider ", 0) == 0) {
@@ -288,7 +293,8 @@ std::optional<ExplosiveComponent> parseExplosive(const std::string &line) {
 
 // `light 0` or `light 1 <type> <enabled> <r> <g> <b> <intensity> <radius> <source-radius>
 // <inner-cone> <outer-cone> <cast-shadows> <shadow-bias> <shadow-slope-bias> <atmosphere-sun>
-// <sky-source> <lower-r> <lower-g> <lower-b>` (ADR 0050, ADR 0051).
+// <sky-source> <lower-r> <lower-g> <lower-b> <dynamic-shadow-distance> <num-cascades>
+// <cascade-distribution-exponent> <cascade-transition-fraction>` (ADR 0050, 0051, 0053).
 std::optional<LightComponent> parseLight(const std::string &line) {
     std::istringstream input(line);
     input.imbue(std::locale::classic());
@@ -306,7 +312,9 @@ std::optional<LightComponent> parseLight(const std::string &line) {
     if (!(input >> type >> enabled >> value.color[0] >> value.color[1] >> value.color[2] >>
           value.intensity >> value.radius >> value.sourceRadius >> value.innerConeDegrees >>
           value.outerConeDegrees >> shadows >> value.shadowBias >> value.shadowSlopeBias >> sun >>
-          source >> value.lowerColor[0] >> value.lowerColor[1] >> value.lowerColor[2]) ||
+          source >> value.lowerColor[0] >> value.lowerColor[1] >> value.lowerColor[2] >>
+          value.dynamicShadowDistance >> value.numCascades >> value.cascadeDistributionExponent >>
+          value.cascadeTransitionFraction) ||
         !(input >> std::ws).eof() || type < 0 || type > static_cast<int>(LightType::Sky) ||
         (enabled != 0 && enabled != 1) || (shadows != 0 && shadows != 1) ||
         (sun != 0 && sun != 1) || source < 0 ||
@@ -844,7 +852,9 @@ void Scene::save(const std::filesystem::path &path) const {
                  << l->outerConeDegrees << ' ' << (l->castShadows ? 1 : 0) << ' ' << l->shadowBias
                  << ' ' << l->shadowSlopeBias << ' ' << (l->atmosphereSun ? 1 : 0) << ' '
                  << static_cast<int>(l->skySource) << ' ' << l->lowerColor[0] << ' '
-                 << l->lowerColor[1] << ' ' << l->lowerColor[2];
+                 << l->lowerColor[1] << ' ' << l->lowerColor[2] << ' ' << l->dynamicShadowDistance
+                 << ' ' << l->numCascades << ' ' << l->cascadeDistributionExponent << ' '
+                 << l->cascadeTransitionFraction;
         }
         text << '\n';
         text << "audio " << (entity.audio ? 1 : 0);

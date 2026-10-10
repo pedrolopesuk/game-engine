@@ -179,9 +179,18 @@ int main(int argc, char **argv) {
             require(original.textureUploads == 1, "scene must upload one shared texture");
             require(original.framePasses == 5, "frame graph must run sun shadow, local shadows, "
                                                "scene, HUD and composite without editor UI");
-            require(original.shadowDrawCalls == original.drawCalls &&
+            require(original.sunCascades == 3 &&
+                        original.shadowDrawCalls == original.drawCalls * original.sunCascades &&
                         original.shadowPassMilliseconds > 0,
-                    "sun pass must draw every starter mesh and expose its record time");
+                    "sun pass must draw every starter mesh into each of the three cascades and "
+                    "expose its record time");
+            {
+                int windowWidth = 0, windowHeight = 0;
+                require(SDL_GetWindowSizeInPixels(native, &windowWidth, &windowHeight) &&
+                            original.renderWidth == static_cast<unsigned>(windowWidth) &&
+                            original.renderHeight == static_cast<unsigned>(windowHeight),
+                        "the scene renders at the window size by default");
+            }
             require(original.graphBarriers >= original.presentedFrames,
                     "every frame must record the graph's scene-color -> shader-read barrier");
             std::vector<std::uint8_t> uiPixels(4 * 4 * 4, 255);
@@ -244,6 +253,9 @@ int main(int argc, char **argv) {
             shadowCamera.position = {0, 6, 6};
             shadowCamera.pitch = -.75f;
             renderer.setCamera(shadowCamera);
+            renderFrames(window, renderer, 1);
+            require(renderer.statistics().shadowDrawCalls >= 2,
+                    "sun cascades must draw the plane and the caster");
             const auto capture = [&](fps::core::Vec3 point) {
                 const auto uv = projectToNormalizedScreen(shadowCamera, point, 1280.0f / 720.0f);
                 require(uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1,
@@ -255,10 +267,275 @@ int main(int argc, char **argv) {
             renderFrames(window, renderer, 3);
             const auto shadowPixel = capture({-.5f, .051f, 0});
             const auto litPixel = capture({2.5f, .051f, 0});
-            require(renderer.statistics().shadowDrawCalls == 2,
-                    "sun depth pass must include the plane and static caster");
+            require(renderer.statistics().shadowDrawCalls == 0 &&
+                        renderer.statistics().sunShadowCachedCascades ==
+                            renderer.statistics().sunCascades,
+                    "a static scene seen from a still camera reuses every cached sun cascade");
             require(luminance(shadowPixel) + .02f < luminance(litPixel),
                     "pixel under the cube's sun shadow must be darker than lit floor");
+            // ADR 0053 cascaded sun shadows, scalability and video settings. A large plane with a
+            // caster near the camera and another ~53 m away: both shadows must resolve (by
+            // different cascades), the per-light cascade fields and the Shadows level must bound
+            // them, and snapped cascades must stay cached while the camera creeps.
+            {
+                using fps::renderer::QualityLevel;
+                int pixelWidth = 0, pixelHeight = 0;
+                require(SDL_GetWindowSizeInPixels(native, &pixelWidth, &pixelHeight) &&
+                            pixelWidth > 0 && pixelHeight > 0,
+                        "cascade test needs the window size");
+                const float aspect =
+                    static_cast<float>(pixelWidth) / static_cast<float>(pixelHeight);
+                fps::scene::Scene cascadeScene;
+                cascadeScene.create("floor", {{0, 0, -20}, {200, .1f, 200}}, true, {1, 1, 1, 1}, 1,
+                                    0);
+                cascadeScene.create("near-caster", {{0, .55f, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1,
+                                    0);
+                cascadeScene.create("far-caster", {{0, .55f, -45}, {1, 1, 1}}, true, {1, 1, 1, 1},
+                                    1, 0);
+                renderer.setWorldLighting(testLighting);
+                renderer.setScenario(cascadeScene.entities());
+                fps::core::Camera cascadeCamera;
+                cascadeCamera.position = {0, 3, 8};
+                cascadeCamera.yaw = 0;
+                cascadeCamera.pitch = -.2f;
+                renderer.setCamera(cascadeCamera);
+                renderFrames(window, renderer, 3);
+                const auto sampleAt = [&](fps::core::Vec3 point) {
+                    const auto uv = projectToNormalizedScreen(cascadeCamera, point, aspect);
+                    require(uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1,
+                            "cascade comparison floor point must be on screen");
+                    renderer.requestScenePixelReadback(uv[0], uv[1]);
+                    renderFrames(window, renderer, 1);
+                    return luminance(renderer.readScenePixel());
+                };
+                // The same floor pixels, unshadowed: the checker albedo cancels in every ratio.
+                const fps::core::Vec3 nearPoint{-1.0f, .051f, 0}, farPoint{-1.0f, .051f, -45};
+                fps::scene::WorldLighting unshadowedSun = testLighting;
+                unshadowedSun.castShadows = false;
+                renderer.setWorldLighting(unshadowedSun);
+                renderFrames(window, renderer, 3);
+                const float nearBase = sampleAt(nearPoint);
+                const float farBase = sampleAt(farPoint);
+                renderer.setWorldLighting(testLighting);
+                renderFrames(window, renderer, 3);
+                require(renderer.statistics().sunCascades == 3,
+                        "the default sun uses three cascades");
+                require(sampleAt(nearPoint) < nearBase * .5f,
+                        "the near cascade resolves the near caster's shadow");
+                require(sampleAt(farPoint) < farBase * .5f,
+                        "a far cascade resolves the 45 m caster's shadow");
+
+                // Per-light cascade fields: a Directional Light 30 m shadow distance leaves the
+                // far caster unshadowed but keeps the near one, and its count sets the cascades.
+                const auto withSun = [&](int cascades, float distance, bool shadows = true) {
+                    auto lit = cascadeScene;
+                    const auto id =
+                        lit.create("sun", {{0, 20, 0}, {1, 1, 1}, {0, 0, -.785398f}}, false,
+                                   {1, 1, 1, 1}, 1, 0, fps::scene::disabledCollider());
+                    fps::scene::LightComponent sun;
+                    sun.type = fps::scene::LightType::Directional;
+                    sun.intensity = 1.5f;
+                    sun.castShadows = shadows;
+                    sun.numCascades = cascades;
+                    sun.dynamicShadowDistance = distance;
+                    lit.find(id)->light = sun;
+                    renderer.setScenario(lit.entities());
+                    renderFrames(window, renderer, 3);
+                };
+                withSun(2, 30);
+                require(renderer.statistics().sunCascades == 2, "Num Cascades follows the light");
+                require(sampleAt(nearPoint) < nearBase * .5f,
+                        "inside Dynamic Shadow Distance the shadow is drawn");
+                require(std::abs(sampleAt(farPoint) - farBase) < .02f,
+                        "beyond Dynamic Shadow Distance there is no sun shadow");
+                withSun(4, 100);
+                require(renderer.statistics().sunCascades == 3,
+                        "High caps the light's four cascades at three");
+                require(sampleAt(farPoint) < farBase * .5f,
+                        "a longer Dynamic Shadow Distance reaches the far caster");
+                renderer.setQuality(fps::renderer::resolveQuality(
+                    fps::renderer::scalabilityPreset(QualityLevel::Epic)));
+                renderFrames(window, renderer, 3);
+                require(renderer.statistics().sunCascades == 4,
+                        "Epic allows the light's four cascades");
+                require(sampleAt(farPoint) < farBase * .5f && sampleAt(nearPoint) < nearBase * .5f,
+                        "four cascades resolve both shadows");
+                renderer.setQuality(fps::renderer::resolveQuality(
+                    fps::renderer::scalabilityPreset(QualityLevel::High)));
+
+                // The Shadows level caps the cascades and scales the distance.
+                renderer.setQuality(fps::renderer::resolveQuality(
+                    fps::renderer::scalabilityPreset(QualityLevel::Low)));
+                // Low also drops sky reflections, so it needs its own unshadowed baseline.
+                withSun(4, 100, false);
+                const float lowNearBase = sampleAt(nearPoint);
+                const float lowFarBase = sampleAt(farPoint);
+                withSun(4, 100, true);
+                require(renderer.statistics().sunCascades == 1, "Low allows a single sun cascade");
+                require(sampleAt(nearPoint) < lowNearBase * .5f,
+                        "Low still shadows the near caster");
+                require(std::abs(sampleAt(farPoint) - lowFarBase) < .02f,
+                        "Low halves the shadow distance below the far caster");
+                for (const auto level : {QualityLevel::Cinematic, QualityLevel::Epic,
+                                         QualityLevel::Medium, QualityLevel::High}) {
+                    renderer.setQuality(
+                        fps::renderer::resolveQuality(fps::renderer::scalabilityPreset(level)));
+                    renderFrames(window, renderer, 3);
+                }
+                require(renderer.quality() ==
+                                fps::renderer::resolveQuality(
+                                    fps::renderer::scalabilityPreset(QualityLevel::High)) &&
+                            renderer.statistics().sunCascades == 3,
+                        "restoring High restores three cascades");
+
+                // Snapped cascades stay cached while the camera creeps by a couple of centimetres.
+                withSun(3, 80);
+                int fullyCached = 0, mostlyCached = 0;
+                for (int step = 0; step < 40; ++step) {
+                    cascadeCamera.position.x += .0005f;
+                    renderer.setCamera(cascadeCamera);
+                    renderFrames(window, renderer, 1);
+                    const auto cached = renderer.statistics().sunShadowCachedCascades;
+                    fullyCached += cached == 3;
+                    mostlyCached += cached >= 2;
+                }
+                require(fullyCached >= 30 && mostlyCached >= 37,
+                        "sub-texel camera movement keeps the texel-snapped cascades cached");
+                // A real move (eight metres) re-renders the cascades.
+                cascadeCamera.position.x += 8.f;
+                renderer.setCamera(cascadeCamera);
+                renderFrames(window, renderer, 1);
+                require(renderer.statistics().sunShadowCachedCascades < 3 &&
+                            renderer.statistics().shadowDrawCalls > 0,
+                        "moving the camera re-renders the cascades that moved");
+                cascadeCamera.position.x -= 8.f;
+                renderer.setCamera(cascadeCamera);
+                renderFrames(window, renderer, 2);
+
+                // Hybrid cache: a moving caster (no static collider) shares the cascades with the
+                // static scene. The static casters are cached per cascade and copied in; only
+                // the mover is redrawn each frame, and both shadows resolve.
+                const fps::core::Vec3 moverPoint{-5.0f, .051f, 0};
+                renderer.setScenario(cascadeScene.entities());
+                renderFrames(window, renderer, 3);
+                const float moverBase = sampleAt(moverPoint);
+                auto mixed = cascadeScene;
+                const auto moverId =
+                    mixed.create("mover", {{-4, .55f, 0}, {1, 1, 1}}, true, {1, 1, 1, 1}, 1, 0,
+                                 fps::scene::disabledCollider());
+                renderer.setScenario(mixed.entities());
+                renderFrames(window, renderer, 1);
+                require(renderer.statistics().sunShadowStaticRenders >=
+                            renderer.statistics().sunCascades - 1,
+                        "the first frame with a mover builds the static caster caches");
+                for (int step = 1; step <= 6; ++step) {
+                    mixed.find(moverId)->transform.position = {-4, .55f,
+                                                               .01f * static_cast<float>(step)};
+                    renderer.setScenario(mixed.entities());
+                    renderFrames(window, renderer, 1);
+                    const auto moving = renderer.statistics();
+                    require(moving.sunShadowStaticRenders == 0 &&
+                                moving.sunShadowCachedCascades == 0 &&
+                                moving.shadowDrawCalls >= 1 &&
+                                moving.shadowDrawCalls <= moving.sunCascades,
+                            "a moving caster redraws only itself; the static casters come from the "
+                            "cache");
+                }
+                mixed.find(moverId)->transform.position = {-4, .55f, 0};
+                renderer.setScenario(mixed.entities());
+                renderFrames(window, renderer, 2);
+                require(sampleAt(nearPoint) < nearBase * .5f,
+                        "the cached static shadow survives the copy next to a mover");
+                require(sampleAt(moverPoint) < moverBase * .5f,
+                        "the mover's own shadow is added on top of the cached static shadows");
+                renderer.setScenario(cascadeScene.entities());
+                renderFrames(window, renderer, 3);
+
+                // Resolution scale: the scene renders smaller, the shadows still resolve and the
+                // composite resamples without validation complaints.
+                renderer.setResolutionScale(50);
+                renderFrames(window, renderer, 3);
+                require(renderer.statistics().renderWidth ==
+                                (static_cast<unsigned>(pixelWidth) + 1) / 2 &&
+                            renderer.statistics().renderHeight ==
+                                (static_cast<unsigned>(pixelHeight) + 1) / 2,
+                        "r.ScreenPercentage 50 halves the scene target");
+                require(sampleAt(nearPoint) < nearBase * .5f,
+                        "the half-resolution scene still shows the sun shadow");
+                renderer.setResolutionScale(100);
+                renderFrames(window, renderer, 3);
+                require(renderer.statistics().renderWidth == static_cast<unsigned>(pixelWidth),
+                        "100 percent restores the full-size scene target");
+                bool badScale = false;
+                try {
+                    renderer.setResolutionScale(10);
+                } catch (const std::invalid_argument &) {
+                    badScale = true;
+                }
+                require(badScale && renderer.resolutionScale() == 100,
+                        "an out-of-range resolution scale is rejected");
+                auto unusable = renderer.quality();
+                unusable.maxCascades = 0;
+                bool badQuality = false;
+                try {
+                    renderer.setQuality(unusable);
+                } catch (const std::invalid_argument &) {
+                    badQuality = true;
+                }
+                require(badQuality && renderer.quality().maxCascades == 3,
+                        "unusable quality values are rejected and leave the active ones");
+
+                // Frame-rate limit.
+                renderer.setMaxFps(60);
+                const auto limitStart = std::chrono::steady_clock::now();
+                renderFrames(window, renderer, 20);
+                const auto limited = std::chrono::steady_clock::now() - limitStart;
+                require(limited >= std::chrono::milliseconds(300) && renderer.maxFps() == 60,
+                        "t.MaxFPS 60 paces 20 frames to at least ~0.33 s");
+                renderer.setMaxFps(0);
+                bool badFps = false;
+                try {
+                    renderer.setMaxFps(-1);
+                } catch (const std::invalid_argument &) {
+                    badFps = true;
+                }
+                require(badFps && renderer.maxFps() == 0,
+                        "a negative frame-rate limit is rejected");
+
+                // GPU timestamps report the shadow, scene and present passes.
+                renderFrames(window, renderer, 4);
+                const auto timing = renderer.statistics();
+                require(timing.gpuSceneMilliseconds + timing.gpuShadowMilliseconds +
+                                timing.gpuPresentMilliseconds >
+                            0,
+                        "GPU pass timings are reported");
+
+                // Global Illumination off flattens the hemispheric ambient.
+                fps::scene::WorldLighting ambientOnly = testLighting;
+                ambientOnly.sunIntensity = 0;
+                ambientOnly.castShadows = false;
+                renderer.setWorldLighting(ambientOnly);
+                renderer.setScenario(cascadeScene.entities());
+                renderFrames(window, renderer, 3);
+                const float hemispheric = sampleAt({2.5f, .051f, 0});
+                auto flat = fps::renderer::scalabilityPreset(QualityLevel::High);
+                flat[fps::renderer::ScalabilityGroup::GlobalIllumination] = QualityLevel::Low;
+                renderer.setQuality(fps::renderer::resolveQuality(flat));
+                renderFrames(window, renderer, 3);
+                const float flatAmbient = sampleAt({2.5f, .051f, 0});
+                require(flatAmbient < hemispheric * .92f && flatAmbient > hemispheric * .75f,
+                        "Global Illumination Off uses a flat ambient (mean of sky and ground)");
+                renderer.setQuality(fps::renderer::resolveQuality(
+                    fps::renderer::scalabilityPreset(QualityLevel::High)));
+                renderer.setWorldLighting(testLighting);
+                renderFrames(window, renderer, 3);
+                require(renderer.statistics().validationErrors == 0 &&
+                            renderer.statistics().validationWarnings == 0,
+                        "cascades, scalability and video settings must stay validation-clean");
+                renderer.setCamera(shadowCamera);
+                renderer.setScenario(shadowScene.entities());
+                renderFrames(window, renderer, 2);
+            }
             // ADR 0050 local lights: each comparison reads the same floor pixel with and without
             // the light, so the checker albedo cancels out and only the light's contribution
             // remains. The sun is off so local lights are the only direct light.

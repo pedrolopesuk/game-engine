@@ -33,7 +33,7 @@ class PackageSmokeTests(unittest.TestCase):
             self.assertEqual(package.returncode, 0, package.stdout + package.stderr)
             self.assertTrue((output / "fps_sandbox.exe").is_file())
             for shader in (
-                "scene.vert.spv", "scene.frag.spv", "shadow.vert.spv", "local-shadow.vert.spv", "sky.vert.spv",
+                "scene.vert.spv", "scene.frag.spv", "local-shadow.vert.spv", "sky.vert.spv",
                 "sky.frag.spv", "overlay.vert.spv", "overlay.frag.spv", "ui.vert.spv",
                 "ui.frag.spv", "composite.vert.spv", "composite.frag.spv",
             ):

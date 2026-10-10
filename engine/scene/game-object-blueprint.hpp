@@ -18,7 +18,9 @@ namespace fps::scene {
 // v4 (ADR 0050) adds the `light` component; v3 documents migrate unchanged. v5 (ADR 0051) adds
 // the light fields shadow-bias, shadow-slope-bias, atmosphere-sun, sky-source and lower-color and
 // the `sky` light type; v4 documents migrate unchanged (omitted fields keep their defaults).
-inline constexpr std::uint32_t gameObjectFormatVersion = 5;
+// v6 (ADR 0053) adds the light fields dynamic-shadow-distance, num-cascades,
+// cascade-distribution-exponent and cascade-transition-fraction; v5 documents migrate unchanged.
+inline constexpr std::uint32_t gameObjectFormatVersion = 6;
 
 struct GameObjectBlueprint {
     std::string displayName;

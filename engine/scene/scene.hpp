@@ -122,7 +122,10 @@ class Scene {
     // `audio 0` = none, inherit the Blueprint's component); v15 migrates to both `0` records.
     // v17 (ADR 0051) appends `<shadow-bias> <shadow-slope-bias> <atmosphere-sun> <sky-source>
     // <lower-r> <lower-g> <lower-b>` to a present `light` record; v16 migrates with the defaults.
-    static constexpr std::uint32_t formatVersion = 17;
+    // v18 (ADR 0053) appends `<dynamic-shadow-distance> <num-cascades>
+    // <cascade-distribution-exponent> <cascade-transition-fraction>` to a present `light` record;
+    // v17 migrates with the defaults `80 3 3 0.1`.
+    static constexpr std::uint32_t formatVersion = 18;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

@@ -177,7 +177,7 @@ foreach(shader scene overlay ui composite sky)
         list(APPEND FPS_SHADER_OUTPUTS "${output}")
     endforeach()
 endforeach()
-foreach(depthShader shadow local-shadow)
+foreach(depthShader local-shadow)
 set(output "${CMAKE_BINARY_DIR}/shaders/${depthShader}.vert.spv")
 add_custom_command(OUTPUT "${output}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/shaders"
@@ -190,7 +190,8 @@ endforeach()
 add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
 # Graphics-API-free frame graph: pass ordering, culling and resource state transitions.
 add_library(fps_frame_graph STATIC engine/renderer/frame-graph.cpp
-    engine/renderer/post-process.cpp engine/renderer/lighting.cpp)
+    engine/renderer/post-process.cpp engine/renderer/lighting.cpp engine/renderer/cascades.cpp
+    engine/renderer/scalability.cpp)
 target_include_directories(fps_frame_graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_frame_graph PUBLIC cxx_std_20)
 target_link_libraries(fps_frame_graph PUBLIC fps_core)
@@ -213,6 +214,15 @@ target_compile_features(fps_scene PUBLIC cxx_std_20)
 target_link_libraries(fps_scene PUBLIC fps_core)
 set_target_properties(fps_scene PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_scene)
+
+# Video / user settings (ADR 0053): user.fpsvideo, Unreal-named console variables, settings menu
+# model. No Vulkan; the editor and the sandbox apply the result to the renderer and window.
+add_library(fps_video_settings STATIC engine/renderer/video-settings.cpp)
+target_include_directories(fps_video_settings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_video_settings PUBLIC cxx_std_20)
+target_link_libraries(fps_video_settings PUBLIC fps_frame_graph PRIVATE fps_scene)
+set_target_properties(fps_video_settings PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_video_settings)
 
 add_library(fps_script STATIC engine/script/script.cpp)
 target_include_directories(fps_script PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -262,7 +272,8 @@ fps_target_warnings(fps_physics)
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
     gameplay/fps/body-sync.cpp gameplay/fps/destruction.cpp gameplay/fps/gameplay-content.cpp
     engine/gameplay/gameplay-tags.cpp)
-target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation)
+target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation
+    PRIVATE fps_frame_graph)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
@@ -284,7 +295,7 @@ add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
 target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input
     fps_character fps_weapon_audio)
-target_link_libraries(fps_application PRIVATE fps_navigation)
+target_link_libraries(fps_application PRIVATE fps_navigation fps_video_settings)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
 
@@ -310,7 +321,7 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
     fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character fps_weapon_audio
-    fps_imgui fps_input SDL3::SDL3-static)
+    fps_imgui fps_input fps_video_settings SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
@@ -421,6 +432,14 @@ if(BUILD_TESTING)
     target_link_libraries(fps_lighting_tests PRIVATE fps_frame_graph)
     fps_target_warnings(fps_lighting_tests)
     add_test(NAME renderer.lighting COMMAND fps_lighting_tests)
+    add_executable(fps_cascade_tests tests/unit/cascade-tests.cpp)
+    target_link_libraries(fps_cascade_tests PRIVATE fps_frame_graph)
+    fps_target_warnings(fps_cascade_tests)
+    add_test(NAME renderer.cascades COMMAND fps_cascade_tests)
+    add_executable(fps_video_settings_tests tests/unit/video-settings-tests.cpp)
+    target_link_libraries(fps_video_settings_tests PRIVATE fps_video_settings)
+    fps_target_warnings(fps_video_settings_tests)
+    add_test(NAME renderer.video-settings COMMAND fps_video_settings_tests)
     add_executable(fps_image_tests tests/unit/image-tests.cpp)
     target_link_libraries(fps_image_tests PRIVATE fps_resources)
     add_dependencies(fps_image_tests fps_assets)

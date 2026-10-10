@@ -6,7 +6,8 @@ layout(push_constant) uniform Post {
     float contrast;
     float saturation;
     float vignette;
-    vec2 inverseExtent;
+    vec2 inverseExtent;       // 1 / scene target size (FXAA texel)
+    vec2 outputInverseExtent; // 1 / swapchain size (output pixel to uv)
     int tonemapper;
     int fxaa;
     int outputIsSrgb;
@@ -64,7 +65,7 @@ vec3 linearToSrgb(vec3 value) {
 }
 
 void main() {
-    vec2 uv = gl_FragCoord.xy * post.inverseExtent;
+    vec2 uv = gl_FragCoord.xy * post.outputInverseExtent;
     vec3 value = post.fxaa != 0 ? fxaa(uv) : texture(sceneColor, uv).rgb;
     if (post.exposure != 1.0)
         value *= post.exposure;
@@ -80,7 +81,7 @@ void main() {
     if (post.contrast != 1.0)
         value = (value - 0.5) * post.contrast + 0.5;
     if (post.vignette > 0.0) {
-        vec2 centered = gl_FragCoord.xy * post.inverseExtent * 2.0 - 1.0;
+        vec2 centered = uv * 2.0 - 1.0;
         value *= 1.0 - post.vignette * clamp(dot(centered, centered) * 0.5, 0.0, 1.0);
     }
     value = clamp(value, 0.0, 1.0);

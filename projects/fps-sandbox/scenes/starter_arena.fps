@@ -1,4 +1,4 @@
-fps-scene 17
+fps-scene 18
 world-post 1 2 1.08 1 0 1
 world-physics -9.81 1.225
 world-light 0.25 0.42 0.88 1 0.9 0.78 1.35 1 0.34 0.4 0.5 0.27 0.26 0.24 0.6 0.74 0.9 0.08 0.22 0.43
@@ -1138,7 +1138,7 @@ destructible 0
 explosive 0
 physical-material ""
 collider-overrides 0
-light 1 1 1 1 0.55 0.28 6 5 0.05 20 35 0 0.5 0.5 0 0 0.07 0.065 0.055
+light 1 1 1 1 0.55 0.28 6 5 0.05 20 35 0 0.5 0.5 0 0 0.07 0.065 0.055 80 3 3 0.1
 audio 0
 end
 entity 68 TargetSpotlight

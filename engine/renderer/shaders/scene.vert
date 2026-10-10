@@ -4,12 +4,11 @@ layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 uv;
 layout(set = 1, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
-    mat4 lightViewProjection;
     vec4 sunDirectionIntensity;
     vec4 sunColorShadow;
     vec4 skyAmbient;
     vec4 groundAmbient;
-    vec4 shadowParameters;
+    vec4 qualityParameters;
     vec4 horizonColor;
     vec4 zenithColor;
     vec4 cameraForward;

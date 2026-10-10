@@ -19,10 +19,8 @@ struct Bounds {
 // Grows world-space bounds by an axis-aligned box centered at `center`.
 void includeBox(std::optional<Bounds> &bounds, core::Vec3 center, core::Vec3 halfExtents);
 
-// Stable orthographic sun matrix enclosing the input bounds. Its XY center is snapped to shadow
-// texels so sub-texel camera/object motion cannot crawl the shadow projection.
-core::Mat4 lightViewProjection(core::Vec3 direction, const Bounds &bounds,
-                               unsigned shadowMapResolution);
+// The sun is shadowed by cascaded maps (cascades.hpp, ADR 0053); `Bounds` still
+// describes the scene extent that sets how far casters outside a cascade may lie.
 
 // Clustered-forward local light (ADR 0050, ADR 0051) in renderer terms: world position, travel
 // direction (spot only), linear colour and intensity, attenuation radius, source radius and spot

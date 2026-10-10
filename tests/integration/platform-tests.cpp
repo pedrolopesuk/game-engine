@@ -188,6 +188,25 @@ int main() {
         options.render = false;
         fps::core::runApplication(options);
         fps::core::runApplication(options);
+        {
+            // Display modes (ADR 0053), in a window of their own because a mode switch queues
+            // window events asynchronously. A refused switch keeps the mode; windowed always
+            // returns.
+            fps::platform::Window modeWindow({"display mode test", 320, 240});
+            require(modeWindow.displayMode() == fps::platform::DisplayMode::Windowed &&
+                        modeWindow.setDisplayMode(fps::platform::DisplayMode::Windowed),
+                    "windows start windowed");
+            for (const auto mode :
+                 {fps::platform::DisplayMode::Borderless, fps::platform::DisplayMode::Fullscreen}) {
+                const bool switched = modeWindow.setDisplayMode(mode);
+                require(modeWindow.displayMode() ==
+                            (switched ? mode : fps::platform::DisplayMode::Windowed),
+                        "a failed display mode switch must keep the current mode");
+                require(modeWindow.setDisplayMode(fps::platform::DisplayMode::Windowed) &&
+                            modeWindow.displayMode() == fps::platform::DisplayMode::Windowed,
+                        "returning to windowed must succeed");
+            }
+        }
         require(SDL_WasInit(SDL_INIT_VIDEO) == 0, "repeated applications must release video");
         std::cout << "Platform lifecycle and event checks passed\n";
         return 0;

@@ -1,6 +1,7 @@
 #include "gameplay/fps/gameplay-content.hpp"
 
 #include "engine/physics/world.hpp"
+#include "engine/renderer/scalability.hpp"
 #include "engine/resources/resource-manager.hpp"
 
 #include <algorithm>
@@ -39,6 +40,17 @@ GameplayContent::GameplayContent(scene::ProjectSettingsAsset settings)
     const auto errors = scene::validate(projectSettings);
     if (!errors.empty())
         throw std::invalid_argument("project settings invalid: " + errors.front());
+}
+
+void GameplayContent::setEffectPoolScale(float scale) {
+    if (!effectPoolBaseline)
+        effectPoolBaseline = projectSettings;
+    const auto &base = *effectPoolBaseline;
+    projectSettings.maxTracers = renderer::scaleEffectPool(base.maxTracers, scale, 256);
+    projectSettings.maxFlashParts = renderer::scaleEffectPool(base.maxFlashParts, scale, 64);
+    projectSettings.maxParticles = renderer::scaleEffectPool(base.maxParticles, scale, 4096);
+    projectSettings.maxDecals = renderer::scaleEffectPool(base.maxDecals, scale, 1024);
+    projectSettings.maxEffectLights = renderer::scaleEffectPool(base.maxEffectLights, scale, 64);
 }
 
 std::uint32_t GameplayContent::addMaterial(const std::string &path,
