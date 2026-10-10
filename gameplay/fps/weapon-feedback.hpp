@@ -1,11 +1,11 @@
 #pragma once
 
+#include "engine/audio/sound-cues.hpp"
 #include "engine/core/camera.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/vfx/effects.hpp"
 #include "gameplay/fps/combat.hpp"
-#include "gameplay/fps/effects.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
-#include "gameplay/fps/sound-cues.hpp"
 
 #include <array>
 #include <cstdint>
@@ -58,22 +58,22 @@ class WeaponFeedback {
     // seconds throw std::invalid_argument; zero seconds (paused) keeps everything frozen.
     void advance(const FeedbackView &view, float seconds);
     // Plays another system's effect (destruction dust, explosions) through the same pools.
-    void spawn(const EffectSpawn &request);
+    void spawn(const vfx::EffectSpawn &request);
     // Adds explosion shake for a viewer at the last camera position (linear falloff).
     void addShake(core::Vec3 center, float energy, float radius);
     void reset();
 
     // Pooled renderable entities for this frame; storage is reused between frames.
     const std::vector<scene::Entity> &entities();
-    std::span<const SoundRequest> sounds() const;
+    std::span<const audio::SoundRequest> sounds() const;
     CameraShake shake() const;
     // Seconds the crosshair hit marker should stay visible (0 when no recent target hit).
     float hitMarkerSeconds() const;
 
-    EffectSystem &effects() {
+    vfx::EffectSystem &effects() {
         return system;
     }
-    const EffectSystem &effects() const {
+    const vfx::EffectSystem &effects() const {
         return system;
     }
     std::size_t activeTracers() const {
@@ -102,7 +102,7 @@ class WeaponFeedback {
     };
 
     std::shared_ptr<const GameplayContent> content;
-    EffectSystem system;
+    vfx::EffectSystem system;
     Binding binding;
     std::unordered_map<std::uint64_t, bool> movable;
     core::Vec3 listener;

@@ -279,7 +279,8 @@ set_target_properties(fps_game_objects PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_game_objects)
 
 add_library(fps_animation STATIC engine/animation/animation-system.cpp
-    engine/animation/animation-graph.cpp)
+    engine/animation/animation-graph.cpp engine/animation/pose-math.cpp
+    engine/animation/rotation-frame.cpp)
 target_include_directories(fps_animation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_animation PUBLIC cxx_std_20)
 target_link_libraries(fps_animation PUBLIC fps_resources fps_scene)
@@ -294,39 +295,54 @@ target_link_libraries(fps_audio PUBLIC fps_resources PRIVATE miniaudio)
 set_target_properties(fps_audio PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_audio)
 
-add_library(fps_physics STATIC engine/physics/world.cpp)
+add_library(fps_physics STATIC engine/physics/world.cpp engine/physics/body-sync.cpp)
 target_include_directories(fps_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_physics PUBLIC cxx_std_20)
 target_link_libraries(fps_physics PUBLIC fps_core fps_scene PRIVATE Jolt)
 set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
-add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
-    gameplay/fps/body-sync.cpp gameplay/fps/destruction.cpp gameplay/fps/gameplay-content.cpp
-    engine/gameplay/gameplay-tags.cpp)
-target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_game_objects fps_navigation
-    PRIVATE fps_frame_graph)
+add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
+    engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp)
+target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_gameplay PUBLIC cxx_std_20)
+target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene)
+set_target_properties(fps_gameplay PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_gameplay)
+
+add_library(fps_vfx STATIC engine/vfx/effects.cpp)
+target_include_directories(fps_vfx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_vfx PUBLIC cxx_std_20)
+target_link_libraries(fps_vfx PUBLIC fps_gameplay fps_animation fps_scene)
+set_target_properties(fps_vfx PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_vfx)
+
+add_library(fps_audio_cues STATIC engine/audio/sound-cue-player.cpp)
+target_include_directories(fps_audio_cues PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_audio_cues PUBLIC cxx_std_20)
+target_link_libraries(fps_audio_cues PUBLIC fps_audio fps_gameplay fps_resources)
+set_target_properties(fps_audio_cues PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_audio_cues)
+
+add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp)
+target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_gameplay fps_game_objects
+    fps_navigation PRIVATE fps_frame_graph)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
 # Player body/rifle presentation shared by editor Play and the sandbox (ADR 0044).
 add_library(fps_character STATIC gameplay/fps/character-presentation.cpp
-    gameplay/fps/weapon-feedback.cpp gameplay/fps/effects.cpp)
-target_link_libraries(fps_character PUBLIC fps_player fps_animation)
+    gameplay/fps/weapon-feedback.cpp)
+target_link_libraries(fps_character PUBLIC fps_player fps_animation fps_vfx)
 set_target_properties(fps_character PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_character)
-fps_optimize_hot_in_debug(Jolt fps_resources fps_animation fps_physics fps_player fps_character)
-
-# Sound Cue asset playback for weapons, impacts, destruction and explosions (ADR 0048).
-add_library(fps_weapon_audio STATIC gameplay/fps/sound-cue-player.cpp)
-target_link_libraries(fps_weapon_audio PUBLIC fps_character fps_audio fps_resources)
-set_target_properties(fps_weapon_audio PROPERTIES CXX_EXTENSIONS OFF)
-fps_target_warnings(fps_weapon_audio)
+fps_optimize_hot_in_debug(Jolt fps_resources fps_animation fps_physics fps_gameplay fps_vfx
+    fps_player fps_character)
 
 add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
 target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input
-    fps_character fps_weapon_audio)
+    fps_character fps_audio_cues)
 target_link_libraries(fps_application PRIVATE fps_navigation fps_video_settings fps_game_ui)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
@@ -352,7 +368,8 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
-    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character fps_weapon_audio
+    fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs
+    fps_character fps_audio_cues
     fps_imgui fps_input fps_video_settings fps_game_ui fps_ui SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
@@ -506,7 +523,7 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.character-presentation COMMAND fps_character_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     add_executable(fps_weapon_feedback_tests tests/unit/weapon-feedback-tests.cpp)
-    target_link_libraries(fps_weapon_feedback_tests PRIVATE fps_weapon_audio)
+    target_link_libraries(fps_weapon_feedback_tests PRIVATE fps_audio_cues fps_character)
     fps_target_warnings(fps_weapon_feedback_tests)
     add_test(NAME gameplay.weapon-feedback COMMAND fps_weapon_feedback_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
@@ -524,7 +541,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(rendering.lights PROPERTIES TIMEOUT 30)
     add_executable(fps_destruction_tests tests/unit/destruction-tests.cpp)
-    target_link_libraries(fps_destruction_tests PRIVATE fps_player)
+    target_link_libraries(fps_destruction_tests PRIVATE fps_gameplay fps_game_objects)
     fps_target_warnings(fps_destruction_tests)
     add_test(NAME gameplay.destruction COMMAND fps_destruction_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")

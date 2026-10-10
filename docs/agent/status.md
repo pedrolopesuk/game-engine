@@ -2,6 +2,23 @@
 
 ## Roadmap status — 2026-10-08
 
+- **Issue #15 — genre-agnostic gameplay framework foundation (ADR 0056, 2026-10-10):** generic
+  gameplay content loading/destruction, VFX, sound-cue playback, physics body write-back, and
+  reusable rotation-frame/quaternion/two-bone IK math now live under `engine/gameplay/`, `engine/vfx/`,
+  `engine/audio/`, `engine/physics/`, and `engine/animation/`. Destruction no longer depends on FPS
+  `CombatEvents`; the FPS Player translates hitscan impacts to the shared damage API. CMake has
+  separate `fps_gameplay`, `fps_vfx`, and `fps_audio_cues` targets. Scene/.fpsobj and gameplay asset
+  formats are unchanged. This is a shared-runtime ownership foundation, not delivery of the complete
+  framework: Pawn/Character, possession/controllers, GameMode/GameState/PlayerState, camera modes,
+  data-driven movement, `.fpsgamemode`/movement formats, editor workflows, script nodes, PlayerStart,
+  and the third-person proof remain unimplemented. Automated build/test and format results for this
+  Verification: Debug CTest **49/49**, Release CTest **49/49**, Release `--gpu-tests` **51/51**;
+  clang-format **20.1.8**, `python scripts/check-format.py`, and `git diff --check` pass.
+  **Pending human verification:** launch
+  Release `fps_editor`, open the starter project, Play, move/jump/fire/reload, Stop and confirm the
+  authored scene is preserved; then launch Release `fps_sandbox`, press Space and exercise movement,
+  weapon effects/audio and destruction. No GUI/visual check has been performed for this change.
+
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
 

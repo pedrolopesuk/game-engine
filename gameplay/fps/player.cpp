@@ -258,7 +258,10 @@ struct Player::Impl {
                 applyShotImpulses(world, events);
                 // ADR 0047: shots damage destructibles; impacts and debris advance per tick.
                 if (!destruction.empty()) {
-                    destruction.applyShots(events, weaponDamage, damageType);
+                    for (const auto &shot : events.shotEnds)
+                        if (shot.hit && shot.entity != 0)
+                            destruction.applyDamage(shot.entity, weaponDamage * shot.damageScale,
+                                                    damageType, shot.end, shot.direction);
                     destruction.step(world, static_cast<float>(core::simulationStepSeconds));
                 }
                 combatEvents.dryFire = combatEvents.dryFire || events.dryFire;

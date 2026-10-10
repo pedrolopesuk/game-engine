@@ -8,7 +8,7 @@
 #include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/scene-lights.hpp"
 #include "engine/scene/scene.hpp"
-#include "gameplay/fps/effects.hpp"
+#include "engine/vfx/effects.hpp"
 #include "projects/fps-editor/multi-edit.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
@@ -316,8 +316,8 @@ void effectLights(const std::filesystem::path &assets) {
     settings.maxEffectLights = 2;
     auto content = std::make_shared<gameplay::GameplayContent>(settings);
     const auto handle = content->addEffect("fx/flash.fpsfx", withLight);
-    gameplay::EffectSystem effects(content);
-    gameplay::EffectSpawn request;
+    vfx::EffectSystem effects(content);
+    vfx::EffectSpawn request;
     request.effect = handle;
     request.position = {1, 2, 3};
     effects.spawn(request);

@@ -1,4 +1,4 @@
-#include "gameplay/fps/destruction.hpp"
+#include "engine/gameplay/destruction.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -328,7 +328,7 @@ void Destruction::enterDamaged(Source &source, core::Vec3 point) {
         hiddenIds.push_back(source.entity.id);
     }
     if (source.links.damagedEffect) {
-        EffectSpawn spawn;
+        vfx::EffectSpawn spawn;
         spawn.effect = source.links.damagedEffect;
         spawn.position = finite(point) ? point : source.entity.transform.position;
         spawn.normal = normalized(scaled(source.hitDirection, -1), {0, 1, 0});
@@ -561,16 +561,6 @@ void Destruction::updateStructure(Source &source) {
     }
 }
 
-int Destruction::applyShots(const CombatEvents &combat, float damagePerHit, DamageType type) {
-    int landed = 0;
-    for (const auto &shot : combat.shotEnds)
-        if (shot.hit && shot.entity != 0 &&
-            applyDamage(shot.entity, damagePerHit * shot.damageScale, type, shot.end,
-                        shot.direction))
-            ++landed;
-    return landed;
-}
-
 int Destruction::applyRadialDamage(core::Vec3 center, float radius, float damage, DamageType type,
                                    float falloff) {
     if (!finite(center) || !std::isfinite(radius) || radius <= 0 || !std::isfinite(damage) ||
@@ -611,7 +601,7 @@ void Destruction::dent(Source &source) {
     source.health = source.maxHealth;
     const auto center = source.hasHit ? source.hitPoint : source.entity.transform.position;
     if (source.links.dentEffect) {
-        EffectSpawn spawn;
+        vfx::EffectSpawn spawn;
         spawn.effect = source.links.dentEffect;
         spawn.position = center;
         spawn.normal = normalized(scaled(source.hitDirection, -1), {0, 1, 0});
@@ -734,7 +724,7 @@ void Destruction::fracture(physics::World &world, Source &source) {
         ++spawned;
     }
     if (source.links.dustEffect) {
-        EffectSpawn spawn;
+        vfx::EffectSpawn spawn;
         spawn.effect = source.links.dustEffect;
         spawn.position = transform.position;
         spawn.volume = size;
@@ -836,7 +826,7 @@ void Destruction::spawnCellPiece(physics::World &world, Source &source, std::siz
                     {random(-4, 4), random(-4, 4), random(-4, 4)});
     }
     if (source.links.dustEffect) {
-        EffectSpawn spawn;
+        vfx::EffectSpawn spawn;
         spawn.effect = source.links.dustEffect;
         spawn.position = center;
         spawn.volume = source.cellSize;
@@ -936,7 +926,7 @@ void Destruction::detonate(physics::World &world, Source &source) {
         if (const auto pose = world.bodyTransform(fragment.entity.id))
             pushBody(fragment.entity.id, pose->position, fragment.entity.collider.massKg);
     if (const auto effect = content->effectHandle(explosive.effect)) {
-        EffectSpawn spawn;
+        vfx::EffectSpawn spawn;
         spawn.effect = effect;
         spawn.position = center;
         spawn.volume = {explosive.radius * .3f, explosive.radius * .2f, explosive.radius * .3f};
@@ -1067,13 +1057,13 @@ std::vector<DestructionEvent> Destruction::takeEvents() {
     return taken;
 }
 
-std::vector<SoundRequest> Destruction::takeSounds() {
+std::vector<audio::SoundRequest> Destruction::takeSounds() {
     auto taken = std::move(sounds);
     sounds.clear();
     return taken;
 }
 
-std::vector<EffectSpawn> Destruction::takeEffects() {
+std::vector<vfx::EffectSpawn> Destruction::takeEffects() {
     auto taken = std::move(effects);
     effects.clear();
     return taken;

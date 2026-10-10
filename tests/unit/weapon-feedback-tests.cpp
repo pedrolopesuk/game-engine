@@ -1,11 +1,11 @@
 #include "engine/audio/audio-system.hpp"
+#include "engine/audio/sound-cue-player.hpp"
+#include "engine/gameplay/destruction.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/vfx/effects.hpp"
 #include "gameplay/fps/combat.hpp"
-#include "gameplay/fps/destruction.hpp"
-#include "gameplay/fps/effects.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
-#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 
 #include <algorithm>
@@ -25,7 +25,10 @@
 namespace {
 
 using namespace fps::gameplay;
+using fps::audio::SoundRequest;
 using fps::core::Vec3;
+using fps::vfx::EffectSpawn;
+using fps::vfx::EffectSystem;
 namespace scene = fps::scene;
 
 void require(bool condition, const std::string &message) {
@@ -317,7 +320,7 @@ void tracerEveryAndReloadCues(const Shipped &shipped) {
 
 void soundCuesFromAssets(const std::filesystem::path &assets, const Shipped &shipped) {
     fps::resources::ResourceManager resources(assets);
-    SoundCuePlayer player(9);
+    fps::audio::SoundCuePlayer player(9);
     const auto missing = player.load(resources, shipped.content);
     require(missing.empty(), "every shipped cue clip is a valid CC0 WAV");
     const auto &content = *shipped.content;

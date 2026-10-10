@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace fps::gameplay {
+namespace fps::audio {
 
 // Presentation sound request (ADR 0048): a Sound Cue asset handle from GameplayContent plus where
 // and how loud. The cue owns its clip variations, volume/pitch ranges, attenuation, bus and
@@ -16,4 +16,4 @@ struct SoundRequest {
     float pitch = 1;
 };
 
-} // namespace fps::gameplay
+} // namespace fps::audio

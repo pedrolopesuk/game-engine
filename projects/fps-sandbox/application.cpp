@@ -2,14 +2,17 @@
 #include "engine/animation/animation-system.hpp"
 #include "engine/audio/audio-module.hpp"
 #include "engine/audio/audio-system.hpp"
+#include "engine/audio/sound-cue-player.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/modules/module-registry.hpp"
 #include "engine/navigation/navigation-system.hpp"
+#include "engine/physics/body-sync.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/renderer/video-settings.hpp"
@@ -17,12 +20,9 @@
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
 #include "engine/ui/game-ui.hpp"
-#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
 #include "gameplay/fps/player.hpp"
-#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 
@@ -326,7 +326,7 @@ void runApplication(const ApplicationOptions &options) {
         std::unordered_map<std::uint64_t, fps::audio::PlaybackHandle> emitterPlayback;
         std::shared_ptr<const resources::AudioClip> firingClip;
         gameplay::WeaponFeedback weaponFeedback;
-        gameplay::SoundCuePlayer cuePlayer;
+        audio::SoundCuePlayer cuePlayer;
         std::shared_ptr<const gameplay::GameplayContent> gameplayContent;
         std::shared_ptr<gameplay::GameplayContent> mutableContent; // Effects level (ADR 0053)
         animation::AnimationSystem animationSystem;
@@ -749,7 +749,7 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && !paused && player) {
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
-                    if (gameplay::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
+                    if (physics::applyBodyTransforms(runtimeEntities, playerFrame.bodies) > 0)
                         renderer->setScenario(runtimeEntities);
                     // ADR 0047/0048: replaced destructibles leave the runtime scene (Return
                     // restores them); damaged copies, cell runs and debris are appended with the

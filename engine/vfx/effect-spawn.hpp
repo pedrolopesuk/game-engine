@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace fps::gameplay {
+namespace fps::vfx {
 
 // One request to play an Effect asset (ADR 0048). Producers (weapon feedback, destruction,
 // explosions) only describe where; EffectSystem owns the pools. The frame vectors orient the
@@ -26,4 +26,4 @@ struct EffectSpawn {
     bool decals = true;
 };
 
-} // namespace fps::gameplay
+} // namespace fps::vfx

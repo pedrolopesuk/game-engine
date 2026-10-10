@@ -2,10 +2,10 @@
 
 #include "engine/core/camera.hpp"
 #include "engine/core/input.hpp"
+#include "engine/gameplay/destruction.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
-#include "gameplay/fps/destruction.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -47,8 +47,8 @@ struct PlayerFrame {
         std::vector<std::uint64_t> broken;
         std::vector<scene::Entity> debris;
         std::vector<DestructionEvent> events;
-        std::vector<SoundRequest> sounds;
-        std::vector<EffectSpawn> effects;
+        std::vector<audio::SoundRequest> sounds;
+        std::vector<vfx::EffectSpawn> effects;
         std::vector<ExplosionEvent> explosions;
     } destruction;
 };

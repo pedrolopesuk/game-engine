@@ -1,8 +1,8 @@
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/resources/asset-registry.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/gameplay-assets.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>

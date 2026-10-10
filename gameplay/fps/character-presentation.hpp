@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/animation/animation-system.hpp"
+#include "engine/animation/pose-math.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/scene/gameplay-assets.hpp"
@@ -50,14 +51,14 @@ core::Vec3 aimEuler(float yaw, float pitch, float roll = 0);
 // World-space unit forward for a yaw/pitch view (engine convention: yaw 0 looks down -Z).
 core::Vec3 aimForward(float yaw, float pitch);
 
-// Euler angles (X then Y then Z, matching core::modelMatrix) of a column-major rotation matrix.
-core::Vec3 eulerFromRotation(const core::Mat4 &rotation);
-
-// Analytic two-bone IK: elbow position for a chain rooted at `shoulder` with segment lengths
-// `upper` and `lower` reaching toward `target`, bending toward `pole`. The reach is clamped to
-// the chain's range; `reached` receives the wrist position actually attainable.
-core::Vec3 solveTwoBoneElbow(core::Vec3 shoulder, core::Vec3 target, core::Vec3 pole, float upper,
-                             float lower, core::Vec3 &reached);
+// Compatibility forwarding helpers; the reusable implementations live in engine/animation.
+inline core::Vec3 eulerFromRotation(const core::Mat4 &rotation) {
+    return animation::eulerFromRotation(rotation);
+}
+inline core::Vec3 solveTwoBoneElbow(core::Vec3 shoulder, core::Vec3 target, core::Vec3 pole,
+                                    float upper, float lower, core::Vec3 &reached) {
+    return animation::solveTwoBoneElbow(shoulder, target, pole, upper, lower, reached);
+}
 
 // "24 / 96" readout, "RELOADING" while reloading, "EMPTY" with no ammo left anywhere.
 std::string ammoText(const WeaponState &weapon);

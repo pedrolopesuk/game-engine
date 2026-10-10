@@ -1,11 +1,11 @@
-#include "gameplay/fps/sound-cue-player.hpp"
+#include "engine/audio/sound-cue-player.hpp"
 
 #include "engine/resources/resource-manager.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace fps::gameplay {
+namespace fps::audio {
 
 SoundCuePlayer::SoundCuePlayer(std::uint32_t seed) : state(seed ? seed : 1u) {}
 
@@ -17,8 +17,9 @@ float SoundCuePlayer::random(float low, float high) {
     return high > low ? low + (high - low) * unit : low;
 }
 
-std::vector<std::string> SoundCuePlayer::load(resources::ResourceManager &resources,
-                                              std::shared_ptr<const GameplayContent> library) {
+std::vector<std::string>
+SoundCuePlayer::load(resources::ResourceManager &resources,
+                     std::shared_ptr<const gameplay::GameplayContent> library) {
     content = std::move(library);
     std::vector<std::string> diagnostics;
     clips.assign(content ? content->cueCount() : 0, {});
@@ -60,17 +61,16 @@ std::optional<SoundCuePlayer::Resolved> SoundCuePlayer::resolve(const SoundReque
     options.minimumDistance = cue->minimumDistance;
     options.maximumDistance = cue->maximumDistance;
     options.attenuationCurve = cue->attenuation == scene::CueAttenuation::Linear
-                                   ? audio::AttenuationCurve::Linear
-                                   : audio::AttenuationCurve::InverseDistance;
-    options.bus =
-        cue->bus == scene::CueBus::Ambient ? audio::AudioBus::Ambient : audio::AudioBus::Sfx;
+                                   ? AttenuationCurve::Linear
+                                   : AttenuationCurve::InverseDistance;
+    options.bus = cue->bus == scene::CueBus::Ambient ? AudioBus::Ambient : AudioBus::Sfx;
     options.priority = cue->priority;
     options.spatial = cue->spatial;
     return resolved;
 }
 
-void SoundCuePlayer::play(audio::AudioSystem &audio, std::span<const SoundRequest> requests,
-                          std::vector<audio::PlaybackHandle> &active) {
+void SoundCuePlayer::play(AudioSystem &audio, std::span<const SoundRequest> requests,
+                          std::vector<PlaybackHandle> &active) {
     for (const auto &request : requests) {
         const auto resolved = resolve(request);
         if (!resolved)
@@ -81,4 +81,4 @@ void SoundCuePlayer::play(audio::AudioSystem &audio, std::span<const SoundReques
     }
 }
 
-} // namespace fps::gameplay
+} // namespace fps::audio

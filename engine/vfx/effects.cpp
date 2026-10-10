@@ -1,12 +1,12 @@
-#include "gameplay/fps/effects.hpp"
+#include "engine/vfx/effects.hpp"
 
-#include "gameplay/fps/character-presentation.hpp"
+#include "engine/animation/pose-math.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-namespace fps::gameplay {
+namespace fps::vfx {
 namespace {
 
 constexpr float pi = 3.14159265f;
@@ -71,7 +71,7 @@ core::Vec3 orient(core::Vec3 direction, int axis, float roll) {
         m.at(1, column) = columns[static_cast<std::size_t>(column)].y;
         m.at(2, column) = columns[static_cast<std::size_t>(column)].z;
     }
-    return eulerFromRotation(m);
+    return animation::eulerFromRotation(m);
 }
 
 std::array<float, 4> tintAt(const scene::EmitterAsset &emitter, float life,
@@ -116,8 +116,9 @@ void setEntity(scene::Entity &entity, std::uint64_t id, const std::string &mesh,
 
 } // namespace
 
-EffectSystem::EffectSystem(std::shared_ptr<const GameplayContent> content, std::uint32_t seed)
-    : library(content ? std::move(content) : std::make_shared<const GameplayContent>()),
+EffectSystem::EffectSystem(std::shared_ptr<const gameplay::GameplayContent> content,
+                           std::uint32_t seed)
+    : library(content ? std::move(content) : std::make_shared<const gameplay::GameplayContent>()),
       state(seed ? seed : 1u) {
     const auto &settings = library->settings();
     maxTracers = static_cast<std::size_t>(settings.maxTracers);
@@ -457,7 +458,7 @@ const std::vector<scene::Entity> &EffectSystem::entities() {
     return output;
 }
 
-std::span<const SoundRequest> EffectSystem::sounds() const {
+std::span<const audio::SoundRequest> EffectSystem::sounds() const {
     return frameSounds;
 }
 
@@ -494,4 +495,4 @@ std::vector<float> EffectSystem::particleLifetimes() const {
     return result;
 }
 
-} // namespace fps::gameplay
+} // namespace fps::vfx

@@ -1,10 +1,10 @@
 #pragma once
 
+#include "engine/audio/sound-cues.hpp"
 #include "engine/core/camera.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/scene/scene.hpp"
-#include "gameplay/fps/effect-spawn.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
-#include "gameplay/fps/sound-cues.hpp"
+#include "engine/vfx/effect-spawn.hpp"
 
 #include <array>
 #include <cstdint>
@@ -12,7 +12,7 @@
 #include <span>
 #include <vector>
 
-namespace fps::gameplay {
+namespace fps::vfx {
 
 // Stable render-id range for effect entities (one id per pool slot, never authored).
 inline constexpr std::uint64_t effectBaseId = 0xFFFF'FF00'0001'0000ull;
@@ -22,7 +22,7 @@ inline constexpr std::uint64_t effectBaseId = 0xFFFF'FF00'0001'0000ull;
 // no physics, GPU or audio ownership, and no heap allocation per frame once the pools are warm.
 class EffectSystem {
   public:
-    explicit EffectSystem(std::shared_ptr<const GameplayContent> content,
+    explicit EffectSystem(std::shared_ptr<const gameplay::GameplayContent> content,
                           std::uint32_t seed = 0x5EED'F00Du);
 
     // Queues an effect; emitters with a spawn delay appear when their delay elapses.
@@ -40,7 +40,7 @@ class EffectSystem {
 
     // Render entities for the current pools; storage is reused between frames.
     const std::vector<scene::Entity> &entities();
-    std::span<const SoundRequest> sounds() const;
+    std::span<const audio::SoundRequest> sounds() const;
 
     std::size_t activeTracers() const;
     std::size_t activeFlashes() const;
@@ -51,7 +51,7 @@ class EffectSystem {
     core::Vec3 tracerHead(std::size_t index) const;
     // Remaining lifetime (s) of each live particle, in pool order (tests).
     std::vector<float> particleLifetimes() const;
-    const GameplayContent &content() const {
+    const gameplay::GameplayContent &content() const {
         return *library;
     }
 
@@ -89,7 +89,7 @@ class EffectSystem {
         float delay = 0, scale = 1, roll = 0;
     };
     struct PendingSound {
-        SoundRequest request;
+        audio::SoundRequest request;
         float delay = 0;
     };
 
@@ -99,7 +99,7 @@ class EffectSystem {
     void emit(const EffectSpawn &request, const scene::EmitterAsset &emitter, float scale,
               float roll);
 
-    std::shared_ptr<const GameplayContent> library;
+    std::shared_ptr<const gameplay::GameplayContent> library;
     std::uint32_t state;
     std::size_t maxTracers, maxFlashes, maxParticles, maxDecals, maxSounds, maxLights;
     std::vector<Tracer> tracers;
@@ -109,10 +109,10 @@ class EffectSystem {
     std::vector<Light> lights;
     std::vector<PendingEmitter> pendingEmitters;
     std::vector<PendingSound> soundQueue;
-    std::vector<SoundRequest> frameSounds;
+    std::vector<audio::SoundRequest> frameSounds;
     std::vector<scene::Entity> output;
     std::size_t nextParticle = 0;
     std::size_t nextDecal = 0;
 };
 
-} // namespace fps::gameplay
+} // namespace fps::vfx

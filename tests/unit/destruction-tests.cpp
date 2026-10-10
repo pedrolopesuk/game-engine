@@ -1,10 +1,10 @@
+#include "engine/gameplay/destruction.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene.hpp"
-#include "gameplay/fps/destruction.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -306,16 +306,10 @@ void stageTransitions() {
             "the damaged copy is darkened by the preset tint");
     rig.step(1);
     require(rig.world->bodyPosition(2) && d.broken().empty(), "Damaged objects keep their body");
-    gameplay::CombatEvents combat;
-    gameplay::CombatEvents::Shot shot;
-    shot.hit = true;
-    shot.entity = 2;
-    shot.end = {0, .5f, .5f};
-    shot.direction = {0, 0, -1};
-    combat.shotEnds = {shot, shot};
-    combat.shotEnds[1].entity = 1; // the floor is not destructible
-    require(d.applyShots(combat, 60, DamageType::Bullet) == 1,
-            "only the destructible hit takes damage");
+    require(d.applyDamage(2, 60, DamageType::Bullet, {0, .5f, .5f}, {0, 0, -1}),
+            "the shot hit applies damage to the destructible");
+    require(!d.applyDamage(1, 60, DamageType::Bullet, {0, .5f, .5f}, {0, 0, -1}),
+            "a shot on the floor does not apply destructible damage");
     rig.step(1);
     require(d.stage(2) == DestructionStage::Destroyed &&
                 d.broken() == std::vector<std::uint64_t>{2},

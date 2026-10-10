@@ -1,5 +1,6 @@
 #include "gameplay/fps/character-presentation.hpp"
 
+#include "engine/animation/rotation-frame.hpp"
 #include "engine/resources/resource-manager.hpp"
 
 #include <algorithm>
@@ -56,115 +57,7 @@ core::Vec3 lerp(core::Vec3 a, core::Vec3 b, float t) {
 }
 
 // 3x3 rotation, column-major columns c[0..2].
-struct Rot {
-    std::array<core::Vec3, 3> c{core::Vec3{1, 0, 0}, core::Vec3{0, 1, 0}, core::Vec3{0, 0, 1}};
-    core::Vec3 apply(core::Vec3 v) const {
-        return add(add(scaled(c[0], v.x), scaled(c[1], v.y)), scaled(c[2], v.z));
-    }
-    Rot transposed() const {
-        Rot r;
-        r.c[0] = {c[0].x, c[1].x, c[2].x};
-        r.c[1] = {c[0].y, c[1].y, c[2].y};
-        r.c[2] = {c[0].z, c[1].z, c[2].z};
-        return r;
-    }
-};
-Rot operator*(const Rot &a, const Rot &b) {
-    Rot r;
-    for (int i = 0; i < 3; ++i)
-        r.c[i] = a.apply(b.c[i]);
-    return r;
-}
-Rot rotX(float a) {
-    Rot r;
-    r.c[1] = {0, std::cos(a), std::sin(a)};
-    r.c[2] = {0, -std::sin(a), std::cos(a)};
-    return r;
-}
-Rot rotY(float a) {
-    Rot r;
-    r.c[0] = {std::cos(a), 0, -std::sin(a)};
-    r.c[2] = {std::sin(a), 0, std::cos(a)};
-    return r;
-}
-Rot rotZ(float a) {
-    Rot r;
-    r.c[0] = {std::cos(a), std::sin(a), 0};
-    r.c[1] = {-std::sin(a), std::cos(a), 0};
-    return r;
-}
-Rot fromQuat(const std::array<float, 4> &q) {
-    const float x = q[0], y = q[1], z = q[2], w = q[3];
-    Rot r;
-    r.c[0] = {1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)};
-    r.c[1] = {2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)};
-    r.c[2] = {2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)};
-    return r;
-}
-std::array<float, 4> toQuat(const Rot &r) {
-    const float m00 = r.c[0].x, m11 = r.c[1].y, m22 = r.c[2].z;
-    const float m01 = r.c[1].x, m10 = r.c[0].y, m02 = r.c[2].x, m20 = r.c[0].z;
-    const float m12 = r.c[2].y, m21 = r.c[1].z;
-    std::array<float, 4> q{};
-    const float trace = m00 + m11 + m22;
-    if (trace > 0) {
-        const float s = std::sqrt(trace + 1) * 2;
-        q = {(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, .25f * s};
-    } else if (m00 > m11 && m00 > m22) {
-        const float s = std::sqrt(1 + m00 - m11 - m22) * 2;
-        q = {.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s};
-    } else if (m11 > m22) {
-        const float s = std::sqrt(1 + m11 - m00 - m22) * 2;
-        q = {(m01 + m10) / s, .25f * s, (m12 + m21) / s, (m02 - m20) / s};
-    } else {
-        const float s = std::sqrt(1 + m22 - m00 - m11) * 2;
-        q = {(m02 + m20) / s, (m12 + m21) / s, .25f * s, (m10 - m01) / s};
-    }
-    const float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    for (auto &v : q)
-        v /= n;
-    return q;
-}
-// Smallest rotation taking unit direction a onto unit direction b.
-Rot fromTo(core::Vec3 a, core::Vec3 b) {
-    a = normalized(a);
-    b = normalized(b);
-    const auto axis = cross(a, b);
-    const float s = length(axis);
-    const float c = dot(a, b);
-    if (s < 1e-6f) {
-        if (c > 0)
-            return {};
-        // 180 degrees: any perpendicular axis.
-        const auto perpendicular =
-            normalized(std::abs(a.x) < .9f ? cross(a, {1, 0, 0}) : cross(a, {0, 1, 0}));
-        const auto k = perpendicular;
-        Rot r;
-        r.c[0] = sub(scaled(k, 2 * k.x), {1, 0, 0});
-        r.c[1] = sub(scaled(k, 2 * k.y), {0, 1, 0});
-        r.c[2] = sub(scaled(k, 2 * k.z), {0, 0, 1});
-        return r;
-    }
-    const auto k = scaled(axis, 1 / s);
-    const float t = 1 - c;
-    Rot r;
-    r.c[0] = {t * k.x * k.x + c, t * k.x * k.y + s * k.z, t * k.x * k.z - s * k.y};
-    r.c[1] = {t * k.x * k.y - s * k.z, t * k.y * k.y + c, t * k.y * k.z + s * k.x};
-    r.c[2] = {t * k.x * k.z + s * k.y, t * k.y * k.z - s * k.x, t * k.z * k.z + c};
-    return r;
-}
-// Rotation taking frame (a1, a2) onto frame (b1, b2): a1 -> b1 exactly, a2 as close as possible.
-Rot alignFrames(core::Vec3 a1, core::Vec3 a2, core::Vec3 b1, core::Vec3 b2) {
-    const auto frame = [](core::Vec3 x, core::Vec3 hint) {
-        x = normalized(x);
-        const auto z = normalized(cross(x, hint), normalized(cross(x, {0, 1, 0})));
-        const auto y = cross(z, x);
-        Rot r;
-        r.c = {x, y, z};
-        return r;
-    };
-    return frame(b1, b2) * frame(a1, a2).transposed();
-}
+using Rot = animation::RotationFrame;
 
 std::size_t clipIndex(const resources::Mesh &mesh, const std::string &name) {
     for (std::size_t i = 0; i < mesh.animations.size(); ++i)
@@ -290,33 +183,6 @@ core::Vec3 aimEuler(float yaw, float pitch, float roll) {
     return {pitch, yaw, roll};
 }
 
-core::Vec3 eulerFromRotation(const core::Mat4 &m) {
-    // core::modelMatrix composes Rz * Ry * Rx.
-    const float sy = std::clamp(-m.at(2, 0), -1.f, 1.f);
-    const float y = std::asin(sy);
-    if (std::abs(sy) > .9999f) {
-        // Gimbal lock: fold Z into X.
-        return {std::atan2(-m.at(1, 2), m.at(1, 1)), y, 0};
-    }
-    return {std::atan2(m.at(2, 1), m.at(2, 2)), y, std::atan2(m.at(1, 0), m.at(0, 0))};
-}
-
-core::Vec3 solveTwoBoneElbow(core::Vec3 shoulder, core::Vec3 target, core::Vec3 pole, float upper,
-                             float lower, core::Vec3 &reached) {
-    const auto toTarget = sub(target, shoulder);
-    const auto direction = normalized(toTarget);
-    const float minimum = std::abs(upper - lower) + 1e-4f;
-    const float maximum = upper + lower - 1e-4f;
-    const float distance = std::clamp(length(toTarget), minimum, maximum);
-    reached = add(shoulder, scaled(direction, distance));
-    auto bend = sub(pole, shoulder);
-    bend = sub(bend, scaled(direction, dot(bend, direction)));
-    bend = normalized(bend, normalized(cross(direction, {1, 0, 0}), {0, 1, 0}));
-    const float along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
-    const float height = std::sqrt(std::max(0.f, upper * upper - along * along));
-    return add(add(shoulder, scaled(direction, along)), scaled(bend, height));
-}
-
 std::string ammoText(const WeaponState &weapon) {
     if (weapon.reloading)
         return "RELOADING";
@@ -384,9 +250,9 @@ struct CharacterPresentation::Impl {
                 i == spine || (parent >= 0 && upperBody[static_cast<std::size_t>(parent)]);
         }
         const auto &bind = mesh.meshBindInverse;
-        meshFromSkeleton.c = {core::Vec3{bind[0], bind[1], bind[2]},
-                              core::Vec3{bind[4], bind[5], bind[6]},
-                              core::Vec3{bind[8], bind[9], bind[10]}};
+        meshFromSkeleton.columns = {core::Vec3{bind[0], bind[1], bind[2]},
+                                    core::Vec3{bind[4], bind[5], bind[6]},
+                                    core::Vec3{bind[8], bind[9], bind[10]}};
         meshOffset = {bind[12], bind[13], bind[14]};
     }
 
@@ -447,7 +313,7 @@ struct CharacterPresentation::Impl {
         rotations.resize(pose.size());
         positions.resize(pose.size());
         for (std::size_t i = 0; i < pose.size(); ++i) {
-            const auto local = fromQuat(pose[i].rotation);
+            const auto local = animation::rotationFromQuaternion(pose[i].rotation);
             const auto parent = skeleton[i].parent;
             if (parent < 0) {
                 rotations[i] = local;
@@ -482,23 +348,30 @@ struct CharacterPresentation::Impl {
         };
         // Upper arm: swing the elbow onto the solved position.
         const auto upperGlobal =
-            fromTo(sub(elbow, shoulder), sub(target, shoulder)) * rotations[arm.upper];
-        pose[arm.upper].rotation = toQuat(parentOf(arm.upper).transposed() * upperGlobal);
+            animation::rotationFromTo(sub(elbow, shoulder), sub(target, shoulder)) *
+            rotations[arm.upper];
+        pose[arm.upper].rotation =
+            animation::quaternionFromRotation(parentOf(arm.upper).transposed() * upperGlobal);
         // Forearm: re-derive its global from the new upper arm, then aim it at the wrist.
-        const auto foreGlobalBefore = upperGlobal * fromQuat(pose[arm.fore].rotation);
+        const auto foreGlobalBefore =
+            upperGlobal * animation::rotationFromQuaternion(pose[arm.fore].rotation);
         const auto wristBefore = add(target, foreGlobalBefore.apply(pose[arm.hand].translation));
         const auto foreGlobal =
-            fromTo(sub(wristBefore, target), sub(reached, target)) * foreGlobalBefore;
-        pose[arm.fore].rotation = toQuat(upperGlobal.transposed() * foreGlobal);
+            animation::rotationFromTo(sub(wristBefore, target), sub(reached, target)) *
+            foreGlobalBefore;
+        pose[arm.fore].rotation =
+            animation::quaternionFromRotation(upperGlobal.transposed() * foreGlobal);
         // Hand: orient knuckles and the index->pinky line onto the grip directions.
-        const auto handGlobal = foreGlobal * fromQuat(pose[arm.hand].rotation);
+        const auto handGlobal =
+            foreGlobal * animation::rotationFromQuaternion(pose[arm.hand].rotation);
         const auto knuckleLocal = pose[arm.middle].translation;
         const auto acrossLocal = sub(pose[arm.index].translation, pose[arm.pinky].translation);
         const auto currentKnuckles = handGlobal.apply(knuckleLocal);
         const auto currentAcross = handGlobal.apply(acrossLocal);
         const auto aligned =
-            alignFrames(currentKnuckles, currentAcross, knuckles, across) * handGlobal;
-        pose[arm.hand].rotation = toQuat(foreGlobal.transposed() * aligned);
+            animation::alignFrames(currentKnuckles, currentAcross, knuckles, across) * handGlobal;
+        pose[arm.hand].rotation =
+            animation::quaternionFromRotation(foreGlobal.transposed() * aligned);
     }
 
     CharacterFrame advance(const CharacterView &view, float seconds) {
@@ -585,16 +458,17 @@ struct CharacterPresentation::Impl {
                 scaled(up, offsetUp));
         // Model +Z is the muzzle. Ry(yaw + pi) * Rx(-pitch) points it along the aim; local
         // procedural rotations are applied in model space first.
-        const Rot rifleRotation =
-            rotY(yaw + pi) * rotX(-pitch) * rotY(muzzleLeft) * rotX(-muzzleUp) * rotZ(roll);
+        const Rot rifleRotation = animation::rotationY(yaw + pi) * animation::rotationX(-pitch) *
+                                  animation::rotationY(muzzleLeft) *
+                                  animation::rotationX(-muzzleUp) * animation::rotationZ(roll);
         const auto socket = [&](core::Vec3 local) {
             return add(riflePosition, rifleRotation.apply(local));
         };
         core::Mat4 rotationMatrix = core::identity();
         for (int column = 0; column < 3; ++column) {
-            rotationMatrix.at(0, column) = rifleRotation.c[column].x;
-            rotationMatrix.at(1, column) = rifleRotation.c[column].y;
-            rotationMatrix.at(2, column) = rifleRotation.c[column].z;
+            rotationMatrix.at(0, column) = rifleRotation.columns[column].x;
+            rotationMatrix.at(1, column) = rifleRotation.columns[column].y;
+            rotationMatrix.at(2, column) = rifleRotation.columns[column].z;
         }
         auto rifleSize = vec(wp.size);
         if (rifleSize.x <= 0 || rifleSize.y <= 0 || rifleSize.z <= 0)
@@ -613,7 +487,7 @@ struct CharacterPresentation::Impl {
         const auto bodyOrigin =
             add(view.feet,
                 scaled(flatForward, view.firstPerson ? ch.bodyForward : ch.thirdPersonBodyForward));
-        const Rot bodyRotation = rotY(bodyYaw);
+        const Rot bodyRotation = animation::rotationY(bodyYaw);
         const Rot skeletonFromWorld = (bodyRotation * meshFromSkeleton).transposed();
         const auto toSkeleton = [&](core::Vec3 world) {
             const auto meshPoint = bodyRotation.transposed().apply(sub(world, bodyOrigin));

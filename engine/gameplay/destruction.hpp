@@ -1,12 +1,11 @@
 #pragma once
 
+#include "engine/audio/sound-cues.hpp"
 #include "engine/core/camera.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/scene/scene.hpp"
-#include "gameplay/fps/combat.hpp"
-#include "gameplay/fps/effect-spawn.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
-#include "gameplay/fps/sound-cues.hpp"
+#include "engine/vfx/effect-spawn.hpp"
 
 #include <array>
 #include <cstdint>
@@ -117,7 +116,6 @@ class Destruction {
     bool applyDamage(std::uint64_t entity, float amount, scene::DamageType type, core::Vec3 point,
                      core::Vec3 direction);
     // Every hit shot of `combat` deals `damagePerHit` of `type` to the destructible it hit.
-    int applyShots(const CombatEvents &combat, float damagePerHit, scene::DamageType type);
     // (1 - distance/radius)^falloff of `damage`, measured to each box's (or cell's) surface.
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
@@ -132,8 +130,8 @@ class Destruction {
     // Entities fully destroyed so far, in order.
     const std::vector<std::uint64_t> &broken() const;
     std::vector<DestructionEvent> takeEvents();
-    std::vector<SoundRequest> takeSounds();
-    std::vector<EffectSpawn> takeEffects();
+    std::vector<audio::SoundRequest> takeSounds();
+    std::vector<vfx::EffectSpawn> takeEffects();
     std::vector<ExplosionEvent> takeExplosions();
     // Render entities for damaged copies, cell runs and fragments (posed from physics, shrinking
     // while they fade); storage is reused between calls.
@@ -243,8 +241,8 @@ class Destruction {
     };
     std::vector<PieceRequest> pieceQueue; // removed cells awaiting physics pieces next step
     std::vector<DestructionEvent> events;
-    std::vector<SoundRequest> sounds;
-    std::vector<EffectSpawn> effects;
+    std::vector<audio::SoundRequest> sounds;
+    std::vector<vfx::EffectSpawn> effects;
     std::vector<ExplosionEvent> explosions;
     std::vector<scene::Entity> output;
 };

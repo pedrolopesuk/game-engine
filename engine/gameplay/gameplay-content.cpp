@@ -1,7 +1,6 @@
-#include "gameplay/fps/gameplay-content.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 
 #include "engine/physics/world.hpp"
-#include "engine/renderer/scalability.hpp"
 #include "engine/resources/resource-manager.hpp"
 
 #include <algorithm>
@@ -46,11 +45,17 @@ void GameplayContent::setEffectPoolScale(float scale) {
     if (!effectPoolBaseline)
         effectPoolBaseline = projectSettings;
     const auto &base = *effectPoolBaseline;
-    projectSettings.maxTracers = renderer::scaleEffectPool(base.maxTracers, scale, 256);
-    projectSettings.maxFlashParts = renderer::scaleEffectPool(base.maxFlashParts, scale, 64);
-    projectSettings.maxParticles = renderer::scaleEffectPool(base.maxParticles, scale, 4096);
-    projectSettings.maxDecals = renderer::scaleEffectPool(base.maxDecals, scale, 1024);
-    projectSettings.maxEffectLights = renderer::scaleEffectPool(base.maxEffectLights, scale, 64);
+    const auto scalePool = [scale](int count, int maximum) {
+        if (count <= 0)
+            return 0;
+        const long scaled = std::lround(static_cast<float>(count) * std::max(scale, 0.0f));
+        return static_cast<int>(std::clamp<long>(scaled, 1, std::max(maximum, 1)));
+    };
+    projectSettings.maxTracers = scalePool(base.maxTracers, 256);
+    projectSettings.maxFlashParts = scalePool(base.maxFlashParts, 64);
+    projectSettings.maxParticles = scalePool(base.maxParticles, 4096);
+    projectSettings.maxDecals = scalePool(base.maxDecals, 1024);
+    projectSettings.maxEffectLights = scalePool(base.maxEffectLights, 64);
 }
 
 std::uint32_t GameplayContent::addMaterial(const std::string &path,

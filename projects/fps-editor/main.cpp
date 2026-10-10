@@ -1,9 +1,12 @@
 #include "engine/animation/animation-system.hpp"
 #include "engine/audio/audio-system.hpp"
+#include "engine/audio/sound-cue-player.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/core/log.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
+#include "engine/physics/body-sync.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
@@ -16,12 +19,9 @@
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
 #include "engine/ui/game-ui.hpp"
-#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
-#include "gameplay/fps/gameplay-content.hpp"
 #include "gameplay/fps/player.hpp"
-#include "gameplay/fps/sound-cue-player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -2726,7 +2726,7 @@ int main() {
         std::vector<fps::scene::Entity> characterEntities;
         // Tracers, flash, impacts, decals, shake and weapon sounds for Play (ADR 0046).
         fps::gameplay::WeaponFeedback playFeedback;
-        fps::gameplay::SoundCuePlayer cuePlayer;
+        fps::audio::SoundCuePlayer cuePlayer;
         std::shared_ptr<const fps::gameplay::GameplayContent> playContent;
         fps::editor::ResolvedInstanceCache resolvedInstanceCache;
         std::unique_ptr<fps::gameplay::Bot> bot;
@@ -8278,7 +8278,7 @@ int main() {
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(playInput, deltaSeconds);
                 // Runtime copy only: the authored document is never touched, so Stop restores it.
-                fps::gameplay::applyBodyTransforms(runtimeScene, frame.bodies);
+                fps::physics::applyBodyTransforms(runtimeScene, frame.bodies);
                 // ADR 0047/0048: replaced destructibles leave the runtime copy; damaged copies,
                 // cell runs and debris are drawn below with the other presentation entities.
                 for (const auto hiddenId : frame.destruction.hidden)

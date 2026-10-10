@@ -1,7 +1,7 @@
 #include "gameplay/fps/weapon-feedback.hpp"
 
+#include "engine/gameplay/destruction.hpp"
 #include "gameplay/fps/character-presentation.hpp"
-#include "gameplay/fps/destruction.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -69,7 +69,7 @@ void WeaponFeedback::reset() {
     shotCounter = 0;
 }
 
-void WeaponFeedback::spawn(const EffectSpawn &request) {
+void WeaponFeedback::spawn(const vfx::EffectSpawn &request) {
     system.spawn(request);
 }
 
@@ -101,7 +101,7 @@ void WeaponFeedback::advance(const FeedbackView &view, float seconds) {
 
     for (const auto &shot : view.combat.shotEnds) {
         ++shotCounter;
-        EffectSpawn base;
+        vfx::EffectSpawn base;
         base.position = muzzle;
         base.direction = forward;
         base.right = right;
@@ -141,7 +141,7 @@ void WeaponFeedback::advance(const FeedbackView &view, float seconds) {
         // Runtime destruction bodies (cell runs, debris) can vanish: no decals on them either.
         const bool staticSurface = shot.target == 0 && !isDestructionBody(shot.entity) &&
                                    (found == movable.end() || !found->second);
-        EffectSpawn impact;
+        vfx::EffectSpawn impact;
         impact.position = shot.end;
         impact.normal = shot.normal;
         impact.direction = shot.direction;
@@ -183,7 +183,7 @@ const std::vector<scene::Entity> &WeaponFeedback::entities() {
     return system.entities();
 }
 
-std::span<const SoundRequest> WeaponFeedback::sounds() const {
+std::span<const audio::SoundRequest> WeaponFeedback::sounds() const {
     return system.sounds();
 }
 

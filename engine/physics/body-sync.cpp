@@ -1,8 +1,8 @@
-#include "gameplay/fps/body-sync.hpp"
+#include "engine/physics/body-sync.hpp"
 
 #include <exception>
 
-namespace fps::gameplay {
+namespace fps::physics {
 namespace {
 
 scene::Transform posed(scene::Transform transform, const physics::BodyTransform &body) {
@@ -14,7 +14,7 @@ scene::Transform posed(scene::Transform transform, const physics::BodyTransform 
 } // namespace
 
 std::size_t applyBodyTransforms(std::span<scene::Entity> worldEntities,
-                                std::span<const physics::BodyTransform> bodies) {
+                                std::span<const BodyTransform> bodies) {
     std::size_t applied = 0;
     for (const auto &body : bodies)
         for (auto &entity : worldEntities)
@@ -26,8 +26,7 @@ std::size_t applyBodyTransforms(std::span<scene::Entity> worldEntities,
     return applied;
 }
 
-std::size_t applyBodyTransforms(scene::Scene &runtime,
-                                std::span<const physics::BodyTransform> bodies) {
+std::size_t applyBodyTransforms(scene::Scene &runtime, std::span<const BodyTransform> bodies) {
     std::size_t applied = 0;
     for (const auto &body : bodies) {
         if (!runtime.find(body.entity))
@@ -43,4 +42,4 @@ std::size_t applyBodyTransforms(scene::Scene &runtime,
     return applied;
 }
 
-} // namespace fps::gameplay
+} // namespace fps::physics

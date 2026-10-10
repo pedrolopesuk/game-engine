@@ -1,9 +1,9 @@
 #include "engine/core/timing.hpp"
+#include "engine/physics/body-sync.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
-#include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -527,7 +527,7 @@ int main(int argc, char **argv) {
             for (int tick = 0; tick < 240; ++tick) {
                 world.step({}, false);
                 const auto bodies = world.dynamicBodyTransforms();
-                gameplay::applyBodyTransforms(runtime, bodies);
+                physics::applyBodyTransforms(runtime, bodies);
                 const auto found = std::find_if(runtime.begin(), runtime.end(),
                                                 [&](const auto &item) { return item.id == ball; });
                 const float bottom = found->transform.position.y - .5f;
@@ -551,7 +551,7 @@ int main(int argc, char **argv) {
             require(bounceScene.find(ball)->transform.position.y == 3.5f,
                     "write-back must target the runtime copy, never the authored scene");
             scene::Scene hierarchical = bounceScene;
-            gameplay::applyBodyTransforms(
+            physics::applyBodyTransforms(
                 hierarchical, std::vector<physics::BodyTransform>{{ball, {1, 2, 3}, {0, .5f, 0}}});
             require(hierarchical.worldTransform(ball).position.y == 2 &&
                         hierarchical.worldTransform(ball).rotation.y == .5f,

@@ -1,4 +1,5 @@
 #include "engine/animation/animation-system.hpp"
+#include "engine/animation/rotation-frame.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -49,6 +50,31 @@ std::shared_ptr<const fps::resources::Mesh> makeMesh() {
 int main() {
     try {
         using namespace fps;
+        const auto composed =
+            animation::rotationY(.31f) * animation::rotationX(-.22f) * animation::rotationZ(.13f);
+        const auto restored =
+            animation::rotationFromQuaternion(animation::quaternionFromRotation(composed));
+        const core::Vec3 sample{.3f, -.8f, .5f};
+        const auto expected = composed.apply(sample);
+        const auto actual = restored.apply(sample);
+        require(std::abs(expected.x - actual.x) < 1e-5f &&
+                    std::abs(expected.y - actual.y) < 1e-5f &&
+                    std::abs(expected.z - actual.z) < 1e-5f,
+                "rotation-frame quaternion conversion must preserve composed orientation");
+        const auto aligned = animation::alignFrames({1, 0, 0}, {0, 1, 0}, {0, 0, -1}, {0, 1, 0});
+        const auto mappedAxis = aligned.apply({1, 0, 0});
+        require(std::abs(mappedAxis.x) < 1e-5f && std::abs(mappedAxis.y) < 1e-5f &&
+                    std::abs(mappedAxis.z + 1) < 1e-5f,
+                "frame alignment must map its primary axis exactly");
+        const auto reversed = animation::rotationFromTo({1, 0, 0}, {-1, 0, 0}).apply({1, 0, 0});
+        require(std::abs(reversed.x + 1) < 1e-5f && std::abs(reversed.y) < 1e-5f &&
+                    std::abs(reversed.z) < 1e-5f,
+                "direction alignment must handle the anti-parallel case");
+        const auto quarterTurn = animation::rotationFromTo({1, 0, 0}, {0, 1, 0}).apply({1, 0, 0});
+        require(std::abs(quarterTurn.x) < 1e-5f && std::abs(quarterTurn.y - 1) < 1e-5f &&
+                    std::abs(quarterTurn.z) < 1e-5f,
+                "direction alignment must rotate around the complete cross-product axis");
+
         const auto mesh = makeMesh();
         const auto halfway = animation::deformMesh(*mesh, mesh->animations[0], .5f);
         require(std::abs(halfway[0].position.y - 1) < .001f,

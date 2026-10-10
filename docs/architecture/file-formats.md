@@ -11,14 +11,14 @@ asset type here has its own extension. Format details and migrations live in the
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054 (scene v19: per-actor `material`) |
-| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054 (v7: mesh `material`) |
+| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054 (v7: mesh `material`; unchanged by ADR 0056) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
-| `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
+| `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpsmat` | Render material / material instance (`parent` + overridden fields only): base colour, normal, ORM, emissive, opacity, blend mode, two-sided, UV mode | Material / Material Instance `.uasset` | ADR 0054 (v1) |
-| `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
-| `.fpscue` | Sound Cue | Sound Cue / MetaSound `.uasset` | ADR 0048 |
-| `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048 |
+| `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2), 0056 (runtime owner moved to `engine/vfx/`) |
+| `.fpscue` | Sound Cue | Sound Cue / MetaSound `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/audio/`) |
+| `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpschar` | Character (body mesh, clips, IK joints, first-person camera) | Character Blueprint + Animation Blueprint inputs | ADR 0052 |
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
 | `.fpsmesh` | Cooked mesh | Static/Skeletal Mesh `.uasset` | `resources.md` |
@@ -88,6 +88,14 @@ in its parent. `project.fpssettings` (still version 1, additive) gains `default-
 60..120). Unknown keys, duplicates, missing keys, malformed or out-of-range values and unknown
 versions are rejected; the game and editor then use the defaults (High, 100 percent, unlimited,
 VSync off, windowed, FOV 90) and log the reason. Saved atomically.
+
+### Gameplay runtime ownership (ADR 0056)
+
+ADR 0056 moves existing gameplay asset loaders and consumers into engine gameplay, VFX, audio,
+physics, and animation modules. It changes no authored format or version: `.fpsphysmat`, `.fpsfx`,
+`.fpscue`, `.fpsdestruct`, `.fpsobj` v7, and scene v19 retain their current signatures, fields,
+migrations, and ResourceManager loading behavior. No `.fpsgamemode` or movement-tuning format is
+registered until its runtime and editor workflows are implemented and tested.
 
 ## Generated / editor-state files (do not hand-edit)
 
