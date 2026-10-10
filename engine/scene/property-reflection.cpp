@@ -221,6 +221,13 @@ constexpr PropertyFieldDescriptor lightFields[]{
     FIELD(LightComponent, shadowSlopeBias, "shadow-slope-bias", Number, "Light", 0.0, 1.0),
     FIELD(LightComponent, atmosphereSun, "atmosphere-sun", Boolean, "Light", std::nullopt,
           std::nullopt),
+    FIELD(LightComponent, dynamicShadowDistance, "dynamic-shadow-distance", Number,
+          "Cascaded Shadow Maps", 1.0, 2000.0),
+    FIELD(LightComponent, numCascades, "num-cascades", Integer, "Cascaded Shadow Maps", 1.0, 4.0),
+    FIELD(LightComponent, cascadeDistributionExponent, "cascade-distribution-exponent", Number,
+          "Cascaded Shadow Maps", 1.0, 4.0),
+    FIELD(LightComponent, cascadeTransitionFraction, "cascade-transition-fraction", Number,
+          "Cascaded Shadow Maps", 0.0, 0.5),
     ENUM_FIELD(LightComponent, skySource, "sky-source", "Light", skySourceValues),
     FIELD(LightComponent, lowerColor, "lower-color", Number, "Light", 0.0, 1.0)};
 

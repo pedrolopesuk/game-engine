@@ -388,7 +388,7 @@ int main(int argc, char **argv) {
             malformed << "fps-game-object 8\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 8 for fps-game-object; expected 1..5");
+                "unsupported version 8 for fps-game-object; expected 1..6");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,

@@ -3,9 +3,11 @@
 #include "engine/core/log.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/cascades.hpp"
 #include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
 #include "engine/renderer/lighting.hpp"
+#include "engine/renderer/scalability.hpp"
 #include "engine/resources/builtin-mesh.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -152,7 +154,13 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
     X(vkFreeDescriptorSets)                                                                        \
     X(vkUpdateDescriptorSets)                                                                      \
     X(vkCmdBindDescriptorSets)                                                                     \
-    X(vkCmdDraw)
+    X(vkCmdDraw)                                                                                   \
+    X(vkCmdCopyImage)                                                                              \
+    X(vkCreateQueryPool)                                                                           \
+    X(vkDestroyQueryPool)                                                                          \
+    X(vkCmdResetQueryPool)                                                                         \
+    X(vkCmdWriteTimestamp)                                                                         \
+    X(vkGetQueryPoolResults)
 
 } // namespace
 
@@ -183,13 +191,11 @@ struct Renderer::Impl {
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline selectionPipeline = VK_NULL_HANDLE;
-    VkPipeline shadowPipeline = VK_NULL_HANDLE;
     VkPipeline skyPipeline = VK_NULL_HANDLE;
     VkPipelineLayout overlayLayout = VK_NULL_HANDLE;
     VkPipeline overlayPipeline = VK_NULL_HANDLE;
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
-    VkShaderModule shadowVertex = VK_NULL_HANDLE;
     VkShaderModule skyVertex = VK_NULL_HANDLE;
     VkShaderModule skyFragment = VK_NULL_HANDLE;
     VkShaderModule overlayVertex = VK_NULL_HANDLE;
@@ -232,6 +238,7 @@ struct Renderer::Impl {
         VkDescriptorSet descriptor = VK_NULL_HANDLE;
         VkDeviceSize bytes = 0;
         std::uint64_t revision = 0;
+        std::uint32_t sizeCap = 0; // Textures level cap the upload was built under (ADR 0053)
     };
     std::unordered_map<std::string, GpuTexture> importedTextures;
     VkDeviceSize importedTextureBytes = 0;
@@ -246,11 +253,44 @@ struct Renderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
     };
-    static constexpr std::uint32_t shadowMapResolution = 2048;
-    Depth shadowDepth;
+    // Cascaded sun shadow maps (ADR 0053): a depth array with one layer per cascade, a view and
+    // framebuffer per layer, rebuilt when the cascade count or the map resolution changes. The
+    // render pass is shared with the local light shadow maps.
+    struct SunShadowConfig {
+        std::uint32_t layers = 1;
+        std::uint32_t resolution = 2048;
+        bool operator==(const SunShadowConfig &) const = default;
+    };
+    SunShadowConfig appliedSunShadow;
+    Depth shadowDepth; // image/memory + the whole-array view
+    std::vector<VkImageView> sunShadowLayerViews;
+    std::vector<VkFramebuffer> sunShadowFramebuffers;
+    std::vector<std::uint64_t> sunShadowLayerKeys; // fingerprint each cascade was last drawn from
+    std::uint64_t shadowIndexCount = 0; // indices submitted by drawShadowCaster since reset
+    // Static casters of each cascade are cached here (same size as the cascades) and copied in
+    // when moving casters share a cascade; `shadowLoadRenderPass` then draws them on top.
+    Depth sunStaticDepth;
+    std::vector<VkImageView> sunStaticLayerViews;
+    std::vector<VkFramebuffer> sunStaticFramebuffers;
+    std::vector<std::uint64_t> sunStaticLayerKeys;
+    bool sunStaticReady = false;
+    VkRenderPass shadowLoadRenderPass = VK_NULL_HANDLE;
+    struct SunCaster {
+        const scene::Entity *entity = nullptr;
+        float reach = 0;
+        bool animated = false;
+        bool dynamic = false;
+        std::uint64_t hash = 0;
+    };
+    std::vector<SunCaster> sunCasterInfos;
+    std::vector<const scene::Entity *> sunStaticCasters;
+    std::vector<const scene::Entity *> sunDynamicCasters;
     VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
-    VkFramebuffer shadowFramebuffer = VK_NULL_HANDLE;
     VkSampler shadowSampler = VK_NULL_HANDLE;
+    // This frame's sun cascades (empty count = no sun shadow) and the settings they came from.
+    CascadeSet cascadeSet;
+    CascadeSettings sunCascadeSettings;
+    bool sunShadowActive = false;
     VkDescriptorSetLayout lightingLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, framesInFlight> lightingSets{};
@@ -329,12 +369,13 @@ struct Renderer::Impl {
     };
     struct alignas(16) FrameLighting {
         core::Mat4 viewProjection;
-        core::Mat4 lightViewProjection;
         std::array<float, 4> sunDirectionIntensity{};
         std::array<float, 4> sunColorShadow{};
         std::array<float, 4> skyAmbient{};
         std::array<float, 4> groundAmbient{};
-        std::array<float, 4> shadowParameters{};
+        // ADR 0053 quality: x = sky reflections on, y = flat ambient (Global Illumination off),
+        // z = sun shadow PCF radius in texels, w = unused.
+        std::array<float, 4> qualityParameters{};
         std::array<float, 4> horizonColor{};
         std::array<float, 4> zenithColor{};
         std::array<float, 4> cameraForward{};
@@ -350,6 +391,13 @@ struct Renderer::Impl {
         std::array<float, 4> extraSunInfo{};
         std::array<std::array<float, 4>, 3> extraSunDirection{};
         std::array<std::array<float, 4>, 3> extraSunColor{};
+        // ADR 0053 cascaded sun shadows: per-cascade orthographic matrix, far view depth of each
+        // cascade, {cascade count, transition fraction, 0, 0} and per cascade {texel size in
+        // metres, 1 / depth range in metres, 0, 0}.
+        std::array<core::Mat4, maxShadowCascades> cascadeViewProjection;
+        std::array<float, 4> cascadeSplits{};
+        std::array<float, 4> cascadeParameters{};
+        std::array<std::array<float, 4>, maxShadowCascades> cascadeTexel{};
     };
     // One local light in the std430 light buffer read by scene.frag (144 bytes).
     struct GpuLocalLight {
@@ -365,9 +413,24 @@ struct Renderer::Impl {
     static constexpr VkDeviceSize clusterBufferBytes =
         static_cast<VkDeviceSize>(clusterCount) * 8 +
         static_cast<VkDeviceSize>(clusterCount) * maxLightsPerCluster * 4;
-    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 && sizeof(FrameLighting) == 480 &&
+    static_assert(sizeof(Vertex) == 32 && sizeof(Push) == 112 && sizeof(FrameLighting) == 768 &&
                   sizeof(GpuLocalLight) == 144);
     VkExtent2D extent{};
+    // Size of the offscreen scene color and depth: the swapchain extent scaled by the resolution
+    // scale (r.ScreenPercentage). The composite pass resamples it to `extent`.
+    VkExtent2D renderExtent{};
+    // Scalability (ADR 0053).
+    ResolvedQuality quality;
+    float resolutionScalePercent = 100;
+    float appliedResolutionScalePercent = 100;
+    float maxFps = 0;
+    std::chrono::steady_clock::time_point framePacing{};
+    // GPU timestamps (stats.gpu*Milliseconds): four per frame slot (frame start, after the shadow
+    // passes, after the scene pass, frame end), read back once the slot's fence has signalled.
+    static constexpr std::uint32_t timestampsPerFrame = 4;
+    VkQueryPool timestampPool = VK_NULL_HANDLE;
+    double timestampPeriodMilliseconds = 0;
+    std::array<bool, 2> timestampsRecorded{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> framebuffers;
@@ -1364,11 +1427,22 @@ struct Renderer::Impl {
         const auto key = resource.info.id.value;
         auto found = importedTextures.find(key);
         const bool replacing = found != importedTextures.end();
-        if (replacing && found->second.revision == resource.info.revision)
+        if (replacing && found->second.revision == resource.info.revision &&
+            found->second.sizeCap == quality.maxTextureSize)
             return found->second.descriptor;
         if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
-        const auto &pixels = *resource.data;
+        // Textures level (ADR 0053): bitmaps larger than the cap upload at a reduced size.
+        const auto &source = *resource.data;
+        const auto target = cappedTextureSize(source.width, source.height, quality.maxTextureSize);
+        resources::Image reduced;
+        const bool downscaled = target.width != source.width || target.height != source.height;
+        if (downscaled) {
+            reduced.width = target.width;
+            reduced.height = target.height;
+            reduced.pixels = downscaleRgba8(source.pixels, source.width, source.height, target);
+        }
+        const auto &pixels = downscaled ? reduced : source;
         const VkDeviceSize byteCount = pixels.pixels.size();
         const auto previousBytes = replacing ? found->second.bytes : 0;
         if (importedTextureBytes - previousBytes + byteCount > 256 * 1024 * 1024)
@@ -1383,6 +1457,7 @@ struct Renderer::Impl {
 
         GpuTexture gpu;
         gpu.revision = resource.info.revision;
+        gpu.sizeCap = quality.maxTextureSize;
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
@@ -1521,7 +1596,9 @@ struct Renderer::Impl {
             }
             ++stats.textureUploads;
             log.info("subsystem=renderer event=texture-imported asset=" + asset + " width=" +
-                     std::to_string(pixels.width) + " height=" + std::to_string(pixels.height));
+                     std::to_string(pixels.width) + " height=" + std::to_string(pixels.height) +
+                     " source-width=" + std::to_string(source.width) +
+                     " source-height=" + std::to_string(source.height));
             return importedTextures.at(key).descriptor;
         } catch (...) {
             if (fence) {
@@ -1872,7 +1949,6 @@ struct Renderer::Impl {
         createBuiltinMeshes();
         loadShader("scene.vert.spv", vertexShader);
         loadShader("scene.frag.spv", fragmentShader);
-        loadShader("shadow.vert.spv", shadowVertex);
         loadShader("local-shadow.vert.spv", localShadowVertex);
         loadShader("sky.vert.spv", skyVertex);
         loadShader("sky.frag.spv", skyFragment);
@@ -1919,7 +1995,8 @@ struct Renderer::Impl {
             throw std::runtime_error(
                 "renderer has no depth format supporting both shadow attachments and sampling");
         }
-        createShadowResources();
+        createShadowRenderPass();
+        createSunShadowTargets({CascadeSettings{}.count, 2048});
         createLocalShadowResources(shadowSettings);
         const VkPushConstantRange localShadowRange{VK_SHADER_STAGE_VERTEX_BIT, 0, 128};
         VkPipelineLayoutCreateInfo localShadowLayoutInfo{};
@@ -1947,7 +2024,7 @@ struct Renderer::Impl {
         image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = depthFormat;
-        image.extent = {extent.width, extent.height, 1};
+        image.extent = {renderExtent.width, renderExtent.height, 1};
         image.mipLevels = 1;
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1968,76 +2045,51 @@ struct Renderer::Impl {
         check(vkCreateImageView(device, &view, nullptr, &depth.view), "create depth view");
     }
 
-    void createShadowResources() {
-        VkImageCreateInfo image{};
-        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = depthFormat;
-        image.extent = {shadowMapResolution, shadowMapResolution, 1};
-        image.mipLevels = 1;
-        image.arrayLayers = 1;
-        image.samples = VK_SAMPLE_COUNT_1_BIT;
-        image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateImage(device, &image, nullptr, &shadowDepth.image), "create sun shadow map");
-        VkMemoryRequirements requirements{};
-        vkGetImageMemoryRequirements(device, shadowDepth.image, &requirements);
-        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowDepth.memory);
-        check(vkBindImageMemory(device, shadowDepth.image, shadowDepth.memory, 0),
-              "bind sun shadow map memory");
-        VkImageViewCreateInfo view{};
-        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        view.image = shadowDepth.image;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = depthFormat;
-        view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        check(vkCreateImageView(device, &view, nullptr, &shadowDepth.view),
-              "create sun shadow map view");
-
-        VkAttachmentDescription attachment{};
-        attachment.format = depthFormat;
-        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        VkAttachmentReference depthReference{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.pDepthStencilAttachment = &depthReference;
-        VkSubpassDependency dependency{};
-        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependency.dstSubpass = 0;
-        dependency.srcStageMask =
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dependency.srcAccessMask =
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dependency.dstStageMask =
-            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        VkRenderPassCreateInfo renderPassInfo{};
-        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        renderPassInfo.attachmentCount = 1;
-        renderPassInfo.pAttachments = &attachment;
-        renderPassInfo.subpassCount = 1;
-        renderPassInfo.pSubpasses = &subpass;
-        renderPassInfo.dependencyCount = 1;
-        renderPassInfo.pDependencies = &dependency;
-        check(vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowRenderPass),
-              "create sun shadow render pass");
-        VkFramebufferCreateInfo framebuffer{};
-        framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        framebuffer.renderPass = shadowRenderPass;
-        framebuffer.attachmentCount = 1;
-        framebuffer.pAttachments = &shadowDepth.view;
-        framebuffer.width = shadowMapResolution;
-        framebuffer.height = shadowMapResolution;
-        framebuffer.layers = 1;
-        check(vkCreateFramebuffer(device, &framebuffer, nullptr, &shadowFramebuffer),
-              "create sun shadow framebuffer");
+    // Render pass shared by the sun cascades and the local light shadow maps, and the sampler
+    // of the sun depth array (nearest, white border: outside a cascade is lit).
+    void createShadowRenderPass() {
+        const auto createPass = [&](VkAttachmentLoadOp loadOp, VkRenderPass &pass,
+                                    const char *operation) {
+            VkAttachmentDescription attachment{};
+            attachment.format = depthFormat;
+            attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+            attachment.loadOp = loadOp;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            VkAttachmentReference depthReference{0,
+                                                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+            VkSubpassDescription subpass{};
+            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            subpass.pDepthStencilAttachment = &depthReference;
+            VkSubpassDependency dependency{};
+            dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+            dependency.dstSubpass = 0;
+            dependency.srcStageMask =
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            dependency.srcAccessMask =
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            dependency.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            VkRenderPassCreateInfo renderPassInfo{};
+            renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+            renderPassInfo.attachmentCount = 1;
+            renderPassInfo.pAttachments = &attachment;
+            renderPassInfo.subpassCount = 1;
+            renderPassInfo.pSubpasses = &subpass;
+            renderPassInfo.dependencyCount = 1;
+            renderPassInfo.pDependencies = &dependency;
+            check(vkCreateRenderPass(device, &renderPassInfo, nullptr, &pass), operation);
+        };
+        createPass(VK_ATTACHMENT_LOAD_OP_CLEAR, shadowRenderPass, "create shadow render pass");
+        // Same attachment and dependencies but keeps the depth already in the layer: used to
+        // add the moving casters on top of the copied static cache (compatible with the first).
+        createPass(VK_ATTACHMENT_LOAD_OP_LOAD, shadowLoadRenderPass,
+                   "create shadow overlay render pass");
 
         VkSamplerCreateInfo sampling{};
         sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
@@ -2051,6 +2103,135 @@ struct Renderer::Impl {
         sampling.maxLod = 0;
         check(vkCreateSampler(device, &sampling, nullptr, &shadowSampler),
               "create sun shadow sampler");
+    }
+
+    // Sun shadow depth array (ADR 0053): `layers` square cascades of `resolution` texels, one
+    // framebuffer per layer, sampled in scene.frag as a sampler2DArray.
+    void createSunShadowTargets(const SunShadowConfig &config) {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = depthFormat;
+        image.extent = {config.resolution, config.resolution, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = config.layers;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &image, nullptr, &shadowDepth.image), "create sun shadow map");
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(device, shadowDepth.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowDepth.memory);
+        check(vkBindImageMemory(device, shadowDepth.image, shadowDepth.memory, 0),
+              "bind sun shadow map memory");
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = shadowDepth.image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        view.format = depthFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, config.layers};
+        check(vkCreateImageView(device, &view, nullptr, &shadowDepth.view),
+              "create sun shadow map view");
+        sunShadowLayerViews.assign(config.layers, VK_NULL_HANDLE);
+        sunShadowFramebuffers.assign(config.layers, VK_NULL_HANDLE);
+        sunShadowLayerKeys.assign(config.layers, 0);
+        for (std::uint32_t layer = 0; layer < config.layers; ++layer) {
+            VkImageViewCreateInfo layerView = view;
+            layerView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            layerView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+            check(vkCreateImageView(device, &layerView, nullptr, &sunShadowLayerViews[layer]),
+                  "create sun shadow cascade view");
+            VkFramebufferCreateInfo framebuffer{};
+            framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            framebuffer.renderPass = shadowRenderPass;
+            framebuffer.attachmentCount = 1;
+            framebuffer.pAttachments = &sunShadowLayerViews[layer];
+            framebuffer.width = config.resolution;
+            framebuffer.height = config.resolution;
+            framebuffer.layers = 1;
+            check(vkCreateFramebuffer(device, &framebuffer, nullptr, &sunShadowFramebuffers[layer]),
+                  "create sun shadow cascade framebuffer");
+        }
+        // The static-caster cache: a second array, drawn into per layer and copied from.
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        check(vkCreateImage(device, &image, nullptr, &sunStaticDepth.image),
+              "create sun static shadow cache");
+        vkGetImageMemoryRequirements(device, sunStaticDepth.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, sunStaticDepth.memory);
+        check(vkBindImageMemory(device, sunStaticDepth.image, sunStaticDepth.memory, 0),
+              "bind sun static shadow cache memory");
+        sunStaticLayerViews.assign(config.layers, VK_NULL_HANDLE);
+        sunStaticFramebuffers.assign(config.layers, VK_NULL_HANDLE);
+        sunStaticLayerKeys.assign(config.layers, 0);
+        for (std::uint32_t layer = 0; layer < config.layers; ++layer) {
+            VkImageViewCreateInfo layerView = view;
+            layerView.image = sunStaticDepth.image;
+            layerView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            layerView.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+            check(vkCreateImageView(device, &layerView, nullptr, &sunStaticLayerViews[layer]),
+                  "create sun static cache view");
+            VkFramebufferCreateInfo framebuffer{};
+            framebuffer.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            framebuffer.renderPass = shadowRenderPass;
+            framebuffer.attachmentCount = 1;
+            framebuffer.pAttachments = &sunStaticLayerViews[layer];
+            framebuffer.width = config.resolution;
+            framebuffer.height = config.resolution;
+            framebuffer.layers = 1;
+            check(vkCreateFramebuffer(device, &framebuffer, nullptr, &sunStaticFramebuffers[layer]),
+                  "create sun static cache framebuffer");
+        }
+        sunStaticReady = false;
+        appliedSunShadow = config;
+        shadowInitialized = false;
+    }
+
+    void destroySunShadowTargets() noexcept {
+        for (const auto framebuffer : sunStaticFramebuffers)
+            if (framebuffer)
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+        sunStaticFramebuffers.clear();
+        for (const auto view : sunStaticLayerViews)
+            if (view)
+                vkDestroyImageView(device, view, nullptr);
+        sunStaticLayerViews.clear();
+        if (sunStaticDepth.image)
+            vkDestroyImage(device, sunStaticDepth.image, nullptr);
+        if (sunStaticDepth.memory)
+            vkFreeMemory(device, sunStaticDepth.memory, nullptr);
+        sunStaticDepth = {};
+        for (const auto framebuffer : sunShadowFramebuffers)
+            if (framebuffer)
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+        sunShadowFramebuffers.clear();
+        for (const auto view : sunShadowLayerViews)
+            if (view)
+                vkDestroyImageView(device, view, nullptr);
+        sunShadowLayerViews.clear();
+        if (shadowDepth.view)
+            vkDestroyImageView(device, shadowDepth.view, nullptr);
+        if (shadowDepth.image)
+            vkDestroyImage(device, shadowDepth.image, nullptr);
+        if (shadowDepth.memory)
+            vkFreeMemory(device, shadowDepth.memory, nullptr);
+        shadowDepth = {};
+    }
+
+    void writeSunShadowDescriptors() {
+        const VkDescriptorImageInfo shadow{shadowSampler, shadowDepth.view,
+                                           VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        for (const auto set : lightingSets) {
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = set;
+            write.dstBinding = 1;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &shadow;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
     }
 
     // Depth array for Point/Spot shadow maps (ADR 0051): `layers` square maps of `resolution`
@@ -2155,20 +2336,63 @@ struct Renderer::Impl {
         }
     }
 
-    // Applies a changed shadow budget before the frame's commands are recorded: waits for the GPU
-    // (a rare settings change, counted as a device idle wait) and rebuilds the array.
+    // Point/Spot shadow budget after scalability (ADR 0053): the project budget scaled by the
+    // Shadows level. High reproduces the project values.
+    ShadowSettings effectiveLocalShadowSettings() const {
+        const auto scaled = scaleLocalShadowBudget(
+            {shadowSettings.maxShadowedLights, shadowSettings.resolution, shadowSettings.layers},
+            quality);
+        return {scaled.maxLights, scaled.resolution, scaled.layers};
+    }
+
+    // The frame's lighting: scenario lights replace World Settings (ADR 0050, 0051) and the
+    // primary Directional Light's cascade settings, limited by the Shadows scalability level
+    // (cascade count cap, distance scale), become the sun cascades (ADR 0053).
+    void gatherFrameLighting() {
+        lightingSetup = useScenario ? scene::gatherLightingSetup(scenario) : scene::LightingSetup{};
+        frameLighting = scene::effectiveWorldLighting(worldLighting, lightingSetup);
+        CascadeSettings cascades;
+        if (lightingSetup.sun) {
+            const auto &light = *lightingSetup.sun->light;
+            cascades = {static_cast<unsigned>(light.numCascades), light.dynamicShadowDistance,
+                        light.cascadeDistributionExponent, light.cascadeTransitionFraction};
+        }
+        cascades.count = std::clamp(cascades.count, 1u, quality.maxCascades);
+        cascades.distance = std::clamp(cascades.distance * quality.shadowDistanceScale,
+                                       minCascadeDistance, maxCascadeDistance);
+        sunCascadeSettings = cascades;
+    }
+
+    // Applies changed shadow settings before the frame's commands are recorded: the sun cascade
+    // count/resolution (Shadows level, Directional Light) and the local light budget. Waits for
+    // the GPU (a rare settings change, counted as a device idle wait) and rebuilds the arrays.
     void applyShadowSettings() {
-        if (shadowSettings == appliedShadowSettings)
+        gatherFrameLighting();
+        const SunShadowConfig wantedSun{sunCascadeSettings.count, quality.sunShadowResolution};
+        const auto wantedLocal = effectiveLocalShadowSettings();
+        const bool sunChanged = !(wantedSun == appliedSunShadow);
+        const bool localChanged = !(wantedLocal == appliedShadowSettings);
+        if (!sunChanged && !localChanged)
             return;
-        check(vkDeviceWaitIdle(device), "wait before rebuilding local light shadows");
+        check(vkDeviceWaitIdle(device), "wait before rebuilding shadow maps");
         ++stats.deviceIdleWaits;
-        destroyLocalShadowResources();
-        createLocalShadowResources(shadowSettings);
-        writeLocalShadowDescriptors();
-        log.info("subsystem=renderer event=local-shadows-rebuilt lights=" +
-                 std::to_string(shadowSettings.maxShadowedLights) +
-                 " resolution=" + std::to_string(shadowSettings.resolution) +
-                 " layers=" + std::to_string(shadowSettings.layers));
+        if (sunChanged) {
+            destroySunShadowTargets();
+            createSunShadowTargets(wantedSun);
+            writeSunShadowDescriptors();
+            log.info("subsystem=renderer event=sun-shadows-rebuilt cascades=" +
+                     std::to_string(wantedSun.layers) +
+                     " resolution=" + std::to_string(wantedSun.resolution));
+        }
+        if (localChanged) {
+            destroyLocalShadowResources();
+            createLocalShadowResources(wantedLocal);
+            writeLocalShadowDescriptors();
+            log.info("subsystem=renderer event=local-shadows-rebuilt lights=" +
+                     std::to_string(wantedLocal.maxShadowedLights) +
+                     " resolution=" + std::to_string(wantedLocal.resolution) +
+                     " layers=" + std::to_string(wantedLocal.layers));
+        }
     }
 
     void createLocalShadowPipeline() {
@@ -2590,7 +2814,6 @@ struct Renderer::Impl {
               "create UI graphics pipeline");
         createCompositePipeline(raster, samples, viewport);
         createSkyPipeline();
-        createShadowPipeline();
         createLocalShadowPipeline();
     }
 
@@ -2656,82 +2879,19 @@ struct Renderer::Impl {
               "create gradient sky pipeline");
     }
 
-    void createShadowPipeline() {
-        VkPipelineShaderStageCreateInfo stage{};
-        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-        stage.module = shadowVertex;
-        stage.pName = "main";
-        const VkVertexInputBindingDescription binding{0, sizeof(Vertex),
-                                                      VK_VERTEX_INPUT_RATE_VERTEX};
-        const VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
-        VkPipelineVertexInputStateCreateInfo vertex{};
-        vertex.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-        vertex.vertexBindingDescriptionCount = 1;
-        vertex.pVertexBindingDescriptions = &binding;
-        vertex.vertexAttributeDescriptionCount = 1;
-        vertex.pVertexAttributeDescriptions = &attribute;
-        VkPipelineInputAssemblyStateCreateInfo assembly{};
-        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport{};
-        viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-        viewport.viewportCount = 1;
-        viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster{};
-        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        raster.depthBiasEnable = VK_TRUE;
-        raster.depthBiasConstantFactor = 1.25f;
-        raster.depthBiasSlopeFactor = 2.0f;
-        raster.lineWidth = 1;
-        VkPipelineMultisampleStateCreateInfo samples{};
-        samples.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineDepthStencilStateCreateInfo depth{};
-        depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-        depth.depthTestEnable = VK_TRUE;
-        depth.depthWriteEnable = VK_TRUE;
-        depth.depthCompareOp = VK_COMPARE_OP_LESS;
-        VkPipelineColorBlendStateCreateInfo blend{};
-        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{};
-        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-        dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
-        dynamic.pDynamicStates = dynamicStates.data();
-        VkGraphicsPipelineCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        info.stageCount = 1;
-        info.pStages = &stage;
-        info.pVertexInputState = &vertex;
-        info.pInputAssemblyState = &assembly;
-        info.pViewportState = &viewport;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &samples;
-        info.pDepthStencilState = &depth;
-        info.pColorBlendState = &blend;
-        info.pDynamicState = &dynamic;
-        info.layout = pipelineLayout;
-        info.renderPass = shadowRenderPass;
-        check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowPipeline),
-              "create sun shadow depth pipeline");
-    }
-
     // Matches the push_constant block in shaders/composite.frag.
     struct CompositePush {
         float exposure = 1;
         float contrast = 1;
         float saturation = 1;
         float vignette = 0;
-        std::array<float, 2> inverseExtent{};
+        std::array<float, 2> inverseExtent{};       // 1 / scene target size (FXAA texel)
+        std::array<float, 2> outputInverseExtent{}; // 1 / swapchain size (output pixel to uv)
         std::int32_t tonemapper = 0;
         std::int32_t fxaa = 0;
         std::int32_t outputIsSrgb = 1;
     };
-    static_assert(sizeof(CompositePush) == 36);
+    static_assert(sizeof(CompositePush) == 44);
 
     // Fullscreen copy of the offscreen scene color into the swapchain image. Shares the UI's
     // single combined-image-sampler set layout; built against the present render pass.
@@ -2850,8 +3010,44 @@ struct Renderer::Impl {
         ++stats.graphBarriers;
     }
 
+    // Scene viewport in scene-target pixels: the full target, or the editor's viewport rectangle
+    // scaled by the resolution scale.
     VkRect2D sceneScissor() const {
+        if (!viewportConstrained)
+            return VkRect2D{{0, 0}, renderExtent};
+        if (renderExtent.width == extent.width && renderExtent.height == extent.height)
+            return viewportRect;
+        const double scaleX = static_cast<double>(renderExtent.width) / extent.width;
+        const double scaleY = static_cast<double>(renderExtent.height) / extent.height;
+        const auto x0 = static_cast<std::int32_t>(std::floor(viewportRect.offset.x * scaleX));
+        const auto y0 = static_cast<std::int32_t>(std::floor(viewportRect.offset.y * scaleY));
+        const auto x1 = std::min<std::int32_t>(
+            static_cast<std::int32_t>(renderExtent.width),
+            static_cast<std::int32_t>(
+                std::ceil((viewportRect.offset.x + static_cast<double>(viewportRect.extent.width)) *
+                          scaleX)));
+        const auto y1 = std::min<std::int32_t>(
+            static_cast<std::int32_t>(renderExtent.height),
+            static_cast<std::int32_t>(std::ceil(
+                (viewportRect.offset.y + static_cast<double>(viewportRect.extent.height)) *
+                scaleY)));
+        return VkRect2D{{x0, y0},
+                        {static_cast<std::uint32_t>(std::max(x1 - x0, 1)),
+                         static_cast<std::uint32_t>(std::max(y1 - y0, 1))}};
+    }
+
+    // The scene's rectangle on the swapchain image: the full image, or the editor's viewport
+    // rectangle. The HUD draws in the present pass, so it is not scaled by the resolution scale.
+    VkRect2D presentScissor() const {
         return viewportConstrained ? viewportRect : VkRect2D{{0, 0}, extent};
+    }
+
+    // The camera with its far plane scaled by View Distance (ADR 0053).
+    core::Camera viewDistanceCamera() const {
+        auto result = camera;
+        result.farPlane =
+            std::max(camera.farPlane * quality.viewDistanceScale, camera.nearPlane * 2.0f);
+        return result;
     }
 
     Bounds shadowBounds() const {
@@ -2918,8 +3114,6 @@ struct Renderer::Impl {
 
     void updateFrameLighting(std::size_t slot) {
         const auto lightingStart = std::chrono::steady_clock::now();
-        lightingSetup = useScenario ? scene::gatherLightingSetup(scenario) : scene::LightingSetup{};
-        frameLighting = scene::effectiveWorldLighting(worldLighting, lightingSetup);
         const auto &lit = frameLighting;
         scene::WorldSettings world;
         world.lighting = lit;
@@ -2933,22 +3127,19 @@ struct Renderer::Impl {
         const auto scissor = sceneScissor();
         const float aspect =
             static_cast<float>(scissor.extent.width) / static_cast<float>(scissor.extent.height);
+        // View Distance (ADR 0053) scales the camera far plane.
+        const core::Camera viewCamera = viewDistanceCamera();
         FrameLighting data{};
-        data.viewProjection = core::cameraMatrix(camera, aspect);
-        const auto bounds = shadowBounds();
-        data.lightViewProjection = lightViewProjection(direction, bounds, shadowMapResolution);
-        const core::Vec3 half{(bounds.maximum.x - bounds.minimum.x) * 0.5f,
-                              (bounds.maximum.y - bounds.minimum.y) * 0.5f,
-                              (bounds.maximum.z - bounds.minimum.z) * 0.5f};
-        const float radius =
-            std::max(std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z), 0.01f);
-        const float worldTexel = 2.0f * radius / static_cast<float>(shadowMapResolution);
+        data.viewProjection = core::cameraMatrix(viewCamera, aspect);
         data.sunDirectionIntensity = {direction.x, direction.y, direction.z, lit.sunIntensity};
         data.sunColorShadow = {lit.sunColor.x, lit.sunColor.y, lit.sunColor.z,
                                lit.castShadows ? 1.0f : 0.0f};
         data.skyAmbient = {lit.skyAmbient.x, lit.skyAmbient.y, lit.skyAmbient.z, 0};
         data.groundAmbient = {lit.groundAmbient.x, lit.groundAmbient.y, lit.groundAmbient.z, 0};
-        data.shadowParameters = {worldTexel * 1.5f, 0, 0, 0};
+        data.qualityParameters = {quality.reflections == ReflectionMode::SkyOnly ? 1.0f : 0.0f,
+                                  quality.globalIllumination == GlobalIlluminationMode::Off ? 1.0f
+                                                                                            : 0.0f,
+                                  static_cast<float>(quality.pcfRadius), 0};
         data.horizonColor = {lit.horizonColor.x, lit.horizonColor.y, lit.horizonColor.z, 0};
         data.zenithColor = {lit.zenithColor.x, lit.zenithColor.y, lit.zenithColor.z, 0};
         const float cosPitch = std::cos(camera.pitch);
@@ -2965,6 +3156,38 @@ struct Renderer::Impl {
                                  static_cast<float>(scissor.extent.height)};
         data.viewportOrigin = {static_cast<float>(scissor.offset.x),
                                static_cast<float>(scissor.offset.y), 0, 0};
+        // Cascaded sun shadows (ADR 0053): texel-snapped cascades around the camera frustum.
+        sunShadowActive = lit.castShadows && sunCascadeSettings.count > 0;
+        if (!sunShadowActive)
+            cascadeSet = {};
+        if (sunShadowActive) {
+            const auto bounds = shadowBounds();
+            const core::Vec3 half{(bounds.maximum.x - bounds.minimum.x) * 0.5f,
+                                  (bounds.maximum.y - bounds.minimum.y) * 0.5f,
+                                  (bounds.maximum.z - bounds.minimum.z) * 0.5f};
+            const float sceneRadius =
+                std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z);
+            const CascadeView cascadeView{
+                camera.position, forward, right, up, std::tan(camera.verticalFov * 0.5f), aspect};
+            // Cascades are fitted with slack and kept while the camera stays inside them, so a
+            // far cascade keeps its matrix (and its cached depth) for many frames of movement.
+            const CascadeSet previousCascades = cascadeSet;
+            cascadeSet = buildCascades(cascadeView, camera.nearPlane, viewCamera.farPlane,
+                                       sunCascadeSettings, direction, appliedSunShadow.resolution,
+                                       std::ceil(std::min(sceneRadius, 1000.0f) / 8.0f) * 8.0f,
+                                       &previousCascades, cascadeFitSlack);
+            for (unsigned index = 0; index < cascadeSet.count; ++index) {
+                const auto &cascade = cascadeSet.cascades[index];
+                data.cascadeViewProjection[index] = cascade.viewProjection;
+                data.cascadeSplits[index] = cascade.splitFar;
+                data.cascadeTexel[index] = {cascade.texelWorldSize, 1.0f / cascade.depthRange, 0,
+                                            0};
+            }
+            data.cascadeParameters = {static_cast<float>(cascadeSet.count),
+                                      cascadeSet.transitionFraction, 0, 0};
+        }
+        data.sunColorShadow[3] = sunShadowActive ? 1.0f : 0.0f;
+        stats.sunCascades = cascadeSet.count;
         // Additional directional lights (ADR 0051) light without shadows.
         data.extraSunInfo = {static_cast<float>(lightingSetup.extraCount), 0, 0, 0};
         for (std::size_t extra = 0; extra < lightingSetup.extraCount; ++extra) {
@@ -3029,8 +3252,8 @@ struct Renderer::Impl {
         clusterView.up = {viewUp[0], viewUp[1], viewUp[2]};
         clusterView.tanHalfY = std::tan(camera.verticalFov * 0.5f);
         clusterView.aspect = aspect;
-        clusterView.nearPlane = camera.nearPlane;
-        clusterView.farPlane = camera.farPlane;
+        clusterView.nearPlane = viewCamera.nearPlane;
+        clusterView.farPlane = viewCamera.farPlane;
         assignLightsToClusters(locals, clusterView, clusterGrid);
         stats.clusterOccupied = clusterGrid.occupied;
         stats.clusterMaxLights = clusterGrid.maxCount;
@@ -3038,9 +3261,10 @@ struct Renderer::Impl {
         stats.clusterOverflow = clusterGrid.overflow;
         data.cameraPosition = {camera.position.x, camera.position.y, camera.position.z,
                                static_cast<float>(locals.size())};
-        data.clusterParameters = {
-            camera.nearPlane, camera.farPlane,
-            static_cast<float>(clusterGridZ) / std::log(camera.farPlane / camera.nearPlane), 0};
+        data.clusterParameters = {viewCamera.nearPlane, viewCamera.farPlane,
+                                  static_cast<float>(clusterGridZ) /
+                                      std::log(viewCamera.farPlane / viewCamera.nearPlane),
+                                  0};
         data.localShadowParameters = {1.0f / static_cast<float>(shadowResolution),
                                       static_cast<float>(shadowResolution),
                                       pointShadowTanHalf(shadowResolution), localShadowNear};
@@ -3087,78 +3311,263 @@ struct Renderer::Impl {
         vkCmdDraw(commands, 3, 1, 0, 0);
     }
 
-    void drawShadowMap(VkCommandBuffer commands) {
-        const auto start = std::chrono::steady_clock::now();
-        VkClearValue clear{};
-        clear.depthStencil = {1, 0};
-        VkRenderPassBeginInfo begin{};
-        begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        begin.renderPass = shadowRenderPass;
-        begin.framebuffer = shadowFramebuffer;
-        begin.renderArea.extent = {shadowMapResolution, shadowMapResolution};
-        begin.clearValueCount = 1;
-        begin.pClearValues = &clear;
-        vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
-        const VkViewport viewport{
-            0, 0, static_cast<float>(shadowMapResolution), static_cast<float>(shadowMapResolution),
-            0, 1};
-        const VkRect2D scissor{{0, 0}, {shadowMapResolution, shadowMapResolution}};
-        vkCmdSetViewport(commands, 0, 1, &viewport);
-        vkCmdSetScissor(commands, 0, 1, &scissor);
-        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
-        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
-                                &lightingSets[currentFrame], 0, nullptr);
+    // Draws one caster into the bound depth-only shadow pipeline with `viewProjection` pushed next
+    // to its model matrix (shared by the sun cascades and the local light maps).
+    void drawShadowCaster(VkCommandBuffer commands, const scene::Entity &entity,
+                          const core::Mat4 &viewProjection, std::uint32_t &draws) {
         const VkDeviceSize offset = 0;
-        std::uint32_t draws = 0;
-        const auto draw = [&](VkBuffer buffer, VkDeviceSize indexOffset, VkIndexType indexType,
+        struct ShadowPush {
+            core::Mat4 model;
+            core::Mat4 viewProjection;
+        };
+        const auto draw = [&](VkBuffer buffer, VkDeviceSize indicesOffset, VkIndexType indexType,
                               std::uint32_t indexCount, const scene::Transform &transform) {
             vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
-            vkCmdBindIndexBuffer(commands, buffer, indexOffset, indexType);
-            const auto model =
-                core::modelMatrix(transform.position, transform.scale, transform.rotation);
-            vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
-                               sizeof(model), &model);
+            vkCmdBindIndexBuffer(commands, buffer, indicesOffset, indexType);
+            const ShadowPush push{
+                core::modelMatrix(transform.position, transform.scale, transform.rotation),
+                viewProjection};
+            vkCmdPushConstants(commands, localShadowLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                               sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
             ++draws;
+            shadowIndexCount += indexCount;
         };
-        if (activeLighting().castShadows) {
-            if (useScenario) {
-                for (const auto &entity : scenario) {
-                    if (!entity.mesh)
-                        continue;
-                    try {
-                        if (drawsFallbackCube(entity.meshAsset)) {
-                            draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
-                                 entity.transform);
-                        } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
-                            draw(builtin->buffer, builtin->indexOffset, VK_INDEX_TYPE_UINT32,
-                                 builtin->indices, entity.transform);
+        try {
+            if (drawsFallbackCube(entity.meshAsset)) {
+                draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36, entity.transform);
+            } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
+                draw(builtin->buffer, builtin->indexOffset, VK_INDEX_TYPE_UINT32, builtin->indices,
+                     entity.transform);
+            } else {
+                const auto animated = animatedMeshes.find(entity.id);
+                const auto &mesh = animated == animatedMeshes.end()
+                                       ? cachedMesh(entity.meshAsset)
+                                       : animated->second.slots[currentFrame];
+                draw(mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32, mesh.indices,
+                     entity.transform);
+            }
+        } catch (const std::exception &) {
+            // Missing/invalid source resources follow the same skip-one-actor path as the
+            // visible scene; the resource failure is already reported there.
+        }
+    }
+
+    // One layer's image barrier (depth aspect) for the cascade cache copies.
+    void layerBarrier(VkCommandBuffer commands, VkImage image, std::uint32_t layer,
+                      std::uint32_t layers, VkImageLayout from, VkImageLayout to,
+                      VkPipelineStageFlags sourceStage, VkAccessFlags sourceAccess,
+                      VkPipelineStageFlags destinationStage, VkAccessFlags destinationAccess) {
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = from;
+        barrier.newLayout = to;
+        barrier.srcAccessMask = sourceAccess;
+        barrier.dstAccessMask = destinationAccess;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, layers};
+        vkCmdPipelineBarrier(commands, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        ++stats.graphBarriers;
+    }
+
+    // Per-frame facts about every potential sun caster, computed once and shared by the cascades:
+    // bounding sphere radius, whether it moves (so it cannot live in the static cache) and a
+    // fingerprint of everything that decides what it draws.
+    void prepareSunCasters() {
+        sunCasterInfos.clear();
+        for (const auto &entity : scenario) {
+            // Emissive effect meshes (muzzle flashes, tracers) cast no shadow.
+            if (!entity.mesh || entity.tint[3] > 1.5f)
+                continue;
+            SunCaster info;
+            info.entity = &entity;
+            info.animated = animatedMeshes.contains(entity.id);
+            // Static: a placed collider that never moves. Everything else (skinned or moving
+            // bodies, effect debris, actors without a collider) is redrawn every time it changes.
+            info.dynamic = info.animated ||
+                           entity.collider.motion != scene::ColliderMotion::Static ||
+                           entity.collider.shape == scene::ColliderShape::None;
+            const auto &scale = entity.transform.scale;
+            info.reach = (info.animated ? 0.9f : 0.55f) *
+                         std::sqrt(scale.x * scale.x + scale.y * scale.y + scale.z * scale.z);
+            std::uint64_t hash = 14695981039346656037ull;
+            mixHash(hash, &entity.id, sizeof(entity.id));
+            mixHash(hash, &entity.transform, sizeof(entity.transform));
+            mixHash(hash, entity.meshAsset.data(), entity.meshAsset.size());
+            if (!info.animated && !drawsFallbackCube(entity.meshAsset) &&
+                !scene::isBuiltinMeshReference(entity.meshAsset)) {
+                const auto imported = importedMeshes.find(
+                    resourceManager.identify(resources::ResourceKind::Mesh, entity.meshAsset)
+                        .value);
+                if (imported != importedMeshes.end())
+                    mixHash(hash, &imported->second.revision, sizeof(imported->second.revision));
+            }
+            info.hash = hash;
+            sunCasterInfos.push_back(info);
+        }
+    }
+
+    // Cascaded sun shadow maps (ADR 0053): one depth-only render pass per cascade. A caster is
+    // drawn into a cascade only when its bounding sphere overlaps the cascade's box. Like
+    // Unreal's cached shadow maps, work is reused where it is valid:
+    //  - a cascade whose (texel-snapped) matrix and casters are unchanged since it was drawn is
+    //    not touched at all;
+    //  - otherwise, when moving casters (a skinned character, bodies) share it with static
+    //    ones, the static casters live in a per-cascade cache that is re-rendered only when the
+    //    matrix or a static caster changed; each frame the cache is copied into the cascade and
+    //    only the moving casters are drawn on top.
+    void drawSunShadowMaps(VkCommandBuffer commands) {
+        const auto start = std::chrono::steady_clock::now();
+        std::uint32_t draws = 0;
+        std::uint32_t cached = 0;
+        std::uint32_t staticRenders = 0;
+        shadowIndexCount = 0;
+        if (sunShadowActive) {
+            const std::uint32_t resolution = appliedSunShadow.resolution;
+            const std::uint32_t layers = appliedSunShadow.layers;
+            VkClearValue clear{};
+            clear.depthStencil = {1, 0};
+            const VkViewport viewport{
+                0, 0, static_cast<float>(resolution), static_cast<float>(resolution), 0, 1};
+            const VkRect2D scissor{{0, 0}, {resolution, resolution}};
+            if (useScenario)
+                prepareSunCasters();
+            if (!sunStaticReady) {
+                layerBarrier(commands, sunStaticDepth.image, 0, layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                sunStaticReady = true;
+            }
+            const auto beginPass = [&](VkRenderPass pass, VkFramebuffer framebuffer) {
+                VkRenderPassBeginInfo begin{};
+                begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                begin.renderPass = pass;
+                begin.framebuffer = framebuffer;
+                begin.renderArea.extent = {resolution, resolution};
+                begin.clearValueCount = 1;
+                begin.pClearValues = &clear;
+                vkCmdBeginRenderPass(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, localShadowPipeline);
+            };
+            for (unsigned cascade = 0; cascade < cascadeSet.count; ++cascade) {
+                const auto &projection = cascadeSet.cascades[cascade].viewProjection;
+                sunStaticCasters.clear();
+                sunDynamicCasters.clear();
+                std::uint64_t staticKey = 14695981039346656037ull;
+                std::uint64_t dynamicKey = 14695981039346656037ull;
+                mixHash(staticKey, projection.values.data(),
+                        projection.values.size() * sizeof(float));
+                mixHash(staticKey, &resolution, sizeof(resolution));
+                bool animatedInRange = false;
+                if (useScenario) {
+                    for (const auto &info : sunCasterInfos) {
+                        if (!sphereInViewProjection(projection, info.entity->transform.position,
+                                                    info.reach))
+                            continue;
+                        if (info.dynamic) {
+                            sunDynamicCasters.push_back(info.entity);
+                            mixHash(dynamicKey, &info.hash, sizeof(info.hash));
+                            animatedInRange |= info.animated;
                         } else {
-                            const auto animated = animatedMeshes.find(entity.id);
-                            const auto &mesh = animated == animatedMeshes.end()
-                                                   ? cachedMesh(entity.meshAsset)
-                                                   : animated->second.slots[currentFrame];
-                            draw(mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32, mesh.indices,
-                                 entity.transform);
+                            sunStaticCasters.push_back(info.entity);
+                            mixHash(staticKey, &info.hash, sizeof(info.hash));
                         }
-                    } catch (const std::exception &) {
-                        // Missing/invalid source resources follow the same skip-one-actor path as
-                        // the visible scene; the resource failure is already reported there.
                     }
                 }
-            } else {
-                for (const auto &box : scene::arenaBoxes)
-                    draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
-                         {{box.position.x, box.position.y, box.position.z}, box.scale, {}});
-                for (const auto &target : scene::arenaTargets)
-                    draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
-                         {{target.position.x, target.position.y, target.position.z},
-                          target.scale,
-                          {}});
+                staticKey |= 1; // 0 means "never drawn"
+                std::uint64_t finalKey = staticKey;
+                mixHash(finalKey, &dynamicKey, sizeof(dynamicKey));
+                finalKey |= 1;
+                if (!useScenario || animatedInRange)
+                    finalKey = 0; // skinned casters (and the unfingerprinted built-in scene) move
+                if (finalKey != 0 && sunShadowLayerKeys.at(cascade) == finalKey) {
+                    ++cached;
+                    continue;
+                }
+                sunShadowLayerKeys.at(cascade) = finalKey;
+                const bool split = useScenario && !sunDynamicCasters.empty();
+                if (!split) {
+                    // Everything is static, or the built-in scene: draw straight into the cascade.
+                    beginPass(shadowRenderPass, sunShadowFramebuffers.at(cascade));
+                    if (useScenario) {
+                        for (const auto *caster : sunStaticCasters)
+                            drawShadowCaster(commands, *caster, projection, draws);
+                    } else {
+                        scene::Entity cube;
+                        for (const auto &box : scene::arenaBoxes) {
+                            cube.transform = {
+                                {box.position.x, box.position.y, box.position.z}, box.scale, {}};
+                            drawShadowCaster(commands, cube, projection, draws);
+                        }
+                        for (const auto &target : scene::arenaTargets) {
+                            cube.transform = {
+                                {target.position.x, target.position.y, target.position.z},
+                                target.scale,
+                                {}};
+                            drawShadowCaster(commands, cube, projection, draws);
+                        }
+                    }
+                    vkCmdEndRenderPass(commands);
+                    continue;
+                }
+                // Static cache: re-render only when the matrix or a static caster changed.
+                const bool staticRendered = sunStaticLayerKeys.at(cascade) != staticKey;
+                if (staticRendered) {
+                    sunStaticLayerKeys.at(cascade) = staticKey;
+                    ++staticRenders;
+                    beginPass(shadowRenderPass, sunStaticFramebuffers.at(cascade));
+                    for (const auto *caster : sunStaticCasters)
+                        drawShadowCaster(commands, *caster, projection, draws);
+                    vkCmdEndRenderPass(commands);
+                }
+                // Copy the cached static depth into the cascade, then add the moving casters.
+                const auto attachment = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                constexpr VkPipelineStageFlags fragmentTests =
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                constexpr VkAccessFlags attachmentAccess =
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                layerBarrier(commands, sunStaticDepth.image, cascade, 1, attachment,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                layerBarrier(commands, shadowDepth.image, cascade, 1, attachment,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, fragmentTests, attachmentAccess,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                VkImageCopy copy{};
+                copy.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, cascade, 1};
+                copy.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, cascade, 1};
+                copy.extent = {resolution, resolution, 1};
+                vkCmdCopyImage(commands, sunStaticDepth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               shadowDepth.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                layerBarrier(commands, sunStaticDepth.image, cascade, 1,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, attachment,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                             fragmentTests, attachmentAccess);
+                layerBarrier(commands, shadowDepth.image, cascade, 1,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, attachment,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                             fragmentTests, attachmentAccess);
+                beginPass(shadowLoadRenderPass, sunShadowFramebuffers.at(cascade));
+                for (const auto *caster : sunDynamicCasters)
+                    drawShadowCaster(commands, *caster, projection, draws);
+                vkCmdEndRenderPass(commands);
             }
         }
-        vkCmdEndRenderPass(commands);
         stats.shadowDrawCalls = draws;
+        stats.sunShadowCachedCascades = cached;
+        stats.sunShadowStaticRenders = staticRenders;
+        stats.sunShadowTriangles = shadowIndexCount / 3;
         stats.shadowPassMilliseconds =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
                 .count();
@@ -3190,11 +3599,6 @@ struct Renderer::Impl {
             const VkViewport viewport{
                 0, 0, static_cast<float>(resolution), static_cast<float>(resolution), 0, 1};
             const VkRect2D scissor{{0, 0}, {resolution, resolution}};
-            const VkDeviceSize offset = 0;
-            struct ShadowPush {
-                core::Mat4 model;
-                core::Mat4 viewProjection;
-            };
             for (const auto &pass : localShadowPasses) {
                 // Select the casters and fingerprint them (and the light) in one scene walk.
                 localShadowCasters.clear();
@@ -3257,40 +3661,8 @@ struct Renderer::Impl {
                 vkCmdSetViewport(commands, 0, 1, &viewport);
                 vkCmdSetScissor(commands, 0, 1, &scissor);
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, localShadowPipeline);
-                const auto draw = [&](VkBuffer buffer, VkDeviceSize indicesOffset,
-                                      VkIndexType indexType, std::uint32_t indexCount,
-                                      const scene::Transform &transform) {
-                    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
-                    vkCmdBindIndexBuffer(commands, buffer, indicesOffset, indexType);
-                    const ShadowPush push{
-                        core::modelMatrix(transform.position, transform.scale, transform.rotation),
-                        pass.viewProjection};
-                    vkCmdPushConstants(commands, localShadowLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
-                                       sizeof(push), &push);
-                    vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
-                    ++draws;
-                };
-                for (const auto *caster : localShadowCasters) {
-                    const auto &entity = *caster;
-                    try {
-                        if (drawsFallbackCube(entity.meshAsset)) {
-                            draw(meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16, 36,
-                                 entity.transform);
-                        } else if (const auto *builtin = builtinMesh(entity.meshAsset)) {
-                            draw(builtin->buffer, builtin->indexOffset, VK_INDEX_TYPE_UINT32,
-                                 builtin->indices, entity.transform);
-                        } else {
-                            const auto animated = animatedMeshes.find(entity.id);
-                            const auto &mesh = animated == animatedMeshes.end()
-                                                   ? cachedMesh(entity.meshAsset)
-                                                   : animated->second.slots[currentFrame];
-                            draw(mesh.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT32, mesh.indices,
-                                 entity.transform);
-                        }
-                    } catch (const std::exception &) {
-                        // Same skip-one-actor policy as the visible scene and the sun map.
-                    }
-                }
+                for (const auto *caster : localShadowCasters)
+                    drawShadowCaster(commands, *caster, pass.viewProjection, draws);
                 vkCmdEndRenderPass(commands);
             }
         }
@@ -3337,12 +3709,31 @@ struct Renderer::Impl {
                                sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
         };
+        stats.viewDistanceCulled = 0;
         if (useScenario) {
             std::uint32_t count = 0;
             std::unordered_set<std::uint64_t> failedEntities;
+            // View Distance below 1 (ADR 0053) also skips scenery entirely beyond the scaled far
+            // plane, saving its vertex work; selected actors stay visible in the editor.
+            const bool cullByDistance = quality.viewDistanceScale < 1.0f;
+            const float viewDistance = camera.farPlane * quality.viewDistanceScale;
             for (const auto &entity : scenario) {
                 if (!entity.mesh) {
                     continue;
+                }
+                if (cullByDistance && !selectedEntities.contains(entity.id)) {
+                    const auto &scale = entity.transform.scale;
+                    const float reach =
+                        (animatedMeshes.contains(entity.id) ? 0.9f : 0.55f) *
+                        std::sqrt(scale.x * scale.x + scale.y * scale.y + scale.z * scale.z);
+                    const float dx = entity.transform.position.x - camera.position.x;
+                    const float dy = entity.transform.position.y - camera.position.y;
+                    const float dz = entity.transform.position.z - camera.position.z;
+                    const float limit = viewDistance + reach;
+                    if (dx * dx + dy * dy + dz * dz > limit * limit) {
+                        ++stats.viewDistanceCulled;
+                        continue;
+                    }
                 }
                 try {
                     if (drawsFallbackCube(entity.meshAsset)) {
@@ -3444,13 +3835,13 @@ struct Renderer::Impl {
     }
 
     void drawHud(VkCommandBuffer commands) {
-        if (!hud.crosshair) {
+        if (!hud.crosshair && !hud.menuVisible) {
             return;
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayPipeline);
         // The HUD follows the scene's constrained viewport so crosshair/ammo stay inside the
         // rendered game area; NDC (0,0) maps to the scissor centre.
-        const auto scissor = sceneScissor();
+        const auto scissor = presentScissor();
         const VkViewport viewport{static_cast<float>(scissor.offset.x),
                                   static_cast<float>(scissor.offset.y),
                                   static_cast<float>(scissor.extent.width),
@@ -3459,6 +3850,48 @@ struct Renderer::Impl {
                                   1};
         vkCmdSetViewport(commands, 0, 1, &viewport);
         vkCmdSetScissor(commands, 0, 1, &scissor);
+        const auto drawQuad = [&](float centerX, float centerY, float halfWidth, float halfHeight,
+                                  const std::array<float, 4> &fill) {
+            const OverlayPush quad{{centerX, centerY, halfWidth, halfHeight}, fill};
+            vkCmdPushConstants(commands, overlayLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(quad),
+                               &quad);
+            vkCmdDraw(commands, 6, 1, 0, 0);
+        };
+        const auto drawGlyphs = [&](const std::string &text, float x, float y, float scale,
+                                    const std::array<float, 4> &fill) {
+            const float px = .007f * scale;
+            const float ph = .012f * scale;
+            for (const char character : text) {
+                const auto bits = hudGlyph(character);
+                for (int row = 0; row < 5; ++row)
+                    for (int col = 0; col < 3; ++col)
+                        if ((bits & (1u << ((4 - row) * 3 + (2 - col)))) != 0)
+                            drawQuad(x + (col + .5f) * px, y + (row + .5f) * ph, px * .5f, ph * .5f,
+                                     fill);
+                x += px * 4;
+            }
+        };
+        if (hud.menuVisible) {
+            // Settings menu: panel, title, one line per row, footer. No crosshair behind it.
+            constexpr float scale = 1.0f;
+            const float lineHeight = .012f * scale * 7;
+            const float height = lineHeight * static_cast<float>(hud.menuLines.size() + 4);
+            const float width = .007f * scale * 4 * 36;
+            drawQuad(0, 0, width * .5f + .04f, height * .5f + .04f, {.03f, .04f, .06f, .9f});
+            const float left = -width * .5f;
+            float top = -height * .5f;
+            drawGlyphs(hud.menuTitle, left, top, scale * 1.2f, {.95f, .9f, .6f, 1});
+            top += lineHeight * 2;
+            for (const auto &line : hud.menuLines) {
+                drawGlyphs(line.text, left, top, scale,
+                           line.highlighted ? std::array<float, 4>{1.f, .85f, .3f, 1}
+                                            : std::array<float, 4>{.78f, .84f, .88f, 1});
+                top += lineHeight;
+            }
+            top += lineHeight;
+            drawGlyphs(hud.menuFooter, left, top, scale * .8f, {.6f, .66f, .7f, 1});
+            return;
+        }
         const bool hit = hud.hitMarkerSeconds > 0;
         const std::array<float, 4> color =
             hit ? std::array<float, 4>{1.f, .25f, .2f, 1}
@@ -3497,24 +3930,7 @@ struct Renderer::Impl {
         }
         const auto drawText = [&](const std::string &text, float x, float y,
                                   const std::array<float, 4> &fill) {
-            constexpr float px = .007f;
-            constexpr float ph = .012f;
-            for (const char character : text) {
-                const auto bits = hudGlyph(character);
-                for (int row = 0; row < 5; ++row) {
-                    for (int col = 0; col < 3; ++col) {
-                        if ((bits & (1u << ((4 - row) * 3 + (2 - col)))) == 0) {
-                            continue;
-                        }
-                        const OverlayPush quad{
-                            {x + (col + .5f) * px, y + (row + .5f) * ph, px * .5f, ph * .5f}, fill};
-                        vkCmdPushConstants(commands, overlayLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
-                                           sizeof(quad), &quad);
-                        vkCmdDraw(commands, 6, 1, 0, 0);
-                    }
-                }
-                x += px * 4;
-            }
+            drawGlyphs(text, x, y, 1.0f, fill);
         };
         const std::array<float, 4> label{.85f, .9f, .85f, 1};
         const std::array<float, 4> warning{1.f, .65f, .15f, 1};
@@ -3557,6 +3973,23 @@ struct Renderer::Impl {
                   "create acquisition semaphore");
             check(vkCreateFence(device, &fence, nullptr, &frames[i].fence), "create frame fence");
         }
+        // GPU frame timing, when the graphics queue and device support timestamps.
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &properties);
+        std::uint32_t familyCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &familyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &familyCount, families.data());
+        if (graphicsFamily < familyCount && families[graphicsFamily].timestampValidBits >= 36 &&
+            properties.limits.timestampPeriod > 0) {
+            VkQueryPoolCreateInfo query{};
+            query.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            query.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            query.queryCount = static_cast<std::uint32_t>(framesInFlight) * timestampsPerFrame;
+            check(vkCreateQueryPool(device, &query, nullptr, &timestampPool),
+                  "create GPU timestamp pool");
+            timestampPeriodMilliseconds = properties.limits.timestampPeriod * 1e-6;
+        }
     }
 
     void destroySwapchain() noexcept {
@@ -3574,9 +4007,6 @@ struct Renderer::Impl {
         if (compositePipeline)
             vkDestroyPipeline(device, compositePipeline, nullptr);
         compositePipeline = VK_NULL_HANDLE;
-        if (shadowPipeline)
-            vkDestroyPipeline(device, shadowPipeline, nullptr);
-        shadowPipeline = VK_NULL_HANDLE;
         if (localShadowPipeline)
             vkDestroyPipeline(device, localShadowPipeline, nullptr);
         localShadowPipeline = VK_NULL_HANDLE;
@@ -3659,7 +4089,7 @@ struct Renderer::Impl {
         image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         image.imageType = VK_IMAGE_TYPE_2D;
         image.format = sceneFormat;
-        image.extent = {extent.width, extent.height, 1};
+        image.extent = {renderExtent.width, renderExtent.height, 1};
         image.mipLevels = 1;
         image.arrayLayers = 1;
         image.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -3777,6 +4207,29 @@ struct Renderer::Impl {
         return chosen;
     }
 
+    // t.MaxFPS pacing: sleeps (then spins the last stretch) until the frame interval since the
+    // previous paced frame has elapsed. A frame that overran its slot resets the schedule rather
+    // than racing to catch up.
+    void limitFrameRate() {
+        const auto now = std::chrono::steady_clock::now();
+        if (!(maxFps > 0.0f)) {
+            framePacing = now;
+            return;
+        }
+        const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(1.0 / static_cast<double>(maxFps)));
+        auto target = framePacing + interval;
+        if (target < now - interval)
+            target = now; // far behind (first frame, a stall): restart the schedule
+        if (now < target) {
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();
+            // SDL_DelayPrecise sleeps most of the interval and spins the rest.
+            SDL_DelayPrecise(static_cast<std::uint64_t>(remaining));
+        }
+        framePacing = std::max(target, std::chrono::steady_clock::now() - interval);
+    }
+
     bool recreateSwapchain() {
         if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
             return false;
@@ -3807,6 +4260,20 @@ struct Renderer::Impl {
         }
         if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0) {
             throw std::runtime_error("renderer surface does not support color attachments");
+        }
+        {
+            // Resolution scale (r.ScreenPercentage): the scene renders at a scaled size and the
+            // composite pass resamples it to the swapchain.
+            VkPhysicalDeviceProperties deviceProperties{};
+            vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+            const auto limit = deviceProperties.limits.maxImageDimension2D;
+            const double scale = static_cast<double>(resolutionScalePercent) / 100.0;
+            renderExtent = {
+                std::clamp(static_cast<std::uint32_t>(std::lround(extent.width * scale)), 1u,
+                           limit),
+                std::clamp(static_cast<std::uint32_t>(std::lround(extent.height * scale)), 1u,
+                           limit)};
+            appliedResolutionScalePercent = resolutionScalePercent;
         }
         std::uint32_t count = 0;
         check(vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &count, nullptr),
@@ -3975,12 +4442,14 @@ struct Renderer::Impl {
             framebuffer.renderPass = renderPass;
             framebuffer.attachmentCount = 2;
             framebuffer.pAttachments = framebufferViews.data();
-            framebuffer.width = extent.width;
-            framebuffer.height = extent.height;
+            framebuffer.width = renderExtent.width;
+            framebuffer.height = renderExtent.height;
             framebuffer.layers = 1;
             check(vkCreateFramebuffer(device, &framebuffer, nullptr, &framebuffers[i]),
                   "create clear framebuffer");
             VkFramebufferCreateInfo presentFramebuffer = framebuffer;
+            presentFramebuffer.width = extent.width;
+            presentFramebuffer.height = extent.height;
             presentFramebuffer.renderPass = presentRenderPass;
             presentFramebuffer.attachmentCount = 1;
             presentFramebuffer.pAttachments = &views[i];
@@ -3997,8 +4466,30 @@ struct Renderer::Impl {
         ++stats.swapchainRecreations;
         log.info(
             "subsystem=renderer event=swapchain-created width=" + std::to_string(extent.width) +
-            " height=" + std::to_string(extent.height) + " images=" + std::to_string(count));
+            " height=" + std::to_string(extent.height) + " images=" + std::to_string(count) +
+            " scene-width=" + std::to_string(renderExtent.width) +
+            " scene-height=" + std::to_string(renderExtent.height));
         return true;
+    }
+
+    // Reads the GPU pass times a frame slot recorded the last time it was used.
+    void readGpuTimestamps(std::size_t slot) {
+        if (!timestampPool || !timestampsRecorded[slot])
+            return;
+        std::array<std::uint64_t, timestampsPerFrame> ticks{};
+        const auto result = vkGetQueryPoolResults(
+            device, timestampPool, static_cast<std::uint32_t>(slot) * timestampsPerFrame,
+            timestampsPerFrame, sizeof(ticks), ticks.data(), sizeof(std::uint64_t),
+            VK_QUERY_RESULT_64_BIT);
+        timestampsRecorded[slot] = false;
+        if (result != VK_SUCCESS)
+            return;
+        const auto milliseconds = [&](std::uint64_t from, std::uint64_t to) {
+            return to > from ? static_cast<double>(to - from) * timestampPeriodMilliseconds : 0.0;
+        };
+        stats.gpuShadowMilliseconds = milliseconds(ticks[0], ticks[1]);
+        stats.gpuSceneMilliseconds = milliseconds(ticks[1], ticks[2]);
+        stats.gpuPresentMilliseconds = milliseconds(ticks[2], ticks[3]);
     }
 
     bool render() {
@@ -4018,6 +4509,7 @@ struct Renderer::Impl {
         // This slot's last submission (and every earlier one) is complete: retire what it held
         // and refresh its CPU-skinned vertex copies before recording reuses them.
         completedFrames = std::max(completedFrames, slotSubmission[currentFrame]);
+        readGpuTimestamps(currentFrame);
         releaseCompletedBuffers();
         uploadStaleAnimatedSlots(currentFrame);
         std::uint32_t image = 0;
@@ -4032,6 +4524,8 @@ struct Renderer::Impl {
         }
         applyShadowSettings();
         updateFrameLighting(currentFrame);
+        stats.renderWidth = renderExtent.width;
+        stats.renderHeight = renderExtent.height;
         stats.shadowDrawCalls = 0;
         stats.shadowPassMilliseconds = 0;
         check(vkResetCommandBuffer(frame.commands, 0), "reset frame commands");
@@ -4039,6 +4533,15 @@ struct Renderer::Impl {
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(frame.commands, &begin), "begin frame commands");
+        const std::uint32_t timestampBase =
+            static_cast<std::uint32_t>(currentFrame) * timestampsPerFrame;
+        if (timestampPool) {
+            vkCmdResetQueryPool(frame.commands, timestampPool, timestampBase, timestampsPerFrame);
+            // Written at an early-fragment-test stage, which the submission's acquire semaphore
+            // wait covers, so the first interval excludes time spent waiting for the swapchain.
+            vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                                timestampPool, timestampBase);
+        }
         std::array<VkClearValue, 2> clears{};
         clears[0].color = {{0.025f, 0.09f, 0.18f, 1.0f}};
         clears[1].depthStencil = {1, 0};
@@ -4046,7 +4549,7 @@ struct Renderer::Impl {
         pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         pass.renderPass = renderPass;
         pass.framebuffer = framebuffers.at(image);
-        pass.renderArea.extent = extent;
+        pass.renderArea.extent = renderExtent;
         pass.clearValueCount = 2;
         pass.pClearValues = clears.data();
         // The frame graph is the authoritative pass list, order and transition source. The scene
@@ -4071,15 +4574,16 @@ struct Renderer::Impl {
         bool scenePassOpen = false;
         bool presentPassOpen = false;
         bool pixelReadbackRecorded = false;
-        graph.addPass("sun-shadow", {{shadowMap, ResourceState::DepthAttachment, true}},
-                      [&](const CompiledFramePass &entry) {
-                          for (const auto &transition : entry.before)
-                              if (transition.resource == shadowMap &&
-                                  transition.from != transition.to)
-                                  recordTransition(frame.commands, shadowDepth.image,
-                                                   VK_IMAGE_ASPECT_DEPTH_BIT, transition);
-                          drawShadowMap(frame.commands);
-                      });
+        graph.addPass(
+            "sun-shadow", {{shadowMap, ResourceState::DepthAttachment, true}},
+            [&](const CompiledFramePass &entry) {
+                for (const auto &transition : entry.before)
+                    if (transition.resource == shadowMap && transition.from != transition.to)
+                        recordTransition(frame.commands, shadowDepth.image,
+                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition,
+                                         static_cast<std::uint32_t>(sunShadowLayerViews.size()));
+                drawSunShadowMaps(frame.commands);
+            });
         graph.addPass(
             "local-shadows", {{localShadowMap, ResourceState::DepthAttachment, true}},
             [&](const CompiledFramePass &entry) {
@@ -4089,6 +4593,9 @@ struct Renderer::Impl {
                                          VK_IMAGE_ASPECT_DEPTH_BIT, transition,
                                          static_cast<std::uint32_t>(localShadowLayerViews.size()));
                 drawLocalShadowMaps(frame.commands);
+                if (timestampPool)
+                    vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                        timestampPool, timestampBase + 1);
             });
         graph.addPass(
             "scene",
@@ -4100,7 +4607,8 @@ struct Renderer::Impl {
                 for (const auto &transition : entry.before) {
                     if (transition.resource == shadowMap && transition.from != transition.to)
                         recordTransition(frame.commands, shadowDepth.image,
-                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition);
+                                         VK_IMAGE_ASPECT_DEPTH_BIT, transition,
+                                         static_cast<std::uint32_t>(sunShadowLayerViews.size()));
                     if (transition.resource == localShadowMap && transition.from != transition.to)
                         recordTransition(frame.commands, localShadowDepth.image,
                                          VK_IMAGE_ASPECT_DEPTH_BIT, transition,
@@ -4126,12 +4634,12 @@ struct Renderer::Impl {
                     VkBufferImageCopy copy{};
                     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
                     copy.imageOffset = {
-                        static_cast<std::int32_t>(
-                            std::min(static_cast<std::uint32_t>(pixelReadbackX * extent.width),
-                                     extent.width - 1)),
-                        static_cast<std::int32_t>(
-                            std::min(static_cast<std::uint32_t>(pixelReadbackY * extent.height),
-                                     extent.height - 1)),
+                        static_cast<std::int32_t>(std::min(
+                            static_cast<std::uint32_t>(pixelReadbackX * renderExtent.width),
+                            renderExtent.width - 1)),
+                        static_cast<std::int32_t>(std::min(
+                            static_cast<std::uint32_t>(pixelReadbackY * renderExtent.height),
+                            renderExtent.height - 1)),
                         0};
                     copy.imageExtent = {1, 1, 1};
                     vkCmdCopyImageToBuffer(frame.commands, sceneColors.at(image).image,
@@ -4153,24 +4661,27 @@ struct Renderer::Impl {
                 },
                 true);
         }
-        graph.addPass("composite",
-                      {{sceneColor, ResourceState::ShaderRead, false},
-                       {backbuffer, ResourceState::ColorAttachment, true}},
-                      [&](const CompiledFramePass &entry) {
-                          if (scenePassOpen) {
-                              vkCmdEndRenderPass(frame.commands);
-                              scenePassOpen = false;
-                          }
-                          for (const auto &transition : entry.before) {
-                              // Backbuffer transitions are realized by the present render pass.
-                              if (transition.resource == sceneColor &&
-                                  transition.from != transition.to)
-                                  recordTransition(frame.commands, sceneColors.at(image).image,
-                                                   VK_IMAGE_ASPECT_COLOR_BIT, transition);
-                          }
-                          recordComposite(frame.commands, image);
-                          presentPassOpen = true;
-                      });
+        graph.addPass(
+            "composite",
+            {{sceneColor, ResourceState::ShaderRead, false},
+             {backbuffer, ResourceState::ColorAttachment, true}},
+            [&](const CompiledFramePass &entry) {
+                if (scenePassOpen) {
+                    vkCmdEndRenderPass(frame.commands);
+                    scenePassOpen = false;
+                }
+                for (const auto &transition : entry.before) {
+                    // Backbuffer transitions are realized by the present render pass.
+                    if (transition.resource == sceneColor && transition.from != transition.to)
+                        recordTransition(frame.commands, sceneColors.at(image).image,
+                                         VK_IMAGE_ASPECT_COLOR_BIT, transition);
+                }
+                if (timestampPool)
+                    vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                        timestampPool, timestampBase + 2);
+                recordComposite(frame.commands, image);
+                presentPassOpen = true;
+            });
         graph.addPass("hud", {{backbuffer, ResourceState::ColorAttachment, true}},
                       [&](const CompiledFramePass &) { drawHud(frame.commands); });
         const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
@@ -4183,8 +4694,13 @@ struct Renderer::Impl {
             vkCmdEndRenderPass(frame.commands);
         if (scenePassOpen)
             throw std::logic_error("renderer frame graph left the scene render pass open");
+        if (timestampPool)
+            vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestampPool,
+                                timestampBase + 3);
         check(vkEndCommandBuffer(frame.commands), "end frame commands");
+        const auto recordedSlot = currentFrame;
         const bool presented = submitAndPresent(frame, image, acquired);
+        timestampsRecorded[recordedSlot] = timestampPool != VK_NULL_HANDLE;
         if (pixelReadbackRecorded) {
             pixelReadbackRequested = false;
             pixelReadbackAvailable = true;
@@ -4207,15 +4723,19 @@ struct Renderer::Impl {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1,
                                 &compositeSets.at(image), 0, nullptr);
+        // Scalability limits the scene's grading and FXAA (ADR 0053).
+        const auto effectivePost = applyQuality(post, quality);
         CompositePush push;
-        push.exposure = post.exposure;
-        push.contrast = post.contrast;
-        push.saturation = post.saturation;
-        push.vignette = post.vignette;
-        push.inverseExtent = {1.0f / static_cast<float>(extent.width),
-                              1.0f / static_cast<float>(extent.height)};
-        push.tonemapper = static_cast<std::int32_t>(post.tonemapper);
-        push.fxaa = post.fxaa ? 1 : 0;
+        push.exposure = effectivePost.exposure;
+        push.contrast = effectivePost.contrast;
+        push.saturation = effectivePost.saturation;
+        push.vignette = effectivePost.vignette;
+        push.inverseExtent = {1.0f / static_cast<float>(renderExtent.width),
+                              1.0f / static_cast<float>(renderExtent.height)};
+        push.outputInverseExtent = {1.0f / static_cast<float>(extent.width),
+                                    1.0f / static_cast<float>(extent.height)};
+        push.tonemapper = static_cast<std::int32_t>(effectivePost.tonemapper);
+        push.fxaa = effectivePost.fxaa ? 1 : 0;
         push.outputIsSrgb = swapchainSrgb ? 1 : 0;
         vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                            &push);
@@ -4309,6 +4829,8 @@ struct Renderer::Impl {
                 std::fputs("renderer GPU wait failed during cleanup\n", stderr);
             }
             destroySwapchain();
+            if (timestampPool)
+                vkDestroyQueryPool(device, timestampPool, nullptr);
             for (const auto &frame : frames) {
                 if (frame.acquired) {
                     vkDestroySemaphore(device, frame.acquired, nullptr);
@@ -4391,16 +4913,11 @@ struct Renderer::Impl {
                 vkDestroyPipelineLayout(device, localShadowLayout, nullptr);
             if (lightingLayout)
                 vkDestroyDescriptorSetLayout(device, lightingLayout, nullptr);
-            if (shadowFramebuffer)
-                vkDestroyFramebuffer(device, shadowFramebuffer, nullptr);
+            destroySunShadowTargets();
+            if (shadowLoadRenderPass)
+                vkDestroyRenderPass(device, shadowLoadRenderPass, nullptr);
             if (shadowRenderPass)
                 vkDestroyRenderPass(device, shadowRenderPass, nullptr);
-            if (shadowDepth.view)
-                vkDestroyImageView(device, shadowDepth.view, nullptr);
-            if (shadowDepth.image)
-                vkDestroyImage(device, shadowDepth.image, nullptr);
-            if (shadowDepth.memory)
-                vkFreeMemory(device, shadowDepth.memory, nullptr);
             if (shadowSampler)
                 vkDestroySampler(device, shadowSampler, nullptr);
             if (pixelReadbackBuffer)
@@ -4446,8 +4963,6 @@ struct Renderer::Impl {
             if (fragmentShader) {
                 vkDestroyShaderModule(device, fragmentShader, nullptr);
             }
-            if (shadowVertex)
-                vkDestroyShaderModule(device, shadowVertex, nullptr);
             if (localShadowVertex)
                 vkDestroyShaderModule(device, localShadowVertex, nullptr);
             if (skyVertex)
@@ -4529,7 +5044,10 @@ Renderer::Renderer(platform::Window &window, core::Log &log, bool requireValidat
 Renderer::~Renderer() = default;
 
 bool Renderer::render() {
-    return impl->render();
+    const bool presented = impl->render();
+    if (presented)
+        impl->limitFrameRate();
+    return presented;
 }
 
 void Renderer::requestResize() {
@@ -4625,6 +5143,40 @@ void Renderer::setSelectedEntities(std::span<const std::uint64_t> ids) {
     for (const auto id : ids)
         if (id != 0)
             impl->selectedEntities.insert(id);
+}
+
+void Renderer::setQuality(const ResolvedQuality &quality) {
+    if (const char *field = qualityError(quality))
+        throw std::invalid_argument(std::string("quality ") + field + " is out of range");
+    if (quality.maxTextureSize != impl->quality.maxTextureSize)
+        impl->lastResourceRevisionCheck = {}; // re-upload imported bitmaps next frame
+    impl->quality = quality;
+}
+
+ResolvedQuality Renderer::quality() const {
+    return impl->quality;
+}
+
+void Renderer::setResolutionScale(float percent) {
+    if (!std::isfinite(percent) || percent < 25.0f || percent > 200.0f)
+        throw std::invalid_argument("resolution scale must be within 25..200 percent");
+    impl->resolutionScalePercent = percent;
+    if (percent != impl->appliedResolutionScalePercent)
+        impl->resizeRequested = true;
+}
+
+float Renderer::resolutionScale() const {
+    return impl->resolutionScalePercent;
+}
+
+void Renderer::setMaxFps(float framesPerSecond) {
+    if (!std::isfinite(framesPerSecond) || framesPerSecond < 0.0f)
+        throw std::invalid_argument("frame rate limit must be 0 (unlimited) or positive");
+    impl->maxFps = framesPerSecond;
+}
+
+float Renderer::maxFps() const {
+    return impl->maxFps;
 }
 
 void Renderer::setViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width,

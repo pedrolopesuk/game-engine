@@ -89,6 +89,16 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuNavigationOverlay, "Navigation Overlay", "P", "View"});
     commands.add({MenuVSync, "VSync (r.VSync)", {}, "View"});
     commands.add({MenuPreviewRoute, "Preview Navigation Route", {}, "Build"});
+    commands.add({MenuScalabilityLow, "Engine Scalability: Low (scalability 0)", {}, "Settings"});
+    commands.add(
+        {MenuScalabilityMedium, "Engine Scalability: Medium (scalability 1)", {}, "Settings"});
+    commands.add({MenuScalabilityHigh, "Engine Scalability: High (scalability 2)", {}, "Settings"});
+    commands.add({MenuScalabilityEpic, "Engine Scalability: Epic (scalability 3)", {}, "Settings"});
+    commands.add({MenuScalabilityCinematic,
+                  "Engine Scalability: Cinematic (scalability 4)",
+                  {},
+                  "Settings"});
+    commands.add({MenuVideoSettings, "Video Settings...", {}, "Settings"});
     return commands;
 }
 

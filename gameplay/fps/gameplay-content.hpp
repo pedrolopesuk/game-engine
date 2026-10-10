@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,6 +29,12 @@ class GameplayContent {
     const scene::ProjectSettingsAsset &settings() const noexcept {
         return projectSettings;
     }
+
+    // Effects scalability (ADR 0053): scales the FX pool sizes (tracers, flash parts, particles,
+    // decals, effect lights) relative to the project's own values; 1 restores them. Always
+    // derived from the settings the content was created with, so calls do not compound. Call
+    // before a session starts: the effect system sizes its pools from these settings.
+    void setEffectPoolScale(float scale);
 
     // Registration (loader and tests). Re-adding a path replaces its asset and keeps its handle.
     std::uint32_t addMaterial(const std::string &path, scene::PhysicalMaterialAsset asset);
@@ -88,6 +95,7 @@ class GameplayContent {
     void relink();
 
     scene::ProjectSettingsAsset projectSettings;
+    std::optional<scene::ProjectSettingsAsset> effectPoolBaseline;
     Table<scene::PhysicalMaterialAsset> materials;
     Table<scene::EffectAsset> effects;
     Table<scene::SoundCueAsset> cues;

@@ -61,6 +61,14 @@ enum MenuCommand : int {
     // Create > Light > Sky Light and Build > Map Check (ADR 0051).
     MenuCreateSkyLight,
     MenuMapCheck,
+    // Settings > Engine Scalability (ADR 0053), in fps::renderer::QualityLevel order, and the
+    // Video Settings panel.
+    MenuScalabilityLow,
+    MenuScalabilityMedium,
+    MenuScalabilityHigh,
+    MenuScalabilityEpic,
+    MenuScalabilityCinematic,
+    MenuVideoSettings,
 };
 
 struct EditorCommand {
@@ -72,8 +80,9 @@ struct EditorCommand {
 };
 
 // Display order of command palette groups.
-inline constexpr const char *editorCommandCategories[]{
-    "File", "Edit", "Create", "View", "Build", "Play", "Assets", "Tools", "Help", "General"};
+inline constexpr const char *editorCommandCategories[]{"File",  "Edit", "Create", "View",
+                                                       "Build", "Play", "Assets", "Settings",
+                                                       "Tools", "Help", "General"};
 
 class EditorCommandRegistry {
   public:

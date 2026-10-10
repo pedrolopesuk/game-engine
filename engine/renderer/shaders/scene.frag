@@ -10,12 +10,13 @@ layout(location = 7) flat in float useMeshUv;
 layout(set = 0, binding = 0) uniform sampler2D baseColor;
 layout(set = 1, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
-    mat4 lightViewProjection;
     vec4 sunDirectionIntensity;
     vec4 sunColorShadow;
     vec4 skyAmbient;
     vec4 groundAmbient;
-    vec4 shadowParameters;
+    // ADR 0053 quality: x = sky reflections on, y = flat ambient (Global Illumination off),
+    // z = sun shadow PCF radius in texels.
+    vec4 qualityParameters;
     vec4 horizonColor;
     vec4 zenithColor;
     vec4 cameraForward;
@@ -34,8 +35,15 @@ layout(set = 1, binding = 0, std140) uniform Lighting {
     // Per extra directional light: direction toward the light + intensity, and linear colour.
     vec4 extraSunDirection[3];
     vec4 extraSunColor[3];
+    // ADR 0053 cascaded sun shadows: per-cascade orthographic matrix, far view depth of each
+    // cascade, x = cascade count and y = transition fraction, and per cascade x = texel size in
+    // metres and y = 1 / depth range in metres.
+    mat4 cascadeViewProjection[4];
+    vec4 cascadeSplits;
+    vec4 cascadeParameters;
+    vec4 cascadeTexel[4];
 } lighting;
-layout(set = 1, binding = 1) uniform sampler2D shadowMap;
+layout(set = 1, binding = 1) uniform sampler2DArray shadowMap;
 
 // Per local light (std430, 144 bytes). Clustered forward lighting: the CPU assigns lights to a
 // 16 x 9 x 24 froxel grid (renderer::assignLightsToClusters) and each fragment loops over its
@@ -62,26 +70,61 @@ layout(set = 1, binding = 3, std430) readonly buffer Clusters {
 layout(set = 1, binding = 4) uniform sampler2DArray localShadowMap;
 layout(location = 0) out vec4 color;
 
+// Visibility (1 = lit) of this fragment in one sun cascade. The receiver is pushed along its
+// normal and the depth compared with a slope-scaled bias, both in units of that cascade's texel
+// footprint so the offsets stay proportional from the nearest to the farthest cascade.
+float cascadeVisibility(int cascade, vec3 normal, float noL) {
+    float texelWorld = lighting.cascadeTexel[cascade].x;
+    float inverseRange = lighting.cascadeTexel[cascade].y;
+    int radius = int(lighting.qualityParameters.z);
+    vec3 biasedPosition = worldPosition + normal * texelWorld * (1.0 + 0.5 * float(radius));
+    vec4 lightClip = lighting.cascadeViewProjection[cascade] * vec4(biasedPosition, 1.0);
+    vec2 uv = lightClip.xy * 0.5 + 0.5;
+    if (lightClip.z <= 0.0 || lightClip.z >= 1.0 || any(lessThan(uv, vec2(0.0))) ||
+        any(greaterThan(uv, vec2(1.0))))
+        return 1.0;
+    float depthBias = texelWorld * (1.0 + 1.5 * float(radius)) * (0.5 + 2.0 * (1.0 - noL)) *
+                      inverseRange;
+    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0).xy);
+    float visible = 0.0;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            float closest = textureLod(shadowMap, vec3(uv + vec2(x, y) * texel, float(cascade)), 0.0).r;
+            visible += lightClip.z - depthBias <= closest ? 1.0 : 0.0;
+        }
+    }
+    float taps = float(2 * radius + 1);
+    return visible / (taps * taps);
+}
+
+// Sun shadow: pick the cascade by view depth, blend into the next one across the transition
+// band at the end of the cascade, and fade the last cascade out at the shadow distance.
+// Mirrors renderer::selectCascade.
 float shadowVisibility(vec3 normal, vec3 lightDirection) {
     if (lighting.sunColorShadow.w < 0.5)
         return 1.0;
-    vec3 biasedPosition = worldPosition + normal * lighting.shadowParameters.x;
-    vec4 lightClip = lighting.lightViewProjection * vec4(biasedPosition, 1.0);
-    vec3 projected = lightClip.xyz / lightClip.w;
-    vec2 uv = projected.xy * 0.5 + 0.5;
-    if (projected.z <= 0.0 || projected.z >= 1.0 || any(lessThan(uv, vec2(0.0))) ||
-        any(greaterThan(uv, vec2(1.0))))
-        return 1.0;
-    float slopeBias = max(0.00035, 0.0018 * (1.0 - max(dot(normal, lightDirection), 0.0)));
-    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
-    float visible = 0.0;
-    for (int y = -2; y <= 2; ++y) {
-        for (int x = -2; x <= 2; ++x) {
-            float closest = texture(shadowMap, uv + vec2(x, y) * texel).r;
-            visible += projected.z - slopeBias <= closest ? 1.0 : 0.0;
+    float depth = dot(worldPosition - lighting.cameraPosition.xyz, lighting.cameraForward.xyz);
+    int count = int(lighting.cascadeParameters.x);
+    int cascade = count;
+    for (int index = 0; index < count; ++index) {
+        if (depth < lighting.cascadeSplits[index]) {
+            cascade = index;
+            break;
         }
     }
-    return visible * (1.0 / 25.0);
+    if (cascade >= count)
+        return 1.0;
+    float noL = max(dot(normal, lightDirection), 0.0);
+    float cascadeStart = cascade == 0 ? lighting.clusterParameters.x : lighting.cascadeSplits[cascade - 1];
+    float cascadeEnd = lighting.cascadeSplits[cascade];
+    float band = lighting.cascadeParameters.y * (cascadeEnd - cascadeStart);
+    float result = cascadeVisibility(cascade, normal, noL);
+    if (band > 0.0 && depth > cascadeEnd - band) {
+        float blend = clamp((depth - (cascadeEnd - band)) / band, 0.0, 1.0);
+        float other = cascade + 1 < count ? cascadeVisibility(cascade + 1, normal, noL) : 1.0;
+        result = mix(result, other, blend);
+    }
+    return result;
 }
 
 // Inverse-square falloff clamped inside the source radius (min 5 cm), smoothly windowed to zero
@@ -205,6 +248,9 @@ void main() {
     float visibility = shadowVisibility(normal, lightDirection);
     float hemisphere = normal.y * 0.5 + 0.5;
     vec3 ambient = mix(lighting.groundAmbient.rgb, lighting.skyAmbient.rgb, hemisphere);
+    // Global Illumination off (ADR 0053): a flat ambient term without the sky/ground gradient.
+    if (lighting.qualityParameters.y > 0.5)
+        ambient = 0.5 * (lighting.groundAmbient.rgb + lighting.skyAmbient.rgb);
     vec3 direct = lighting.sunColorShadow.rgb * lighting.sunDirectionIntensity.w * noL * visibility;
     vec3 base = albedo.rgb;
     float roughness = clamp(material.x, 0.04, 1.0);
@@ -267,5 +313,17 @@ void main() {
     }
     diffuse += base * localDiffuse * (1.0 - metallic);
     specular += f0 * localSpecular;
+    // Sky reflections (ADR 0053): Schlick fresnel of the sky gradient along the reflected view
+    // ray, scaled by gloss. A slot for screen-space and Lumen-style reflections follows later.
+    if (lighting.qualityParameters.x > 0.5) {
+        vec3 toEye = normalize(lighting.cameraPosition.xyz - worldPosition);
+        vec3 reflected = reflect(-toEye, normal);
+        float skyBlend = smoothstep(0.02, 0.78, reflected.y);
+        vec3 skyColor = reflected.y < 0.0 ? lighting.horizonColor.rgb * 0.82
+                                          : mix(lighting.horizonColor.rgb, lighting.zenithColor.rgb, skyBlend);
+        vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - clamp(dot(normal, toEye), 0.0, 1.0), 5.0);
+        float gloss = (1.0 - roughness) * (1.0 - roughness);
+        specular += skyColor * fresnel * gloss;
+    }
     color = vec4(diffuse + specular, albedo.a);
 }

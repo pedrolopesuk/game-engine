@@ -268,6 +268,14 @@ struct LightComponent {
     // Directional: this light is the primary / Atmosphere Sun (sun shadow caster). When none or
     // several are marked the first marked (else the first enabled) directional light wins.
     bool atmosphereSun = false;
+    // Directional: cascaded shadow maps of the sun (ADR 0053), Unreal's Dynamic Shadow Distance
+    // (metres from the camera), Num Dynamic Shadow Cascades, Cascade Distribution Exponent (1 =
+    // linear splits, higher packs cascades towards the camera) and Cascade Transition Fraction
+    // (share of each cascade blended into the next). Ignored by other light types.
+    float dynamicShadowDistance = 80;
+    int numCascades = 3;
+    float cascadeDistributionExponent = 3;
+    float cascadeTransitionFraction = 0.1f;
     // Sky Light only.
     SkyLightSource skySource = SkyLightSource::CapturedScene;
     std::array<float, 4> lowerColor{0.07f, 0.065f, 0.055f, 1}; // lower hemisphere colour
@@ -291,6 +299,14 @@ inline const char *lightError(const LightComponent &value) {
         return "shadow-bias";
     if (!inRange(value.shadowSlopeBias, 0, 1))
         return "shadow-slope-bias";
+    if (!inRange(value.dynamicShadowDistance, 1, 2000))
+        return "dynamic-shadow-distance";
+    if (value.numCascades < 1 || value.numCascades > 4)
+        return "num-cascades";
+    if (!inRange(value.cascadeDistributionExponent, 1, 4))
+        return "cascade-distribution-exponent";
+    if (!inRange(value.cascadeTransitionFraction, 0, 0.5f))
+        return "cascade-transition-fraction";
     if (static_cast<unsigned>(value.skySource) >
         static_cast<unsigned>(SkyLightSource::SpecifiedColor))
         return "sky-source";

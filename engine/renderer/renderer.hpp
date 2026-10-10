@@ -1,6 +1,8 @@
 #pragma once
 
+#include "engine/renderer/cascades.hpp"
 #include "engine/renderer/post-process.hpp"
+#include "engine/renderer/scalability.hpp"
 #include "engine/resources/mesh.hpp"
 #include "engine/scene/scene.hpp"
 
@@ -10,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace fps::core {
 class Log;
@@ -76,6 +79,24 @@ struct RendererStats {
     // Directional lights lighting the scene beyond the primary sun, and ones beyond the limit.
     std::uint32_t extraDirectionalLights = 0;
     std::uint32_t ignoredDirectionalLights = 0;
+    // ADR 0053: sun cascades rendered or reused last frame (draw calls and CPU recording time of
+    // the cascades are `shadowDrawCalls` / `shadowPassMilliseconds`), and the scene target size
+    // after the resolution scale.
+    std::uint32_t sunCascades = 0;
+    std::uint32_t sunShadowCachedCascades = 0;
+    // Cascades whose static-caster cache was re-rendered last frame (the others reused it), and
+    // triangles submitted to the sun cascades.
+    std::uint32_t sunShadowStaticRenders = 0;
+    std::uint64_t sunShadowTriangles = 0;
+    std::uint32_t renderWidth = 0;
+    std::uint32_t renderHeight = 0;
+    // Scene meshes skipped last frame because they lie beyond the View Distance.
+    std::uint32_t viewDistanceCulled = 0;
+    // GPU time of the last completed frame's passes in milliseconds (timestamp queries), 0 when
+    // the device offers none: sun and local shadow passes, scene, composite + HUD.
+    double gpuShadowMilliseconds = 0;
+    double gpuSceneMilliseconds = 0;
+    double gpuPresentMilliseconds = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -102,6 +123,13 @@ struct ShadowSettings {
     bool operator==(const ShadowSettings &) const = default;
 };
 
+// One line of the in-game menu drawn with the HUD's bitmap font (UPPERCASE letters, digits and
+// ": > < % - . /").
+struct HudTextLine {
+    std::string text;
+    bool highlighted = false;
+};
+
 struct HudState {
     bool crosshair = true;
     float hitMarkerSeconds = 0;
@@ -113,6 +141,12 @@ struct HudState {
     int reserve = -1;
     int targetHealth = -1;
     int playerHealth = -1;
+    // In-game menu (the sandbox's video settings, ADR 0053): a dark panel with a title, the lines
+    // (the highlighted one stands out) and a footer hint, drawn above everything else in the HUD.
+    bool menuVisible = false;
+    std::string menuTitle;
+    std::vector<HudTextLine> menuLines;
+    std::string menuFooter;
 };
 
 // Maps a scene's engine-level world post-process values onto renderer settings.
@@ -178,6 +212,23 @@ class Renderer {
     // non-finite or out-of-range values (see post-process.hpp); takes effect on the next frame.
     void setPostProcess(const PostProcessSettings &settings);
     PostProcessSettings postProcess() const;
+    // Engine scalability (ADR 0053): the resolved quality of the eight scalability groups
+    // (shadows, view distance, anti-aliasing, post processing, reflections, global illumination,
+    // textures). Takes effect on the next frame; changing the Shadows level or the cascade
+    // settings of the sun rebuilds the shadow maps, changing the Textures level re-uploads
+    // imported bitmaps at the new size cap. The Effects level is applied by gameplay (FX pools).
+    void setQuality(const ResolvedQuality &quality);
+    ResolvedQuality quality() const;
+    // r.ScreenPercentage: the scene renders at this percentage (25..200) of the window size and
+    // is resampled by the composite pass; HUD and editor UI stay at full resolution. Rebuilds
+    // the scene targets on the next frame when changed. Throws std::invalid_argument outside
+    // 25..200.
+    void setResolutionScale(float percent);
+    float resolutionScale() const;
+    // t.MaxFPS: presented frames are paced to at most this rate; 0 (default) is unlimited.
+    // Throws std::invalid_argument for a negative or non-finite rate.
+    void setMaxFps(float framesPerSecond);
+    float maxFps() const;
     // Per-scene directional sun, ambient hemispheres, sky gradient and shadow-casting policy.
     // A Directional Light actor in the scenario replaces the sun part (ADR 0050); Point and Spot
     // light actors in the scenario are shaded as local lights.

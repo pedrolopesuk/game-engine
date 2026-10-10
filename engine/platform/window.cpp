@@ -169,6 +169,9 @@ struct Window::Impl {
     void (*focusSink)(void *, bool) = nullptr;
     void *focusContext = nullptr;
     std::unordered_map<SDL_JoystickID, SDL_Gamepad *> gamepads;
+    DisplayMode displayMode = DisplayMode::Windowed;
+    bool hasWindowedRect = false;
+    int windowedX = 0, windowedY = 0, windowedWidth = 0, windowedHeight = 0;
 
     Impl(const WindowConfig &config, core::InputBindings bindings) : input(bindings) {
         const auto flags = SDL_WINDOW_RESIZABLE | (config.vulkan ? SDL_WINDOW_VULKAN : 0);
@@ -435,12 +438,71 @@ void Window::setTitle(std::string_view title) {
     }
 }
 
+bool Window::setDisplayMode(DisplayMode mode) {
+    if (mode == impl->displayMode)
+        return true;
+    SDL_Window *window = impl->window;
+    if (impl->displayMode == DisplayMode::Windowed) {
+        SDL_GetWindowPosition(window, &impl->windowedX, &impl->windowedY);
+        SDL_GetWindowSize(window, &impl->windowedWidth, &impl->windowedHeight);
+        impl->hasWindowedRect = impl->windowedWidth > 0 && impl->windowedHeight > 0;
+    }
+    bool ok = true;
+    switch (mode) {
+    case DisplayMode::Windowed:
+        ok = SDL_SetWindowFullscreen(window, false);
+        if (ok) {
+            SDL_SyncWindow(window);
+            ok = SDL_SetWindowBordered(window, true);
+        }
+        if (ok && impl->hasWindowedRect) {
+            SDL_SetWindowSize(window, impl->windowedWidth, impl->windowedHeight);
+            SDL_SetWindowPosition(window, impl->windowedX, impl->windowedY);
+        }
+        break;
+    case DisplayMode::Borderless: {
+        ok = SDL_SetWindowFullscreen(window, false);
+        SDL_Rect bounds{};
+        if (ok) {
+            SDL_SyncWindow(window);
+            ok = SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &bounds) &&
+                 SDL_SetWindowBordered(window, false);
+        }
+        if (ok) {
+            SDL_SetWindowPosition(window, bounds.x, bounds.y);
+            SDL_SetWindowSize(window, bounds.w, bounds.h);
+        }
+        break;
+    }
+    case DisplayMode::Fullscreen:
+        ok = SDL_SetWindowFullscreen(window, true);
+        break;
+    }
+    if (ok)
+        SDL_SyncWindow(window);
+    if (!ok)
+        return false;
+    impl->displayMode = mode;
+    return true;
+}
+
+DisplayMode Window::displayMode() const {
+    return impl->displayMode;
+}
+
 void Window::idle() {
     SDL_Delay(16);
 }
 
 SDL_Window *detail::WindowAccess::sdlWindow(Window &window) {
     return window.impl->window;
+}
+
+std::optional<std::string> environmentVariable(const char *name) {
+    const char *value = SDL_getenv(name);
+    if (!value)
+        return std::nullopt;
+    return std::string(value);
 }
 
 std::filesystem::path executableDirectory() {

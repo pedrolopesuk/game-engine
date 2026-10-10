@@ -8,6 +8,7 @@
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/renderer/video-settings.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene-lights.hpp"
@@ -1444,6 +1445,16 @@ std::filesystem::path editorPreferencesFile() {
     return path;
 }
 
+// ADR 0053: the editor's video / user settings live beside its other preferences (the game keeps
+// its own copy in user-settings/); FPS_ENGINE_VIDEO_SETTINGS names another file (tests, profiling).
+std::filesystem::path editorVideoSettingsFile() {
+    if (const char *overridePath = SDL_getenv("FPS_ENGINE_VIDEO_SETTINGS"))
+        return std::filesystem::path(overridePath);
+    auto path = editorPreferencesFile();
+    path.replace_filename(fps::renderer::videoSettingsFileName);
+    return path;
+}
+
 std::filesystem::path editorLayoutFile() {
     auto path = editorPreferencesFile();
     path.replace_filename("editor-layout.cfg");
@@ -2620,6 +2631,42 @@ int main() {
         std::array<char, 128> commandPaletteFilter{};
         std::string windowTitle;
         fps::renderer::Renderer renderer(window, log);
+        // Video / user settings (ADR 0053), applied to the renderer and window.
+        const auto videoSettingsPath = editorVideoSettingsFile();
+        std::string videoDiagnostic;
+        fps::renderer::VideoSettings videoSettings =
+            fps::renderer::loadVideoSettings(videoSettingsPath, videoDiagnostic);
+        if (!videoDiagnostic.empty())
+            log.warning("subsystem=video event=settings-invalid detail=" + videoDiagnostic);
+        if (const char *cvars = SDL_getenv("FPS_ENGINE_VIDEO_CVARS")) {
+            // FPS_ENGINE_VIDEO_CVARS="sg.ShadowQuality 0;r.ScreenPercentage 50": this run only.
+            std::istringstream commands(cvars);
+            std::string command;
+            while (std::getline(commands, command, ';')) {
+                const auto result = fps::renderer::applyVideoConsoleCommand(videoSettings, command);
+                log.info("subsystem=video event=cvar command=\"" + command + "\" result=\"" +
+                         (result.handled ? result.message : "not a video console variable") + "\"");
+            }
+        }
+        bool showVideoSettings = false;
+        const auto applyVideoSettings = [&] {
+            renderer.setQuality(fps::renderer::resolveQuality(videoSettings.scalability));
+            renderer.setResolutionScale(videoSettings.resolutionScale);
+            renderer.setMaxFps(videoSettings.maxFps);
+            renderer.setVSync(videoSettings.vsync);
+            if (!window.setDisplayMode(
+                    static_cast<fps::platform::DisplayMode>(videoSettings.windowMode)))
+                log.warning("subsystem=video event=window-mode-refused mode=" +
+                            std::string(fps::renderer::windowModeName(videoSettings.windowMode)));
+        };
+        const auto changeVideoSettings = [&](const fps::renderer::VideoSettings &next) {
+            videoSettings = next;
+            applyVideoSettings();
+            const auto failure = fps::renderer::saveVideoSettings(videoSettingsPath, videoSettings);
+            if (!failure.empty())
+                log.warning("subsystem=video event=settings-save-failed detail=" + failure);
+        };
+        applyVideoSettings();
         fps::audio::AudioSystem audio;
         log.info(audio.status().available
                      ? "subsystem=audio event=initialized backend=miniaudio"
@@ -3274,10 +3321,17 @@ int main() {
         // FPS_ENGINE_PROFILE=1 logs the average CPU split of the frame every two seconds:
         // input/sim prologue, editor UI build, Play tick + scene sync, and renderer submit.
         const bool profileFrames = SDL_getenv("FPS_ENGINE_PROFILE") != nullptr;
+        const bool profileOrbit = SDL_getenv("FPS_ENGINE_PROFILE_ORBIT") != nullptr;
+        float orbitSpeed = .5f;
+        if (const char *speed = SDL_getenv("FPS_ENGINE_PROFILE_ORBIT"))
+            if (const float parsed = static_cast<float>(std::atof(speed)); parsed > 1.0f)
+                orbitSpeed = parsed;
+        float orbitAngle = 0;
         std::array<double, 4> profileTotals{};
         double profileLightingMs = 0; // renderer light gather/cluster/upload CPU time (ADR 0051)
         double profileShadowMs = 0;   // CPU time recording local light shadow passes
         double profileShadowDraws = 0;
+        std::array<double, 3> profileGpuMs{}; // GPU shadow, scene and present pass times
         std::uint64_t profileFramesCounted = 0;
         std::uint64_t profileWindowStart = SDL_GetPerformanceCounter();
         std::uint64_t profileMark = 0;
@@ -3494,6 +3548,23 @@ int main() {
             const float viewportTop = layout.viewport.y;
             const float viewportWidth = layout.viewport.width;
             const float viewportHeight = layout.viewport.height;
+            // FPS_ENGINE_PROFILE_ORBIT=<radians per second> (1 = default speed 0.5) flies the
+            // viewport camera in a 14 m circle around the level so profiling measures a moving
+            // camera: the shadow cascades re-fit as it leaves them.
+            if (profileOrbit && !playing) {
+                orbitAngle += io.DeltaTime * orbitSpeed;
+                camera.position = {std::cos(orbitAngle) * 14.f, 3.f, std::sin(orbitAngle) * 14.f};
+                const fps::core::Vec3 toCentre{-camera.position.x, 1.f - camera.position.y,
+                                               -camera.position.z};
+                const float horizontal =
+                    std::sqrt(toCentre.x * toCentre.x + toCentre.z * toCentre.z);
+                camera.yaw = std::atan2(-toCentre.x, -toCentre.z);
+                camera.pitch = std::atan2(toCentre.y, horizontal);
+            }
+            // Field of view (ADR 0053): the viewport camera follows the horizontal FOV setting.
+            if (viewportWidth > 0 && viewportHeight > 0)
+                camera.verticalFov = fps::renderer::verticalFovFromHorizontal(
+                    videoSettings.fieldOfView, viewportWidth / viewportHeight);
             const bool mouseCaptured = window.mouseCaptured();
             // Pointer input goes to the hovered pane only; the floating Blueprint window sits
             // above the level viewport and takes the pointer while hovered.
@@ -3875,6 +3946,8 @@ int main() {
                     auto candidateContent = fps::gameplay::loadGameplayContent(
                         renderer.resourceManager(), candidateScene.worldEntities(), playWeapons,
                         contentDiagnostics);
+                    candidateContent->setEffectPoolScale(
+                        fps::renderer::resolveQuality(videoSettings.scalability).effectPoolScale);
                     for (const auto &diagnostic : contentDiagnostics)
                         log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
                     if (!contentDiagnostics.empty())
@@ -4008,16 +4081,19 @@ int main() {
                 if (command.empty())
                     return;
                 consoleLines.push_back("> " + command);
-                if (command == "help") {
+                auto next = videoSettings;
+                const auto cvar = fps::renderer::applyVideoConsoleCommand(next, command);
+                if (cvar.handled) {
+                    // r.VSync, r.ScreenPercentage, t.MaxFPS, r.FullScreenMode, fov, scalability
+                    // and the sg.* group variables (ADR 0053).
+                    if (cvar.changed)
+                        changeVideoSettings(next);
+                    consoleLines.push_back(cvar.message);
+                } else if (command == "help") {
                     consoleLines.push_back(
-                        "help save undo redo add delete select <id> play pause stop content clear "
-                        "r.VSync [0|1]");
-                } else if (command.rfind("r.VSync", 0) == 0) {
-                    const auto value = command.substr(7);
-                    if (value == " 0" || value == " 1")
-                        renderer.setVSync(value == " 1");
-                    consoleLines.push_back(std::string("r.VSync = ") +
-                                           (renderer.vSync() ? "1" : "0"));
+                        "help save undo redo add delete select <id> play pause stop content clear");
+                    for (const auto &line : fps::renderer::videoConsoleHelp())
+                        consoleLines.push_back(line);
                 } else if (command == "clear") {
                     consoleLines.clear();
                 } else if (command == "save") {
@@ -4223,7 +4299,14 @@ int main() {
             nativeMenu.setEnabled(MenuPreviewRoute,
                                   !playing && navigationSystem && !navigationStale);
             nativeMenu.setChecked(MenuLocalSpace, localSpace);
-            nativeMenu.setChecked(MenuVSync, renderer.vSync());
+            nativeMenu.setChecked(MenuVSync, videoSettings.vsync);
+            {
+                const auto preset = fps::renderer::matchingPreset(videoSettings.scalability);
+                for (int level = 0; level < static_cast<int>(fps::renderer::qualityLevelCount);
+                     ++level)
+                    nativeMenu.setChecked(MenuScalabilityLow + level,
+                                          preset && static_cast<int>(*preset) == level);
+            }
             nativeMenu.setEnabled(MenuFrameSelected, !playing && selected != 0);
             nativeMenu.setEnabled(MenuPlay, !playing);
             nativeMenu.setEnabled(MenuPause, playing);
@@ -4380,10 +4463,13 @@ int main() {
                     else
                         status = "No navigation data: Build > Build Navigation first";
                     break;
-                case MenuVSync:
-                    renderer.setVSync(!renderer.vSync());
-                    status = renderer.vSync() ? "VSync on" : "VSync off";
+                case MenuVSync: {
+                    auto next = videoSettings;
+                    next.vsync = !next.vsync;
+                    changeVideoSettings(next);
+                    status = videoSettings.vsync ? "VSync on" : "VSync off";
                     break;
+                }
                 case MenuPreviewRoute:
                     if (navigationSystem && !navigationStale)
                         previewNavigationRoute();
@@ -4392,6 +4478,23 @@ int main() {
                     break;
                 case MenuLocalSpace:
                     localSpace = !localSpace;
+                    break;
+                case MenuScalabilityLow:
+                case MenuScalabilityMedium:
+                case MenuScalabilityHigh:
+                case MenuScalabilityEpic:
+                case MenuScalabilityCinematic: {
+                    const auto level =
+                        static_cast<fps::renderer::QualityLevel>(command - MenuScalabilityLow);
+                    auto next = videoSettings;
+                    next.scalability = fps::renderer::scalabilityPreset(level);
+                    changeVideoSettings(next);
+                    status = "Engine Scalability: " +
+                             std::string(fps::renderer::qualityLevelName(level));
+                    break;
+                }
+                case MenuVideoSettings:
+                    showVideoSettings = true;
                     break;
                 case MenuFrameSelected:
                     if (editable)
@@ -4670,6 +4773,33 @@ int main() {
             ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
             ImGui::TextUnformatted("Lit");
             ImGui::PopStyleColor();
+            // Engine Scalability dropdown (Unreal's viewport Settings): presets and the panel.
+            ImGui::SameLine(0, 14);
+            {
+                const auto preset = fps::renderer::matchingPreset(videoSettings.scalability);
+                const std::string label =
+                    "Scalability: " +
+                    std::string(preset ? fps::renderer::qualityLevelName(*preset) : "Custom");
+                ImGui::SetNextItemWidth(
+                    std::min(190.f, std::max(120.f, layout.viewportToolbar.width * .35f)));
+                if (ImGui::BeginCombo("##scalability", label.c_str())) {
+                    for (unsigned level = 0; level < fps::renderer::qualityLevelCount; ++level) {
+                        const auto id = static_cast<fps::renderer::QualityLevel>(level);
+                        if (ImGui::Selectable(fps::renderer::qualityLevelName(id).data(),
+                                              preset && *preset == id)) {
+                            auto next = videoSettings;
+                            next.scalability = fps::renderer::scalabilityPreset(id);
+                            changeVideoSettings(next);
+                            status = "Engine Scalability: " +
+                                     std::string(fps::renderer::qualityLevelName(id));
+                        }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::Selectable("Video Settings..."))
+                        showVideoSettings = true;
+                    ImGui::EndCombo();
+                }
+            }
             // Right group: transform space | collision and navigation overlay toggles. Snap lives
             // in the footer; build actions (navigation) live in the Build menu.
             const float rightGroupWidth =
@@ -4706,6 +4836,131 @@ int main() {
             ImGui::End();
             ImGui::PopStyleColor();
             ImGui::PopStyleVar(3);
+
+            // Video Settings panel (ADR 0053): scalability preset and groups, resolution scale,
+            // frame-rate limit, VSync, window mode and field of view; saved to user.fpsvideo.
+            if (showVideoSettings) {
+                ImGui::SetNextWindowPos({layout.viewport.x + 16, layout.viewport.y + 8},
+                                        ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowSize({520, std::max(240.f, layout.viewport.height - 16)},
+                                         ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowSizeConstraints({420, 200}, {760, FLT_MAX});
+                if (ImGui::Begin("Video Settings", &showVideoSettings)) {
+                    auto next = videoSettings;
+                    const auto levelCombo = [&](const char *label,
+                                                fps::renderer::QualityLevel &level) {
+                        bool changed = false;
+                        if (ImGui::BeginCombo(label,
+                                              fps::renderer::qualityLevelName(level).data())) {
+                            for (unsigned index = 0; index < fps::renderer::qualityLevelCount;
+                                 ++index) {
+                                const auto candidate =
+                                    static_cast<fps::renderer::QualityLevel>(index);
+                                if (ImGui::Selectable(
+                                        fps::renderer::qualityLevelName(candidate).data(),
+                                        level == candidate)) {
+                                    level = candidate;
+                                    changed = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                        return changed;
+                    };
+                    bool changed = false;
+                    ImGui::SeparatorText("Engine Scalability");
+                    {
+                        const auto preset = fps::renderer::matchingPreset(next.scalability);
+                        auto level = preset.value_or(fps::renderer::QualityLevel::High);
+                        if (ImGui::BeginCombo("Quality Preset (scalability)",
+                                              preset ? fps::renderer::qualityLevelName(level).data()
+                                                     : "Custom")) {
+                            for (unsigned index = 0; index < fps::renderer::qualityLevelCount;
+                                 ++index) {
+                                const auto candidate =
+                                    static_cast<fps::renderer::QualityLevel>(index);
+                                if (ImGui::Selectable(
+                                        fps::renderer::qualityLevelName(candidate).data(),
+                                        preset && *preset == candidate)) {
+                                    next.scalability = fps::renderer::scalabilityPreset(candidate);
+                                    changed = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                    for (unsigned group = 0; group < fps::renderer::scalabilityGroupCount;
+                         ++group) {
+                        const auto id = static_cast<fps::renderer::ScalabilityGroup>(group);
+                        const std::string label =
+                            std::string(fps::renderer::scalabilityGroupLabel(id)) + " (" +
+                            std::string(fps::renderer::scalabilityGroupConsoleName(id)) + ")";
+                        changed |= levelCombo(label.c_str(), next.scalability.levels[group]);
+                    }
+                    ImGui::SeparatorText("Display");
+                    changed |= ImGui::SliderFloat(
+                        "Resolution Scale (r.ScreenPercentage)", &next.resolutionScale,
+                        fps::renderer::minResolutionScale, 200.0f, "%.0f%%");
+                    {
+                        int limit = static_cast<int>(next.maxFps);
+                        if (ImGui::SliderInt("Frame Rate Limit (t.MaxFPS)", &limit, 0, 360,
+                                             limit == 0 ? "Unlimited" : "%d")) {
+                            next.maxFps =
+                                limit > 0 && limit < 10 ? 10.0f : static_cast<float>(limit);
+                            changed = true;
+                        }
+                    }
+                    changed |= ImGui::Checkbox("VSync (r.VSync)", &next.vsync);
+                    {
+                        const auto current = static_cast<unsigned>(next.windowMode);
+                        if (ImGui::BeginCombo(
+                                "Window Mode (r.FullScreenMode)",
+                                fps::renderer::windowModeName(next.windowMode).data())) {
+                            for (unsigned mode = 0; mode <= 2; ++mode) {
+                                const auto candidate = static_cast<fps::renderer::WindowMode>(mode);
+                                if (ImGui::Selectable(
+                                        fps::renderer::windowModeName(candidate).data(),
+                                        mode == current)) {
+                                    next.windowMode = candidate;
+                                    changed = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                    changed |= ImGui::SliderFloat("Field of View (fov)", &next.fieldOfView,
+                                                  fps::renderer::minFieldOfView,
+                                                  fps::renderer::maxFieldOfView, "%.0f deg");
+                    if (ImGui::Button("Reset to Defaults")) {
+                        next = fps::renderer::VideoSettings{};
+                        changed = true;
+                    }
+                    if (changed && !fps::renderer::videoSettingsError(next))
+                        changeVideoSettings(next);
+                    ImGui::SeparatorText("Resolved quality");
+                    {
+                        const auto resolved =
+                            fps::renderer::resolveQuality(videoSettings.scalability);
+                        const auto stats = renderer.statistics();
+                        ImGui::TextDisabled(
+                            "Sun shadows: up to %u cascades, %u px maps, %.0f%% distance",
+                            resolved.maxCascades, resolved.sunShadowResolution,
+                            resolved.shadowDistanceScale * 100.f);
+                        ImGui::TextDisabled(
+                            "Local shadows x%.2f lights, x%.2f resolution; view distance %.0f%%",
+                            resolved.localShadowLightScale, resolved.localShadowResolutionScale,
+                            resolved.viewDistanceScale * 100.f);
+                        ImGui::TextDisabled(
+                            "Textures capped at %u px; effect pools x%.2f (next Play)",
+                            resolved.maxTextureSize, resolved.effectPoolScale);
+                        ImGui::TextDisabled(
+                            "Scene target %ux%u; GPU shadows %.2f ms, scene %.2f ms",
+                            stats.renderWidth, stats.renderHeight, stats.gpuShadowMilliseconds,
+                            stats.gpuSceneMilliseconds);
+                    }
+                }
+                ImGui::End();
+            }
 
             // Outliner: title strip, search, then a two-column hierarchy table.
             ImGui::SetNextWindowPos({layout.rightColumn.x, layout.rightColumn.y}, ImGuiCond_Always);
@@ -7988,7 +8243,11 @@ int main() {
                     const auto shake = playFeedback.shake();
                     playCamera->pitch = std::clamp(playCamera->pitch + shake.pitch, -1.5f, 1.5f);
                     playCamera->yaw += shake.yaw;
-                    playCamera->verticalFov *= shake.fovScale;
+                    playCamera->verticalFov =
+                        fps::renderer::verticalFovFromHorizontal(
+                            videoSettings.fieldOfView,
+                            viewportHeight > 0 ? viewportWidth / viewportHeight : 16.f / 9.f) *
+                        shake.fovScale;
                 }
                 if (frame.combat.hits > 0) {
                     hitMarker = .12f;
@@ -8086,6 +8345,9 @@ int main() {
                 profileLightingMs += stats.lightingCpuMilliseconds;
                 profileShadowMs += stats.localShadowPassMilliseconds;
                 profileShadowDraws += stats.localShadowDrawCalls;
+                profileGpuMs[0] += stats.gpuShadowMilliseconds;
+                profileGpuMs[1] += stats.gpuSceneMilliseconds;
+                profileGpuMs[2] += stats.gpuPresentMilliseconds;
             }
             if (profileFrames) {
                 ++profileFramesCounted;
@@ -8100,8 +8362,22 @@ int main() {
                               << " render=" << profileTotals[3] / frames
                               << " lighting-cpu=" << profileLightingMs / frames
                               << " local-shadow-cpu=" << profileShadowMs / frames
-                              << " local-shadow-draws=" << profileShadowDraws / frames << " ms\n";
+                              << " local-shadow-draws=" << profileShadowDraws / frames
+                              << " gpu-shadow-ms=" << profileGpuMs[0] / frames
+                              << " gpu-scene-ms=" << profileGpuMs[1] / frames
+                              << " gpu-present-ms=" << profileGpuMs[2] / frames
+                              << " sun-cascades=" << renderer.statistics().sunCascades
+                              << " cascades-cached="
+                              << renderer.statistics().sunShadowCachedCascades
+                              << " sun-draws=" << renderer.statistics().shadowDrawCalls
+                              << " sun-triangles=" << renderer.statistics().sunShadowTriangles
+                              << " static-renders=" << renderer.statistics().sunShadowStaticRenders
+                              << " scene-draws=" << renderer.statistics().drawCalls
+                              << " view-culled=" << renderer.statistics().viewDistanceCulled
+                              << " scene-target=" << renderer.statistics().renderWidth << 'x'
+                              << renderer.statistics().renderHeight << " ms\n";
                     profileLightingMs = profileShadowMs = profileShadowDraws = 0;
+                    profileGpuMs = {};
                     profileTotals = {};
                     profileFramesCounted = 0;
                     profileWindowStart = profileMark;

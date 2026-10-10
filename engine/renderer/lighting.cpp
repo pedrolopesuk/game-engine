@@ -55,64 +55,6 @@ void includeBox(std::optional<Bounds> &bounds, core::Vec3 center, core::Vec3 hal
                        std::max(bounds->maximum.z, high.z)};
 }
 
-core::Mat4 lightViewProjection(core::Vec3 direction, const Bounds &bounds,
-                               unsigned shadowMapResolution) {
-    if (!finite(direction) || std::abs(dot(direction, direction) - 1.0f) > 1e-3f)
-        throw std::invalid_argument("sun shadow direction must be a finite unit vector");
-    if (shadowMapResolution == 0)
-        throw std::invalid_argument("shadow map resolution must be non-zero");
-    if (!finite(bounds.minimum) || !finite(bounds.maximum) || bounds.maximum.x < bounds.minimum.x ||
-        bounds.maximum.y < bounds.minimum.y || bounds.maximum.z < bounds.minimum.z)
-        throw std::invalid_argument("sun shadow bounds must be finite and non-empty");
-
-    const core::Vec3 center{(bounds.minimum.x + bounds.maximum.x) * 0.5f,
-                            (bounds.minimum.y + bounds.maximum.y) * 0.5f,
-                            (bounds.minimum.z + bounds.maximum.z) * 0.5f};
-    const core::Vec3 half{(bounds.maximum.x - bounds.minimum.x) * 0.5f,
-                          (bounds.maximum.y - bounds.minimum.y) * 0.5f,
-                          (bounds.maximum.z - bounds.minimum.z) * 0.5f};
-    // A sphere gives a rotation-independent orthographic footprint for the scene bounds.
-    const float radius = std::max(std::sqrt(dot(half, half)), 0.01f);
-    const core::Vec3 forward = scale(direction, -1.0f);
-    const core::Vec3 worldUp =
-        std::abs(forward.y) > 0.99f ? core::Vec3{0, 0, 1} : core::Vec3{0, 1, 0};
-    const core::Vec3 right = normalized(cross(forward, worldUp));
-    const core::Vec3 up = cross(right, forward);
-
-    const float texelWorldSize = (2.0f * radius) / static_cast<float>(shadowMapResolution);
-    const float centerX = dot(right, center);
-    const float centerY = dot(up, center);
-    const float snappedX = std::round(centerX / texelWorldSize) * texelWorldSize;
-    const float snappedY = std::round(centerY / texelWorldSize) * texelWorldSize;
-    const core::Vec3 snappedCenter =
-        add(center, add(scale(right, snappedX - centerX), scale(up, snappedY - centerY)));
-
-    const float distance = radius * 2.0f;
-    const core::Vec3 eye = add(snappedCenter, scale(direction, distance));
-    auto view = core::identity();
-    view.at(0, 0) = right.x;
-    view.at(0, 1) = right.y;
-    view.at(0, 2) = right.z;
-    view.at(1, 0) = up.x;
-    view.at(1, 1) = up.y;
-    view.at(1, 2) = up.z;
-    view.at(2, 0) = -forward.x;
-    view.at(2, 1) = -forward.y;
-    view.at(2, 2) = -forward.z;
-    view.at(0, 3) = -dot(right, eye);
-    view.at(1, 3) = -dot(up, eye);
-    view.at(2, 3) = dot(forward, eye);
-
-    const float nearPlane = distance - radius;
-    const float farPlane = distance + radius;
-    auto projection = core::identity();
-    projection.at(0, 0) = 1.0f / radius;
-    projection.at(1, 1) = 1.0f / radius;
-    projection.at(2, 2) = -1.0f / (farPlane - nearPlane);
-    projection.at(2, 3) = -nearPlane / (farPlane - nearPlane);
-    return core::multiply(projection, view);
-}
-
 std::vector<LocalLight> selectLights(std::span<const LocalLight> lights, core::Vec3 viewer,
                                      core::Vec3 viewForward, std::size_t limit) {
     std::vector<std::pair<float, std::size_t>> ranked;

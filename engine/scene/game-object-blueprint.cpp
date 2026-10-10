@@ -546,7 +546,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             {1, [](std::string_view body) { return std::string(body); }},
             {2, [](std::string_view body) { return migrateBlueprintV2(body); }},
             {3, [](std::string_view body) { return std::string(body); }},
-            {4, [](std::string_view body) { return std::string(body); }}};
+            {4, [](std::string_view body) { return std::string(body); }},
+            // v5 -> v6 adds light fields with defaults (ADR 0053); records are unchanged.
+            {5, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(

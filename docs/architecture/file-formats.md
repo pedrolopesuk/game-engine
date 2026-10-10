@@ -10,8 +10,8 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051 (scene v17) |
-| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051 (v5) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053 (scene v18) |
+| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053 (v6) |
 | `.fpsgraph` | Visual script graph | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADR 0030 |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
@@ -25,6 +25,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsinput` | Input actions and contexts | Input Action / Input Mapping Context `.uasset` | issue #16 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
 | `project.fpssettings` | Project settings (defaults, default character/weapon, effect pools and lights, debris budget, local light shadow budget) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052 |
+| `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
 ### Character and weapon assets (ADR 0052)
@@ -47,6 +48,26 @@ asset type here has its own extension. Format details and migrations live in the
   `light` record (v16 migrates with `0.5 0.5 0 0 0.07 0.065 0.055`).
 - `project.fpssettings` (still version 1, additive): `max-shadowed-lights`, `shadow-resolution`,
   `shadow-layers`.
+
+### Cascaded sun shadows (ADR 0053)
+
+- `.fpsobj` **v6** adds the light fields `dynamic-shadow-distance` (1..2000 m, default 80),
+  `num-cascades` (1..4, default 3), `cascade-distribution-exponent` (1..4, default 3) and
+  `cascade-transition-fraction` (0..0.5, default 0.1); they apply to the primary Directional Light.
+  v5 files load unchanged (omitted fields keep the defaults).
+- Scene **v18** appends `<dynamic-shadow-distance> <num-cascades> <cascade-distribution-exponent>
+  <cascade-transition-fraction>` to a present `light` record (v17 migrates with `80 3 3 0.1`).
+
+### `user.fpsvideo` (ADR 0053)
+
+`fps-video-settings 1` then one `key value` per line, all required: `view-distance`,
+`anti-aliasing`, `post-processing`, `shadows`, `reflections`, `effects`, `textures`,
+`global-illumination` (quality level 0..4 = Low, Medium, High, Epic, Cinematic),
+`resolution-scale` (25..200 percent), `max-fps` (0 = unlimited, else 10..1000), `vsync` (0/1),
+`window-mode` (`windowed`, `borderless`, `fullscreen`) and `field-of-view` (horizontal degrees,
+60..120). Unknown keys, duplicates, missing keys, malformed or out-of-range values and unknown
+versions are rejected; the game and editor then use the defaults (High, 100 percent, unlimited,
+VSync off, windowed, FOV 90) and log the reason. Saved atomically.
 
 ## Generated / editor-state files (do not hand-edit)
 

@@ -18,6 +18,22 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **Cascaded sun shadows, engine scalability and video settings (ADR 0053, 2026-10-10):** the
+  primary Directional Light gets 1-4 texel-snapped cascades (Dynamic Shadow Distance, Num Cascades,
+  Cascade Distribution Exponent, Cascade Transition Fraction on the component; scene v18, `.fpsobj`
+  v6, older files migrate) with blended transitions, 10 % slack reuse and a static/dynamic caster
+  cache. Unreal-style Engine Scalability: Low/Medium/High/Epic/Cinematic = eight `sg.*Quality`
+  groups (View Distance, Anti-Aliasing, Post Processing, Shadows, Reflections, Effects, Textures,
+  Global Illumination; High = project baseline) that change real cost: cascades/map size/distance/
+  PCF/local shadow budget, far plane + scenery culling, FXAA and grading, sky reflections, FX pool
+  scale, texture size cap, flat vs hemispheric ambient. `user.fpsvideo` stores the preset and
+  groups, `r.ScreenPercentage` (scene target scale), `t.MaxFPS`, `r.VSync`, window mode and FOV
+  (editor: Settings menu, viewport Scalability dropdown, Video Settings panel, console variables;
+  sandbox: Esc menu). GPU timestamp pass timings in the profiler. Release editor Play, RTX 5070:
+  299-304 fps / 0.17 ms GPU shadow (Low) vs 291-296 fps / 0.86 ms (High) vs 280-283 / 0.97 ms
+  (Cinematic); single-map baseline 237-251 fps. Gates: Debug 46/46, Release 46/46, GPU 48/48.
+  Sandbox menu and editor panel checked in screenshots; the native Settings menu items and true
+  fullscreen are untested by hand.
 - **Lights, Sound Emitters and viewport icons (ADR 0050, 2026-10-09):** LightComponent
   (Directional/Point/Spot) in Blueprints (`.fpsobj` v4) and on scene actors (scene v16, also an
   `audio` record for Sound Emitter actors; v15 migrates); a Directional Light actor drives the sun;
