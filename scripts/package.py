@@ -75,6 +75,7 @@ def package(build_dir: pathlib.Path, output: pathlib.Path) -> None:
     require_file(project / "starter.fpsproj", "project manifest")
     require_file(project / "scenes/starter_arena.fps", "startup scene")
     require_file(build_dir / "assets/checker.bmp", "runtime checker texture")
+    require_file(build_dir / "assets/default.fpsmat", "engine default material")
     redistributable = runtime_dlls(build_dir, sandbox)
     for shader in ("scene.vert.spv", "scene.frag.spv", "local-shadow.vert.spv", "sky.vert.spv",
                    "sky.frag.spv", "overlay.vert.spv", "overlay.frag.spv", "ui.vert.spv",
@@ -96,6 +97,7 @@ def package(build_dir: pathlib.Path, output: pathlib.Path) -> None:
     shutil.copytree(build_dir / "shaders", output / "shaders")
     (output / "assets").mkdir()
     shutil.copy2(build_dir / "assets/checker.bmp", output / "assets/checker.bmp")
+    shutil.copy2(build_dir / "assets/default.fpsmat", output / "assets/default.fpsmat")
     packaged_project = output / "starter-project"
     shutil.copytree(project, packaged_project)
     subprocess.run([str(nav_baker), str(packaged_project)], check=True)

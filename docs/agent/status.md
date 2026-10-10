@@ -18,6 +18,13 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 3a (ADR 0054, 2026-10-10):** GGX / height-correlated Smith /
+  Schlick shading for sun, extra suns and clustered lights, split-sum ambient specular; per-surface
+  material descriptor set (base colour, ORM, emissive, opacity + `Material` uniform) with sRGB
+  colour / linear data uploads and white fallbacks; the engine default surface is
+  `assets/default.fpsmat` (packaged). Hardcoded roughness 0.72 / metallic 0 removed from C++.
+  Screenshot `screenshots/pbr-slice3a-ggx-after.png` (matches slice 2 for the default surface);
+  Release sandbox scene GPU ~2.3 ms at 2560x1440.
 - **PBR materials + IBL, slice 2/6 (ADR 0054, 2026-10-10):** checker and imported textures upload
   with full mip chains (GPU linear blits) and sample through repeating trilinear samplers with
   anisotropy from `sg.TextureQuality` (Low 1, Medium 4, High 8, Epic/Cinematic 16, clamped to the

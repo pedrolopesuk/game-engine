@@ -3,11 +3,22 @@ layout(location = 0) in vec3 worldPosition;
 layout(location = 1) in vec3 worldNormal;
 layout(location = 2) in vec2 meshUv;
 layout(location = 3) flat in float solid;
-layout(location = 4) flat in vec2 material;
 layout(location = 5) flat in vec4 tint;
 layout(location = 6) flat in float textureScale;
-layout(location = 7) flat in float useMeshUv;
-layout(set = 0, binding = 0) uniform sampler2D baseColor;
+// Material set (ADR 0054): `.fpsmat` textures (sRGB colour, linear data; engine fallbacks for
+// empty slots) and its factors.
+layout(set = 0, binding = 0) uniform sampler2D baseColorTexture;
+layout(set = 0, binding = 1) uniform sampler2D ormTexture;
+layout(set = 0, binding = 2) uniform sampler2D emissiveTexture;
+layout(set = 0, binding = 3) uniform sampler2D opacityTexture;
+layout(set = 0, binding = 4, std140) uniform Material {
+    vec4 baseColor;
+    vec4 emissive; // rgb, w unused
+    vec4 surface;  // roughness, metallic, occlusion strength, opacity
+    vec4 options;  // alpha cutoff, blend mode (0 opaque, 1 masked, 2 translucent), uv mode
+                   // (0 mesh, 1 world triplanar), uv tiling
+    vec4 sides;    // x = two sided
+} material;
 layout(set = 1, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
     vec4 sunDirectionIntensity;
@@ -220,6 +231,62 @@ float localShadowVisibility(LocalLight light, vec3 normal, vec3 toLight, float d
     return shadowPcf(uv, layer + float(face), shadowDepth(along - biasLinear, nearPlane, farPlane));
 }
 
+const float pi = 3.14159265;
+
+// GGX / Trowbridge-Reitz distribution with alpha = roughness^2.
+float distributionGgx(float noH, float alpha) {
+    float a2 = alpha * alpha;
+    float d = noH * noH * (a2 - 1.0) + 1.0;
+    return a2 / (pi * d * d);
+}
+
+// Height-correlated Smith visibility (includes the 1 / (4 NoL NoV) term).
+float visibilitySmith(float noV, float noL, float alpha) {
+    float a2 = alpha * alpha;
+    float lambdaV = noL * sqrt(noV * noV * (1.0 - a2) + a2);
+    float lambdaL = noV * sqrt(noL * noL * (1.0 - a2) + a2);
+    return 0.5 / max(lambdaV + lambdaL, 1e-5);
+}
+
+vec3 fresnelSchlick(vec3 f0, float voH) {
+    return f0 + (vec3(1.0) - f0) * pow(1.0 - voH, 5.0);
+}
+
+// Specular reflectance of one light with irradiance `radiance` (already * NoL). Lambert diffuse
+// in this renderer omits 1/pi (light intensities are calibrated that way since ADR 0043), so
+// the specular lobe is scaled by pi to keep the same ratio as the standard BRDF.
+vec3 specularGgx(vec3 normal, vec3 toEye, vec3 toLight, vec3 f0, float alpha, vec3 radiance) {
+    vec3 halfVector = normalize(toLight + toEye);
+    float noV = max(dot(normal, toEye), 1e-4);
+    float noL = max(dot(normal, toLight), 0.0);
+    float noH = max(dot(normal, halfVector), 0.0);
+    float voH = max(dot(toEye, halfVector), 0.0);
+    return pi * distributionGgx(noH, alpha) * visibilitySmith(noV, noL, alpha) *
+           fresnelSchlick(f0, voH) * radiance;
+}
+
+// Split-sum environment BRDF, analytic fit (Karis / Lazarov) used until the BRDF LUT of the
+// image-based lighting slice replaces it.
+vec3 environmentBrdf(vec3 f0, float roughness, float noV) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * noV)) * r.x + r.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// Mesh UVs, or the world-space grid projection for primitives (ADR 0044) blended by normal.
+vec4 sampleSurface(sampler2D surfaceTexture, vec3 weights) {
+    float tiling = material.options.w;
+    if (material.options.z < 0.5)
+        return texture(surfaceTexture, meshUv * tiling);
+    float scale = textureScale * tiling;
+    return texture(surfaceTexture, worldPosition.zy * scale) * weights.x +
+           texture(surfaceTexture, worldPosition.xz * scale) * weights.y +
+           texture(surfaceTexture, worldPosition.xy * scale) * weights.z;
+}
+
 void main() {
     if (solid > 0.5) {
         color = vec4(1.0, 0.32, 0.015, 1.0);
@@ -232,17 +299,28 @@ void main() {
         return;
     }
     vec3 normal = normalize(worldNormal);
-    vec3 projectionWeights = pow(abs(normal), vec3(8.0));
-    projectionWeights /= max(dot(projectionWeights, vec3(1.0)), 0.0001);
-    // Imported art keeps its authored UV layout (texture atlases); primitives use the
-    // world-space grid so scaled boxes keep square ~1 m cells.
-    vec3 projectedAlbedo =
-        useMeshUv > 0.5
-            ? texture(baseColor, meshUv).rgb
-            : texture(baseColor, worldPosition.zy * textureScale).rgb * projectionWeights.x +
-                  texture(baseColor, worldPosition.xz * textureScale).rgb * projectionWeights.y +
-                  texture(baseColor, worldPosition.xy * textureScale).rgb * projectionWeights.z;
-    vec4 albedo = vec4(projectedAlbedo, 1.0) * tint;
+    if (material.sides.x > 0.5 && !gl_FrontFacing)
+        normal = -normal;
+    vec3 weights = pow(abs(normal), vec3(8.0));
+    weights /= max(dot(weights, vec3(1.0)), 0.0001);
+    // Masked (and, until the translucency slice, Translucent) materials clip below the cutoff.
+    float opacity = material.surface.w * sampleSurface(opacityTexture, weights).r;
+    if (material.options.y > 0.5 && opacity < material.options.x)
+        discard;
+    vec4 albedo = sampleSurface(baseColorTexture, weights) * material.baseColor * tint;
+    vec3 orm = sampleSurface(ormTexture, weights).rgb;
+    float occlusion = mix(1.0, orm.r, material.surface.z);
+    // Unreal's minimum roughness keeps the GGX highlight from aliasing to a single texel.
+    float roughness = clamp(material.surface.x * orm.g, 0.045, 1.0);
+    float metallic = clamp(material.surface.y * orm.b, 0.0, 1.0);
+    float alpha = roughness * roughness;
+    vec3 emissive = material.emissive.rgb * sampleSurface(emissiveTexture, weights).rgb;
+    vec3 base = albedo.rgb;
+    vec3 f0 = mix(vec3(0.04), base, metallic);
+    vec3 diffuseColor = base * (1.0 - metallic);
+    vec3 toEye = normalize(lighting.cameraPosition.xyz - worldPosition);
+    float noV = max(dot(normal, toEye), 1e-4);
+
     vec3 lightDirection = normalize(lighting.sunDirectionIntensity.xyz);
     float noL = max(dot(normal, lightDirection), 0.0);
     float visibility = shadowVisibility(normal, lightDirection);
@@ -251,16 +329,10 @@ void main() {
     // Global Illumination off (ADR 0053): a flat ambient term without the sky/ground gradient.
     if (lighting.qualityParameters.y > 0.5)
         ambient = 0.5 * (lighting.groundAmbient.rgb + lighting.skyAmbient.rgb);
-    vec3 direct = lighting.sunColorShadow.rgb * lighting.sunDirectionIntensity.w * noL * visibility;
-    vec3 base = albedo.rgb;
-    float roughness = clamp(material.x, 0.04, 1.0);
-    float metallic = clamp(material.y, 0.0, 1.0);
-    vec3 viewDirection = normalize(-lighting.cameraForward.xyz);
-    vec3 halfVector = normalize(lightDirection + viewDirection);
-    float exponent = max(2.0 / (roughness * roughness) - 2.0, 1.0);
-    vec3 f0 = mix(vec3(0.04), base, metallic);
-    vec3 specular = f0 * pow(max(dot(normal, halfVector), 0.0), exponent) *
-                    lighting.sunColorShadow.rgb * lighting.sunDirectionIntensity.w * noL * visibility;
+    vec3 sunRadiance =
+        lighting.sunColorShadow.rgb * lighting.sunDirectionIntensity.w * noL * visibility;
+    vec3 direct = sunRadiance;
+    vec3 specular = specularGgx(normal, toEye, lightDirection, f0, alpha, sunRadiance);
     // Additional directional lights (ADR 0051) light without shadows.
     int extraCount = min(int(lighting.extraSunInfo.x), 3);
     for (int extra = 0; extra < extraCount; ++extra) {
@@ -269,11 +341,9 @@ void main() {
         vec3 extraRadiance = lighting.extraSunColor[extra].rgb *
                              lighting.extraSunDirection[extra].w * extraNoL;
         direct += extraRadiance;
-        specular += f0 * pow(max(dot(normal, normalize(extraDirection + viewDirection)), 0.0),
-                             exponent) *
-                    extraRadiance;
+        specular += specularGgx(normal, toEye, extraDirection, f0, alpha, extraRadiance);
     }
-    vec3 diffuse = base * (ambient + direct) * (1.0 - metallic);
+    vec3 diffuse = diffuseColor * (ambient * occlusion + direct);
     // Clustered local lights: this fragment's froxel holds only the lights that can reach it.
     vec2 viewportUv = (gl_FragCoord.xy - lighting.viewportOrigin.xy) / lighting.cameraParameters.zw;
     uvec2 tile = uvec2(clamp(viewportUv * vec2(float(clusterGridX), float(clusterGridY)), vec2(0.0),
@@ -287,7 +357,6 @@ void main() {
     uint cluster = (slice * clusterGridY + tile.y) * clusterGridX + tile.x;
     uvec2 range = clusters.ranges[cluster];
     vec3 localDiffuse = vec3(0.0);
-    vec3 localSpecular = vec3(0.0);
     for (uint entry = 0u; entry < range.y; ++entry) {
         LocalLight light = localLights.lights[clusters.indices[range.x + entry]];
         vec3 toLight = light.positionRadius.xyz - worldPosition;
@@ -308,22 +377,20 @@ void main() {
         attenuation *= localShadowVisibility(light, normal, l, distanceToLight);
         vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w * attenuation * lightNoL;
         localDiffuse += radiance;
-        vec3 localHalf = normalize(l + viewDirection);
-        localSpecular += radiance * pow(max(dot(normal, localHalf), 0.0), exponent);
+        specular += specularGgx(normal, toEye, l, f0, alpha, radiance);
     }
-    diffuse += base * localDiffuse * (1.0 - metallic);
-    specular += f0 * localSpecular;
-    // Sky reflections (ADR 0053): Schlick fresnel of the sky gradient along the reflected view
-    // ray, scaled by gloss. A slot for screen-space and Lumen-style reflections follows later.
+    diffuse += diffuseColor * localDiffuse;
+    // Ambient specular: split-sum environment BRDF over the sky gradient along the reflected
+    // view ray (ADR 0053 sky reflections), or over the ambient term when reflections are off.
+    // Specular occlusion follows the material occlusion.
+    vec3 environment = ambient;
     if (lighting.qualityParameters.x > 0.5) {
-        vec3 toEye = normalize(lighting.cameraPosition.xyz - worldPosition);
         vec3 reflected = reflect(-toEye, normal);
         float skyBlend = smoothstep(0.02, 0.78, reflected.y);
         vec3 skyColor = reflected.y < 0.0 ? lighting.horizonColor.rgb * 0.82
                                           : mix(lighting.horizonColor.rgb, lighting.zenithColor.rgb, skyBlend);
-        vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - clamp(dot(normal, toEye), 0.0, 1.0), 5.0);
-        float gloss = (1.0 - roughness) * (1.0 - roughness);
-        specular += skyColor * fresnel * gloss;
+        environment = mix(skyColor, ambient, roughness);
     }
-    color = vec4(diffuse + specular, albedo.a);
+    specular += environment * environmentBrdf(f0, roughness, noV) * occlusion;
+    color = vec4(diffuse + specular + emissive, albedo.a * opacity);
 }

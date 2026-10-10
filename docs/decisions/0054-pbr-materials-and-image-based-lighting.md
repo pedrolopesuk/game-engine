@@ -43,9 +43,30 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
   clamped to the GPU limit. `sg.TextureQuality` Low/Medium/High/Epic/Cinematic selects
   1/4/8/16/16 (`ResolvedQuality::maxAnisotropy`); a change re-uploads imported bitmaps like the
   ADR 0053 size cap. This replaces the nearest-filtered, single-level sampling of ADR 0043.
-- Missing slots bind 1x1 engine fallbacks (white, flat normal `0.5,0.5,1`, ORM `1,1,0`).
+- Missing slots bind 1x1 engine fallbacks: opaque white as colour (emissive) and as data (ORM,
+  opacity), so the factors apply unchanged (glTF convention: texture x factor). An empty
+  `base-color-texture` samples the engine grid checker (`assets/checker.bmp`, the ADR 0043 look).
+  The flat-normal fallback arrives with normal maps (slice 4).
 
 ### 3. Shading
+
+- Material set (set 0): base colour, ORM, emissive and opacity samplers plus a std140 `Material`
+  uniform (factors, blend mode, UV mode, tiling, two-sided). One set per resolved surface, rebuilt
+  and the old one retired when a texture revision or the Textures sampler level changes. Limit 256
+  live surfaces.
+- The engine default surface is `assets/default.fpsmat` beside the executable (copied from
+  `projects/fps-sandbox/assets/materials/default.fpsmat`, packaged with the game). Until the
+  scene material slot lands (slice 3b), every actor uses it, with the actor's texture as a Base
+  Color override and the UV mode of its mesh kind (imported mesh = mesh UVs, primitive = world
+  grid).
+- Lambert diffuse keeps the ADR 0043 calibration (no 1/pi; light intensities assume it), so the
+  GGX lobe is scaled by pi to keep the standard diffuse/specular ratio. Ambient specular uses the
+  split-sum environment BRDF (analytic fit until the BRDF LUT of slice 5) over the sky gradient
+  (reflections on) or the ambient term, with specular occlusion from AO.
+- Masked clips below `alpha-cutoff`; Translucent behaves as Masked until the translucency
+  milestone. Two-sided flips the shading normal on back faces (the scene pipeline does not cull).
+- The ADR 0046 `tint.a > 1.5` unlit emissive marker for effects stays until effects move to
+  materials.
 
 - Default lit model: GGX/Trowbridge-Reitz NDF, height-correlated Smith visibility, Schlick fresnel,
   Lambert diffuse, `f0 = mix(0.04, baseColor, metallic)`; used for sun, clustered local lights and
@@ -94,9 +115,9 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 
 1. `.fpsmat` parse/instance/migration + unit tests (no rendering change).
 2. Mips + trilinear/anisotropic sampling under `sg.TextureQuality` (screenshot check).
-3. Colour-space split, 1x1 fallbacks, GGX shading, material descriptor set, scene v19 /
-   `.fpsobj` v7 migration (screenshot check). Colour space and fallbacks land here, where the
-   first data texture slot is bound.
+3. a) Colour-space split, 1x1 fallbacks, GGX shading, material descriptor set reading the
+   engine default `.fpsmat` (screenshot check). b) Scene v19 / `.fpsobj` v7 material slot,
+   Details panel slot.
 4. Tangents + normal/ORM/emissive maps; importer accepts full glTF materials; Poly Haven re-import.
 5. IBL capture/convolution/BRDF LUT + `sg.ReflectionQuality` wiring.
 6. Material editor + live preview; docs (`file-formats.md`, HANDOFF, status).

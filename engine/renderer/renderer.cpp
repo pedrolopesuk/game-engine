@@ -14,6 +14,8 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/arena.hpp"
 #include "engine/scene/builtin-shapes.hpp"
+#include "engine/scene/gameplay-assets.hpp"
+#include "engine/scene/material-asset.hpp"
 #include "engine/scene/scene-lights.hpp"
 
 #include <SDL3/SDL.h>
@@ -31,6 +33,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -229,6 +232,15 @@ struct Renderer::Impl {
     VkImage texture = VK_NULL_HANDLE;
     VkDeviceMemory textureMemory = VK_NULL_HANDLE;
     VkImageView textureView = VK_NULL_HANDLE;
+    // Engine fallbacks for empty material slots (ADR 0054): opaque white as colour and as data.
+    struct UploadedImage {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        std::uint32_t levels = 1;
+    };
+    UploadedImage whiteColor;
+    UploadedImage whiteData;
     // One repeating trilinear sampler per anisotropy level 1, 2, 4, 8, 16 (ADR 0054); levels
     // above the GPU limit or without the samplerAnisotropy feature clamp down.
     static constexpr std::size_t samplerLevels = 5;
@@ -237,26 +249,31 @@ struct Renderer::Impl {
     float deviceMaxAnisotropy = 1;
     VkDescriptorSetLayout materialLayout = VK_NULL_HANDLE;
     VkDescriptorPool materialPool = VK_NULL_HANDLE;
-    // The shared checker material for each sampler level; `material` is the current one.
-    std::array<VkDescriptorSet, samplerLevels> checkerMaterials{};
+    // Material sets (ADR 0054): one per resolved surface, keyed by materialKey. `material` is
+    // the engine default surface used by the built-in arena.
+    static constexpr std::uint32_t maxMaterials = 256;
+    static constexpr const char *defaultMaterialKey = "|engine-default";
+    struct GpuMaterial {
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE; // MaterialParameters uniform
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        std::array<VkImageView, 4> views{};
+        VkSampler sampler = VK_NULL_HANDLE;
+    };
+    std::unordered_map<std::string, GpuMaterial> gpuMaterials;
+    scene::MaterialAsset engineMaterial; // assets/default.fpsmat beside the executable
     VkDescriptorSet material = VK_NULL_HANDLE;
     struct GpuTexture {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        VkDescriptorSet descriptor = VK_NULL_HANDLE;
         VkDeviceSize bytes = 0;
         std::uint64_t revision = 0;
         std::uint32_t sizeCap = 0; // Textures level cap the upload was built under (ADR 0053)
-        unsigned anisotropy = 0;   // Textures anisotropy its sampler was chosen for (ADR 0054)
     };
     std::unordered_map<std::string, GpuTexture> importedTextures;
     VkDeviceSize importedTextureBytes = 0;
     std::unordered_map<std::string, std::string> reportedAssetFailures;
-    // Owned during initialization too, so a failed upload unwinds after device completion.
-    VkBuffer uploadBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory uploadMemory = VK_NULL_HANDLE;
-    VkFence uploadFence = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     struct Depth {
         VkImage image = VK_NULL_HANDLE;
@@ -546,11 +563,19 @@ struct Renderer::Impl {
             }
         }
         animatedMeshes.clear();
+        // Project materials sample the textures released below; the engine default only uses
+        // engine textures and stays.
+        for (auto cached = gpuMaterials.begin(); cached != gpuMaterials.end();) {
+            if (cached->first == defaultMaterialKey) {
+                ++cached;
+                continue;
+            }
+            destroyRetired({cached->second.buffer, cached->second.memory, 0, VK_NULL_HANDLE,
+                            VK_NULL_HANDLE, cached->second.descriptor});
+            cached = gpuMaterials.erase(cached);
+        }
         for (const auto &[key, cachedTexture] : importedTextures) {
             (void)key;
-            if (cachedTexture.descriptor)
-                check(vkFreeDescriptorSets(device, materialPool, 1, &cachedTexture.descriptor),
-                      "free project texture descriptor");
             if (cachedTexture.view)
                 vkDestroyImageView(device, cachedTexture.view, nullptr);
             if (cachedTexture.image)
@@ -933,8 +958,12 @@ struct Renderer::Impl {
     // Same frame-lifetime rule as retireBuffer, for a replaced imported texture: its descriptor
     // may still be bound by frames in flight.
     void retireTexture(const GpuTexture &replaced) noexcept {
-        const RetiredBuffer retired{VK_NULL_HANDLE, replaced.memory, submittedFrames,
-                                    replaced.image, replaced.view,   replaced.descriptor};
+        retire({VK_NULL_HANDLE, replaced.memory, submittedFrames, replaced.image, replaced.view,
+                VK_NULL_HANDLE});
+    }
+
+    // Destroys now when no frame is in flight, otherwise after the frames submitted so far.
+    void retire(const RetiredBuffer &retired) noexcept {
         if (submittedFrames == completedFrames) {
             destroyRetired(retired);
             return;
@@ -1275,21 +1304,6 @@ struct Renderer::Impl {
         check(vkCreateShaderModule(device, &info, nullptr, &module), "create scene shader module");
     }
 
-    void releaseUpload() noexcept {
-        if (uploadFence) {
-            vkDestroyFence(device, uploadFence, nullptr);
-        }
-        if (uploadBuffer) {
-            vkDestroyBuffer(device, uploadBuffer, nullptr);
-        }
-        if (uploadMemory) {
-            vkFreeMemory(device, uploadMemory, nullptr);
-        }
-        uploadFence = VK_NULL_HANDLE;
-        uploadBuffer = VK_NULL_HANDLE;
-        uploadMemory = VK_NULL_HANDLE;
-    }
-
     // Mip levels an upload in `format` gets (ADR 0054): the full chain when the GPU can blit and
     // linearly filter that format, otherwise one level.
     std::uint32_t uploadMipLevels(VkFormat format, std::uint32_t width, std::uint32_t height) {
@@ -1392,132 +1406,187 @@ struct Renderer::Impl {
         return level;
     }
 
-    void createTexture() {
-        const auto pixels =
-            resources::loadBitmap(platform::executableDirectory() / "assets", "checker.bmp");
-        constexpr auto format = VK_FORMAT_R8G8B8A8_SRGB;
+    // Uploads tightly packed RGBA8 pixels as a mipmapped, sampled 2D image in `format` (sRGB for
+    // colour, UNORM for data, ADR 0054) and waits for the copy. Nothing leaks on failure.
+    UploadedImage uploadImage(const resources::Image &pixels, VkFormat format) {
         VkFormatProperties properties{};
         vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
         constexpr VkFormatFeatureFlags required =
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if ((properties.optimalTilingFeatures & required) != required) {
-            throw std::runtime_error(
-                "renderer GPU does not support sampled RGBA8 sRGB texture uploads");
+        if ((properties.optimalTilingFeatures & required) != required)
+            throw std::runtime_error(format == VK_FORMAT_R8G8B8A8_SRGB
+                                         ? "renderer GPU cannot sample uploaded sRGB bitmaps"
+                                         : "renderer GPU cannot sample uploaded linear bitmaps");
+        UploadedImage result;
+        result.levels = uploadMipLevels(format, pixels.width, pixels.height);
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        try {
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = pixels.pixels.size();
+            buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &staging),
+                  "create texture staging buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, staging, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     stagingMemory);
+            check(vkBindBufferMemory(device, staging, stagingMemory, 0),
+                  "bind texture staging buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map texture staging buffer");
+            std::memcpy(mapped, pixels.pixels.data(), pixels.pixels.size());
+            vkUnmapMemory(device, stagingMemory);
+
+            VkImageCreateInfo image{};
+            image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            image.imageType = VK_IMAGE_TYPE_2D;
+            image.format = format;
+            image.extent = {pixels.width, pixels.height, 1};
+            image.mipLevels = result.levels;
+            image.arrayLayers = 1;
+            image.samples = VK_SAMPLE_COUNT_1_BIT;
+            image.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                          VK_IMAGE_USAGE_SAMPLED_BIT;
+            image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateImage(device, &image, nullptr, &result.image), "create texture image");
+            vkGetImageMemoryRequirements(device, result.image, &requirements);
+            allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, result.memory);
+            check(vkBindImageMemory(device, result.image, result.memory, 0), "bind texture image");
+
+            VkCommandBufferAllocateInfo commandAllocation{};
+            commandAllocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            commandAllocation.commandPool = commandPool;
+            commandAllocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            commandAllocation.commandBufferCount = 1;
+            check(vkAllocateCommandBuffers(device, &commandAllocation, &commands),
+                  "allocate texture upload command");
+            VkCommandBufferBeginInfo begin{};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(commands, &begin), "begin texture upload");
+            recordTextureUpload(commands, staging, result.image, pixels.width, pixels.height,
+                                result.levels);
+            check(vkEndCommandBuffer(commands), "end texture upload");
+            VkFenceCreateInfo fenceInfo{};
+            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            check(vkCreateFence(device, &fenceInfo, nullptr, &fence), "create texture fence");
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &commands;
+            check(vkQueueSubmit(graphicsQueue, 1, &submit, fence), "submit texture upload");
+            check(vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL),
+                  "wait for texture upload");
+            vkDestroyFence(device, fence, nullptr);
+            fence = VK_NULL_HANDLE;
+            vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            commands = VK_NULL_HANDLE;
+            vkDestroyBuffer(device, staging, nullptr);
+            staging = VK_NULL_HANDLE;
+            vkFreeMemory(device, stagingMemory, nullptr);
+            stagingMemory = VK_NULL_HANDLE;
+
+            VkImageViewCreateInfo view{};
+            view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view.image = result.image;
+            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view.format = format;
+            view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, result.levels, 0, 1};
+            check(vkCreateImageView(device, &view, nullptr, &result.view), "create texture view");
+            return result;
+        } catch (...) {
+            if (fence) {
+                (void)vkDeviceWaitIdle(device);
+                vkDestroyFence(device, fence, nullptr);
+            }
+            if (commands)
+                vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            if (staging)
+                vkDestroyBuffer(device, staging, nullptr);
+            if (stagingMemory)
+                vkFreeMemory(device, stagingMemory, nullptr);
+            destroyImage(result);
+            throw;
         }
-        const auto levels = uploadMipLevels(format, pixels.width, pixels.height);
-        VkBufferCreateInfo buffer{};
-        buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        buffer.size = pixels.pixels.size();
-        buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateBuffer(device, &buffer, nullptr, &uploadBuffer),
-              "create texture staging buffer");
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(device, uploadBuffer, &requirements);
-        allocate(requirements,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                 uploadMemory);
-        check(vkBindBufferMemory(device, uploadBuffer, uploadMemory, 0),
-              "bind texture staging memory");
-        void *mapped = nullptr;
-        check(vkMapMemory(device, uploadMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
-              "map texture staging memory");
-        std::memcpy(mapped, pixels.pixels.data(), pixels.pixels.size());
-        vkUnmapMemory(device, uploadMemory);
-        VkImageCreateInfo image{};
-        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        image.imageType = VK_IMAGE_TYPE_2D;
-        image.format = format;
-        image.extent = {pixels.width, pixels.height, 1};
-        image.mipLevels = levels;
-        image.arrayLayers = 1;
-        image.samples = VK_SAMPLE_COUNT_1_BIT;
-        image.tiling = VK_IMAGE_TILING_OPTIMAL;
-        image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                      VK_IMAGE_USAGE_SAMPLED_BIT;
-        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateImage(device, &image, nullptr, &texture), "create texture image");
-        vkGetImageMemoryRequirements(device, texture, &requirements);
-        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, textureMemory);
-        check(vkBindImageMemory(device, texture, textureMemory, 0), "bind texture memory");
+    }
 
-        const auto commands = frames[0].commands;
-        VkCommandBufferBeginInfo begin{};
-        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        check(vkBeginCommandBuffer(commands, &begin), "begin texture upload");
-        recordTextureUpload(commands, uploadBuffer, texture, pixels.width, pixels.height, levels);
-        check(vkEndCommandBuffer(commands), "end texture upload");
-        VkFenceCreateInfo fence{};
-        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        check(vkCreateFence(device, &fence, nullptr, &uploadFence), "create texture upload fence");
-        VkSubmitInfo submit{};
-        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &commands;
-        check(vkQueueSubmit(graphicsQueue, 1, &submit, uploadFence), "submit texture upload");
-        check(vkWaitForFences(device, 1, &uploadFence, VK_TRUE, 5'000'000'000ULL),
-              "wait for texture upload");
-        releaseUpload();
+    void destroyImage(UploadedImage &image) noexcept {
+        if (image.view)
+            vkDestroyImageView(device, image.view, nullptr);
+        if (image.image)
+            vkDestroyImage(device, image.image, nullptr);
+        if (image.memory)
+            vkFreeMemory(device, image.memory, nullptr);
+        image = {};
+    }
 
-        VkImageViewCreateInfo view{};
-        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        view.image = texture;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = format;
-        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
-        check(vkCreateImageView(device, &view, nullptr, &textureView), "create texture view");
+    void createTexture() {
+        const auto pixels =
+            resources::loadBitmap(platform::executableDirectory() / "assets", "checker.bmp");
+        auto checker = uploadImage(pixels, VK_FORMAT_R8G8B8A8_SRGB);
+        texture = checker.image;
+        textureMemory = checker.memory;
+        textureView = checker.view;
+        // Engine fallbacks for empty material slots (ADR 0054).
+        const resources::Image white{1, 1, {255, 255, 255, 255}};
+        whiteColor = uploadImage(white, VK_FORMAT_R8G8B8A8_SRGB);
+        whiteData = uploadImage(white, VK_FORMAT_R8G8B8A8_UNORM);
         createTextureSamplers();
-        const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                                   VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
+        for (std::uint32_t binding = 0; binding < bindings.size(); ++binding)
+            bindings[binding] = {binding,
+                                 binding == 4 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                              : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo layout{};
         layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        layout.bindingCount = 1;
-        layout.pBindings = &binding;
+        layout.bindingCount = static_cast<std::uint32_t>(bindings.size());
+        layout.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(device, &layout, nullptr, &materialLayout),
               "create material layout");
-        // Shared checker per sampler level + 128 imported bitmaps, plus headroom for 128 replaced
-        // descriptors that stay allocated until the frames in flight that may bind them complete.
-        constexpr std::uint32_t maxMaterials = samplerLevels + 128 + 128;
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                            maxMaterials};
+        // Live materials plus headroom for as many replaced ones that stay allocated until the
+        // frames in flight that may bind them have completed.
+        constexpr std::uint32_t maxSets = 2 * maxMaterials;
+        const std::array<VkDescriptorPoolSize, 2> poolSizes{
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * maxSets},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxSets}};
         VkDescriptorPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        pool.maxSets = maxMaterials;
-        pool.poolSizeCount = 1;
-        pool.pPoolSizes = &poolSize;
+        pool.maxSets = maxSets;
+        pool.poolSizeCount = static_cast<std::uint32_t>(poolSizes.size());
+        pool.pPoolSizes = poolSizes.data();
         check(vkCreateDescriptorPool(device, &pool, nullptr, &materialPool),
               "create material pool");
-        VkDescriptorSetAllocateInfo allocation{};
-        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocation.descriptorPool = materialPool;
-        const std::array<VkDescriptorSetLayout, samplerLevels> layouts{
-            materialLayout, materialLayout, materialLayout, materialLayout, materialLayout};
-        allocation.descriptorSetCount = samplerLevels;
-        allocation.pSetLayouts = layouts.data();
-        check(vkAllocateDescriptorSets(device, &allocation, checkerMaterials.data()),
-              "allocate shared material");
-        for (std::size_t level = 0; level < samplerLevels; ++level) {
-            const VkDescriptorImageInfo sampled{textureSamplers[level], textureView,
-                                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet write{};
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = checkerMaterials[level];
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &sampled;
-            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-        }
-        material = checkerMaterials[samplerLevel()];
+        // The engine default surface (ADR 0054) replaces the roughness/metallic constants that
+        // used to live here; it ships beside the executable like the checker.
+        const auto engineAssets = platform::executableDirectory() / "assets";
+        engineMaterial = scene::resolveMaterial("default.fpsmat", [&](const std::string &path) {
+            return scene::readTextAsset(engineAssets / path);
+        });
+        material = ensureMaterial(defaultMaterialKey, engineMaterial);
         ++stats.textureUploads;
         log.info("subsystem=renderer event=texture-uploaded asset=checker.bmp width=" +
                  std::to_string(pixels.width) + " height=" + std::to_string(pixels.height) +
                  " bytes=" + std::to_string(pixels.pixels.size()) +
-                 " mips=" + std::to_string(levels) + " materials=1");
+                 " mips=" + std::to_string(checker.levels) + " materials=1");
     }
 
-    VkDescriptorSet importedTexture(const std::string &asset) {
+    static std::string textureKey(const std::string &id, bool linear) {
+        return linear ? id + "|linear" : id;
+    }
+
+    // Uploads (or returns the cached) project bitmap for a material slot: colour slots sample
+    // as sRGB, data slots (ORM, opacity) as linear UNORM (ADR 0054).
+    VkImageView importedTexture(const std::string &asset, bool linear) {
         const auto failureKey = assetRoot.generic_string() + "|image|" + asset;
         if (asset.empty() || asset.size() > 256 || asset.find("..") != std::string::npos ||
             std::filesystem::path(asset).is_absolute())
@@ -1526,13 +1595,12 @@ struct Renderer::Impl {
         if (!resource)
             throw std::runtime_error(resource.info.diagnostic.describe());
         reportedAssetFailures.erase(failureKey);
-        const auto key = resource.info.id.value;
+        const auto key = textureKey(resource.info.id.value, linear);
         auto found = importedTextures.find(key);
         const bool replacing = found != importedTextures.end();
         if (replacing && found->second.revision == resource.info.revision &&
-            found->second.sizeCap == quality.maxTextureSize &&
-            found->second.anisotropy == quality.maxAnisotropy)
-            return found->second.descriptor;
+            found->second.sizeCap == quality.maxTextureSize)
+            return found->second.view;
         if (!replacing && importedTextures.size() >= 128)
             throw std::runtime_error("renderer texture cache limit is 128 project bitmaps");
         // Textures level (ADR 0053): bitmaps larger than the cap upload at a reduced size.
@@ -1550,122 +1618,16 @@ struct Renderer::Impl {
         const auto previousBytes = replacing ? found->second.bytes : 0;
         if (importedTextureBytes - previousBytes + byteCount > 256 * 1024 * 1024)
             throw std::runtime_error("renderer imported-texture cache limit is 256 MiB");
-        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
-        VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
-        constexpr VkFormatFeatureFlags required =
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-        if ((properties.optimalTilingFeatures & required) != required)
-            throw std::runtime_error("renderer GPU cannot sample uploaded sRGB bitmaps");
-        const auto levels = uploadMipLevels(format, pixels.width, pixels.height);
-
+        auto uploaded =
+            uploadImage(pixels, linear ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8B8A8_SRGB);
         GpuTexture gpu;
+        gpu.image = uploaded.image;
+        gpu.memory = uploaded.memory;
+        gpu.view = uploaded.view;
         gpu.revision = resource.info.revision;
         gpu.sizeCap = quality.maxTextureSize;
-        gpu.anisotropy = quality.maxAnisotropy;
-        VkBuffer staging = VK_NULL_HANDLE;
-        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-        VkFence fence = VK_NULL_HANDLE;
-        VkCommandBuffer commands = VK_NULL_HANDLE;
+        gpu.bytes = byteCount;
         try {
-            VkBufferCreateInfo buffer{};
-            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-            buffer.size = byteCount;
-            buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            check(vkCreateBuffer(device, &buffer, nullptr, &staging),
-                  "create imported texture staging buffer");
-            VkMemoryRequirements requirements{};
-            vkGetBufferMemoryRequirements(device, staging, &requirements);
-            allocate(requirements,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingMemory);
-            check(vkBindBufferMemory(device, staging, stagingMemory, 0),
-                  "bind imported texture staging buffer");
-            void *mapped = nullptr;
-            check(vkMapMemory(device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
-                  "map imported texture staging buffer");
-            std::memcpy(mapped, pixels.pixels.data(), pixels.pixels.size());
-            vkUnmapMemory(device, stagingMemory);
-
-            VkImageCreateInfo image{};
-            image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            image.imageType = VK_IMAGE_TYPE_2D;
-            image.format = format;
-            image.extent = {pixels.width, pixels.height, 1};
-            image.mipLevels = levels;
-            image.arrayLayers = 1;
-            image.samples = VK_SAMPLE_COUNT_1_BIT;
-            image.tiling = VK_IMAGE_TILING_OPTIMAL;
-            image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_SAMPLED_BIT;
-            image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            check(vkCreateImage(device, &image, nullptr, &gpu.image),
-                  "create imported texture image");
-            vkGetImageMemoryRequirements(device, gpu.image, &requirements);
-            allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, gpu.memory);
-            check(vkBindImageMemory(device, gpu.image, gpu.memory, 0),
-                  "bind imported texture image");
-
-            VkCommandBufferAllocateInfo commandAllocation{};
-            commandAllocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-            commandAllocation.commandPool = commandPool;
-            commandAllocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            commandAllocation.commandBufferCount = 1;
-            check(vkAllocateCommandBuffers(device, &commandAllocation, &commands),
-                  "allocate imported texture upload command");
-            VkCommandBufferBeginInfo begin{};
-            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            check(vkBeginCommandBuffer(commands, &begin), "begin imported texture upload");
-            recordTextureUpload(commands, staging, gpu.image, pixels.width, pixels.height, levels);
-            check(vkEndCommandBuffer(commands), "end imported texture upload");
-            VkFenceCreateInfo fenceInfo{};
-            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-            check(vkCreateFence(device, &fenceInfo, nullptr, &fence),
-                  "create imported texture fence");
-            VkSubmitInfo submit{};
-            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &commands;
-            check(vkQueueSubmit(graphicsQueue, 1, &submit, fence),
-                  "submit imported texture upload");
-            check(vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL),
-                  "wait for imported texture upload");
-            vkDestroyFence(device, fence, nullptr);
-            fence = VK_NULL_HANDLE;
-            vkFreeCommandBuffers(device, commandPool, 1, &commands);
-            commands = VK_NULL_HANDLE;
-            vkDestroyBuffer(device, staging, nullptr);
-            staging = VK_NULL_HANDLE;
-            vkFreeMemory(device, stagingMemory, nullptr);
-            stagingMemory = VK_NULL_HANDLE;
-
-            VkImageViewCreateInfo view{};
-            view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            view.image = gpu.image;
-            view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            view.format = format;
-            view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
-            check(vkCreateImageView(device, &view, nullptr, &gpu.view),
-                  "create imported texture view");
-            VkDescriptorSetAllocateInfo descriptorAllocation{};
-            descriptorAllocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-            descriptorAllocation.descriptorPool = materialPool;
-            descriptorAllocation.descriptorSetCount = 1;
-            descriptorAllocation.pSetLayouts = &materialLayout;
-            check(vkAllocateDescriptorSets(device, &descriptorAllocation, &gpu.descriptor),
-                  "allocate imported texture material");
-            const VkDescriptorImageInfo imageInfo{textureSamplers[samplerLevel()], gpu.view,
-                                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet write{};
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = gpu.descriptor;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &imageInfo;
-            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-            gpu.bytes = byteCount;
             if (replacing) {
                 // Frames in flight may still sample the previous revision; retire it.
                 const auto previous = found->second;
@@ -1678,46 +1640,156 @@ struct Renderer::Impl {
                     throw std::runtime_error("imported texture cache key collision");
                 importedTextureBytes += byteCount;
             }
-            ++stats.textureUploads;
-            log.info("subsystem=renderer event=texture-imported asset=" + asset + " width=" +
-                     std::to_string(pixels.width) + " height=" + std::to_string(pixels.height) +
-                     " source-width=" + std::to_string(source.width) + " source-height=" +
-                     std::to_string(source.height) + " mips=" + std::to_string(levels));
-            return importedTextures.at(key).descriptor;
         } catch (...) {
-            if (fence) {
-                (void)vkDeviceWaitIdle(device);
-                vkDestroyFence(device, fence, nullptr);
-            }
-            if (commands)
-                vkFreeCommandBuffers(device, commandPool, 1, &commands);
-            if (staging)
-                vkDestroyBuffer(device, staging, nullptr);
-            if (stagingMemory)
-                vkFreeMemory(device, stagingMemory, nullptr);
-            if (gpu.view)
-                vkDestroyImageView(device, gpu.view, nullptr);
-            if (gpu.image)
-                vkDestroyImage(device, gpu.image, nullptr);
-            if (gpu.memory)
-                vkFreeMemory(device, gpu.memory, nullptr);
-            if (gpu.descriptor)
-                (void)vkFreeDescriptorSets(device, materialPool, 1, &gpu.descriptor);
+            destroyImage(uploaded);
             throw;
         }
+        ++stats.textureUploads;
+        log.info("subsystem=renderer event=texture-imported asset=" + asset + " width=" +
+                 std::to_string(pixels.width) + " height=" + std::to_string(pixels.height) +
+                 " source-width=" + std::to_string(source.width) + " source-height=" +
+                 std::to_string(source.height) + " mips=" + std::to_string(uploaded.levels) +
+                 (linear ? " color-space=linear" : " color-space=srgb"));
+        return gpu.view;
     }
 
-    VkDescriptorSet materialFor(const scene::Entity &entity) {
-        if (entity.textureAsset.empty())
-            return material;
-        if (entity.textureAsset.size() > 256)
-            throw std::runtime_error("renderer texture reference exceeds the path limit");
-        const auto id =
-            resourceManager.identify(resources::ResourceKind::Image, entity.textureAsset);
-        const auto found = importedTextures.find(id.value);
+    VkImageView cachedTextureView(const std::string &asset, bool linear) const {
+        const auto id = resourceManager.identify(resources::ResourceKind::Image, asset);
+        const auto found = importedTextures.find(textureKey(id.value, linear));
         if (found == importedTextures.end())
             throw std::runtime_error("renderer texture resource was not prepared before drawing: " +
                                      id.value);
+        return found->second.view;
+    }
+
+    // Imported art keeps its authored UV layout; primitives use the world-space grid (ADR 0044).
+    static bool usesMeshUv(const scene::Entity &entity) {
+        return !drawsFallbackCube(entity.meshAsset) &&
+               !scene::isBuiltinMeshReference(entity.meshAsset);
+    }
+
+    static std::string materialKey(const scene::Entity &entity) {
+        return entity.textureAsset + (usesMeshUv(entity) ? "|mesh" : "|grid");
+    }
+
+    // The entity's surface: the engine default material with the entity's Base Color texture
+    // override and the UV mode of its mesh kind (ADR 0054).
+    scene::MaterialAsset resolvedMaterial(const scene::Entity &entity) const {
+        auto shading = engineMaterial;
+        if (!entity.textureAsset.empty())
+            shading.baseColorTexture = entity.textureAsset;
+        shading.uvMode = usesMeshUv(entity) ? scene::MaterialUvMode::Mesh
+                                            : scene::MaterialUvMode::WorldTriplanar;
+        return shading;
+    }
+
+    // std140 mirror of scene.frag's Material block.
+    struct MaterialParameters {
+        std::array<float, 4> baseColor;
+        std::array<float, 4> emissive;
+        std::array<float, 4> surface;
+        std::array<float, 4> options;
+        std::array<float, 4> sides;
+    };
+
+    // Descriptor set for one resolved surface; rebuilt (the old one retired) when a texture view
+    // or the Textures sampler level changes.
+    VkDescriptorSet ensureMaterial(const std::string &key, const scene::MaterialAsset &shading) {
+        const auto slot = [&](const std::string &path, bool linear, VkImageView fallback) {
+            return path.empty() ? fallback : cachedTextureView(path, linear);
+        };
+        const std::array<VkImageView, 4> slotViews{
+            shading.baseColorTexture.empty() ? textureView
+                                             : cachedTextureView(shading.baseColorTexture, false),
+            slot(shading.ormTexture, true, whiteData.view),
+            slot(shading.emissiveTexture, false, whiteColor.view),
+            slot(shading.opacityTexture, true, whiteData.view)};
+        const auto sampler = textureSamplers[samplerLevel()];
+        auto found = gpuMaterials.find(key);
+        if (found != gpuMaterials.end() && found->second.views == slotViews &&
+            found->second.sampler == sampler)
+            return found->second.descriptor;
+        if (found == gpuMaterials.end() && gpuMaterials.size() >= maxMaterials)
+            throw std::runtime_error("renderer material limit is " + std::to_string(maxMaterials) +
+                                     " surfaces");
+        GpuMaterial gpu;
+        gpu.views = slotViews;
+        gpu.sampler = sampler;
+        try {
+            const MaterialParameters parameters{
+                shading.baseColor,
+                {shading.emissive[0], shading.emissive[1], shading.emissive[2], 0},
+                {shading.roughness, shading.metallic, shading.occlusionStrength, shading.opacity},
+                {shading.alphaCutoff, static_cast<float>(shading.blendMode),
+                 shading.uvMode == scene::MaterialUvMode::WorldTriplanar ? 1.f : 0.f,
+                 shading.uvTiling},
+                {shading.twoSided ? 1.f : 0.f, 0, 0, 0}};
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = sizeof(parameters);
+            buffer.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &gpu.buffer),
+                  "create material parameters");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, gpu.buffer, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     gpu.memory);
+            check(vkBindBufferMemory(device, gpu.buffer, gpu.memory, 0),
+                  "bind material parameters");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, gpu.memory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map material parameters");
+            std::memcpy(mapped, &parameters, sizeof(parameters));
+            vkUnmapMemory(device, gpu.memory);
+            VkDescriptorSetAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocation.descriptorPool = materialPool;
+            allocation.descriptorSetCount = 1;
+            allocation.pSetLayouts = &materialLayout;
+            check(vkAllocateDescriptorSets(device, &allocation, &gpu.descriptor),
+                  "allocate material");
+            std::array<VkDescriptorImageInfo, 4> imageInfos{};
+            std::array<VkWriteDescriptorSet, 5> writes{};
+            for (std::uint32_t binding = 0; binding < writes.size(); ++binding) {
+                writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[binding].dstSet = gpu.descriptor;
+                writes[binding].dstBinding = binding;
+                writes[binding].descriptorCount = 1;
+            }
+            for (std::size_t index = 0; index < imageInfos.size(); ++index) {
+                imageInfos[index] = {sampler, slotViews[index],
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[index].pImageInfo = &imageInfos[index];
+            }
+            const VkDescriptorBufferInfo uniform{gpu.buffer, 0, sizeof(parameters)};
+            writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[4].pBufferInfo = &uniform;
+            vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(),
+                                   0, nullptr);
+        } catch (...) {
+            destroyRetired(
+                {gpu.buffer, gpu.memory, 0, VK_NULL_HANDLE, VK_NULL_HANDLE, gpu.descriptor});
+            throw;
+        }
+        if (found != gpuMaterials.end()) {
+            retire({found->second.buffer, found->second.memory, submittedFrames, VK_NULL_HANDLE,
+                    VK_NULL_HANDLE, found->second.descriptor});
+            found->second = gpu;
+        } else {
+            gpuMaterials.emplace(key, gpu);
+        }
+        return gpu.descriptor;
+    }
+
+    VkDescriptorSet materialFor(const scene::Entity &entity) {
+        if (entity.textureAsset.size() > 256)
+            throw std::runtime_error("renderer texture reference exceeds the path limit");
+        const auto found = gpuMaterials.find(materialKey(entity));
+        if (found == gpuMaterials.end())
+            throw std::runtime_error("renderer material was not prepared before drawing");
         return found->second.descriptor;
     }
 
@@ -1741,25 +1813,46 @@ struct Renderer::Impl {
         const bool recheck = now - lastResourceRevisionCheck >= std::chrono::milliseconds(250);
         if (recheck)
             lastResourceRevisionCheck = now;
-        std::unordered_set<std::string> textures;
+        std::unordered_map<std::string, const scene::Entity *> surfaces;
         std::unordered_set<std::string> meshes;
         for (const auto &entity : scenario) {
             if (!entity.mesh)
                 continue;
-            if (!entity.textureAsset.empty())
-                textures.insert(entity.textureAsset);
+            surfaces.try_emplace(materialKey(entity), &entity);
             if (!entity.meshAsset.empty() && !scene::isBuiltinMeshReference(entity.meshAsset))
                 meshes.insert(entity.meshAsset);
         }
-        for (const auto &imageAsset : textures) {
-            if (!recheck && textureCached(imageAsset))
+        // Colour slots upload as sRGB, data slots as linear (ADR 0054).
+        std::set<std::pair<std::string, bool>> textures;
+        const auto addTexture = [&](const std::string &path, bool linear) {
+            if (!path.empty())
+                textures.emplace(path, linear);
+        };
+        for (const auto &[key, entity] : surfaces) {
+            (void)key;
+            const auto shading = resolvedMaterial(*entity);
+            addTexture(shading.baseColorTexture, false);
+            addTexture(shading.emissiveTexture, false);
+            addTexture(shading.ormTexture, true);
+            addTexture(shading.opacityTexture, true);
+        }
+        for (const auto &[imageAsset, linear] : textures) {
+            if (!recheck && textureCached(imageAsset, linear))
                 continue;
             try {
-                (void)importedTexture(imageAsset);
+                (void)importedTexture(imageAsset, linear);
             } catch (const std::exception &error) {
                 reportAssetFailure(assetRoot.generic_string() + "|image|" + imageAsset, error);
             }
         }
+        for (const auto &[key, entity] : surfaces) {
+            try {
+                (void)ensureMaterial(key, resolvedMaterial(*entity));
+            } catch (const std::exception &error) {
+                reportAssetFailure(assetRoot.generic_string() + "|material|" + key, error);
+            }
+        }
+        material = ensureMaterial(defaultMaterialKey, engineMaterial);
         for (const auto &meshAsset : meshes) {
             if (!recheck && meshCached(meshAsset))
                 continue;
@@ -1771,9 +1864,9 @@ struct Renderer::Impl {
         }
     }
 
-    bool textureCached(const std::string &asset) const {
-        return importedTextures.contains(
-            resourceManager.identify(resources::ResourceKind::Image, asset).value);
+    bool textureCached(const std::string &asset, bool linear) const {
+        return importedTextures.contains(textureKey(
+            resourceManager.identify(resources::ResourceKind::Image, asset).value, linear));
     }
     bool meshCached(const std::string &asset) const {
         return importedMeshes.contains(
@@ -3778,7 +3871,7 @@ struct Renderer::Impl {
         const auto draw = [&](VkDescriptorSet image, VkBuffer buffer, VkDeviceSize indicesOffset,
                               VkIndexType indexType, std::uint32_t indexCount, core::Vec3 position,
                               core::Vec3 scale, const std::array<float, 4> &tint, float tiling,
-                              core::Vec3 rotation = {}, bool meshUv = false) {
+                              core::Vec3 rotation = {}) {
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
                                     &image, 0, nullptr);
             vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &offset);
@@ -3786,9 +3879,9 @@ struct Renderer::Impl {
             const Push push{core::modelMatrix(position, scale, rotation),
                             tint,
                             {tiling, tiling, 0, 0},
-                            // material.w selects authored mesh UVs (imported art) over the
-                            // world-space grid projection used for primitives (ADR 0044).
-                            {.72f, 0, tiling / 8.0f, meshUv ? 1.f : 0.f}};
+                            // z = world-grid texture scale; the surface (roughness, metallic, UV
+                            // mode) comes from the material set (ADR 0054).
+                            {0, 0, tiling / 8.0f, 0}};
             vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                sizeof(push), &push);
             vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
@@ -3837,7 +3930,7 @@ struct Renderer::Impl {
                         draw(materialFor(entity), mesh.buffer, mesh.indexOffset,
                              VK_INDEX_TYPE_UINT32, mesh.indices, entity.transform.position,
                              entity.transform.scale, entity.tint, entity.tiling,
-                             entity.transform.rotation, true);
+                             entity.transform.rotation);
                     }
                     ++count;
                 } catch (const std::exception &error) {
@@ -3895,7 +3988,7 @@ struct Renderer::Impl {
                                 {1.f, .32f, .015f, 1.f},
                                 {4.f / static_cast<float>(scissor.extent.width),
                                  4.f / static_cast<float>(scissor.extent.height), 1, 0},
-                                {.72f, 0, 0, 0}};
+                                {0, 0, 0, 0}};
                 vkCmdPushConstants(commands, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                                    sizeof(push), &push);
                 vkCmdDrawIndexed(commands, selectedIndexCount, 1, 0, 0, 0);
@@ -5040,7 +5133,16 @@ struct Renderer::Impl {
             }
             importedTextures.clear();
             importedTextureBytes = 0;
-            releaseUpload();
+            for (auto &[key, cached] : gpuMaterials) {
+                (void)key;
+                if (cached.buffer)
+                    vkDestroyBuffer(device, cached.buffer, nullptr);
+                if (cached.memory)
+                    vkFreeMemory(device, cached.memory, nullptr);
+            }
+            gpuMaterials.clear();
+            destroyImage(whiteColor);
+            destroyImage(whiteData);
             if (vertexShader) {
                 vkDestroyShaderModule(device, vertexShader, nullptr);
             }
@@ -5232,12 +5334,10 @@ void Renderer::setSelectedEntities(std::span<const std::uint64_t> ids) {
 void Renderer::setQuality(const ResolvedQuality &quality) {
     if (const char *field = qualityError(quality))
         throw std::invalid_argument(std::string("quality ") + field + " is out of range");
-    if (quality.maxTextureSize != impl->quality.maxTextureSize ||
-        quality.maxAnisotropy != impl->quality.maxAnisotropy)
+    if (quality.maxTextureSize != impl->quality.maxTextureSize)
         impl->lastResourceRevisionCheck = {}; // re-upload imported bitmaps next frame
+    // A new anisotropy level rebuilds the material sets with its sampler next frame.
     impl->quality = quality;
-    if (impl->checkerMaterials[0])
-        impl->material = impl->checkerMaterials[impl->samplerLevel()];
 }
 
 ResolvedQuality Renderer::quality() const {

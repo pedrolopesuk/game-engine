@@ -27,11 +27,11 @@ git diff --check
 Run the format check before the final builds. Last green run on `main`: Debug 47/47,
 Release 47/47, GPU 49/49.
 
-In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slices 1-2/6 done:
-`.fpsmat` format, instances, `default.fpsmat`, tests (`core.material-asset`), not yet used by the
-renderer; textures now get GPU mip chains and trilinear + anisotropic sampling from
-`sg.TextureQuality` (1/4/8/16/16). Next: slice 3 (colour spaces, fallbacks, GGX, material set,
-scene v19). ADR 0055 belongs to
+In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slices 1, 2 and 3a done:
+`.fpsmat` format + instances; textures get GPU mips and trilinear + anisotropic sampling
+(`sg.TextureQuality`); the renderer shades GGX through a per-surface material set (sRGB colour /
+linear data slots, white fallbacks) built from `assets/default.fpsmat` plus the actor texture.
+Next: slice 3b (scene v19 / `.fpsobj` v7 `material` slot + Details panel). ADR 0055 belongs to
 the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 
 ## How to run

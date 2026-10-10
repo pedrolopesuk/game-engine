@@ -53,6 +53,13 @@ add_custom_command(OUTPUT "${FPS_INPUT_ACTIONS}"
             "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/input-actions.fpsinput"
             "${FPS_INPUT_ACTIONS}"
     DEPENDS projects/fps-sandbox/assets/input-actions.fpsinput VERBATIM)
+set(FPS_DEFAULT_MATERIAL "${CMAKE_BINARY_DIR}/assets/default.fpsmat")
+add_custom_command(OUTPUT "${FPS_DEFAULT_MATERIAL}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets/materials/default.fpsmat"
+            "${FPS_DEFAULT_MATERIAL}"
+    DEPENDS projects/fps-sandbox/assets/materials/default.fpsmat VERBATIM)
 set(FPS_STARTER_WEAPON "${CMAKE_BINARY_DIR}/assets/test-rifle.fpsobj")
 add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/assets"
@@ -61,7 +68,7 @@ add_custom_command(OUTPUT "${FPS_STARTER_WEAPON}"
             "${FPS_STARTER_WEAPON}"
     DEPENDS projects/fps-sandbox/assets/test-rifle.fpsobj VERBATIM)
 add_custom_target(fps_assets DEPENDS "${FPS_CHECKER}" "${FPS_PLAYER_CONFIG}" "${FPS_WEAPON_CONFIG}"
-    "${FPS_INPUT_ACTIONS}" "${FPS_STARTER_WEAPON}")
+    "${FPS_INPUT_ACTIONS}" "${FPS_STARTER_WEAPON}" "${FPS_DEFAULT_MATERIAL}")
 
 # Keep the editable reference project beside the development executable. The project remains
 # ordinary source content; this copy is only the runnable build-tree counterpart.
