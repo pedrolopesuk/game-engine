@@ -18,6 +18,11 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 2/6 (ADR 0054, 2026-10-10):** checker and imported textures upload
+  with full mip chains (GPU linear blits) and sample through repeating trilinear samplers with
+  anisotropy from `sg.TextureQuality` (Low 1, Medium 4, High 8, Epic/Cinematic 16, clamped to the
+  GPU). Replaces nearest, single-level sampling. Screenshot `screenshots/pbr-slice2-mips-after.png`;
+  Release sandbox ~254 FPS at 2560x1440 (no before run on this machine state).
 - **PBR materials + IBL, slice 1/6 (ADR 0054, 2026-10-10):** `.fpsmat` v1 render material /
   material instance format (parent chain, overrides only, cycle + 8-level depth limit), shipped
   `materials/default.fpsmat` (roughness 0.72, metallic 0), `core.material-asset` tests. The

@@ -105,6 +105,7 @@ int main() {
                         ladder[i].localShadowLightScale >= ladder[i - 1].localShadowLightScale &&
                         ladder[i].effectPoolScale >= ladder[i - 1].effectPoolScale &&
                         ladder[i].maxTextureSize >= ladder[i - 1].maxTextureSize &&
+                        ladder[i].maxAnisotropy >= ladder[i - 1].maxAnisotropy &&
                         ladder[i].pcfRadius >= ladder[i - 1].pcfRadius,
                     "quality never decreases from Low to Cinematic");
         }
@@ -132,6 +133,9 @@ int main() {
                         broken([](auto &q) { q.effectPoolScale = std::nanf(""); }) ==
                             "effect-pool-scale" &&
                         broken([](auto &q) { q.maxTextureSize = 0; }) == "max-texture-size" &&
+                        broken([](auto &q) { q.maxAnisotropy = 0; }) == "max-anisotropy" &&
+                        broken([](auto &q) { q.maxAnisotropy = 6; }) == "max-anisotropy" &&
+                        broken([](auto &q) { q.maxAnisotropy = 32; }) == "max-anisotropy" &&
                         broken([](auto &q) { q.reflections = static_cast<ReflectionMode>(9); }) ==
                             "reflections",
                     "unusable quality values are named");
@@ -179,6 +183,12 @@ int main() {
                     cappedTextureSize(1000, 700, 256) == TextureSize{250, 175} &&
                     cappedTextureSize(3, 3, 1) == TextureSize{1, 1},
                 "texture cap halves until it fits, preserving aspect");
+        require(textureMipLevels(1, 1) == 1 && textureMipLevels(2, 1) == 2 &&
+                    textureMipLevels(1024, 1024) == 11 && textureMipLevels(1000, 700) == 10 &&
+                    textureMipLevels(1, 4096) == 13,
+                "mip chains run down to 1x1 from the longer side");
+        require(low.maxAnisotropy == 1 && high.maxAnisotropy == 8 && cine.maxAnisotropy == 16,
+                "Textures level selects anisotropic filtering");
         {
             std::vector<std::uint8_t> pixels(4 * 4 * 4);
             for (std::size_t texel = 0; texel < 16; ++texel) {

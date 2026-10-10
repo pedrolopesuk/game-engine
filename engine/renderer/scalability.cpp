@@ -33,6 +33,7 @@ constexpr std::array<ReflectionMode, qualityLevelCount> reflectionModes{
     ReflectionMode::SkyOnly};
 constexpr std::array<float, qualityLevelCount> effectPoolScales{0.25f, 0.5f, 1.0f, 1.5f, 2.0f};
 constexpr std::array<unsigned, qualityLevelCount> maxTextureSizes{256, 512, 2048, 4096, 8192};
+constexpr std::array<unsigned, qualityLevelCount> maxAnisotropies{1, 4, 8, 16, 16};
 constexpr std::array<GlobalIlluminationMode, qualityLevelCount> globalIlluminationModes{
     GlobalIlluminationMode::Off, GlobalIlluminationMode::Ambient, GlobalIlluminationMode::Ambient,
     GlobalIlluminationMode::Ambient, GlobalIlluminationMode::Ambient};
@@ -159,6 +160,7 @@ ResolvedQuality resolveQuality(const ScalabilitySettings &settings) noexcept {
     quality.reflections = reflectionModes[at(ScalabilityGroup::Reflections)];
     quality.effectPoolScale = effectPoolScales[at(ScalabilityGroup::Effects)];
     quality.maxTextureSize = maxTextureSizes[at(ScalabilityGroup::Textures)];
+    quality.maxAnisotropy = maxAnisotropies[at(ScalabilityGroup::Textures)];
     quality.globalIllumination = globalIlluminationModes[at(ScalabilityGroup::GlobalIllumination)];
     return quality;
 }
@@ -207,6 +209,9 @@ const char *qualityError(const ResolvedQuality &quality) noexcept {
         return "effect-pool-scale";
     if (quality.maxTextureSize < 1 || quality.maxTextureSize > 16384)
         return "max-texture-size";
+    if (quality.maxAnisotropy < 1 || quality.maxAnisotropy > 16 ||
+        (quality.maxAnisotropy & (quality.maxAnisotropy - 1)) != 0)
+        return "max-anisotropy";
     if (static_cast<unsigned>(quality.globalIllumination) >
         static_cast<unsigned>(GlobalIlluminationMode::ScreenSpaceReserved))
         return "global-illumination";
@@ -241,6 +246,13 @@ int scaleEffectPool(int count, float scale, int maximum) noexcept {
         return 0;
     const long scaled = std::lround(static_cast<float>(count) * std::max(scale, 0.0f));
     return static_cast<int>(std::clamp<long>(scaled, 1, std::max(maximum, 1)));
+}
+
+std::uint32_t textureMipLevels(std::uint32_t width, std::uint32_t height) noexcept {
+    std::uint32_t levels = 1;
+    for (auto size = std::max(width, height); size > 1; size /= 2)
+        ++levels;
+    return levels;
 }
 
 TextureSize cappedTextureSize(std::uint32_t width, std::uint32_t height,

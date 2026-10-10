@@ -38,8 +38,11 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 
 - Colour textures (`base-color`, `emissive`) upload as `R8G8B8A8_SRGB`, data textures (normal, ORM,
   opacity) as `R8G8B8A8_UNORM`; the material decides, not the file.
-- Full mip chains generated on the GPU with `vkCmdBlitImage`; trilinear + anisotropic sampler
-  (anisotropy from `sg.TextureQuality`: 1/4/8/16).
+- Full mip chains generated on the GPU with `vkCmdBlitImage` (one level when the GPU cannot
+  linearly blit the format); repeating trilinear + anisotropic samplers, one per level 1/2/4/8/16,
+  clamped to the GPU limit. `sg.TextureQuality` Low/Medium/High/Epic/Cinematic selects
+  1/4/8/16/16 (`ResolvedQuality::maxAnisotropy`); a change re-uploads imported bitmaps like the
+  ADR 0053 size cap. This replaces the nearest-filtered, single-level sampling of ADR 0043.
 - Missing slots bind 1x1 engine fallbacks (white, flat normal `0.5,0.5,1`, ORM `1,1,0`).
 
 ### 3. Shading
@@ -90,8 +93,10 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 ## Slices (each gated: format → Debug → Release → GPU tests → diff check)
 
 1. `.fpsmat` parse/instance/migration + unit tests (no rendering change).
-2. Texture colour-space split, mips, anisotropy, fallbacks.
-3. GGX shading + material descriptor set + scene v19 migration (screenshot check).
+2. Mips + trilinear/anisotropic sampling under `sg.TextureQuality` (screenshot check).
+3. Colour-space split, 1x1 fallbacks, GGX shading, material descriptor set, scene v19 /
+   `.fpsobj` v7 migration (screenshot check). Colour space and fallbacks land here, where the
+   first data texture slot is bound.
 4. Tangents + normal/ORM/emissive maps; importer accepts full glTF materials; Poly Haven re-import.
 5. IBL capture/convolution/BRDF LUT + `sg.ReflectionQuality` wiring.
 6. Material editor + live preview; docs (`file-formats.md`, HANDOFF, status).

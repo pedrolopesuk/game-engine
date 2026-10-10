@@ -27,9 +27,11 @@ git diff --check
 Run the format check before the final builds. Last green run on `main`: Debug 47/47,
 Release 47/47, GPU 49/49.
 
-In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slice 1/6 done:
-`.fpsmat` format, instances, `default.fpsmat`, tests (`core.material-asset`). Not yet used by the
-renderer. Next: slice 2 (texture colour spaces, mips, anisotropy, fallbacks). ADR 0055 belongs to
+In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slices 1-2/6 done:
+`.fpsmat` format, instances, `default.fpsmat`, tests (`core.material-asset`), not yet used by the
+renderer; textures now get GPU mip chains and trilinear + anisotropic sampling from
+`sg.TextureQuality` (1/4/8/16/16). Next: slice 3 (colour spaces, fallbacks, GGX, material set,
+scene v19). ADR 0055 belongs to
 the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 
 ## How to run

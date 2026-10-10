@@ -89,6 +89,9 @@ struct ResolvedQuality {
     float effectPoolScale = 1;
     // Textures: imported bitmaps larger than this (per side) upload at a reduced size.
     unsigned maxTextureSize = 2048;
+    // Textures: anisotropic filtering samples (1 = trilinear only); a power of two, clamped to
+    // the GPU limit by the renderer (ADR 0054).
+    unsigned maxAnisotropy = 8;
     GlobalIlluminationMode globalIllumination = GlobalIlluminationMode::Ambient;
     bool operator==(const ResolvedQuality &) const = default;
 };
@@ -96,7 +99,8 @@ struct ResolvedQuality {
 // Maps group levels to parameters. Pure and total over valid levels.
 ResolvedQuality resolveQuality(const ScalabilitySettings &settings) noexcept;
 // Null when every field is usable by the renderer (cascades 1..4, sun map 64..8192, PCF radius
-// 0..4, positive finite scales, texture cap 1..16384, known enum values), otherwise the name of
+// 0..4, positive finite scales, texture cap 1..16384, anisotropy a power of two 1..16, known
+// enum values), otherwise the name of
 // the first offending field.
 const char *qualityError(const ResolvedQuality &quality) noexcept;
 
@@ -129,6 +133,9 @@ struct TextureSize {
     bool operator==(const TextureSize &) const = default;
 };
 TextureSize cappedTextureSize(std::uint32_t width, std::uint32_t height, unsigned maxSize) noexcept;
+
+// Full mip chain length for a texture (1 for 1x1): floor(log2(max(width, height))) + 1.
+std::uint32_t textureMipLevels(std::uint32_t width, std::uint32_t height) noexcept;
 
 // Box-filter downscale of tightly packed RGBA8 pixels from (width, height) to the capped size.
 // Only exact halvings: each output texel averages a block of source texels (sRGB bytes are
