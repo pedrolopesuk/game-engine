@@ -213,14 +213,22 @@ struct Renderer::Impl {
     VkShaderModule uiFragment = VK_NULL_HANDLE;
     VkDescriptorSetLayout uiSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool uiPool = VK_NULL_HANDLE;
-    VkDescriptorSet uiSet = VK_NULL_HANDLE;
-    VkImage uiImage = VK_NULL_HANDLE;
-    VkDeviceMemory uiImageMemory = VK_NULL_HANDLE;
-    VkImageView uiView = VK_NULL_HANDLE;
-    VkSampler uiSampler = VK_NULL_HANDLE;
-    bool uiReady = false;
+    // One sampled RGBA atlas with its descriptor set. `uiTexture` serves the editor UI and debug
+    // overlays; `gameUiTexture` serves the game UI (ADR 0055), drawn below the editor UI.
+    struct UiTexture {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        bool ready = false;
+    };
+    UiTexture uiTexture;
+    UiTexture gameUiTexture;
     std::vector<UiVertex> uiVertices;
     std::vector<std::uint32_t> uiIndices;
+    std::vector<UiVertex> gameUiVertices;
+    std::vector<std::uint32_t> gameUiIndices;
     VkBuffer meshBuffer = VK_NULL_HANDLE;
     VkDeviceMemory meshMemory = VK_NULL_HANDLE;
     VkDeviceSize indexOffset = 0;
@@ -1708,44 +1716,49 @@ struct Renderer::Impl {
                   "create UI layout");
         }
         if (!uiPool) {
-            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
             VkDescriptorPoolCreateInfo pool{};
             pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-            pool.maxSets = 1;
+            pool.maxSets = 2;
             pool.poolSizeCount = 1;
             pool.pPoolSizes = &size;
             check(vkCreateDescriptorPool(device, &pool, nullptr, &uiPool), "create UI pool");
-            VkDescriptorSetAllocateInfo allocation{};
-            allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-            allocation.descriptorPool = uiPool;
-            allocation.descriptorSetCount = 1;
-            allocation.pSetLayouts = &uiSetLayout;
-            check(vkAllocateDescriptorSets(device, &allocation, &uiSet), "allocate UI set");
         }
     }
 
-    void uploadUiTexture(std::uint32_t width, std::uint32_t height,
+    void allocateUiSet(UiTexture &target) {
+        if (target.set)
+            return;
+        VkDescriptorSetAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool = uiPool;
+        allocation.descriptorSetCount = 1;
+        allocation.pSetLayouts = &uiSetLayout;
+        check(vkAllocateDescriptorSets(device, &allocation, &target.set), "allocate UI set");
+    }
+
+    void uploadUiTexture(UiTexture &target, std::uint32_t width, std::uint32_t height,
                          std::span<const std::uint8_t> rgba) {
         if (width == 0 || height == 0 ||
             rgba.size() != static_cast<std::size_t>(width) * height * 4) {
             throw std::invalid_argument("UI texture requires width*height*4 RGBA bytes");
         }
         waitDeviceIdle("wait before UI texture upload");
-        if (uiView) {
-            vkDestroyImageView(device, uiView, nullptr);
-            uiView = VK_NULL_HANDLE;
+        if (target.view) {
+            vkDestroyImageView(device, target.view, nullptr);
+            target.view = VK_NULL_HANDLE;
         }
-        if (uiSampler) {
-            vkDestroySampler(device, uiSampler, nullptr);
-            uiSampler = VK_NULL_HANDLE;
+        if (target.sampler) {
+            vkDestroySampler(device, target.sampler, nullptr);
+            target.sampler = VK_NULL_HANDLE;
         }
-        if (uiImage) {
-            vkDestroyImage(device, uiImage, nullptr);
-            uiImage = VK_NULL_HANDLE;
+        if (target.image) {
+            vkDestroyImage(device, target.image, nullptr);
+            target.image = VK_NULL_HANDLE;
         }
-        if (uiImageMemory) {
-            vkFreeMemory(device, uiImageMemory, nullptr);
-            uiImageMemory = VK_NULL_HANDLE;
+        if (target.memory) {
+            vkFreeMemory(device, target.memory, nullptr);
+            target.memory = VK_NULL_HANDLE;
         }
         constexpr auto format = VK_FORMAT_R8G8B8A8_UNORM;
         VkBufferCreateInfo buffer{};
@@ -1777,10 +1790,10 @@ struct Renderer::Impl {
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateImage(device, &image, nullptr, &uiImage), "create UI image");
-        vkGetImageMemoryRequirements(device, uiImage, &requirements);
-        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, uiImageMemory);
-        check(vkBindImageMemory(device, uiImage, uiImageMemory, 0), "bind UI image");
+        check(vkCreateImage(device, &image, nullptr, &target.image), "create UI image");
+        vkGetImageMemoryRequirements(device, target.image, &requirements);
+        allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, target.memory);
+        check(vkBindImageMemory(device, target.image, target.memory, 0), "bind UI image");
         const auto commands = frames[0].commands;
         VkCommandBufferBeginInfo begin{};
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1792,7 +1805,7 @@ struct Renderer::Impl {
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = uiImage;
+        barrier.image = target.image;
         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
@@ -1800,8 +1813,8 @@ struct Renderer::Impl {
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = image.extent;
-        vkCmdCopyBufferToImage(commands, staging, uiImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                               &copy);
+        vkCmdCopyBufferToImage(commands, staging, target.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1825,28 +1838,29 @@ struct Renderer::Impl {
         vkFreeMemory(device, stagingMemory, nullptr);
         VkImageViewCreateInfo view{};
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        view.image = uiImage;
+        view.image = target.image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = format;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(vkCreateImageView(device, &view, nullptr, &uiView), "create UI view");
+        check(vkCreateImageView(device, &view, nullptr, &target.view), "create UI view");
         VkSamplerCreateInfo sampling{};
         sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         sampling.magFilter = sampling.minFilter = VK_FILTER_LINEAR;
         sampling.addressModeU = sampling.addressModeV = sampling.addressModeW =
             VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        check(vkCreateSampler(device, &sampling, nullptr, &uiSampler), "create UI sampler");
+        check(vkCreateSampler(device, &sampling, nullptr, &target.sampler), "create UI sampler");
         createUiDescriptors();
-        const VkDescriptorImageInfo sampled{uiSampler, uiView,
+        allocateUiSet(target);
+        const VkDescriptorImageInfo sampled{target.sampler, target.view,
                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = uiSet;
+        write.dstSet = target.set;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         write.pImageInfo = &sampled;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-        uiReady = true;
+        target.ready = true;
     }
 
     void ensureUiCapacity(Frame &frame, VkDeviceSize vertexBytes, VkDeviceSize indexBytes) {
@@ -3835,7 +3849,7 @@ struct Renderer::Impl {
     }
 
     void drawHud(VkCommandBuffer commands) {
-        if (!hud.crosshair && !hud.menuVisible) {
+        if (!hud.crosshair) {
             return;
         }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayPipeline);
@@ -3871,27 +3885,6 @@ struct Renderer::Impl {
                 x += px * 4;
             }
         };
-        if (hud.menuVisible) {
-            // Settings menu: panel, title, one line per row, footer. No crosshair behind it.
-            constexpr float scale = 1.0f;
-            const float lineHeight = .012f * scale * 7;
-            const float height = lineHeight * static_cast<float>(hud.menuLines.size() + 4);
-            const float width = .007f * scale * 4 * 36;
-            drawQuad(0, 0, width * .5f + .04f, height * .5f + .04f, {.03f, .04f, .06f, .9f});
-            const float left = -width * .5f;
-            float top = -height * .5f;
-            drawGlyphs(hud.menuTitle, left, top, scale * 1.2f, {.95f, .9f, .6f, 1});
-            top += lineHeight * 2;
-            for (const auto &line : hud.menuLines) {
-                drawGlyphs(line.text, left, top, scale,
-                           line.highlighted ? std::array<float, 4>{1.f, .85f, .3f, 1}
-                                            : std::array<float, 4>{.78f, .84f, .88f, 1});
-                top += lineHeight;
-            }
-            top += lineHeight;
-            drawGlyphs(hud.menuFooter, left, top, scale * .8f, {.6f, .66f, .7f, 1});
-            return;
-        }
         const bool hit = hud.hitMarkerSeconds > 0;
         const std::array<float, 4> color =
             hit ? std::array<float, 4>{1.f, .25f, .2f, 1}
@@ -4684,7 +4677,10 @@ struct Renderer::Impl {
             });
         graph.addPass("hud", {{backbuffer, ResourceState::ColorAttachment, true}},
                       [&](const CompiledFramePass &) { drawHud(frame.commands); });
-        const bool drawUiPass = uiReady && !uiIndices.empty() && !uiVertices.empty();
+        const bool drawEditorUi = uiTexture.ready && !uiIndices.empty() && !uiVertices.empty();
+        const bool drawGameUi =
+            gameUiTexture.ready && !gameUiIndices.empty() && !gameUiVertices.empty();
+        const bool drawUiPass = drawEditorUi || drawGameUi;
         if (drawUiPass)
             graph.addPass("editor-ui", {{backbuffer, ResourceState::ColorAttachment, true}},
                           [&](const CompiledFramePass &) { recordUi(frame); });
@@ -4744,33 +4740,62 @@ struct Renderer::Impl {
     }
 
     void recordUi(Frame &frame) {
-        {
-            const VkDeviceSize vertexBytes = uiVertices.size() * sizeof(UiVertex);
-            const VkDeviceSize indexBytes = uiIndices.size() * sizeof(std::uint32_t);
-            ensureUiCapacity(frame, vertexBytes, indexBytes);
-            void *vertexData = nullptr;
-            check(vkMapMemory(device, frame.uiVertexMemory, 0, vertexBytes, 0, &vertexData),
-                  "map UI vertex buffer");
-            std::memcpy(vertexData, uiVertices.data(), static_cast<std::size_t>(vertexBytes));
-            vkUnmapMemory(device, frame.uiVertexMemory);
-            void *indexData = nullptr;
-            check(vkMapMemory(device, frame.uiIndexMemory, 0, indexBytes, 0, &indexData),
-                  "map UI index buffer");
-            std::memcpy(indexData, uiIndices.data(), static_cast<std::size_t>(indexBytes));
-            vkUnmapMemory(device, frame.uiIndexMemory);
-            const VkViewport fullViewport{
-                0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
-            const VkRect2D fullScissor{{0, 0}, extent};
-            vkCmdSetViewport(frame.commands, 0, 1, &fullViewport);
-            vkCmdSetScissor(frame.commands, 0, 1, &fullScissor);
-            vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+        // Game UI (ADR 0055) first, then the editor UI / debug overlay above it. Both share one
+        // dynamic vertex and index buffer; the second batch is addressed with a vertex offset.
+        const bool drawGame =
+            gameUiTexture.ready && !gameUiIndices.empty() && !gameUiVertices.empty();
+        const bool drawEditor = uiTexture.ready && !uiIndices.empty() && !uiVertices.empty();
+        const auto gameVertexCount = drawGame ? gameUiVertices.size() : 0;
+        const auto gameIndexCount = drawGame ? gameUiIndices.size() : 0;
+        const auto editorVertexCount = drawEditor ? uiVertices.size() : 0;
+        const auto editorIndexCount = drawEditor ? uiIndices.size() : 0;
+        const VkDeviceSize vertexBytes = (gameVertexCount + editorVertexCount) * sizeof(UiVertex);
+        const VkDeviceSize indexBytes = (gameIndexCount + editorIndexCount) * sizeof(std::uint32_t);
+        ensureUiCapacity(frame, vertexBytes, indexBytes);
+        void *vertexData = nullptr;
+        check(vkMapMemory(device, frame.uiVertexMemory, 0, vertexBytes, 0, &vertexData),
+              "map UI vertex buffer");
+        auto *vertexOut = static_cast<UiVertex *>(vertexData);
+        if (drawGame)
+            std::memcpy(vertexOut, gameUiVertices.data(), gameVertexCount * sizeof(UiVertex));
+        if (drawEditor)
+            std::memcpy(vertexOut + gameVertexCount, uiVertices.data(),
+                        editorVertexCount * sizeof(UiVertex));
+        vkUnmapMemory(device, frame.uiVertexMemory);
+        void *indexData = nullptr;
+        check(vkMapMemory(device, frame.uiIndexMemory, 0, indexBytes, 0, &indexData),
+              "map UI index buffer");
+        auto *indexOut = static_cast<std::uint32_t *>(indexData);
+        if (drawGame)
+            std::memcpy(indexOut, gameUiIndices.data(), gameIndexCount * sizeof(std::uint32_t));
+        if (drawEditor)
+            std::memcpy(indexOut + gameIndexCount, uiIndices.data(),
+                        editorIndexCount * sizeof(std::uint32_t));
+        vkUnmapMemory(device, frame.uiIndexMemory);
+        const VkViewport fullViewport{
+            0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
+        const VkRect2D fullScissor{{0, 0}, extent};
+        vkCmdSetViewport(frame.commands, 0, 1, &fullViewport);
+        vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+        const VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(frame.commands, 0, 1, &frame.uiVertexBuffer, &offset);
+        vkCmdBindIndexBuffer(frame.commands, frame.uiIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+        if (drawGame) {
+            // The game UI stays inside the constrained viewport (the editor's Play viewport).
+            const auto scissor = presentScissor();
+            vkCmdSetScissor(frame.commands, 0, 1, &scissor);
             vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiLayout, 0, 1,
-                                    &uiSet, 0, nullptr);
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(frame.commands, 0, 1, &frame.uiVertexBuffer, &offset);
-            vkCmdBindIndexBuffer(frame.commands, frame.uiIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(uiIndices.size()), 1, 0, 0,
+                                    &gameUiTexture.set, 0, nullptr);
+            vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(gameIndexCount), 1, 0, 0,
                              0);
+        }
+        if (drawEditor) {
+            vkCmdSetScissor(frame.commands, 0, 1, &fullScissor);
+            vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiLayout, 0, 1,
+                                    &uiTexture.set, 0, nullptr);
+            vkCmdDrawIndexed(frame.commands, static_cast<std::uint32_t>(editorIndexCount), 1,
+                             static_cast<std::uint32_t>(gameIndexCount),
+                             static_cast<std::int32_t>(gameVertexCount), 0);
         }
     }
 
@@ -4995,17 +5020,15 @@ struct Renderer::Impl {
             if (uiSetLayout) {
                 vkDestroyDescriptorSetLayout(device, uiSetLayout, nullptr);
             }
-            if (uiSampler) {
-                vkDestroySampler(device, uiSampler, nullptr);
-            }
-            if (uiView) {
-                vkDestroyImageView(device, uiView, nullptr);
-            }
-            if (uiImage) {
-                vkDestroyImage(device, uiImage, nullptr);
-            }
-            if (uiImageMemory) {
-                vkFreeMemory(device, uiImageMemory, nullptr);
+            for (auto *atlas : {&uiTexture, &gameUiTexture}) {
+                if (atlas->sampler)
+                    vkDestroySampler(device, atlas->sampler, nullptr);
+                if (atlas->view)
+                    vkDestroyImageView(device, atlas->view, nullptr);
+                if (atlas->image)
+                    vkDestroyImage(device, atlas->image, nullptr);
+                if (atlas->memory)
+                    vkFreeMemory(device, atlas->memory, nullptr);
             }
         }
         if (device && vkDestroyDevice) {
@@ -5103,7 +5126,18 @@ resources::ResourceManager &Renderer::resourceManager() {
 
 void Renderer::setUiTexture(std::uint32_t width, std::uint32_t height,
                             std::span<const std::uint8_t> rgba) {
-    impl->uploadUiTexture(width, height, rgba);
+    impl->uploadUiTexture(impl->uiTexture, width, height, rgba);
+}
+
+void Renderer::setGameUiTexture(std::uint32_t width, std::uint32_t height,
+                                std::span<const std::uint8_t> rgba) {
+    impl->uploadUiTexture(impl->gameUiTexture, width, height, rgba);
+}
+
+void Renderer::drawGameUi(std::span<const UiVertex> vertices,
+                          std::span<const std::uint32_t> indices) {
+    impl->gameUiVertices.assign(vertices.begin(), vertices.end());
+    impl->gameUiIndices.assign(indices.begin(), indices.end());
 }
 
 void Renderer::drawUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices) {

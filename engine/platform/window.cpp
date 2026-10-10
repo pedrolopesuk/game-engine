@@ -431,6 +431,27 @@ void Window::setCursorVisible(bool visible) {
         SDL_HideCursor();
 }
 
+std::pair<int, int> Window::pixelSize() const {
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(impl->window, &width, &height);
+    return {width, height};
+}
+
+std::optional<std::pair<float, float>> Window::pointerPosition() const {
+    if (!impl->input.focused() || mouseCaptured())
+        return std::nullopt;
+    float x = 0, y = 0;
+    SDL_GetMouseState(&x, &y);
+    int logicalWidth = 0, logicalHeight = 0;
+    SDL_GetWindowSize(impl->window, &logicalWidth, &logicalHeight);
+    const auto [pixelWidth, pixelHeight] = pixelSize();
+    if (logicalWidth <= 0 || logicalHeight <= 0)
+        return std::nullopt;
+    return std::pair<float, float>{
+        x * static_cast<float>(pixelWidth) / static_cast<float>(logicalWidth),
+        y * static_cast<float>(pixelHeight) / static_cast<float>(logicalHeight)};
+}
+
 void Window::setTitle(std::string_view title) {
     if (!SDL_SetWindowTitle(impl->window, std::string(title).c_str())) {
         throw std::runtime_error(std::string("platform window title update failed: ") +

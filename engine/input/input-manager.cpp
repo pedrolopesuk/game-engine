@@ -803,6 +803,16 @@ const char *InputManager::keyCodeToName(int keyCode) const {
         return "escape";
     case 40:
         return "return";
+    case 42:
+        return "backspace";
+    case 79:
+        return "right";
+    case 80:
+        return "left";
+    case 81:
+        return "down";
+    case 82:
+        return "up";
     default:
         return "unknown";
     }

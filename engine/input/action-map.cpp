@@ -34,8 +34,18 @@ int keyNameToCode(std::string_view name) {
         return 43; // SDL_SCANCODE_TAB
     if (name == "escape")
         return 41; // SDL_SCANCODE_ESCAPE
-    if (name == "return")
+    if (name == "return" || name == "enter")
         return 40; // SDL_SCANCODE_RETURN
+    if (name == "backspace")
+        return 42; // SDL_SCANCODE_BACKSPACE
+    if (name == "right")
+        return 79; // SDL_SCANCODE_RIGHT
+    if (name == "left")
+        return 80; // SDL_SCANCODE_LEFT
+    if (name == "down")
+        return 81; // SDL_SCANCODE_DOWN
+    if (name == "up")
+        return 82; // SDL_SCANCODE_UP
     return -1;
 }
 

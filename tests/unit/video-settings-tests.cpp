@@ -392,86 +392,12 @@ int main() {
         require(videoConsoleHelp().size() == 6 + scalabilityGroupCount,
                 "help lists every variable");
 
-        // ---- Menu model ----------------------------------------------------------------------
-        VideoMenu menu;
-        const auto rows = menu.lines();
-        require(rows.size() == menu.rowCount() && rows.front().selected &&
-                    rows.front().text == "> QUALITY PRESET: HIGH",
-                "the menu starts on the preset row");
-        for (const auto &row : rows)
-            for (const char character : row.text)
-                require((character >= 'A' && character <= 'Z') ||
-                            (character >= '0' && character <= '9') || character == ' ' ||
-                            character == ':' || character == '>' || character == '%' ||
-                            character == '-' || character == '.',
-                        "menu text stays inside the HUD font's characters");
-        for (const auto &row : rows)
-            for (const char character : row.text)
-                require(character == ' ' || hudGlyph(character) != 0,
-                        "every menu character has a HUD font glyph");
-        for (const char character :
-             std::string("VIDEO SETTINGS UP DOWN SELECT LEFT RIGHT CHANGE ESC CLOSE"))
-            require(character == ' ' || hudGlyph(character) != 0,
-                    "the menu title and footer have HUD font glyphs");
+        // The pixel HUD font remains as the UI's last-resort fallback (ADR 0055).
         require(hudGlyph('a') == hudGlyph('A') && hudGlyph('0') == 31599 && hudGlyph('/') == 4772 &&
                     hudGlyph('A') != hudGlyph('0') && hudGlyph('@') == 0,
                 "the HUD font keeps its digits and maps lower case to capitals");
-        require(menu.handleKey(MenuKey::Right) &&
-                    menu.settings().scalability == scalabilityPreset(QualityLevel::Epic),
-                "Right on the preset row raises every group");
-        require(!menu.handleKey(MenuKey::Down) && menu.selectedRow() == 1,
-                "Down moves the selection");
-        require(menu.handleKey(MenuKey::Left) &&
-                    !matchingPreset(menu.settings().scalability).has_value(),
-                "changing one group makes the preset Custom");
-        require(menu.lines().front().text == "  QUALITY PRESET: CUSTOM", "Custom is shown");
-        require(!menu.handleKey(MenuKey::Up) && !menu.handleKey(MenuKey::Up) &&
-                    menu.selectedRow() == menu.rowCount() - 1,
-                "Up wraps to the last row");
-        require(!menu.handleKey(MenuKey::Down) && menu.selectedRow() == 0,
-                "Down wraps to the first row");
-        VideoMenu steps;
-        for (int i = 0; i < 9; ++i)
-            steps.handleKey(MenuKey::Down);
-        require(steps.lines()[9].text == "> RESOLUTION SCALE: 100%", "resolution row");
-        steps.handleKey(MenuKey::Left);
-        require(steps.settings().resolutionScale == 90, "resolution steps down");
-        for (int i = 0; i < 20; ++i)
-            steps.handleKey(MenuKey::Left);
-        require(steps.settings().resolutionScale == 50, "resolution clamps at the minimum");
-        steps.handleKey(MenuKey::Down);
-        steps.handleKey(MenuKey::Right);
-        require(steps.settings().maxFps == 30 &&
-                    steps.lines()[10].text == "> FRAME RATE LIMIT: 30 FPS",
-                "frame-rate limit steps from unlimited");
-        steps.handleKey(MenuKey::Down);
-        steps.handleKey(MenuKey::Confirm);
-        require(steps.settings().vsync && steps.lines()[11].text == "> VSYNC: ON", "VSync toggles");
-        steps.handleKey(MenuKey::Down);
-        steps.handleKey(MenuKey::Right);
-        require(steps.settings().windowMode == WindowMode::Borderless, "window mode cycles");
-        steps.handleKey(MenuKey::Left);
-        steps.handleKey(MenuKey::Left);
-        require(steps.settings().windowMode == WindowMode::Fullscreen, "window mode wraps");
-        steps.handleKey(MenuKey::Down);
-        steps.handleKey(MenuKey::Right);
-        require(steps.settings().fieldOfView == 95, "FOV steps by five");
-        for (int i = 0; i < 20; ++i)
-            steps.handleKey(MenuKey::Right);
-        require(steps.settings().fieldOfView == 120, "FOV clamps at the maximum");
-        require(videoSettingsError(steps.settings()) == nullptr,
-                "the menu only produces valid settings");
-        steps.handleKey(MenuKey::Down);
-        require(!steps.closeRequested(), "not closing yet");
-        steps.handleKey(MenuKey::Confirm);
-        require(steps.closeRequested(), "Confirm on Close closes");
-        steps.clearCloseRequest();
-        steps.handleKey(MenuKey::Back);
-        require(steps.closeRequested(), "Back closes");
-        steps.setSettings(VideoSettings{});
-        require(steps.settings() == VideoSettings{}, "settings can be replaced");
 
-        std::cout << "Scalability presets, user.fpsvideo, console variables and menu passed\n";
+        std::cout << "Scalability presets, user.fpsvideo, console variables passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
