@@ -1,0 +1,520 @@
+#include "engine/ui/ui-asset.hpp"
+
+#include "engine/scene/versioned-document.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <iomanip>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+namespace fps::ui {
+namespace {
+
+constexpr std::string_view typeNames[widgetTypeCount] = {
+    "CanvasPanel", "VerticalBox", "HorizontalBox", "Overlay",    "Border",
+    "SizeBox",     "Spacer",      "Text",          "Image",      "Button",
+    "Slider",      "CheckBox",    "ComboBox",      "ProgressBar"};
+
+bool validName(std::string_view name) {
+    if (name.empty() || name.size() > 48)
+        return false;
+    for (const char c : name)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
+            return false;
+    return true;
+}
+
+std::vector<std::string> lines(const std::string &text) {
+    std::vector<std::string> result;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line))
+        result.push_back(line);
+    return result;
+}
+
+// The `key value` lines of one widget that differ from a default widget of the same type.
+std::string widgetFields(Widget &widget, const std::string &indent) {
+    WidgetProps defaults;
+    defaults.type = widget.type;
+    defaults.name = widget.name;
+    {
+        const auto made = makeWidget(widget.type, widget.name);
+        static_cast<WidgetProps &>(defaults) = made;
+    }
+    std::ostringstream actual, baseline;
+    {
+        scene::schema::Writer writer{actual, indent};
+        widget.visit(writer);
+    }
+    {
+        scene::schema::Writer writer{baseline, indent};
+        defaults.visit(writer);
+    }
+    std::set<std::string> same;
+    for (const auto &line : lines(baseline.str()))
+        same.insert(line);
+    std::string result;
+    for (const auto &line : lines(actual.str())) {
+        // The name line is always written, so a widget keeps its identity in a diff.
+        if (!same.contains(line) || line.find(indent + "name ") == 0)
+            result += line + '\n';
+    }
+    return result;
+}
+
+void writeWidget(std::ostream &out, Widget &widget, std::size_t depth) {
+    const std::string indent(depth * 2, ' ');
+    out << indent << "widget " << widgetTypeName(widget.type) << '\n';
+    out << widgetFields(widget, indent + "  ");
+    for (auto &child : widget.children)
+        writeWidget(out, child, depth + 1);
+    out << indent << "endwidget\n";
+}
+
+[[noreturn]] void fail(std::size_t lineNumber, const std::string &message) {
+    throw std::runtime_error("line " + std::to_string(lineNumber) + ": " + message);
+}
+
+void validateWidget(const Widget &widget, const std::string &path, std::size_t depth,
+                    std::set<std::string> &names, std::vector<std::string> &errors,
+                    std::size_t &count) {
+    ++count;
+    if (depth > maxDepth)
+        errors.push_back(path + ": nesting is deeper than " + std::to_string(maxDepth));
+    if (!validName(widget.name))
+        errors.push_back(path + ": name must be 1-48 letters, digits or underscores");
+    else if (!names.insert(widget.name).second)
+        errors.push_back(path + ": duplicate widget name '" + widget.name + "'");
+    if (widget.children.size() > maxChildren(widget.type))
+        errors.push_back(path + ": " + std::string(widgetTypeName(widget.type)) +
+                         " holds at most " + std::to_string(maxChildren(widget.type)) +
+                         " children");
+    auto copy = static_cast<WidgetProps>(widget);
+    for (const auto &error : scene::schema::validate(copy, path + ": "))
+        errors.push_back(error);
+    // Anchors must be ordered and options must fit the selected index.
+    if (widget.anchors[0] > widget.anchors[2] || widget.anchors[1] > widget.anchors[3])
+        errors.push_back(path + ": anchors minimum is larger than the maximum");
+    if (widget.type == WidgetType::Slider && widget.minValue > widget.maxValue)
+        errors.push_back(path + ": min value is larger than max value");
+    if (widget.type == WidgetType::ComboBox &&
+        (widget.selectedIndex < 0 ||
+         (!widget.options.empty() &&
+          static_cast<std::size_t>(widget.selectedIndex) >= widget.options.size())))
+        errors.push_back(path + ": selected index is outside the options");
+    for (const auto &binding : widget.bindings) {
+        const auto equals = binding.find('=');
+        if (equals == std::string::npos || equals == 0 || equals + 1 >= binding.size() ||
+            !bindableProperty(std::string_view(binding).substr(0, equals)))
+            errors.push_back(path + ": binding '" + binding +
+                             "' must be property=Variable with a bindable property");
+    }
+    for (std::size_t i = 0; i < widget.children.size(); ++i)
+        validateWidget(widget.children[i], path + "/" + widget.children[i].name, depth + 1, names,
+                       errors, count);
+}
+
+} // namespace
+
+std::string_view widgetTypeName(WidgetType type) noexcept {
+    const auto index = static_cast<std::size_t>(type);
+    return index < widgetTypeCount ? typeNames[index] : "Unknown";
+}
+
+std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept {
+    for (int i = 0; i < widgetTypeCount; ++i)
+        if (typeNames[i] == name)
+            return static_cast<WidgetType>(i);
+    return std::nullopt;
+}
+
+bool isPanel(WidgetType type) noexcept {
+    return type == WidgetType::CanvasPanel || type == WidgetType::VerticalBox ||
+           type == WidgetType::HorizontalBox || type == WidgetType::Overlay;
+}
+
+std::size_t maxChildren(WidgetType type) noexcept {
+    if (isPanel(type))
+        return 256;
+    if (type == WidgetType::Border || type == WidgetType::SizeBox || type == WidgetType::Button)
+        return 1;
+    return 0;
+}
+
+bool isInteractive(WidgetType type) noexcept {
+    return type == WidgetType::Button || type == WidgetType::Slider ||
+           type == WidgetType::CheckBox || type == WidgetType::ComboBox;
+}
+
+std::string_view visibilityName(Visibility value) noexcept {
+    for (const auto &entry : visibilityNames)
+        if (entry.value == static_cast<int>(value))
+            return entry.name;
+    return "Visible";
+}
+
+std::optional<Visibility> parseVisibility(std::string_view name) noexcept {
+    for (const auto &entry : visibilityNames)
+        if (name == entry.name)
+            return static_cast<Visibility>(entry.value);
+    return std::nullopt;
+}
+
+bool bindableProperty(std::string_view name) noexcept {
+    return std::find(std::begin(bindableProperties), std::end(bindableProperties), name) !=
+           std::end(bindableProperties);
+}
+
+Widget makeWidget(WidgetType type, std::string name) {
+    Widget widget;
+    widget.type = type;
+    widget.name = std::move(name);
+    switch (type) {
+    case WidgetType::CanvasPanel:
+        widget.anchors = {0, 0, 1, 1};
+        widget.offsets = {0, 0, 0, 0};
+        break;
+    case WidgetType::VerticalBox:
+    case WidgetType::HorizontalBox:
+    case WidgetType::Overlay:
+        break;
+    case WidgetType::Border:
+        widget.cornerRadius = 8;
+        break;
+    case WidgetType::SizeBox:
+        break;
+    case WidgetType::Spacer:
+        widget.desiredSize = {16, 16};
+        break;
+    case WidgetType::Text:
+        widget.text = "Text";
+        break;
+    case WidgetType::Image:
+        widget.color = {1, 1, 1, 1};
+        widget.desiredSize = {64, 64};
+        break;
+    case WidgetType::Button:
+        widget.cornerRadius = 6;
+        widget.padding = {14, 8, 14, 8};
+        break;
+    case WidgetType::Slider:
+        widget.desiredSize = {220, 28};
+        widget.value = 0.5f;
+        break;
+    case WidgetType::CheckBox:
+        widget.text = "Check Box";
+        break;
+    case WidgetType::ComboBox:
+        widget.desiredSize = {200, 38};
+        widget.cornerRadius = 6;
+        break;
+    case WidgetType::ProgressBar:
+        widget.desiredSize = {220, 16};
+        widget.value = 0.5f;
+        widget.cornerRadius = 4;
+        break;
+    }
+    // Anchored widgets created in a Canvas Panel need a sensible footprint.
+    if (type != WidgetType::CanvasPanel)
+        widget.offsets = {0, 0, 200, 40};
+    return widget;
+}
+
+Widget makePaletteWidget(WidgetType type, std::string name) {
+    auto widget = makeWidget(type, std::move(name));
+    // Starter content so a freshly dragged widget shows something (not part of the defaults).
+    if (type == WidgetType::ComboBox)
+        widget.options = {"Option 1", "Option 2", "Option 3"};
+    if (type == WidgetType::Text)
+        widget.text = "New Text";
+    return widget;
+}
+
+std::vector<std::string> validate(const UiAsset &asset) {
+    auto copy = asset;
+    std::vector<std::string> errors = scene::schema::validate(copy);
+    std::set<std::string> names;
+    std::size_t count = 0;
+    validateWidget(asset.root, asset.root.name, 1, names, errors, count);
+    if (count > maxWidgets)
+        errors.push_back("the asset has " + std::to_string(count) + " widgets; at most " +
+                         std::to_string(maxWidgets) + " are supported");
+    return errors;
+}
+
+std::vector<std::pair<std::string, std::string>> references(const UiAsset &asset) {
+    std::vector<std::pair<std::string, std::string>> result;
+    if (!asset.graph.empty())
+        result.emplace_back(asset.graph, ".fpsgraph");
+    forEachWidget(asset.root, [&](const Widget &widget) {
+        if (widget.type == WidgetType::Image && !widget.texture.empty())
+            result.emplace_back(widget.texture, "image");
+    });
+    return result;
+}
+
+std::string serializeUi(const UiAsset &asset) {
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::invalid_argument("invalid UI asset: " + errors.front());
+    auto copy = asset;
+    std::ostringstream out;
+    out << uiSignature << ' ' << uiFormatVersion << '\n';
+    scene::schema::write(out, copy);
+    writeWidget(out, copy.root, 0);
+    return out.str();
+}
+
+UiAsset parseUi(std::string_view text) {
+    if (text.size() > 4 * 1024 * 1024)
+        throw std::runtime_error("UI asset exceeds the 4 MiB limit");
+    const auto migrated = scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, {});
+    std::istringstream in(migrated);
+    std::string line;
+    std::getline(in, line); // header, already negotiated
+    std::size_t lineNumber = 1;
+    UiAsset asset;
+    std::vector<std::string> assetSeen;
+    // Stack of widgets being filled; pointers stay valid because a child is only appended after
+    // its parent finished growing (the parent's vector is not touched while a child is open).
+    std::vector<Widget *> stack;
+    std::vector<std::vector<std::string>> seenStack;
+    bool haveRoot = false;
+    while (std::getline(in, line)) {
+        ++lineNumber;
+        std::istringstream row(line);
+        std::string key;
+        if (!(row >> key) || key[0] == '#')
+            continue;
+        if (key == "widget") {
+            std::string typeText;
+            if (!(row >> typeText))
+                fail(lineNumber, "widget needs a type");
+            const auto type = parseWidgetType(typeText);
+            if (!type)
+                fail(lineNumber, "unknown widget type '" + typeText + "'");
+            Widget *target = nullptr;
+            if (stack.empty()) {
+                if (haveRoot)
+                    fail(lineNumber, "only one root widget is allowed");
+                haveRoot = true;
+                asset.root = makeWidget(*type, "");
+                target = &asset.root;
+            } else {
+                stack.back()->children.push_back(makeWidget(*type, ""));
+                target = &stack.back()->children.back();
+            }
+            stack.push_back(target);
+            seenStack.emplace_back();
+            continue;
+        }
+        if (key == "endwidget") {
+            if (stack.empty())
+                fail(lineNumber, "endwidget without widget");
+            stack.pop_back();
+            seenStack.pop_back();
+            continue;
+        }
+        try {
+            if (stack.empty()) {
+                if (!scene::schema::readRecord(asset, key, row, assetSeen))
+                    fail(lineNumber, "unknown field '" + key + "'");
+            } else {
+                // Per-type reflection rejects keys the widget type does not have.
+                Widget &widget = *stack.back();
+                if (!scene::schema::readRecord(widget, key, row, seenStack.back()))
+                    fail(lineNumber, "unknown field '" + key + "' for " +
+                                         std::string(widgetTypeName(widget.type)));
+            }
+        } catch (const std::runtime_error &error) {
+            const std::string message = error.what();
+            if (message.rfind("line ", 0) == 0)
+                throw;
+            fail(lineNumber, message);
+        }
+    }
+    if (!stack.empty())
+        throw std::runtime_error("missing endwidget at end of file");
+    if (!haveRoot)
+        throw std::runtime_error("UI asset has no root widget");
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::runtime_error("invalid UI asset: " + errors.front());
+    return asset;
+}
+
+// ---- Tree helpers -----------------------------------------------------------------------
+
+Widget *findWidget(Widget &root, std::string_view name) {
+    if (root.name == name)
+        return &root;
+    for (auto &child : root.children)
+        if (auto *found = findWidget(child, name))
+            return found;
+    return nullptr;
+}
+
+const Widget *findWidget(const Widget &root, std::string_view name) {
+    return findWidget(const_cast<Widget &>(root), name);
+}
+
+Widget *findParent(Widget &root, std::string_view name) {
+    for (auto &child : root.children) {
+        if (child.name == name)
+            return &root;
+        if (auto *found = findParent(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+const Widget *findParent(const Widget &root, std::string_view name) {
+    return findParent(const_cast<Widget &>(root), name);
+}
+
+std::string uniqueName(const Widget &root, std::string_view base) {
+    std::string stem(base);
+    if (stem.empty())
+        stem = "Widget";
+    if (!findWidget(root, stem))
+        return stem;
+    for (int i = 1;; ++i) {
+        auto candidate = stem + "_" + std::to_string(i);
+        if (!findWidget(root, candidate))
+            return candidate;
+    }
+}
+
+std::size_t countWidgets(const Widget &root) {
+    std::size_t count = 0;
+    forEachWidget(root, [&](const Widget &) { ++count; });
+    return count;
+}
+
+bool addChild(Widget &root, std::string_view parentName, Widget child, std::size_t index) {
+    auto *parent = findWidget(root, parentName);
+    if (!parent || parent->children.size() >= maxChildren(parent->type))
+        return false;
+    if (countWidgets(root) + countWidgets(child) > maxWidgets)
+        return false;
+    // Names stay unique: rename colliding widgets inside the incoming subtree.
+    forEachWidget(child, [&](Widget &widget) {
+        if (findWidget(root, widget.name) || widget.name.empty()) {
+            const auto fresh = uniqueName(
+                root, widget.name.empty() ? std::string(widgetTypeName(widget.type)) : widget.name);
+            widget.name = fresh;
+        }
+    });
+    // A subtree can still collide with itself after renaming; resolve against the root + itself.
+    std::set<std::string> used;
+    forEachWidget(root, [&](const Widget &widget) { used.insert(widget.name); });
+    forEachWidget(child, [&](Widget &widget) {
+        auto name = widget.name;
+        for (int i = 1; used.contains(name); ++i)
+            name = widget.name + "_" + std::to_string(i);
+        widget.name = name;
+        used.insert(name);
+    });
+    index = std::min(index, parent->children.size());
+    parent->children.insert(parent->children.begin() + static_cast<std::ptrdiff_t>(index),
+                            std::move(child));
+    return true;
+}
+
+bool removeWidget(Widget &root, std::string_view name) {
+    if (root.name == name)
+        return false;
+    auto *parent = findParent(root, name);
+    if (!parent)
+        return false;
+    const auto it = std::find_if(parent->children.begin(), parent->children.end(),
+                                 [&](const Widget &w) { return w.name == name; });
+    parent->children.erase(it);
+    return true;
+}
+
+bool moveWidget(Widget &root, std::string_view name, std::string_view newParent,
+                std::size_t index) {
+    if (root.name == name)
+        return false;
+    auto *moving = findWidget(root, name);
+    auto *target = findWidget(root, newParent);
+    auto *oldParent = findParent(root, name);
+    if (!moving || !target || !oldParent)
+        return false;
+    // Not into itself or its own subtree.
+    if (findWidget(*moving, newParent))
+        return false;
+    const bool sameParent = oldParent == target;
+    if (!sameParent && target->children.size() >= maxChildren(target->type))
+        return false;
+    if (maxChildren(target->type) == 0)
+        return false;
+    const auto from = static_cast<std::size_t>(
+        std::find_if(oldParent->children.begin(), oldParent->children.end(),
+                     [&](const Widget &w) { return w.name == name; }) -
+        oldParent->children.begin());
+    Widget copy = std::move(*moving);
+    oldParent->children.erase(oldParent->children.begin() + static_cast<std::ptrdiff_t>(from));
+    if (sameParent && index != SIZE_MAX && from < index)
+        --index; // removing the item shifted the destination
+    // The erase above can shift or reallocate the vector `target` lives in (a sibling or a
+    // descendant of the old parent), so find the destination again by name.
+    target = findWidget(root, newParent);
+    if (!target)
+        return false;
+    index = std::min(index, target->children.size());
+    target->children.insert(target->children.begin() + static_cast<std::ptrdiff_t>(index),
+                            std::move(copy));
+    return true;
+}
+
+bool renameWidget(Widget &root, std::string_view from, std::string_view to) {
+    if (!validName(to) || findWidget(root, to))
+        return false;
+    auto *widget = findWidget(root, from);
+    if (!widget)
+        return false;
+    widget->name = std::string(to);
+    return true;
+}
+
+bool wrapWidget(Widget &root, std::string_view name, WidgetType type) {
+    if (maxChildren(type) == 0 || root.name == name)
+        return false;
+    auto *parent = findParent(root, name);
+    if (!parent)
+        return false;
+    const auto it = std::find_if(parent->children.begin(), parent->children.end(),
+                                 [&](const Widget &w) { return w.name == name; });
+    Widget wrapper = makeWidget(type, uniqueName(root, widgetTypeName(type)));
+    // The wrapper takes the child's place in the parent (slot), the child fills the wrapper.
+    wrapper.anchors = it->anchors;
+    wrapper.offsets = it->offsets;
+    wrapper.alignment = it->alignment;
+    wrapper.zOrder = it->zOrder;
+    wrapper.autoSize = it->autoSize;
+    wrapper.slotPadding = it->slotPadding;
+    wrapper.hAlign = it->hAlign;
+    wrapper.vAlign = it->vAlign;
+    wrapper.fill = it->fill;
+    wrapper.fillWeight = it->fillWeight;
+    wrapper.autoSize = true;
+    Widget child = std::move(*it);
+    if (type == WidgetType::CanvasPanel) {
+        child.anchors = {0, 0, 1, 1};
+        child.offsets = {0, 0, 0, 0};
+    }
+    child.slotPadding = {0, 0, 0, 0};
+    child.fill = false;
+    child.hAlign = HAlign::Fill;
+    child.vAlign = VAlign::Fill;
+    wrapper.children.push_back(std::move(child));
+    *it = std::move(wrapper);
+    return true;
+}
+
+} // namespace fps::ui

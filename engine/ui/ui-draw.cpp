@@ -1,0 +1,429 @@
+#include "engine/ui/ui-runtime-internal.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fps::ui {
+namespace {
+
+constexpr float pi = 3.14159265358979f;
+
+float toLinear(float value) {
+    return value <= .04045f ? value / 12.92f : std::pow((value + .055f) / 1.055f, 2.4f);
+}
+
+struct Rgba {
+    float r = 1, g = 1, b = 1, a = 1;
+};
+
+Rgba linear(const Color &color, float opacity) {
+    return {toLinear(color[0]), toLinear(color[1]), toLinear(color[2]),
+            std::clamp(color[3] * opacity, 0.0f, 1.0f)};
+}
+
+struct PathPoint {
+    float x = 0, y = 0, nx = 0, ny = 0;
+};
+
+struct GeometryCanvas final : UiCanvas {
+    UiDrawList &list;
+    UiFont &font;
+    UvRect white;
+
+    GeometryCanvas(UiDrawList &target, UiFont &atlasFont, const UvRect &whiteUv)
+        : list(target), font(atlasFont), white(whiteUv) {}
+
+    UiVertex vertex(float x, float y, const UvRect &uv, float u, float v, const Rgba &c,
+                    float alpha) const {
+        return {x,   y,          uv.u0 + (uv.u1 - uv.u0) * u, uv.v0 + (uv.v1 - uv.v0) * v, c.r, c.g,
+                c.b, c.a * alpha};
+    }
+
+    std::uint32_t push(const UiVertex &v) {
+        list.vertices.push_back(v);
+        return static_cast<std::uint32_t>(list.vertices.size() - 1);
+    }
+    void triangle(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        list.indices.insert(list.indices.end(), {a, b, c});
+    }
+
+    std::uint32_t flat(float x, float y, const Rgba &color, float alpha = 1) {
+        return push(vertex(x, y, white, .5f, .5f, color, alpha));
+    }
+
+    void quad(const Rect &r, const Rgba &color) {
+        const auto a = flat(r.x, r.y, color), b = flat(r.right(), r.y, color),
+                   c = flat(r.right(), r.bottom(), color), d = flat(r.x, r.bottom(), color);
+        triangle(a, b, c);
+        triangle(a, c, d);
+    }
+
+    void textured(const Rect &r, const UvRect &uv, const Rgba &color) {
+        const auto a = push({r.x, r.y, uv.u0, uv.v0, color.r, color.g, color.b, color.a});
+        const auto b = push({r.right(), r.y, uv.u1, uv.v0, color.r, color.g, color.b, color.a});
+        const auto c =
+            push({r.right(), r.bottom(), uv.u1, uv.v1, color.r, color.g, color.b, color.a});
+        const auto d = push({r.x, r.bottom(), uv.u0, uv.v1, color.r, color.g, color.b, color.a});
+        triangle(a, b, c);
+        triangle(a, c, d);
+    }
+
+    static int segmentsFor(float radius) {
+        return std::clamp(static_cast<int>(std::ceil(std::sqrt(std::max(radius, 0.0f)) * 2.2f)), 3,
+                          14);
+    }
+
+    // Outline of `rect` pulled in by `inset` pixels (negative grows it), corners rounded by
+    // `radius - inset`, with outward normals.
+    static std::vector<PathPoint> path(const Rect &rect, float radius, float inset, int segments) {
+        const Rect r{rect.x + inset, rect.y + inset, std::max(0.0f, rect.w - 2 * inset),
+                     std::max(0.0f, rect.h - 2 * inset)};
+        const float rad = std::clamp(radius - inset, 0.0f, std::min(r.w, r.h) * .5f);
+        const float cx[4] = {r.x + rad, r.right() - rad, r.right() - rad, r.x + rad};
+        const float cy[4] = {r.y + rad, r.y + rad, r.bottom() - rad, r.bottom() - rad};
+        const float start[4] = {pi, pi * 1.5f, 0, pi * .5f};
+        std::vector<PathPoint> points;
+        points.reserve(static_cast<std::size_t>(4 * (segments + 1)));
+        for (int corner = 0; corner < 4; ++corner)
+            for (int step = 0; step <= segments; ++step) {
+                const float angle = start[corner] + pi * .5f * static_cast<float>(step) /
+                                                        static_cast<float>(segments);
+                const float c = std::cos(angle), s = std::sin(angle);
+                points.push_back({cx[corner] + rad * c, cy[corner] + rad * s, c, s});
+            }
+        return points;
+    }
+
+    // Triangle strip between two paths of equal size; each path has its own alpha scale.
+    void strip(const std::vector<PathPoint> &a, float alphaA, const std::vector<PathPoint> &b,
+               float alphaB, const Rgba &color) {
+        const auto n = a.size();
+        std::vector<std::uint32_t> ia(n), ib(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            ia[i] = flat(a[i].x, a[i].y, color, alphaA);
+            ib[i] = flat(b[i].x, b[i].y, color, alphaB);
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto j = (i + 1) % n;
+            triangle(ia[i], ia[j], ib[j]);
+            triangle(ia[i], ib[j], ib[i]);
+        }
+    }
+
+    // Anti-aliased rounded rectangle: a fan over the 0.5px-inset outline plus a 1px alpha fringe.
+    void fillRoundedRgba(const Rect &rect, float radius, const Rgba &color) {
+        if (color.a <= 0 || rect.w <= 0 || rect.h <= 0)
+            return;
+        const int segments = segmentsFor(radius);
+        const auto inner = path(rect, radius, .5f, segments);
+        const auto outer = path(rect, radius, -.5f, segments);
+        const auto centre = flat(rect.x + rect.w * .5f, rect.y + rect.h * .5f, color);
+        std::vector<std::uint32_t> ring(inner.size());
+        for (std::size_t i = 0; i < inner.size(); ++i)
+            ring[i] = flat(inner[i].x, inner[i].y, color);
+        for (std::size_t i = 0; i < inner.size(); ++i)
+            triangle(centre, ring[i], ring[(i + 1) % inner.size()]);
+        strip(outer, 0, inner, 1, color);
+    }
+
+    void ringRoundedRgba(const Rect &rect, float radius, float thickness, const Rgba &color) {
+        if (color.a <= 0 || thickness <= 0)
+            return;
+        const int segments = segmentsFor(radius);
+        const auto l0 = path(rect, radius, -.5f, segments);
+        const auto l1 = path(rect, radius, .5f, segments);
+        const auto l2 = path(rect, radius, thickness - .5f, segments);
+        const auto l3 = path(rect, radius, thickness + .5f, segments);
+        strip(l0, 0, l1, 1, color);
+        strip(l1, 1, l2, 1, color);
+        strip(l2, 1, l3, 0, color);
+    }
+
+    void circleRgba(float cx, float cy, float radius, const Rgba &color) {
+        fillRoundedRgba({cx - radius, cy - radius, radius * 2, radius * 2}, radius, color);
+    }
+
+    void lineRgba(float x0, float y0, float x1, float y1, float thickness, const Rgba &color) {
+        const float dx = x1 - x0, dy = y1 - y0;
+        const float length = std::sqrt(dx * dx + dy * dy);
+        if (length <= 0)
+            return;
+        const float nx = -dy / length * thickness * .5f, ny = dx / length * thickness * .5f;
+        const auto a = flat(x0 + nx, y0 + ny, color), b = flat(x1 + nx, y1 + ny, color),
+                   c = flat(x1 - nx, y1 - ny, color), d = flat(x0 - nx, y0 - ny, color);
+        triangle(a, b, c);
+        triangle(a, c, d);
+    }
+
+    // Draws text with the left edge of its first line box at `x` and the top at `y`.
+    void textRgba(const std::string &text, int pixelSize, float x, float y, const Rgba &color) {
+        const float ascent = std::round(font.ascent(pixelSize));
+        float pen = x;
+        const float baseline = std::round(y + ascent);
+        for (std::size_t i = 0; i < text.size();) {
+            const auto codepoint = nextCodepoint(text, i);
+            if (codepoint == '\n')
+                continue;
+            const auto &glyph = font.glyph(codepoint, pixelSize);
+            if (glyph.width > 0) {
+                const auto uv = font.atlas().uv(glyph.texels);
+                const float gx = std::round(pen + glyph.xOffset);
+                const float gy = baseline + glyph.yOffset;
+                textured({gx, gy, glyph.width, glyph.height}, uv, color);
+            }
+            pen += glyph.advance;
+        }
+    }
+
+    void fillRounded(const Rect &rect, float radius, const Color &color) override {
+        fillRoundedRgba(rect, radius, linear(color, 1));
+    }
+    void ringRounded(const Rect &rect, float radius, float thickness, const Color &color) override {
+        ringRoundedRgba(rect, radius, thickness, linear(color, 1));
+    }
+    void circle(float centerX, float centerY, float radius, const Color &color) override {
+        circleRgba(centerX, centerY, radius, linear(color, 1));
+    }
+    void line(float x0, float y0, float x1, float y1, float thickness,
+              const Color &color) override {
+        lineRgba(x0, y0, x1, y1, thickness, linear(color, 1));
+    }
+    void text(const std::string &value, int pixelSize, float x, float y,
+              const Color &color) override {
+        textRgba(value, pixelSize, x, y, linear(color, 1));
+    }
+    void image(const std::string &texture, const Rect &rect, const Color &tintColor) override {
+        if (const auto *entry = font.findImage(texture); entry && entry->valid)
+            textured(rect, font.atlas().uv(entry->texels), linear(tintColor, 1));
+        else
+            fillRoundedRgba(
+                rect, 0,
+                linear({tintColor[0], tintColor[1], tintColor[2], tintColor[3] * .25f}, 1));
+    }
+};
+
+Color tint(const Color &color, float opacity) {
+    return {color[0], color[1], color[2], std::clamp(color[3] * opacity, 0.0f, 1.0f)};
+}
+
+struct Frame {
+    UiManager::Instance &instance;
+    UiCanvas &painter;
+    UiFont &font;
+    bool hoverHere = false;
+    int hover = -1, pressed = -1, focus = -1;
+    bool focusVisible = false;
+};
+
+Rect scaled(const Rect &r, float s) {
+    return {r.x * s, r.y * s, r.w * s, r.h * s};
+}
+
+void drawText(UiCanvas &canvas, UiFont &font, const std::string &text, const WidgetProps &props,
+              const Rect &rect, float scale, const Color &color, Justify justify, bool wrap,
+              float wrapWidth) {
+    if (text.empty())
+        return;
+    const int px = UiFont::clampPixelSize(props.fontSize * scale);
+    const float limit = wrap ? (wrapWidth > 0 ? wrapWidth * scale : rect.w) : 0;
+    const auto lines = font.wrap(text, px, limit);
+    const float lineHeight = font.lineHeight(px);
+    const float total = lineHeight * static_cast<float>(lines.size());
+    float y = std::round(rect.y + (rect.h - total) * .5f);
+    for (const auto &line : lines) {
+        const float width = font.measure(line, px);
+        float x = rect.x;
+        if (justify == Justify::Center)
+            x = rect.x + (rect.w - width) * .5f;
+        else if (justify == Justify::Right)
+            x = rect.right() - width;
+        canvas.text(line, px, std::round(x), y, color);
+        y += lineHeight;
+    }
+}
+
+void drawNode(Frame &f, int index, float opacity);
+
+void drawChildren(Frame &f, int index, float opacity) {
+    for (const int child : drawOrder(f.instance.tree, index))
+        drawNode(f, child, opacity);
+}
+
+void drawNode(Frame &f, int index, float opacity) {
+    const auto &node = f.instance.tree.nodes[static_cast<std::size_t>(index)];
+    const auto &p = node.props;
+    if (!node.shown || p.visibility == Visibility::Collapsed || p.visibility == Visibility::Hidden)
+        return;
+    opacity *= p.renderOpacity;
+    if (opacity <= 0)
+        return;
+    const float s = f.instance.scale;
+    const Rect r = scaled(node.rect, s);
+    auto &painter = f.painter;
+    const bool isHover = f.hoverHere && f.hover == index;
+    const bool isPressed = f.pressed == index;
+    const bool isFocus = f.focusVisible && f.focus == index;
+    const float dim = p.enabled ? 1.0f : .45f;
+    switch (p.type) {
+    case WidgetType::Border:
+        painter.fillRounded(r, p.cornerRadius * s, tint(p.brushColor, opacity));
+        if (p.outlineThickness > 0)
+            painter.ringRounded(r, p.cornerRadius * s, std::max(1.0f, p.outlineThickness * s),
+                                tint(p.outlineColor, opacity));
+        break;
+    case WidgetType::Button: {
+        const Color &background = !p.enabled  ? p.disabledColor
+                                  : isPressed ? p.pressedColor
+                                  : isHover   ? p.hoveredColor
+                                              : p.normalColor;
+        painter.fillRounded(r, p.cornerRadius * s, tint(background, opacity));
+        painter.ringRounded(r, p.cornerRadius * s, std::max(1.0f, s),
+                            tint({1, 1, 1, .07f}, opacity));
+        if (isFocus)
+            painter.ringRounded({r.x - 2 * s, r.y - 2 * s, r.w + 4 * s, r.h + 4 * s},
+                                p.cornerRadius * s + 2 * s, std::max(2.0f, 2 * s),
+                                tint(p.focusColor, opacity));
+        break;
+    }
+    case WidgetType::Text:
+        drawText(painter, f.font, node.displayText, p, r, s, tint(p.color, opacity),
+                 p.justification, p.wrap, p.wrapWidth);
+        break;
+    case WidgetType::Image:
+        painter.image(p.texture, r, tint(p.color, opacity));
+        break;
+    case WidgetType::Slider: {
+        const float handle = sliderHandleRadius * s * (isHover || isPressed ? 1.15f : 1.0f);
+        const float left = r.x + sliderHandleRadius * s, right = r.right() - sliderHandleRadius * s;
+        const float cy = r.y + r.h * .5f;
+        const float range = p.maxValue - p.minValue;
+        const float t = range > 0 ? std::clamp((p.value - p.minValue) / range, 0.0f, 1.0f) : 0;
+        const float x = left + (right - left) * t;
+        const float track = sliderTrackHeight * s;
+        painter.fillRounded({left, cy - track * .5f, right - left, track}, track * .5f,
+                            tint(p.trackColor, opacity * dim));
+        painter.fillRounded({left, cy - track * .5f, x - left, track}, track * .5f,
+                            tint(p.fillColor, opacity * dim));
+        painter.circle(x, cy, handle, tint({.96f, .97f, 1, 1}, opacity * dim));
+        if (isFocus)
+            painter.ringRounded({x - handle - 3 * s, cy - handle - 3 * s, (handle + 3 * s) * 2,
+                                 (handle + 3 * s) * 2},
+                                handle + 3 * s, std::max(2.0f, 2 * s), tint(p.focusColor, opacity));
+        break;
+    }
+    case WidgetType::ProgressBar: {
+        const float radius = p.cornerRadius * s;
+        painter.fillRounded(r, radius, tint(p.trackColor, opacity));
+        const float t = std::clamp(p.value, 0.0f, 1.0f);
+        if (t > 0)
+            painter.fillRounded({r.x, r.y, std::max(r.h, r.w * t), r.h}, radius,
+                                tint(p.fillColor, opacity));
+        break;
+    }
+    case WidgetType::CheckBox: {
+        const float box = std::max(16.0f, p.fontSize * 1.15f) * s;
+        const Rect boxRect{r.x, r.y + (r.h - box) * .5f, box, box};
+        const float radius = 5 * s;
+        painter.fillRounded(boxRect, radius,
+                            tint(p.checked ? p.fillColor : p.trackColor, opacity * dim));
+        painter.ringRounded(boxRect, radius, std::max(1.0f, s),
+                            tint({1, 1, 1, isHover ? .35f : .12f}, opacity * dim));
+        if (p.checked) {
+            const Color mark = tint({.04f, .06f, .1f, 1}, opacity * dim);
+            const float u = box;
+            painter.line(boxRect.x + u * .26f, boxRect.y + u * .52f, boxRect.x + u * .44f,
+                         boxRect.y + u * .70f, std::max(2.0f, 2.2f * s), mark);
+            painter.line(boxRect.x + u * .44f, boxRect.y + u * .70f, boxRect.x + u * .76f,
+                         boxRect.y + u * .32f, std::max(2.0f, 2.2f * s), mark);
+        }
+        if (isFocus)
+            painter.ringRounded({boxRect.x - 3 * s, boxRect.y - 3 * s, box + 6 * s, box + 6 * s},
+                                radius + 3 * s, std::max(2.0f, 2 * s), tint(p.focusColor, opacity));
+        drawText(painter, f.font, node.displayText, p,
+                 {boxRect.right() + 10 * s, r.y, r.w - box - 10 * s, r.h}, s,
+                 tint(p.color, opacity * dim), Justify::Left, false, 0);
+        break;
+    }
+    case WidgetType::ComboBox: {
+        painter.fillRounded(
+            r, p.cornerRadius * s,
+            tint(isHover || isPressed ? p.hoveredColor : p.normalColor, opacity * dim));
+        painter.ringRounded(r, p.cornerRadius * s, std::max(1.0f, s),
+                            tint({1, 1, 1, .08f}, opacity));
+        if (isFocus)
+            painter.ringRounded({r.x - 2 * s, r.y - 2 * s, r.w + 4 * s, r.h + 4 * s},
+                                p.cornerRadius * s + 2 * s, std::max(2.0f, 2 * s),
+                                tint(p.focusColor, opacity));
+        const std::string label =
+            p.options.empty() ? std::string()
+                              : p.options[static_cast<std::size_t>(std::clamp(
+                                    p.selectedIndex, 0, static_cast<int>(p.options.size()) - 1))];
+        drawText(painter, f.font, label, p, {r.x + 14 * s, r.y, r.w - 14 * s - 30 * s, r.h}, s,
+                 tint(p.color, opacity * dim), Justify::Left, false, 0);
+        const float ax = r.right() - 20 * s, ay = r.y + r.h * .5f, half = 5 * s;
+        const Color chevron = tint({p.color[0], p.color[1], p.color[2], .75f}, opacity * dim);
+        painter.line(ax - half, ay - half * .45f, ax, ay + half * .55f, std::max(1.5f, 1.8f * s),
+                     chevron);
+        painter.line(ax, ay + half * .55f, ax + half, ay - half * .45f, std::max(1.5f, 1.8f * s),
+                     chevron);
+        break;
+    }
+    default:
+        break;
+    }
+    drawChildren(f, index, opacity);
+}
+
+} // namespace
+
+void UiManager::draw(UiDrawList &list) {
+    auto &font = *fontPtr;
+    GeometryCanvas canvas(list, font, font.atlas().uv(font.atlas().white()));
+    draw(canvas);
+}
+
+void UiManager::draw(UiCanvas &painter) {
+    auto &font = *fontPtr;
+    for (const auto &handle : order) {
+        auto *instance = find(handle);
+        if (!instance || !instance->inViewport || instance->tree.nodes.empty())
+            continue;
+        Frame frame{*instance,
+                    painter,
+                    font,
+                    handle == hoverHandle,
+                    hoverNode,
+                    handle == pressedHandle ? pressedNode : -1,
+                    handle == focusHandle ? focusNode : -1,
+                    focusVisible};
+        // Draw a hover only while the pointer is actually over this instance.
+        drawNode(frame, 0, 1.0f);
+    }
+    // The open Combo Box popup floats above every widget.
+    if (auto *instance = find(popupHandle);
+        instance && popupNode >= 0 &&
+        static_cast<std::size_t>(popupNode) < instance->tree.nodes.size()) {
+        const auto &node = instance->tree.nodes[static_cast<std::size_t>(popupNode)];
+        const auto &p = node.props;
+        const float s = instance->scale;
+        const Rect rect = scaled(comboPopupRect(node, instance->layoutViewport), s);
+        painter.fillRounded({rect.x - s, rect.y - s, rect.w + 2 * s, rect.h + 2 * s}, 8 * s,
+                            tint({0, 0, 0, .35f}, 1));
+        painter.fillRounded(rect, 7 * s, tint({.09f, .10f, .14f, .98f}, 1));
+        painter.ringRounded(rect, 7 * s, std::max(1.0f, s), tint({1, 1, 1, .12f}, 1));
+        const float itemHeight = comboItemHeight(p) * s;
+        for (std::size_t i = 0; i < p.options.size(); ++i) {
+            const Rect item{rect.x + comboPopupPadding * s,
+                            rect.y + comboPopupPadding * s + itemHeight * static_cast<float>(i),
+                            rect.w - comboPopupPadding * 2 * s, itemHeight};
+            const bool selected = static_cast<int>(i) == p.selectedIndex;
+            if (static_cast<int>(i) == popupHighlight)
+                painter.fillRounded(item, 5 * s, tint(p.hoveredColor, 1));
+            drawText(painter, font, p.options[i], p,
+                     {item.x + 10 * s, item.y, item.w - 20 * s, item.h}, s,
+                     tint(selected ? p.focusColor : p.color, 1), Justify::Left, false, 0);
+        }
+    }
+}
+
+} // namespace fps::ui

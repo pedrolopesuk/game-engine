@@ -154,6 +154,30 @@ before distribution. Original scope documents remain owner-authored content.
   PNG/JPEG. Test valid/invalid files, bounds, root confinement, import deduplication, material upload
   and renderer lifetime in Debug and Release before upgrades.
 
+## stb_truetype (UI text)
+
+- **Capability:** TrueType glyph rasterisation for the runtime UI (`engine/ui/ui-font.cpp`): glyph
+  coverage bitmaps and advances for the Inter font; no GPU or windowing code.
+- **Source/pin:** the same immutable `nothings/stb` commit as stb_image
+  (`2c980bb59875b0d32144a71867fbdebb2f77cd20`, already in `cmake/Dependencies.cmake`).
+- **License:** MIT or public domain (upstream choice); MIT notice preserved by the shared stb pin.
+- **Admission:** only `stb_truetype.h` is compiled, in `engine/ui/stb-truetype-implementation.cpp`
+  as its own static library (`fps_stb_truetype`); no stb_rect_pack, writers or build scripts.
+- **Overlap/testing:** nothing else rasterises TrueType (ImGui's own rasteriser is editor-only).
+  `ui.framework` loads the shipped font, rasterises glyphs and measures/wraps text; a missing or
+  corrupt font falls back to the built-in bitmap font. Re-run Debug/Release and the sandbox/editor
+  visual checks before changing the pin.
+
+## Inter (UI font)
+
+- **File:** `projects/fps-sandbox/assets/fonts/Inter.ttf` (variable font, default instance
+  Regular), licence `Inter-OFL.txt` beside it.
+- **Source:** https://github.com/google/fonts/tree/main/ofl/inter (Inter 4, rsms/inter),
+  downloaded 2026-10-10, unmodified.
+- **License:** SIL Open Font License 1.1: free to use, embed and redistribute with the licence
+  text, not sold by itself; the font name rules in the OFL apply to modified versions only.
+- **Use:** the default UI font (`project.fpssettings` `default-font`) and the UI Designer preview.
+
 ## miniaudio 0.11.22
 
 - **Capability:** low-level native playback device/callback behind `fps::audio::AudioSystem`'s

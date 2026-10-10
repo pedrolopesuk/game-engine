@@ -1,0 +1,973 @@
+// Widget Blueprint (.fpsui) assets, layout, hit testing, focus navigation, event dispatch into
+// graphs, bindings, script nodes and the shipped pause menu (ADR 0055).
+
+#include "engine/script/script.hpp"
+#include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-layout.hpp"
+#include "engine/ui/ui-runtime-internal.hpp"
+#include "engine/ui/ui-script.hpp"
+#include "tests/unit/no-crt-dialogs.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+using namespace fps::ui;
+namespace script = fps::script;
+
+void require(bool condition, const std::string &message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+bool near(float a, float b, float tolerance = .01f) {
+    return std::abs(a - b) <= tolerance;
+}
+
+bool throwsContaining(const std::function<void()> &action, const std::string &needle) {
+    try {
+        action();
+    } catch (const std::exception &error) {
+        return std::string(error.what()).find(needle) != std::string::npos;
+    }
+    return false;
+}
+
+std::string readFile(const std::filesystem::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("cannot open " + path.string());
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// Fixed-width fake font: every character is half the font size wide, a line is 1.2 em tall.
+LayoutServices fakeServices() {
+    LayoutServices services;
+    services.measureText = [](std::string_view text, float size, float wrapWidth) {
+        float width = static_cast<float>(text.size()) * size * .5f;
+        float lines = 1;
+        if (wrapWidth > 0 && width > wrapWidth) {
+            lines = std::ceil(width / wrapWidth);
+            width = wrapWidth;
+        }
+        return Vec2{width, lines * size * 1.2f};
+    };
+    services.imageSize = [](const std::string &) { return Vec2{40, 20}; };
+    return services;
+}
+
+Widget canvasChild(WidgetType type, const std::string &name, Color anchors, Color offsets) {
+    auto widget = makeWidget(type, name);
+    widget.anchors = anchors;
+    widget.offsets = offsets;
+    return widget;
+}
+
+void assetTests() {
+    // Round trip with defaults omitted.
+    UiAsset asset;
+    asset.graph = "ui/test.fpsgraph";
+    auto panel = makeWidget(WidgetType::Border, "Panel");
+    panel.anchors = {.5f, .5f, .5f, .5f};
+    panel.offsets = {0, 0, 400, 300};
+    panel.alignment = {.5f, .5f};
+    panel.brushColor = {.1f, .2f, .3f, .9f};
+    auto column = makeWidget(WidgetType::VerticalBox, "Column");
+    auto title = makeWidget(WidgetType::Text, "Title");
+    title.text = "Pause Menu";
+    title.fontSize = 32;
+    title.justification = Justify::Center;
+    auto button = makeWidget(WidgetType::Button, "ResumeButton");
+    button.slotPadding = {0, 8, 0, 8};
+    button.bindings = {"enabled=Game.CanResume"};
+    auto label = makeWidget(WidgetType::Text, "ResumeLabel");
+    label.text = "Resume {Player.Health}";
+    button.children.push_back(label);
+    auto combo = makeWidget(WidgetType::ComboBox, "Quality");
+    combo.options = {"Low", "Medium", "High"};
+    combo.selectedIndex = 2;
+    column.children = {title, button, combo};
+    panel.children = {column};
+    asset.root.children = {panel};
+
+    const auto text = serializeUi(asset);
+    require(text.rfind("fps-ui 1\n", 0) == 0, "serialized assets carry signature and version");
+    require(text.find("fill-color") == std::string::npos &&
+                text.find("font-size 32") != std::string::npos,
+            "only fields that differ from the widget defaults are written");
+    const auto parsed = parseUi(text);
+    if (!(parsed == asset)) {
+        std::string detail;
+        forEachWidget(asset.root, [&](const Widget &widget) {
+            const auto *other = findWidget(parsed.root, widget.name);
+            if (!other || !(static_cast<const WidgetProps &>(*other) ==
+                            static_cast<const WidgetProps &>(widget)))
+                detail += " " + widget.name;
+        });
+        require(false, "a .fpsui document round-trips; differs:" + detail + "\n" + text);
+    }
+    require(serializeUi(parsed) == text, "serialization is stable");
+
+    // Rejections.
+    require(throwsContaining([&] { parseUi("fps-scene 1\n"); }, "fps-ui"), "wrong signature");
+    require(
+        throwsContaining([&] { parseUi("fps-ui 2\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
+                         "unsupported version"),
+        "future version is rejected");
+    require(throwsContaining([&] { parseUi("fps-ui 1\n"); }, "no root"), "no root widget");
+    const std::string head = "fps-ui 1\n";
+    require(
+        throwsContaining(
+            [&] { parseUi(head + "widget CanvasPanel\nname \"A\"\nfont-size 12\nendwidget\n"); },
+            "unknown field 'font-size' for CanvasPanel"),
+        "a key of another widget type is rejected");
+    require(throwsContaining(
+                [&] {
+                    parseUi(head + "widget CanvasPanel\nname \"A\"\nwidget Text\nname \"A\"\n"
+                                   "endwidget\nendwidget\n");
+                },
+                "duplicate widget name"),
+            "duplicate widget names are rejected");
+    require(throwsContaining(
+                [&] {
+                    parseUi(head + "widget CanvasPanel\nname \"A\"\nwidget Text\nname \"B\"\n"
+                                   "widget Text\nname \"C\"\nendwidget\nendwidget\nendwidget\n");
+                },
+                "holds at most 0 children"),
+            "leaf widgets cannot have children");
+    require(throwsContaining(
+                [&] { parseUi(head + "widget CanvasPanel\nname \"A\"\nname \"B\"\nendwidget\n"); },
+                "duplicate field"),
+            "duplicate fields are rejected");
+    require(
+        throwsContaining(
+            [&] { parseUi(head + "widget Slider\nname \"S\"\nbind \"colour=X\"\nendwidget\n"); },
+            "bindable property"),
+        "unknown bound property is rejected");
+    require(
+        throwsContaining([&] { parseUi(head + "widget Banana\nendwidget\n"); }, "unknown widget"),
+        "unknown widget type");
+    require(
+        throwsContaining([&] { parseUi(head + "widget CanvasPanel\nname \"A\"\n"); }, "endwidget"),
+        "missing endwidget");
+    require(throwsContaining(
+                [&] {
+                    parseUi(head +
+                            "widget Image\nname \"I\"\ntexture \"../secret.png\"\nendwidget\n");
+                },
+                "project-relative"),
+            "image paths cannot escape the project");
+    auto broken = asset;
+    broken.root.children[0].children[0].children[2].selectedIndex = 9;
+    require(!validate(broken).empty(), "selected index outside the options is invalid");
+    require(references(asset).size() == 1 && references(asset)[0].first == "ui/test.fpsgraph",
+            "the graph is a reference");
+
+    // Tree edits.
+    auto edit = asset.root;
+    require(addChild(edit, "Column", makeWidget(WidgetType::Text, "Title")),
+            "adding a widget with a taken name succeeds by renaming");
+    require(findWidget(edit, "Title_1") != nullptr, "the duplicate name is made unique");
+    require(!addChild(edit, "Title", makeWidget(WidgetType::Text, "X")),
+            "leaves cannot take children");
+    require(addChild(edit, "Column", makeWidget(WidgetType::VerticalBox, "Extra")),
+            "add a nested panel");
+    require(moveWidget(edit, "Title_1", "Extra"), "reparent a widget");
+    require(findParent(edit, "Title_1")->name == "Extra", "widget moved under Extra");
+    require(!moveWidget(edit, "Quality", "Panel"),
+            "a full single-child parent refuses a second child");
+    require(!moveWidget(edit, "Panel", "Column"), "a widget cannot move into its own subtree");
+    require(moveWidget(edit, "Quality", "Column", 0) &&
+                findWidget(edit, "Column")->children.front().name == "Quality",
+            "move to an index in the same parent");
+    require(renameWidget(edit, "Quality", "Preset") && !renameWidget(edit, "Preset", "Title") &&
+                !renameWidget(edit, "Preset", "bad name"),
+            "rename validates the new name");
+    require(wrapWidget(edit, "Preset", WidgetType::SizeBox) &&
+                findParent(edit, "Preset")->type == WidgetType::SizeBox,
+            "wrap with a Size Box");
+    require(removeWidget(edit, "Title_1") && !removeWidget(edit, "Root") &&
+                findWidget(edit, "Title_1") == nullptr,
+            "remove a widget; the root stays");
+    require(uniqueName(edit, "Title") == "Title_1", "unique name");
+}
+
+void layoutTests() {
+    const auto services = fakeServices();
+    // Anchors: point anchor with alignment, stretched anchor with margins.
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children.push_back(
+        canvasChild(WidgetType::Spacer, "Center", {.5f, .5f, .5f, .5f}, {10, 20, 200, 100}));
+    root.children.back().alignment = {.5f, .5f};
+    root.children.push_back(
+        canvasChild(WidgetType::Spacer, "Stretch", {0, 0, 1, 1}, {10, 20, 30, 40}));
+    root.children.push_back(
+        canvasChild(WidgetType::Spacer, "BottomRight", {1, 1, 1, 1}, {-5, -5, 50, 20}));
+    root.children.back().alignment = {1, 1};
+    root.children.push_back(
+        canvasChild(WidgetType::Spacer, "Row", {0, .5f, 1, .5f}, {0, 0, 0, 60}));
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    const auto rect = [&](const char *name) {
+        return tree.nodes[static_cast<std::size_t>(tree.find(name))].rect;
+    };
+    require(rect("Root") == Rect{0, 0, 1000, 800}, "the root fills the viewport");
+    require(near(rect("Center").x, 500 + 10 - 100) && near(rect("Center").y, 400 + 20 - 50) &&
+                near(rect("Center").w, 200) && near(rect("Center").h, 100),
+            "point anchor + offsets + alignment pivot");
+    require(rect("Stretch") == Rect{10, 20, 960, 740}, "stretched anchors use margins");
+    require(near(rect("BottomRight").x, 1000 - 5 - 50) && near(rect("BottomRight").y, 800 - 5 - 20),
+            "bottom-right anchor with alignment (1,1)");
+    require(near(rect("Row").x, 0) && near(rect("Row").w, 1000) && near(rect("Row").h, 60) &&
+                near(rect("Row").y, 400),
+            "stretch horizontally, fixed height vertically");
+
+    // Vertical box: auto, fill weights, slot padding, alignment.
+    auto box = makeWidget(WidgetType::VerticalBox, "Box");
+    box.anchors = {0, 0, 0, 0};
+    box.offsets = {0, 0, 300, 400};
+    auto a = makeWidget(WidgetType::Spacer, "A");
+    a.desiredSize = {50, 40};
+    a.hAlign = HAlign::Left;
+    auto b = makeWidget(WidgetType::Spacer, "B");
+    b.fill = true;
+    b.fillWeight = 1;
+    auto c = makeWidget(WidgetType::Spacer, "C");
+    c.fill = true;
+    c.fillWeight = 3;
+    c.slotPadding = {5, 10, 5, 10};
+    auto d = makeWidget(WidgetType::Spacer, "D");
+    d.desiredSize = {80, 30};
+    d.hAlign = HAlign::Center;
+    d.vAlign = VAlign::Center;
+    box.children = {a, b, c, d};
+    root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children = {box};
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    // Auto total = 40 + 30 = 70 (C's padding is inside its fill share); remaining 330 split 1:3.
+    require(rect("A") == Rect{0, 0, 50, 40}, "auto child keeps its size and left alignment");
+    require(near(rect("B").y, 40) && near(rect("B").h, 82.5f) && near(rect("B").w, 300),
+            "fill child takes its weighted share");
+    require(near(rect("C").y, 40 + 82.5f + 10) && near(rect("C").h, 247.5f - 20) &&
+                near(rect("C").x, 5) && near(rect("C").w, 290),
+            "slot padding insets a fill child");
+    require(near(rect("D").x, 110) && near(rect("D").y, 370) && near(rect("D").w, 80),
+            "centred auto child");
+
+    // Horizontal box with fills.
+    auto row = makeWidget(WidgetType::HorizontalBox, "Row2");
+    row.anchors = {0, 0, 1, 0};
+    row.offsets = {0, 0, 0, 50};
+    auto left = makeWidget(WidgetType::Spacer, "L");
+    left.desiredSize = {100, 10};
+    auto mid = makeWidget(WidgetType::Spacer, "M");
+    mid.fill = true;
+    auto right = makeWidget(WidgetType::Spacer, "R");
+    right.desiredSize = {60, 10};
+    row.children = {left, mid, right};
+    root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children = {row};
+    tree = buildTree(root);
+    computeLayout(tree, {800, 600}, services);
+    require(near(rect("M").x, 100) && near(rect("M").w, 640) && near(rect("R").x, 740),
+            "horizontal fill takes the remaining width");
+    require(near(rect("L").h, 50), "children fill the cross axis by default");
+
+    // Size Box: override, min, max; Border padding; Overlay; wrapped text asks for more height.
+    auto size = makeWidget(WidgetType::SizeBox, "Size");
+    size.anchors = {0, 0, 0, 0};
+    size.widthHeightOverride = {200, 0};
+    size.minSize = {0, 80};
+    size.maxSize = {0, 0};
+    auto inner = makeWidget(WidgetType::Spacer, "Inner");
+    inner.desiredSize = {10, 20};
+    size.children = {inner};
+    auto border = makeWidget(WidgetType::Border, "Frame");
+    border.anchors = {0, 0, 0, 0};
+    border.offsets = {0, 0, 0, 0};
+    border.autoSize = true;
+    border.padding = {10, 5, 10, 5};
+    auto content = makeWidget(WidgetType::Spacer, "Content");
+    content.desiredSize = {100, 40};
+    border.children = {content};
+    root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children = {size, border};
+    tree = buildTree(root);
+    computeLayout(tree, {800, 600}, services);
+    require(near(tree.nodes[static_cast<std::size_t>(tree.find("Size"))].desired.x, 200) &&
+                near(tree.nodes[static_cast<std::size_t>(tree.find("Size"))].desired.y, 80),
+            "size box override width and minimum height");
+    require(rect("Frame") == Rect{0, 0, 120, 50} && rect("Content") == Rect{10, 5, 100, 40},
+            "border pads its child and sizes to content");
+
+    // Text measure, collapsed children, visibility.
+    auto stack = makeWidget(WidgetType::VerticalBox, "Stack");
+    stack.anchors = {0, 0, 0, 0};
+    auto t1 = makeWidget(WidgetType::Text, "T1");
+    t1.text = "Hello";
+    t1.fontSize = 20;
+    auto t2 = makeWidget(WidgetType::Text, "T2");
+    t2.text = "Hidden";
+    t2.visibility = Visibility::Collapsed;
+    auto t3 = makeWidget(WidgetType::Text, "T3");
+    t3.text = "x";
+    t3.fontSize = 20;
+    stack.children = {t1, t2, t3};
+    root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children = {stack};
+    tree = buildTree(root);
+    computeLayout(tree, {800, 600}, services);
+    require(near(tree.nodes[static_cast<std::size_t>(tree.find("T1"))].desired.x, 50) &&
+                near(rect("T1").h, 24) && near(rect("T3").y, 24),
+            "text uses measured size and collapsed widgets take no space");
+    require(near(rect("T2").w, 0), "a collapsed widget has no area");
+    auto hiddenRoot = root;
+    findWidget(hiddenRoot, "T2")->visibility = Visibility::Hidden;
+    tree = buildTree(hiddenRoot);
+    computeLayout(tree, {800, 600}, services);
+    require(near(rect("T3").y, 48), "a hidden widget keeps its space");
+
+    // DPI scale.
+    require(near(dpiScaleFor(1920, 1080, {1920, 1080}), 1) &&
+                near(dpiScaleFor(1280, 720, {1920, 1080}), 2.0f / 3) &&
+                near(dpiScaleFor(3840, 1080, {1920, 1080}), 1) &&
+                near(dpiScaleFor(10, 10, {1920, 1080}), .25f) &&
+                near(dpiScaleFor(0, 0, {1920, 1080}), 1),
+            "DPI scale follows the smaller axis and is clamped");
+}
+
+void hitAndFocusTests() {
+    const auto services = fakeServices();
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    auto back = canvasChild(WidgetType::Border, "Back", {0, 0, 1, 1}, {0, 0, 0, 0});
+    auto bottomButton =
+        canvasChild(WidgetType::Button, "Bottom", {0, 0, 0, 0}, {100, 100, 200, 60});
+    bottomButton.zOrder = 0;
+    auto topButton = canvasChild(WidgetType::Button, "Top", {0, 0, 0, 0}, {150, 120, 200, 60});
+    topButton.zOrder = 5;
+    auto disabled = canvasChild(WidgetType::Button, "Disabled", {0, 0, 0, 0}, {100, 300, 200, 60});
+    disabled.enabled = false;
+    auto ghost = canvasChild(WidgetType::Button, "Ghost", {0, 0, 0, 0}, {500, 100, 100, 60});
+    ghost.visibility = Visibility::HitTestInvisible;
+    auto hidden =
+        canvasChild(WidgetType::Button, "HiddenButton", {0, 0, 0, 0}, {500, 200, 100, 60});
+    hidden.visibility = Visibility::Hidden;
+    auto right = canvasChild(WidgetType::Slider, "Right", {0, 0, 0, 0}, {500, 400, 200, 40});
+    auto below = canvasChild(WidgetType::CheckBox, "Below", {0, 0, 0, 0}, {100, 500, 200, 40});
+    root.children = {back, bottomButton, topButton, disabled, ghost, hidden, right, below};
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    const auto name = [&](int index) {
+        return index < 0 ? std::string("<none>")
+                         : tree.nodes[static_cast<std::size_t>(index)].props.name;
+    };
+    require(name(hitTest(tree, 160, 130)) == "Top", "the higher Z-Order button wins the overlap");
+    require(name(hitTest(tree, 110, 110)) == "Bottom",
+            "outside the overlap the lower button is hit");
+    require(name(hitTest(tree, 700, 700)) == "Back", "a Border background is hit");
+    require(hitTest(tree, 700, 700, true) == -1, "interactive-only skips the background");
+    require(name(hitTest(tree, 550, 120)) == "Back", "HitTestInvisible lets the click through");
+    require(name(hitTest(tree, 550, 220)) == "Back", "Hidden widgets receive no input");
+    require(name(hitTest(tree, 150, 330)) == "Disabled",
+            "disabled widgets are still hit (and ignored)");
+
+    const auto focusable = focusableNodes(tree);
+    require(focusable.size() == 4,
+            "disabled, hidden and hit-test-invisible widgets are not focusable");
+    require(name(navigate(tree, -1, 1)) == "Bottom", "navigation starts at the first focusable");
+    require(name(navigate(tree, tree.find("Bottom"), 1)) == "Top" ||
+                name(navigate(tree, tree.find("Bottom"), 1)) == "Below",
+            "down moves to a widget below");
+    require(name(navigate(tree, tree.find("Below"), 0)) == "Top",
+            "up returns to the nearest above");
+    require(name(navigate(tree, tree.find("Below"), 3)) == "Right",
+            "right finds the widget to the right");
+    require(name(navigate(tree, tree.find("Below"), 1)) == "Below", "no candidate keeps focus");
+}
+
+// Fake host for graph tests.
+struct Counters {
+    int clicks = 0;
+    int hovers = 0;
+    int unhovers = 0;
+    double slider = -1;
+    int checks = -1;
+    int selected = -1;
+    std::string selectedText;
+};
+
+script::Node eventNode(std::uint64_t id, std::string name) {
+    return {id,
+            script::Op::Event,
+            std::move(name),
+            {{"then", script::Type::Execution, true, false}},
+            false,
+            {},
+            {}};
+}
+
+script::Node callNode(std::uint64_t id, std::string name, std::vector<script::Argument> args,
+                      std::string result = {}) {
+    return {id,
+            script::Op::Call,
+            std::move(name),
+            {{"in", script::Type::Execution, false, false},
+             {"then", script::Type::Execution, true, false}},
+            false,
+            std::move(args),
+            std::move(result)};
+}
+
+script::Argument eventArg(std::size_t index) {
+    script::Argument argument;
+    argument.kind = script::Argument::Kind::EventArg;
+    argument.index = index;
+    return argument;
+}
+script::Argument literal(script::Value value) {
+    script::Argument argument;
+    argument.literal = std::move(value);
+    return argument;
+}
+
+void runtimeTests() {
+    Counters counters;
+    script::Graph graph;
+    graph.variables = {{"LastValue", script::Type::Float, 0.0}};
+    const auto link = [&](std::uint64_t from, std::uint64_t to) {
+        graph.links.push_back({from, "then", to, "in"});
+    };
+    graph.nodes = {eventNode(1, "Go.OnClicked"),
+                   callNode(2, "Count", {literal(std::string("click"))}),
+                   eventNode(3, "Go.OnHovered"),
+                   callNode(4, "Count", {literal(std::string("hover"))}),
+                   eventNode(5, "Go.OnUnhovered"),
+                   callNode(6, "Count", {literal(std::string("unhover"))}),
+                   eventNode(7, "Volume.OnValueChanged"),
+                   callNode(8, "RecordFloat", {literal(std::string("slider")), eventArg(0)}),
+                   eventNode(9, "Mute.OnCheckStateChanged"),
+                   callNode(10, "RecordFloat", {literal(std::string("check")), eventArg(0)}),
+                   eventNode(11, "Quality.OnSelectionChanged"),
+                   callNode(12, "RecordSelect", {eventArg(0), eventArg(1)}),
+                   eventNode(13, "Construct"),
+                   callNode(14, "Count", {literal(std::string("construct"))}),
+                   eventNode(15, "Destruct"),
+                   callNode(16, "Count", {literal(std::string("destruct"))}),
+                   {17,
+                    script::Op::SetVariable,
+                    "LastValue",
+                    {{"in", script::Type::Execution, false, false},
+                     {"then", script::Type::Execution, true, false}},
+                    0.0,
+                    {eventArg(0)},
+                    {}}};
+    for (const auto &[from, to] : std::vector<std::pair<std::uint64_t, std::uint64_t>>{
+             {1, 2}, {3, 4}, {5, 6}, {7, 8}, {9, 10}, {11, 12}, {13, 14}, {15, 16}, {8, 17}})
+        link(from, to);
+    const auto graphText = script::serialize(graph);
+    const auto install = [&](UiManager &manager) {
+        manager.setGraphLoader([graphText](const std::string &path) -> std::optional<std::string> {
+            return path == "ui/test.fpsgraph" ? std::optional<std::string>(graphText)
+                                              : std::nullopt;
+        });
+        manager.setBindingsFactory([&counters]() {
+            script::Bindings bindings;
+            bindings.addFunction("Count", {"Count", {script::Type::String}, {}},
+                                 [&counters](const std::vector<script::Value> &a) {
+                                     const auto what = std::get<std::string>(a.at(0));
+                                     if (what == "click")
+                                         ++counters.clicks;
+                                     else if (what == "hover")
+                                         ++counters.hovers;
+                                     else if (what == "unhover")
+                                         ++counters.unhovers;
+                                     else if (what == "construct")
+                                         counters.clicks += 100;
+                                     else if (what == "destruct")
+                                         counters.clicks += 1000;
+                                     return std::vector<script::Value>{};
+                                 });
+            bindings.addFunction("RecordFloat",
+                                 {"RecordFloat", {script::Type::String, script::Type::Float}, {}},
+                                 [&counters](const std::vector<script::Value> &a) {
+                                     const auto what = std::get<std::string>(a.at(0));
+                                     if (what == "slider")
+                                         counters.slider = script::toDouble(a.at(1));
+                                     else
+                                         counters.checks = script::toBool(a.at(1)) ? 1 : 0;
+                                     return std::vector<script::Value>{};
+                                 });
+            bindings.addFunction(
+                "RecordSelect", {"RecordSelect", {script::Type::Integer, script::Type::String}, {}},
+                [&counters](const std::vector<script::Value> &a) {
+                    counters.selected = static_cast<int>(script::toInteger(a.at(0)));
+                    counters.selectedText = script::toString(a.at(1));
+                    return std::vector<script::Value>{};
+                });
+            return bindings;
+        });
+    };
+    UiManager ui;
+    install(ui);
+    UiAsset asset;
+    asset.graph = "ui/test.fpsgraph";
+    asset.designSize = {1000, 500};
+    auto go = canvasChild(WidgetType::Button, "Go", {0, 0, 0, 0}, {100, 100, 200, 50});
+    auto volume = canvasChild(WidgetType::Slider, "Volume", {0, 0, 0, 0}, {100, 200, 300, 40});
+    volume.desiredSize = {300, 40};
+    volume.minValue = 0;
+    volume.maxValue = 100;
+    volume.value = 20;
+    volume.stepSize = 5;
+    auto mute = canvasChild(WidgetType::CheckBox, "Mute", {0, 0, 0, 0}, {100, 280, 200, 30});
+    auto quality = canvasChild(WidgetType::ComboBox, "Quality", {0, 0, 0, 0}, {100, 340, 200, 40});
+    quality.options = {"Low", "Medium", "High"};
+    quality.selectedIndex = 0;
+    auto label = canvasChild(WidgetType::Text, "Label", {0, 0, 0, 0}, {500, 100, 200, 30});
+    label.text = "HP {Player.Health} / {Game.Name} {LastValue}";
+    auto bar = canvasChild(WidgetType::ProgressBar, "Bar", {0, 0, 0, 0}, {500, 140, 200, 16});
+    bar.bindings = {"percent=Player.Ratio"};
+    auto secret = canvasChild(WidgetType::Border, "Secret", {0, 0, 0, 0}, {500, 200, 100, 100});
+    secret.bindings = {"visibility=Player.Alive"};
+    asset.root.children = {go, volume, mute, quality, label, bar, secret};
+
+    const auto handle = ui.create(asset, "ui/test.fpsui");
+    require(ui.diagnostics().empty(),
+            "the test widget graph compiles: " +
+                (ui.diagnostics().empty() ? std::string() : ui.diagnostics()[0]));
+    require(counters.clicks == 100, "Construct fires when the widget is created");
+    require(ui.addToViewport(handle, 3) && ui.inViewport(handle), "add to viewport");
+
+    UiInputFrame idle;
+    ui.setGlobal("Player.Health", std::int64_t{80});
+    ui.setGlobal("Game.Name", std::string("Arena"));
+    ui.setGlobal("Player.Ratio", 0.25);
+    ui.setGlobal("Player.Alive", false);
+    ui.update(.016, {1000, 500}, idle);
+    require(ui.text(handle, "Label") == "HP 80 / Arena 0",
+            "{Variable} interpolation uses globals and graph variables");
+    require(near(*ui.value(handle, "Bar"), .25f), "percent binding drives the progress bar");
+    require(ui.visibility(handle, "Secret") == Visibility::Collapsed,
+            "visibility binding collapses");
+    ui.setGlobal("Player.Alive", true);
+    ui.update(.016, {1000, 500}, idle);
+    require(ui.visibility(handle, "Secret") == Visibility::Visible,
+            "visibility binding shows again");
+
+    // Hover, press, click on the button; the layout is 1:1 at the design resolution.
+    UiInputFrame pointer;
+    pointer.pointerValid = true;
+    pointer.pointerX = 150;
+    pointer.pointerY = 120;
+    ui.update(.016, {1000, 500}, pointer);
+    require(counters.hovers == 1, "OnHovered fires on entering a button");
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    require(counters.clicks == 100, "press alone does not click");
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+    require(counters.clicks == 101, "release over the button fires OnClicked");
+    pointer.pointerX = 700;
+    pointer.pointerY = 450;
+    ui.update(.016, {1000, 500}, pointer);
+    require(counters.unhovers == 1, "OnUnhovered fires on leaving");
+    // Press on the button, drag away, release: no click.
+    pointer.pointerX = 150;
+    pointer.pointerY = 120;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerX = 700;
+    pointer.pointerY = 450;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+    require(counters.clicks == 101, "releasing away from the button cancels the click");
+
+    // DPI: the same widget at half resolution scales positions.
+    const auto rect = ui.widgetRect(handle, "Go");
+    ui.update(.016, {500, 250}, idle);
+    const auto half = ui.widgetRect(handle, "Go");
+    require(rect && half && near(half->x, rect->x * .5f) && near(half->w, rect->w * .5f),
+            "widgets scale with the viewport");
+    ui.update(.016, {1000, 500}, idle);
+
+    // Slider drag with steps.
+    pointer = {};
+    pointer.pointerValid = true;
+    pointer.pointerX = 100 + sliderHandleRadius + (300 - 2 * sliderHandleRadius) * .5f;
+    pointer.pointerY = 220;
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    require(near(*ui.value(handle, "Volume"), 50), "slider value follows the pointer in steps");
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+
+    // Check box toggles on click and routes the event.
+    pointer.pointerX = 120;
+    pointer.pointerY = 295;
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+    require(*ui.checked(handle, "Mute") && counters.checks == 1,
+            "check box toggles and fires the event");
+
+    // Combo box: click opens, click an option selects, event carries index and text.
+    pointer.pointerX = 150;
+    pointer.pointerY = 360;
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+    // The popup would leave the 500 px viewport below the combo, so it opens above it.
+    const float itemHeight = comboItemHeight(makeWidget(WidgetType::ComboBox, "x"));
+    const float popupHeight = 3 * itemHeight + 2 * comboPopupPadding;
+    pointer.pointerY = 340 - 4 - popupHeight + comboPopupPadding + itemHeight * 2.5f;
+    pointer.pointerDown = true;
+    ui.update(.016, {1000, 500}, pointer);
+    pointer.pointerDown = false;
+    ui.update(.016, {1000, 500}, pointer);
+    require(*ui.selectedIndex(handle, "Quality") == 2 && counters.selected == 2 &&
+                counters.selectedText == "High",
+            "choosing a popup row selects it and routes index and text");
+    require(near(static_cast<float>(counters.slider), 50), "the slider event carried its value");
+    require(ui.text(handle, "Label") == "HP 80 / Arena 50",
+            "a graph variable set from an event shows in bound text");
+
+    // Keyboard / gamepad navigation.
+    UiManager nav;
+    install(nav);
+    counters.clicks = 0;
+    const auto navHandle = nav.create(asset, "ui/test.fpsui");
+    nav.addToViewport(navHandle);
+    nav.setInputMode(InputMode::UiOnly);
+    nav.update(.016, {1000, 500}, idle);
+    require(nav.capturesNavigation() && nav.blocksGameInput(),
+            "UI only mode captures navigation and input");
+    UiInputFrame key;
+    key.down = true;
+    nav.update(.016, {1000, 500}, key);
+    require(nav.focusedWidget() == "Go", "the first navigation press focuses the first widget");
+    nav.update(.016, {1000, 500}, key);
+    require(nav.focusedWidget() == "Volume", "down moves focus to the next widget");
+    UiInputFrame right;
+    right.right = true;
+    nav.update(.016, {1000, 500}, right);
+    require(*nav.value(navHandle, "Volume") == 25, "right nudges the focused slider by its step");
+    nav.update(.016, {1000, 500}, key);
+    UiInputFrame accept;
+    accept.accept = true;
+    nav.update(.016, {1000, 500}, accept);
+    require(*nav.checked(navHandle, "Mute"), "accept toggles the focused check box");
+    nav.update(.016, {1000, 500}, key);
+    nav.update(.016, {1000, 500}, accept); // open popup
+    nav.update(.016, {1000, 500}, key);
+    nav.update(.016, {1000, 500}, accept); // choose Medium
+    require(*nav.selectedIndex(navHandle, "Quality") == 1, "popup navigation selects with accept");
+    UiInputFrame up;
+    up.up = true;
+    nav.update(.016, {1000, 500}, up);
+    nav.update(.016, {1000, 500}, up);
+    require(nav.focusedWidget() != "Quality", "up leaves the combo box");
+    nav.setInputMode(InputMode::GameOnly);
+    require(!nav.capturesNavigation() && !nav.blocksGameInput(),
+            "game only mode leaves input to the game");
+    nav.setInputMode(InputMode::GameAndUi);
+    UiInputFrame over;
+    over.pointerValid = true;
+    over.pointerX = 150;
+    over.pointerY = 120;
+    nav.update(.016, {1000, 500}, over);
+    require(nav.pointerOverUi() && nav.blocksGameInput(),
+            "game-and-UI blocks the game over a button");
+    over.pointerX = 900;
+    over.pointerY = 450;
+    nav.update(.016, {1000, 500}, over);
+    require(!nav.pointerOverUi() && !nav.blocksGameInput(), "game-and-UI passes input elsewhere");
+
+    // Removing from the viewport fires Destruct and stops drawing/ticking.
+    counters.clicks = 0;
+    require(ui.removeFromParent(handle) && !ui.inViewport(handle), "remove from parent");
+    require(counters.clicks == 1000, "Destruct fires when removed");
+    UiDrawList list;
+    ui.draw(list);
+    require(list.vertices.empty(), "a widget outside the viewport draws nothing");
+    ui.addToViewport(handle);
+    ui.draw(list);
+    require(!list.vertices.empty() && list.indices.size() % 3 == 0,
+            "a viewport widget produces triangles");
+    ui.destroy(handle);
+    ui.update(.016, {1000, 500}, idle);
+    require(!ui.exists(handle), "destroyed widgets are released after the frame");
+
+    // Z-order between widgets.
+    UiManager stack;
+    UiAsset plain;
+    const auto first = stack.create(plain, "a");
+    const auto second = stack.create(plain, "b");
+    stack.addToViewport(first, 10);
+    stack.addToViewport(second, 1);
+    require(stack.viewportHandles() == std::vector<std::string>{second, first},
+            "viewport widgets draw back to front by Z-Order");
+}
+
+void nativeTests(const std::filesystem::path &assets) {
+    // Settings nodes against a live VideoSettings.
+    fps::renderer::VideoSettings video;
+    require(setVideoSetting(video, "ScreenPercentage", "75%").empty() &&
+                video.resolutionScale == 75,
+            "screen percentage accepts '75%'");
+    require(setVideoSetting(video, "MaxFPS", "Unlimited").empty() && video.maxFps == 0 &&
+                setVideoSetting(video, "MaxFPS", "144").empty() && video.maxFps == 144,
+            "max fps accepts Unlimited and numbers");
+    require(setVideoSetting(video, "VSync", "On").empty() && video.vsync &&
+                setVideoSetting(video, "VSync", "Off").empty() && !video.vsync,
+            "VSync accepts On/Off");
+    require(setVideoSetting(video, "WindowMode", "Borderless").empty() &&
+                video.windowMode == fps::renderer::WindowMode::Borderless,
+            "window mode by name");
+    require(setVideoSetting(video, "FieldOfView", "95").empty() && video.fieldOfView == 95,
+            "field of view");
+    require(setVideoSetting(video, "sg.ShadowQuality", "Low").empty() &&
+                video.scalability[fps::renderer::ScalabilityGroup::Shadows] ==
+                    fps::renderer::QualityLevel::Low,
+            "a scalability group by level name");
+    require(!fps::renderer::matchingPreset(video.scalability).has_value(),
+            "one group makes the preset Custom");
+    require(setVideoSetting(video, "Preset", "Epic").empty() &&
+                fps::renderer::matchingPreset(video.scalability) ==
+                    fps::renderer::QualityLevel::Epic,
+            "the preset sets every group");
+    const auto before = video;
+    require(!setVideoSetting(video, "ScreenPercentage", "900%").empty() && video == before,
+            "out-of-range values are rejected and change nothing");
+    require(!setVideoSetting(video, "Nonsense", "1").empty(), "unknown setting names are reported");
+    require(getVideoSetting(video, "FieldOfView") == 95 && getVideoSetting(video, "Preset") == 3 &&
+                getVideoSetting(video, "sg.ShadowQuality") == 3 && !getVideoSetting(video, "x"),
+            "settings read back as numbers");
+
+    // The nodes through a real graph, with Create Widget loading assets from the project.
+    UiManager ui;
+    int applied = 0, saved = 0, quits = 0;
+    std::string openedLevel;
+    bool paused = false;
+    UiHostCallbacks host;
+    std::string hostLog;
+    host.log = [&](const std::string &message) { hostLog += message + "; "; };
+    host.video = &video;
+    host.applyVideo = [&] { ++applied; };
+    host.saveVideo = [&] { ++saved; };
+    host.quitGame = [&] { ++quits; };
+    host.openLevel = [&](const std::string &level) {
+        openedLevel = level;
+        return true;
+    };
+    host.setGamePaused = [&](bool value) { paused = value; };
+    host.gamePaused = [&] { return paused; };
+    host.loadWidget = [&](const std::string &path,
+                          std::string &diagnostic) -> std::optional<UiAsset> {
+        try {
+            return parseUi(readFile(assets / path));
+        } catch (const std::exception &error) {
+            diagnostic = error.what();
+            return std::nullopt;
+        }
+    };
+    ui.setGraphLoader([&](const std::string &path) -> std::optional<std::string> {
+        try {
+            return readFile(assets / path);
+        } catch (...) {
+            return std::nullopt;
+        }
+    });
+    ui.setBindingsFactory([&]() { return makeUiBindings(ui, host); });
+    auto bindings = makeUiBindings(ui, host);
+    for (const auto &name : uiNativeNames())
+        require(bindings.function(name) != nullptr, "native registered: " + name);
+
+    script::Graph graph;
+    graph.variables = {{"Menu", script::Type::String, std::string()},
+                       {"Open", script::Type::Boolean, false},
+                       {"Level", script::Type::Integer, std::int64_t{0}}};
+    graph.nodes = {
+        eventNode(1, "Go"),
+        callNode(2, "CreateWidget", {literal(std::string("ui/pause-menu.fpsui"))}, "Menu"),
+        callNode(3, "AddToViewport",
+                 {[] {
+                      script::Argument argument;
+                      argument.kind = script::Argument::Kind::Variable;
+                      argument.variable = "Menu";
+                      return argument;
+                  }(),
+                  literal(std::int64_t{5})}),
+        callNode(4, "SetInputMode", {literal(std::string("UIOnly"))}),
+        callNode(5, "ShowMouseCursor", {literal(true)}),
+        callNode(6, "SetGamePaused", {literal(true)}),
+        callNode(7, "SetScalabilityLevel", {literal(std::int64_t{0})}),
+        callNode(8, "ApplyVideoSettings", {}),
+        callNode(9, "SaveVideoSettings", {}),
+        callNode(10, "GetScalabilityLevel", {}, "Level"),
+        callNode(11, "OpenLevel", {literal(std::string("scenes/other.fps"))}),
+        callNode(12, "QuitGame", {}),
+        callNode(13, "SetVideoSetting",
+                 {literal(std::string("MaxFPS")), literal(std::string("60"))}),
+        callNode(14, "IsInViewport", {[] {
+                     script::Argument argument;
+                     argument.kind = script::Argument::Kind::Variable;
+                     argument.variable = "Menu";
+                     return argument;
+                 }()},
+                 "Open")};
+    for (std::uint64_t id = 2; id <= 14; ++id)
+        graph.links.push_back({id == 2 ? 1 : id - 1, "then", id, "in"});
+    const auto program = script::compile(graph, bindings);
+    require(program.valid(),
+            "a graph using every UI node compiles: " +
+                (program.diagnostics.empty() ? std::string() : program.diagnostics[0].message));
+    script::Instance instance(program, {}, bindings);
+    require(instance.emit("Go"), "the graph runs");
+    require(instance.failure().empty(), "no runtime failure: " + instance.failure());
+    require(ui.widgetCount() == 1 &&
+                ui.inViewport(std::get<std::string>(instance.variables().at("Menu"))),
+            "Create Widget + Add to Viewport put the pause menu on screen: " + hostLog +
+                (ui.diagnostics().empty() ? std::string() : ui.diagnostics()[0]));
+    require(ui.inputMode() == InputMode::UiOnly && ui.cursorVisible() && paused && ui.gamePaused(),
+            "Set Input Mode, Show Mouse Cursor and Set Game Paused take effect");
+    require(fps::renderer::matchingPreset(video.scalability) == fps::renderer::QualityLevel::Low &&
+                std::get<std::int64_t>(instance.variables().at("Level")) == 0,
+            "Set/Get Scalability Level change the settings");
+    require(video.maxFps == 60 && applied == 1 && saved == 1,
+            "Set Video Setting, Apply and Save reach the host");
+    require(openedLevel == "scenes/other.fps" && quits == 1,
+            "Open Level and Quit Game reach the host");
+    require(std::get<bool>(instance.variables().at("Open")), "Is In Viewport reports the widget");
+
+    // Compile diagnostics for bad nodes.
+    script::Graph bad;
+    bad.variables = {{"Count", script::Type::Integer, std::int64_t{0}}};
+    bad.nodes = {eventNode(1, "Go"), callNode(2, "SetInputMode", {}),
+                 callNode(3, "GetScalabilityLevel", {}, "Missing")};
+    bad.links = {{1, "then", 2, "in"}, {2, "then", 3, "in"}};
+    const auto badProgram = script::compile(bad, bindings);
+    require(!badProgram.valid(), "wrong argument count / unknown result variable fail to compile");
+}
+
+void fontTests(const std::filesystem::path &assets) {
+    UiFont fallback;
+    require(!fallback.ok() && fallback.usingFallback(), "no file means the bitmap fallback");
+    require(fallback.measure("AB", 16) > 0 && fallback.glyph('A', 16).width > 0,
+            "the fallback font still draws text");
+    UiFont missing(assets / "fonts/does-not-exist.ttf");
+    require(!missing.ok() && !missing.diagnostic().empty(), "a missing font file is diagnosed");
+    UiFont inter(assets / "fonts/Inter.ttf");
+    require(inter.ok(), "the shipped Inter font loads: " + inter.diagnostic());
+    const auto &glyph = inter.glyph('A', 24);
+    require(glyph.width > 5 && glyph.height > 10 && glyph.advance > 8, "TrueType glyphs rasterise");
+    require(inter.measure("Hello", 24) > inter.measure("Hi", 24), "text width grows with length");
+    const auto lines = inter.wrap("one two three four five six", 20, 120);
+    require(lines.size() > 1, "text wraps at the given width");
+    require(UiFont::clampPixelSize(2) == 6 && UiFont::clampPixelSize(18.4f) == 18,
+            "pixel size clamps");
+    const auto revision = inter.atlas().revision();
+    (void)inter.glyph('Q', 31);
+    require(inter.atlas().revision() > revision,
+            "new glyphs bump the atlas revision for re-upload");
+    std::vector<std::uint8_t> pixels(4 * 4 * 4, 200);
+    const auto &image = inter.image("ui/x.png", 4, 4, pixels);
+    require(image.valid && inter.findImage("ui/x.png") == &image,
+            "images pack into the same atlas");
+}
+
+void shippedAssetTests(const std::filesystem::path &assets) {
+    // Every .fpsui under assets/ui parses; the pause menu's graph compiles against the UI nodes.
+    UiManager ui;
+    fps::renderer::VideoSettings video;
+    UiHostCallbacks host;
+    host.video = &video;
+    auto bindings = makeUiBindings(ui, host);
+    std::size_t count = 0;
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(assets / "ui")) {
+        if (entry.path().extension() != ".fpsui")
+            continue;
+        ++count;
+        const auto asset = parseUi(readFile(entry.path()));
+        require(serializeUi(asset) == serializeUi(parseUi(serializeUi(asset))),
+                "shipped asset round-trips");
+        if (!asset.graph.empty()) {
+            const auto graph = script::deserialize(readFile(assets / asset.graph));
+            const auto program = script::compile(graph, bindings);
+            std::string reason;
+            for (const auto &diagnostic : program.diagnostics)
+                if (!diagnostic.warning)
+                    reason = std::to_string(diagnostic.nodeId) + ": " + diagnostic.message;
+            require(program.valid(),
+                    entry.path().filename().string() + " graph compiles: " + reason);
+            // Every widget event the graph handles names a widget of the asset.
+            for (const auto &node : graph.nodes) {
+                if (node.op != script::Op::Event)
+                    continue;
+                const auto dot = node.name.find('.');
+                if (dot == std::string::npos)
+                    continue;
+                require(findWidget(asset.root, node.name.substr(0, dot)) != nullptr,
+                        entry.path().filename().string() + ": event '" + node.name +
+                            "' names an unknown widget");
+            }
+        }
+    }
+    require(count >= 2, "the project ships a pause menu and a HUD widget");
+    const auto pause = parseUi(readFile(assets / "ui/pause-menu.fpsui"));
+    for (const char *name : {"PresetCombo", "ResumeButton", "QuitButton", "ScreenPercentCombo",
+                             "MaxFpsCombo", "VSyncCheck", "WindowModeCombo", "FovSlider"})
+        require(findWidget(pause.root, name) != nullptr, std::string("pause menu has ") + name);
+    for (unsigned group = 0; group < fps::renderer::scalabilityGroupCount; ++group) {
+        const auto key = std::string(fps::renderer::scalabilityGroupKey(
+            static_cast<fps::renderer::ScalabilityGroup>(group)));
+        bool found = false;
+        forEachWidget(pause.root, [&](const Widget &widget) {
+            for (const auto &binding : widget.bindings)
+                if (binding.find("Video." +
+                                 std::string(fps::renderer::scalabilityGroupConsoleName(
+                                     static_cast<fps::renderer::ScalabilityGroup>(group)))) !=
+                    std::string::npos)
+                    found = true;
+        });
+        require(found, "the pause menu edits the " + key + " group");
+    }
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        const std::filesystem::path assets = argc > 1 ? argv[1] : "";
+        assetTests();
+        std::cerr << "assets ok\n";
+        layoutTests();
+        std::cerr << "layout ok\n";
+        hitAndFocusTests();
+        std::cerr << "hit ok\n";
+        runtimeTests();
+        std::cerr << "runtime ok\n";
+        if (!assets.empty()) {
+            fontTests(assets);
+            std::cerr << "font ok\n";
+            nativeTests(assets);
+            std::cerr << "native ok\n";
+            shippedAssetTests(assets);
+        }
+        std::cout << "UI framework tests passed\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << "UI test failed: " << error.what() << '\n';
+        return 1;
+    }
+}

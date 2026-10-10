@@ -3,6 +3,7 @@
 #include "engine/resources/data-table.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
+#include "engine/ui/ui-asset.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -75,6 +76,8 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Character;
     if (extension == ".fpsweapon")
         return ResourceKind::Weapon;
+    if (extension == ".fpsui")
+        return ResourceKind::Widget;
     if (extension == ".fpanim")
         return ResourceKind::AnimationGraph;
     return std::nullopt;
@@ -218,6 +221,7 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::DestructionPreset:
         case ResourceKind::Character:
         case ResourceKind::Weapon:
+        case ResourceKind::Widget:
         case ResourceKind::ProjectSettings: {
             // ADR 0048 content: parse + range-validate the document, then check that every
             // asset it references exists in the inventory.
@@ -240,6 +244,8 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseCharacter(contents));
                 else if (asset.kind == ResourceKind::Weapon)
                     referenced = scene::references(scene::parseWeaponPresentation(contents));
+                else if (asset.kind == ResourceKind::Widget)
+                    referenced = ui::references(ui::parseUi(contents));
                 else
                     (void)scene::parseProjectSettings(contents);
                 for (const auto &[path, extension] : referenced) {
@@ -339,7 +345,7 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
             if (extension != ".fpsobj" && extension != ".fps" && extension != ".fpstable" &&
                 extension != ".fpsphysmat" && extension != ".fpsfx" && extension != ".fpscue" &&
                 extension != ".fpsdestruct" && extension != ".fpssettings" &&
-                extension != ".fpschar" && extension != ".fpsweapon")
+                extension != ".fpschar" && extension != ".fpsweapon" && extension != ".fpsui")
                 continue;
             if (it->path() == source)
                 continue;
@@ -394,6 +400,8 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 (void)scene::parseCharacter(readText(edit.staged));
             else if (extension == ".fpsweapon")
                 (void)scene::parseWeaponPresentation(readText(edit.staged));
+            else if (extension == ".fpsui")
+                (void)ui::parseUi(readText(edit.staged));
         }
 
         std::filesystem::create_directories(destination.parent_path());

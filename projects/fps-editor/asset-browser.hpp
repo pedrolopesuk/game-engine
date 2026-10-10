@@ -10,6 +10,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "engine/ui/ui-asset.hpp"
 #include "gameplay/fps/player.hpp"
 
 #include <algorithm>
@@ -394,6 +395,8 @@ class AssetBrowser {
             return resources::ResourceKind::Character;
         if (type == "Weapon")
             return resources::ResourceKind::Weapon;
+        if (type == "Widget Blueprint")
+            return resources::ResourceKind::Widget;
         return std::nullopt;
     }
 
@@ -445,6 +448,10 @@ class AssetBrowser {
                         const auto weapon = scene::parseWeaponPresentation(text);
                         summary = weapon.name + "; mesh " + weapon.mesh + ", " +
                                   std::to_string(weapon.reload.size()) + " reload keyframes";
+                    } else if (*kind == resources::ResourceKind::Widget) {
+                        const auto widget = fps::ui::parseUi(text);
+                        summary = std::to_string(fps::ui::countWidgets(widget.root)) + " widgets" +
+                                  (widget.graph.empty() ? "; no graph" : "; graph " + widget.graph);
                     } else {
                         const auto settings = scene::parseProjectSettings(text);
                         summary = "default material '" + settings.defaultPhysicalMaterial +
@@ -965,6 +972,8 @@ class AssetBrowser {
             return "Character";
         if (extension == ".fpsweapon")
             return "Weapon";
+        if (extension == ".fpsui")
+            return "Widget Blueprint";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

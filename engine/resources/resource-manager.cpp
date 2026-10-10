@@ -173,6 +173,8 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Character";
     case ResourceKind::Weapon:
         return "Weapon";
+    case ResourceKind::Widget:
+        return "Widget Blueprint";
     }
     return "Unknown";
 }
@@ -316,6 +318,7 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::ProjectSettings   ? "settings://"
                             : kind == ResourceKind::Character         ? "character://"
                             : kind == ResourceKind::Weapon            ? "weapon://"
+                            : kind == ResourceKind::Widget            ? "ui://"
                                                                       : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
@@ -337,7 +340,8 @@ struct ResourceManager::Impl {
             {"destruct://", ResourceKind::DestructionPreset},
             {"settings://", ResourceKind::ProjectSettings},
             {"character://", ResourceKind::Character},
-            {"weapon://", ResourceKind::Weapon}};
+            {"weapon://", ResourceKind::Weapon},
+            {"ui://", ResourceKind::Widget}};
         for (const auto &[prefix, contentKind] : contentPrefixes)
             if (value.starts_with(prefix)) {
                 const auto id = identify(contentKind, value.substr(prefix.size()));
@@ -581,6 +585,7 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::ProjectSettings   ? extension == ".fpssettings"
             : kind == ResourceKind::Character         ? extension == ".fpschar"
             : kind == ResourceKind::Weapon            ? extension == ".fpsweapon"
+            : kind == ResourceKind::Widget            ? extension == ".fpsui"
                                                       : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,

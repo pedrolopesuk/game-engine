@@ -81,7 +81,8 @@ FetchContent_Declare(cgltf
 )
 FetchContent_MakeAvailable(cgltf)
 
-# stb_image, pinned header-only PNG/JPEG decoder. The engine owns validation, bounds and pixels.
+# stb, pinned header-only: stb_image (PNG/JPEG decoder; the engine owns validation, bounds and
+# pixels) and stb_truetype (UI glyph rasteriser, engine/ui/ui-font.cpp).
 FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
     GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20

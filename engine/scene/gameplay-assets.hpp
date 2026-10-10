@@ -881,6 +881,11 @@ struct ProjectSettingsAsset {
     // the engine defaults, which equal the shipped mannequin.fpschar / m4.fpsweapon.
     std::string defaultCharacter;
     std::string defaultWeapon;
+    // UI (ADR 0055): the TrueType font the game UI draws with (empty = built-in bitmap font) and
+    // the graph that acts as the game mode / player controller: it receives BeginPlay and the
+    // input actions as `Input.<action>.Pressed` events and creates the HUD and menus.
+    std::string defaultFont;
+    std::string gameModeGraph;
     int maxTracers = 12;
     int maxFlashParts = 6;
     int maxParticles = 288;
@@ -908,6 +913,17 @@ struct ProjectSettingsAsset {
                  .tooltip = "Weapon presentation asset (.fpsweapon) the player holds in Play.",
                  .extension = ".fpsweapon",
                  .category = "Player"});
+        v.field("default-font", defaultFont,
+                {.label = "Default Font",
+                 .tooltip = "TrueType font (.ttf) the game UI draws with.",
+                 .extension = ".ttf",
+                 .category = "UI"});
+        v.field("game-mode-graph", gameModeGraph,
+                {.label = "Game Mode Graph",
+                 .tooltip = "Graph (.fpsgraph) that creates the HUD and menus and handles input "
+                            "actions such as Pause.",
+                 .extension = ".fpsgraph",
+                 .category = "UI"});
         v.field("max-tracers", maxTracers,
                 {.label = "Max Tracers", .minimum = 0, .maximum = 256, .category = "FX Pools"});
         v.field("max-flash-parts", maxFlashParts,
