@@ -849,7 +849,31 @@ Mesh sourceMesh(const std::filesystem::path &root, const std::filesystem::path &
 struct SourceMaterial {
     std::array<float, 4> factor{.85f, .85f, .9f, 1};
     std::filesystem::path texture;
+    // Full metallic-roughness material (ADR 0054); paths are source-root relative.
+    std::filesystem::path normalTexture;
+    std::filesystem::path metallicRoughnessTexture;
+    std::filesystem::path occlusionTexture;
+    std::filesystem::path emissiveTexture;
+    float normalScale = 1;
+    float roughness = 1;
+    float metallic = 1;
+    float occlusionStrength = 1;
+    std::array<float, 3> emissive{0, 0, 0};
+    int alphaMode = 0;
+    float alphaCutoff = .5f;
+    bool doubleSided = false;
     bool present = false;
+    bool sameSurface(const SourceMaterial &other) const {
+        return factor == other.factor && texture == other.texture &&
+               normalTexture == other.normalTexture &&
+               metallicRoughnessTexture == other.metallicRoughnessTexture &&
+               occlusionTexture == other.occlusionTexture &&
+               emissiveTexture == other.emissiveTexture && normalScale == other.normalScale &&
+               roughness == other.roughness && metallic == other.metallic &&
+               occlusionStrength == other.occlusionStrength && emissive == other.emissive &&
+               alphaMode == other.alphaMode && alphaCutoff == other.alphaCutoff &&
+               doubleSided == other.doubleSided;
+    }
 };
 
 SourceMaterial sourceMaterial(const std::filesystem::path &root,
@@ -860,6 +884,32 @@ SourceMaterial sourceMaterial(const std::filesystem::path &root,
     if (cgltf_parse(&options, bytes.data(), bytes.size(), &parsed) != cgltf_result_success)
         fail("invalid glTF/GLB document while reading material");
     std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, cgltf_free);
+    // External image on TEXCOORD_0 without a transform, confined to the source root.
+    const auto texturePath = [&](const cgltf_texture_view &view,
+                                 const char *slot) -> std::filesystem::path {
+        if (!view.texture)
+            return {};
+        if (view.texcoord != 0 || view.has_transform || !view.texture->image ||
+            !view.texture->image->uri)
+            fail(std::string(slot) +
+                 " texture must be an external image using TEXCOORD_0; embedded images and "
+                 "texture transforms are unsupported");
+        const std::string uri(view.texture->image->uri);
+        if (uri.find_first_of(":%?#\\") != std::string::npos)
+            fail("encoded/remote material image URIs are unsupported");
+        std::u8string encoded;
+        encoded.reserve(uri.size());
+        for (const auto character : uri)
+            encoded.push_back(static_cast<char8_t>(character));
+        const auto resolved =
+            resolve(root, relative.parent_path() / std::filesystem::path(encoded));
+        return resolved.lexically_relative(std::filesystem::canonical(root));
+    };
+    const auto unit = [](float value, const char *field) {
+        if (!std::isfinite(value) || value < 0 || value > 1)
+            fail(std::string("invalid glTF ") + field);
+        return value;
+    };
     SourceMaterial result;
     bool materialSeen = false;
     for (std::size_t n = 0; n < data->nodes_count; ++n) {
@@ -884,53 +934,54 @@ SourceMaterial sourceMaterial(const std::filesystem::path &root,
             if (material) {
                 current.present = true;
                 current.factor = {1, 1, 1, 1};
-                if (material->alpha_mode != cgltf_alpha_mode_opaque ||
-                    material->has_pbr_specular_glossiness || material->has_clearcoat ||
+                if (material->has_pbr_specular_glossiness || material->has_clearcoat ||
                     material->has_transmission || material->has_volume || material->has_sheen ||
                     material->has_iridescence || material->has_diffuse_transmission ||
-                    material->has_anisotropy || material->has_dispersion || material->has_specular)
-                    fail("unsupported transparency or advanced material extension");
-                if (material->normal_texture.texture || material->occlusion_texture.texture ||
-                    material->emissive_texture.texture || material->unlit || material->double_sided)
-                    fail("normal/occlusion/emissive maps, unlit and double-sided materials are "
-                         "unsupported");
+                    material->has_anisotropy || material->has_dispersion ||
+                    material->has_specular || material->unlit)
+                    fail("unsupported glTF material extension (specular-glossiness, clearcoat, "
+                         "transmission, volume, sheen, iridescence, anisotropy, dispersion, "
+                         "specular or unlit)");
                 if (material->has_pbr_metallic_roughness) {
                     const auto &pbr = material->pbr_metallic_roughness;
-                    if (pbr.metallic_roughness_texture.texture || pbr.metallic_factor != 1.f ||
-                        pbr.roughness_factor != 1.f)
-                        fail("only default scalar metallic/roughness without a packed map is "
-                             "supported by the basic material path");
-                    for (std::size_t channel = 0; channel < current.factor.size(); ++channel) {
-                        current.factor[channel] = pbr.base_color_factor[channel];
-                        if (!std::isfinite(current.factor[channel]) ||
-                            current.factor[channel] < 0 || current.factor[channel] > 1)
-                            fail("invalid glTF base color factor");
-                    }
-                    const auto &view = pbr.base_color_texture;
-                    if (view.texture) {
-                        if (view.texcoord != 0 || view.has_transform || !view.texture->image ||
-                            !view.texture->image->uri)
-                            fail("base-color texture must be an external image using TEXCOORD_0; "
-                                 "embedded images and texture transforms are unsupported");
-                        const std::string uri(view.texture->image->uri);
-                        if (uri.find_first_of(":%?#\\") != std::string::npos)
-                            fail("encoded/remote material image URIs are unsupported");
-                        std::u8string encoded;
-                        encoded.reserve(uri.size());
-                        for (const auto character : uri)
-                            encoded.push_back(static_cast<char8_t>(character));
-                        const auto resolved =
-                            resolve(root, relative.parent_path() / std::filesystem::path(encoded));
-                        current.texture =
-                            resolved.lexically_relative(std::filesystem::canonical(root));
-                    }
+                    for (std::size_t channel = 0; channel < current.factor.size(); ++channel)
+                        current.factor[channel] =
+                            unit(pbr.base_color_factor[channel], "base color factor");
+                    current.texture = texturePath(pbr.base_color_texture, "base-color");
+                    current.metallic = unit(pbr.metallic_factor, "metallic factor");
+                    current.roughness = unit(pbr.roughness_factor, "roughness factor");
+                    current.metallicRoughnessTexture =
+                        texturePath(pbr.metallic_roughness_texture, "metallic-roughness");
                 }
+                current.normalTexture = texturePath(material->normal_texture, "normal");
+                current.normalScale = material->normal_texture.scale;
+                if (!std::isfinite(current.normalScale) || current.normalScale < 0 ||
+                    current.normalScale > 8)
+                    fail("invalid glTF normal texture scale");
+                current.occlusionTexture = texturePath(material->occlusion_texture, "occlusion");
+                current.occlusionStrength =
+                    unit(material->occlusion_texture.scale, "occlusion strength");
+                current.emissiveTexture = texturePath(material->emissive_texture, "emissive");
+                const float strength = material->has_emissive_strength
+                                           ? material->emissive_strength.emissive_strength
+                                           : 1.f;
+                for (std::size_t channel = 0; channel < current.emissive.size(); ++channel) {
+                    current.emissive[channel] = material->emissive_factor[channel] * strength;
+                    if (!std::isfinite(current.emissive[channel]) ||
+                        current.emissive[channel] < 0 || current.emissive[channel] > 1000)
+                        fail("invalid glTF emissive factor");
+                }
+                current.alphaMode = material->alpha_mode == cgltf_alpha_mode_mask    ? 1
+                                    : material->alpha_mode == cgltf_alpha_mode_blend ? 2
+                                                                                     : 0;
+                current.alphaCutoff = unit(material->alpha_cutoff, "alpha cutoff");
+                current.doubleSided = material->double_sided;
             }
             if (!materialSeen) {
                 result = std::move(current);
                 materialSeen = true;
-            } else if (current.factor != result.factor || current.texture != result.texture) {
-                fail("one shared base-color material is supported per imported static model");
+            } else if (!current.sameSurface(result)) {
+                fail("one shared material is supported per imported static model");
             } else {
                 result.present = result.present || current.present;
             }
@@ -1013,6 +1064,27 @@ ImportedModel importModel(const std::filesystem::path &sourceRoot,
         model.baseColorSource = material.texture;
         model.baseColorTexture = importImage(sourceRoot, material.texture, projectAssets);
     }
+    const auto imported = [&](const std::filesystem::path &texture) {
+        return texture.empty() ? std::string() : importImage(sourceRoot, texture, projectAssets);
+    };
+    auto &surface = model.material;
+    surface.normalTexture = imported(material.normalTexture);
+    surface.ormTexture = imported(material.metallicRoughnessTexture);
+    surface.emissiveTexture = imported(material.emissiveTexture);
+    surface.normalScale = material.normalScale;
+    surface.roughness = material.roughness;
+    surface.metallic = material.metallic;
+    // The ORM slot holds occlusion in R only when glTF packs it into the metallic-roughness
+    // image (ARM maps); a separate occlusion image is not combined.
+    surface.occlusionStrength =
+        !material.occlusionTexture.empty() &&
+                material.occlusionTexture == material.metallicRoughnessTexture
+            ? material.occlusionStrength
+            : 0.f;
+    surface.emissive = material.emissive;
+    surface.alphaMode = material.alphaMode;
+    surface.alphaCutoff = material.alphaCutoff;
+    surface.doubleSided = material.doubleSided;
     return model;
 }
 } // namespace fps::resources

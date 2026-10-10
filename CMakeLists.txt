@@ -271,7 +271,7 @@ set_target_properties(fps_gameplay_graphs PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_gameplay_graphs)
 
 add_library(fps_game_objects STATIC engine/scene/game-object-blueprint.cpp
-    engine/scene/property-reflection.cpp)
+    engine/scene/property-reflection.cpp engine/scene/material-import.cpp)
 target_include_directories(fps_game_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_game_objects PUBLIC cxx_std_20)
 target_link_libraries(fps_game_objects PUBLIC fps_scene fps_resources)
@@ -617,7 +617,7 @@ if(BUILD_TESTING)
     set_tests_properties(gameplay.navigation PROPERTIES TIMEOUT 30)
     add_executable(fps_editor_asset_tests tests/unit/editor-asset-tests.cpp)
     target_link_libraries(fps_editor_asset_tests PRIVATE fps_ui fps_scene fps_player fps_resources
-        fps_navigation fps_animation fps_script)
+        fps_navigation fps_animation fps_script fps_game_objects)
     add_dependencies(fps_editor_asset_tests fps_assets)
     fps_target_warnings(fps_editor_asset_tests)
     add_test(NAME editor.assets COMMAND fps_editor_asset_tests "${CMAKE_BINARY_DIR}/assets")

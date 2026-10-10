@@ -41,6 +41,12 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 4 (ADR 0054, 2026-10-10):** normal mapping (cotangent frame from
+  derivatives for mesh UVs, whiteout triplanar for world-grid surfaces; flat-normal fallback);
+  glTF importer reads the full metallic-roughness material (normal, ORM, emissive, factors,
+  alpha mode, double-sided) and the editor drop writes `imports/material-<hash>.fpsmat`; Poly
+  Haven props get their `nor_gl` + ARM maps via `materials/polyhaven/*.fpsmat`. Screenshot
+  `screenshots/pbr-slice4-normal-maps.png`.
 - **PBR materials + IBL, slice 3b (ADR 0054, 2026-10-10):** scene v19 per-actor `material`
   record and `.fpsobj` v7 mesh `material` field (v18 / v6 migrate to the engine default);
   Details > Material picker for plain actors; renderer resolves project `.fpsmat` chains with hot

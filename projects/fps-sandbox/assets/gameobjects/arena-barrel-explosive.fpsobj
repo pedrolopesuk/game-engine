@@ -1,8 +1,9 @@
-fps-game-object 3
+fps-game-object 7
 name "Explosive Barrel"
 component mesh
 mesh "third-party/polyhaven/barrel_01/Barrel_01.gltf"
-texture "third-party/polyhaven/barrel_01/textures/Barrel_01_explosive_diff_1k.jpg"
+texture ""
+material "materials/polyhaven/barrel_01.fpsmat"
 tint 1 1 1 1
 tiling 1
 endcomponent

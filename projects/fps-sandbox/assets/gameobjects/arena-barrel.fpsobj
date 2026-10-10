@@ -1,8 +1,9 @@
-fps-game-object 3
+fps-game-object 7
 name "Steel Barrel"
 component mesh
 mesh "third-party/polyhaven/barrel_03/barrel_03.gltf"
-texture "third-party/polyhaven/barrel_03/textures/barrel_03_diff_1k.jpg"
+texture ""
+material "materials/polyhaven/barrel_03.fpsmat"
 tint 1 1 1 1
 tiling 1
 endcomponent

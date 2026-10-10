@@ -1,0 +1,22 @@
+fps-material 1
+# Poly Haven concrete_road_barrier_02 (CC0), from its glTF material (ADR 0054). The ARM map packs occlusion (R),
+# roughness (G) and metallic (B); glTF factors apply (metallic defaults to 1).
+name "concrete_road_barrier_02"
+parent ""
+base-color 1 1 1 1
+base-color-texture "third-party/polyhaven/concrete_road_barrier_02/textures/concrete_road_barrier_02_diff_1k.jpg"
+normal-texture "third-party/polyhaven/concrete_road_barrier_02/textures/concrete_road_barrier_02_nor_gl_1k.jpg"
+normal-strength 1
+orm-texture "third-party/polyhaven/concrete_road_barrier_02/textures/concrete_road_barrier_02_arm_1k.jpg"
+roughness 1
+metallic 0
+occlusion-strength 1
+emissive 0 0 0
+emissive-texture ""
+opacity 1
+opacity-texture ""
+alpha-cutoff 0.5
+blend-mode opaque
+two-sided 1
+uv-mode mesh
+uv-tiling 1

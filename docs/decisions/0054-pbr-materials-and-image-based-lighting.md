@@ -80,8 +80,14 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 - Default lit model: GGX/Trowbridge-Reitz NDF, height-correlated Smith visibility, Schlick fresnel,
   Lambert diffuse, `f0 = mix(0.04, baseColor, metallic)`; used for sun, clustered local lights and
   ambient. Roughness clamped to 0.045 (Unreal's minimum) to avoid specular aliasing.
-- Tangent-space normal mapping with MikkTSpace tangents generated at import (or glTF tangents when
-  present); `.fpsmesh` bumps its version to store tangents, old cooks are re-cooked automatically.
+- Tangent-space normal mapping without stored tangents (decided in slice 4, replacing the
+  MikkTSpace-at-import plan): mesh-UV surfaces build a per-pixel cotangent frame from screen-space
+  derivatives (Schueler); world-grid surfaces blend one whiteout-combined normal per projection
+  axis (Golus). No vertex-format, `.fpsmesh` or skinning change, and CPU-skinned meshes work
+  unchanged. glTF / OpenGL (+Y up) maps are expected. Limits: tiny shading differences from a
+  baked MikkTSpace frame and mirrored-UV seams; stored tangents can come with the clustered
+  (Nanite-class) mesh format. Shadow biases keep the geometric normal. Empty slot = a flat
+  normal fallback; `normal-strength` scales XY.
 - Specular occlusion from AO; emissive is added after lighting (replaces the `tint.a > 1.5` hack,
   which migrates to `emissive`).
 
@@ -98,11 +104,15 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 
 ### 5. Import
 
-- glTF importer accepts normal, occlusion, metallic-roughness and emissive textures, factors,
-  double-sided and alpha mode, and writes one `.fpsmat` per glTF material (multiple materials per
-  model become sections).
-- Poly Haven props are re-imported with their full 1k texture sets (normal + ARM), licence rows
-  updated.
+- glTF importer accepts normal, occlusion, metallic-roughness and emissive textures (external,
+  TEXCOORD_0, no transform), all factors including `KHR_materials_emissive_strength`,
+  double-sided and alpha mode; unlit and the other advanced extensions still fail clearly. The
+  editor drop writes a content-addressed `imports/material-<hash>.fpsmat` and assigns it.
+  Occlusion lands in the ORM slot only when glTF packs it into the metallic-roughness image (ARM);
+  a separate occlusion image is not combined. One material per model remains (multi-material
+  sections are later work).
+- Poly Haven props use their full 1k sets (diffuse + `nor_gl` + ARM) through
+  `materials/polyhaven/<prop>.fpsmat`, assigned in the arena Blueprints (now v7).
 
 ### 6. Editor
 

@@ -1,0 +1,22 @@
+fps-material 1
+# Poly Haven barrel_03 (CC0), from its glTF material (ADR 0054). The ARM map packs occlusion (R),
+# roughness (G) and metallic (B); glTF factors apply (metallic defaults to 1).
+name "barrel_03"
+parent ""
+base-color 1 1 1 1
+base-color-texture "third-party/polyhaven/barrel_03/textures/barrel_03_diff_1k.jpg"
+normal-texture "third-party/polyhaven/barrel_03/textures/barrel_03_nor_gl_1k.jpg"
+normal-strength 1
+orm-texture "third-party/polyhaven/barrel_03/textures/barrel_03_arm_1k.jpg"
+roughness 1
+metallic 1
+occlusion-strength 1
+emissive 0 0 0
+emissive-texture ""
+opacity 1
+opacity-texture ""
+alpha-cutoff 0.5
+blend-mode opaque
+two-sided 1
+uv-mode mesh
+uv-tiling 1

@@ -1,8 +1,9 @@
-fps-game-object 3
+fps-game-object 7
 name "Low Concrete Barrier"
 component mesh
 mesh "third-party/polyhaven/concrete_road_barrier/concrete_road_barrier.gltf"
-texture "third-party/polyhaven/concrete_road_barrier/textures/concrete_road_barrier_diff_1k.jpg"
+texture ""
+material "materials/polyhaven/concrete_road_barrier.fpsmat"
 tint 1 1 1 1
 tiling 1
 endcomponent

@@ -67,12 +67,28 @@ struct Mesh {
     // Cooked .fpsmesh resources have no external source dependencies.
     std::vector<std::filesystem::path> sourceDependencies;
 };
+// The rest of a glTF metallic-roughness material (ADR 0054). Texture paths are project-relative
+// imports; glTF factor defaults apply when the source omits them.
+struct ImportedMaterial {
+    std::string normalTexture;
+    std::string ormTexture; // glTF metallic-roughness image: G roughness, B metallic (R occlusion)
+    std::string emissiveTexture;
+    float normalScale = 1;
+    float roughness = 1;
+    float metallic = 1;
+    float occlusionStrength = 0; // > 0 only when occlusion is packed into the ORM image
+    std::array<float, 3> emissive{0, 0, 0};
+    int alphaMode = 0; // 0 opaque, 1 mask, 2 blend
+    float alphaCutoff = .5f;
+    bool doubleSided = false;
+};
 struct ImportedModel {
     std::string meshAsset;
     std::string baseColorTexture;
     std::filesystem::path baseColorSource;
     std::array<float, 4> baseColor{.85f, .85f, .9f, 1};
     bool hasBaseColorMaterial = false;
+    ImportedMaterial material;
 };
 // Bounded, root-confined triangle geometry: static (node transforms baked) or one skinned mesh
 // with its skeleton and clips. Authored NORMALs are kept (smooth shading; face normals otherwise),
@@ -85,8 +101,9 @@ Mesh loadMesh(const std::filesystem::path &root, const std::filesystem::path &re
 std::string importMesh(const std::filesystem::path &sourceRoot,
                        const std::filesystem::path &relativePath,
                        const std::filesystem::path &projectAssets);
-// Imports one shared glTF base-color material (factor plus optional external BMP/PNG/JPEG texture)
-// alongside geometry. Multi-material, embedded and extension-provided image variants fail clearly.
+// Imports one shared glTF metallic-roughness material (factors plus optional external BMP/PNG/JPEG
+// base colour, normal, metallic-roughness and emissive images) alongside geometry. Multi-material,
+// embedded images, texture transforms and advanced extensions fail clearly.
 ImportedModel importModel(const std::filesystem::path &sourceRoot,
                           const std::filesystem::path &relativePath,
                           const std::filesystem::path &projectAssets);

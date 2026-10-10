@@ -249,6 +249,7 @@ struct Renderer::Impl {
     };
     UploadedImage whiteColor;
     UploadedImage whiteData;
+    UploadedImage flatNormal; // tangent-space +Z
     // One repeating trilinear sampler per anisotropy level 1, 2, 4, 8, 16 (ADR 0054); levels
     // above the GPU limit or without the samplerAnisotropy feature clamp down.
     static constexpr std::size_t samplerLevels = 5;
@@ -265,7 +266,7 @@ struct Renderer::Impl {
         VkDescriptorSet descriptor = VK_NULL_HANDLE;
         VkBuffer buffer = VK_NULL_HANDLE; // MaterialParameters uniform
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        std::array<VkImageView, 4> views{};
+        std::array<VkImageView, 5> views{}; // base colour, ORM, emissive, opacity, normal
         VkSampler sampler = VK_NULL_HANDLE;
     };
     std::unordered_map<std::string, GpuMaterial> gpuMaterials;
@@ -1549,8 +1550,10 @@ struct Renderer::Impl {
         const resources::Image white{1, 1, {255, 255, 255, 255}};
         whiteColor = uploadImage(white, VK_FORMAT_R8G8B8A8_SRGB);
         whiteData = uploadImage(white, VK_FORMAT_R8G8B8A8_UNORM);
+        flatNormal =
+            uploadImage(resources::Image{1, 1, {128, 128, 255, 255}}, VK_FORMAT_R8G8B8A8_UNORM);
         createTextureSamplers();
-        std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
+        std::array<VkDescriptorSetLayoutBinding, 6> bindings{};
         for (std::uint32_t binding = 0; binding < bindings.size(); ++binding)
             bindings[binding] = {binding,
                                  binding == 4 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -1566,7 +1569,7 @@ struct Renderer::Impl {
         // frames in flight that may bind them have completed.
         constexpr std::uint32_t maxSets = 2 * maxMaterials;
         const std::array<VkDescriptorPoolSize, 2> poolSizes{
-            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * maxSets},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * maxSets},
             VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxSets}};
         VkDescriptorPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1726,12 +1729,13 @@ struct Renderer::Impl {
         const auto slot = [&](const std::string &path, bool linear, VkImageView fallback) {
             return path.empty() ? fallback : cachedTextureView(path, linear);
         };
-        const std::array<VkImageView, 4> slotViews{
+        const std::array<VkImageView, 5> slotViews{
             shading.baseColorTexture.empty() ? textureView
                                              : cachedTextureView(shading.baseColorTexture, false),
             slot(shading.ormTexture, true, whiteData.view),
             slot(shading.emissiveTexture, false, whiteColor.view),
-            slot(shading.opacityTexture, true, whiteData.view)};
+            slot(shading.opacityTexture, true, whiteData.view),
+            slot(shading.normalTexture, true, flatNormal.view)};
         const auto sampler = textureSamplers[samplerLevel()];
         auto found = gpuMaterials.find(key);
         if (found != gpuMaterials.end() && found->second.views == slotViews &&
@@ -1751,7 +1755,7 @@ struct Renderer::Impl {
                 {shading.alphaCutoff, static_cast<float>(shading.blendMode),
                  shading.uvMode == scene::MaterialUvMode::WorldTriplanar ? 1.f : 0.f,
                  shading.uvTiling},
-                {shading.twoSided ? 1.f : 0.f, 0, 0, 0}};
+                {shading.twoSided ? 1.f : 0.f, shading.normalStrength, 0, 0}};
             VkBufferCreateInfo buffer{};
             buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             buffer.size = sizeof(parameters);
@@ -1778,19 +1782,21 @@ struct Renderer::Impl {
             allocation.pSetLayouts = &materialLayout;
             check(vkAllocateDescriptorSets(device, &allocation, &gpu.descriptor),
                   "allocate material");
-            std::array<VkDescriptorImageInfo, 4> imageInfos{};
-            std::array<VkWriteDescriptorSet, 5> writes{};
+            std::array<VkDescriptorImageInfo, 5> imageInfos{};
+            std::array<VkWriteDescriptorSet, 6> writes{};
             for (std::uint32_t binding = 0; binding < writes.size(); ++binding) {
                 writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[binding].dstSet = gpu.descriptor;
                 writes[binding].dstBinding = binding;
                 writes[binding].descriptorCount = 1;
             }
+            // Bindings 0-3 and 5 are the texture slots; binding 4 is the Material uniform.
             for (std::size_t index = 0; index < imageInfos.size(); ++index) {
+                const auto binding = index < 4 ? index : 5;
                 imageInfos[index] = {sampler, slotViews[index],
                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-                writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                writes[index].pImageInfo = &imageInfos[index];
+                writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[binding].pImageInfo = &imageInfos[index];
             }
             const VkDescriptorBufferInfo uniform{gpu.buffer, 0, sizeof(parameters)};
             writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1863,6 +1869,7 @@ struct Renderer::Impl {
                 addTexture(shading.emissiveTexture, false);
                 addTexture(shading.ormTexture, true);
                 addTexture(shading.opacityTexture, true);
+                addTexture(shading.normalTexture, true);
             } catch (const std::exception &error) {
                 reportAssetFailure(assetRoot.generic_string() + "|material|" + key, error);
             }
@@ -5191,6 +5198,7 @@ struct Renderer::Impl {
             gpuMaterials.clear();
             destroyImage(whiteColor);
             destroyImage(whiteData);
+            destroyImage(flatNormal);
             if (vertexShader) {
                 vkDestroyShaderModule(device, vertexShader, nullptr);
             }

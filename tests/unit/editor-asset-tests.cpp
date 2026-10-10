@@ -1,3 +1,5 @@
+#include "engine/scene/gameplay-assets.hpp"
+#include "engine/scene/material-import.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/project.hpp"
 
@@ -431,6 +433,68 @@ int main(int argc, char **argv) {
                     modelWithMaterial.hasBaseColorMaterial &&
                     modelWithMaterial.baseColor[0] == .5f && modelWithMaterial.baseColor[3] == 1,
                 "glTF external base-color texture and factor must become the scene material");
+        // ADR 0054: the whole metallic-roughness material imports and becomes a .fpsmat.
+        write(modelSource.path / "triangle-pbr.gltf",
+              "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+              "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+              "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+              "\"indices\":1,\"material\":0}]}],"
+              "\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":42}],"
+              "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,"
+              "\"byteOffset\":36,\"byteLength\":6}],"
+              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+              "\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,"
+              "\"count\":3,\"type\":\"SCALAR\"}],\"images\":[{\"uri\":\"pixel.png\"}],"
+              "\"textures\":[{\"source\":0}],\"materials\":[{\"doubleSided\":true,"
+              "\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,\"emissiveFactor\":[1,0.5,0],"
+              "\"normalTexture\":{\"index\":0,\"scale\":0.5},"
+              "\"occlusionTexture\":{\"index\":0,\"strength\":0.75},"
+              "\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.4,"
+              "\"metallicRoughnessTexture\":{\"index\":0}}}]} ");
+        const auto pbrModel =
+            resources::importModel(modelSource.path, "triangle-pbr.gltf", project.path / "assets");
+        const auto &pbr = pbrModel.material;
+        require(pbrModel.hasBaseColorMaterial && pbr.normalTexture == pngReference &&
+                    pbr.ormTexture == pngReference && pbr.normalScale == .5f && pbr.metallic == 0 &&
+                    pbr.roughness == .4f && pbr.occlusionStrength == .75f &&
+                    pbr.emissive[1] == .5f && pbr.alphaMode == 1 && pbr.alphaCutoff == .25f &&
+                    pbr.doubleSided,
+                "glTF normal, packed ORM, factors, alpha mode and double-sided must import");
+        const auto materialReference =
+            scene::importModelMaterial(pbrModel, project.path / "assets");
+        require(materialReference.rfind("imports/material-", 0) == 0 &&
+                    scene::importModelMaterial(pbrModel, project.path / "assets") ==
+                        materialReference,
+                "imported materials are content-addressed and reused");
+        const auto pbrMaterial =
+            scene::parseMaterialDocument(
+                scene::readTextAsset(project.path / "assets" / materialReference))
+                .asset;
+        require(pbrMaterial.normalTexture == pngReference && pbrMaterial.roughness == .4f &&
+                    pbrMaterial.blendMode == scene::MaterialBlendMode::Masked &&
+                    pbrMaterial.twoSided && pbrMaterial.uvMode == scene::MaterialUvMode::Mesh,
+                "the imported .fpsmat keeps the glTF material");
+        require(
+            scene::importModelMaterial(resources::ImportedModel{}, project.path / "assets").empty(),
+            "models without a glTF material keep the engine default");
+        write(modelSource.path / "triangle-unlit.gltf",
+              "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+              "\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+              "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+              "\"indices\":1,\"material\":0}]}],"
+              "\"buffers\":[{\"uri\":\"triangle.bin\",\"byteLength\":42}],"
+              "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,"
+              "\"byteOffset\":36,\"byteLength\":6}],"
+              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+              "\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,"
+              "\"count\":3,\"type\":\"SCALAR\"}],\"extensionsUsed\":[\"KHR_materials_unlit\"],"
+              "\"materials\":[{\"extensions\":{\"KHR_materials_unlit\":{}}}]} ");
+        rejects(
+            [&] {
+                resources::importModel(modelSource.path, "triangle-unlit.gltf",
+                                       project.path / "assets");
+            },
+            "unsupported glTF material extension");
         require(resources::importMesh(modelSource.path, "triangle.gltf", project.path / "assets") ==
                     importedReference,
                 "reimport must reuse content-addressed cooked output");

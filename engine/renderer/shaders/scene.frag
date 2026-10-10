@@ -11,13 +11,14 @@ layout(set = 0, binding = 0) uniform sampler2D baseColorTexture;
 layout(set = 0, binding = 1) uniform sampler2D ormTexture;
 layout(set = 0, binding = 2) uniform sampler2D emissiveTexture;
 layout(set = 0, binding = 3) uniform sampler2D opacityTexture;
+layout(set = 0, binding = 5) uniform sampler2D normalTexture; // tangent space, linear
 layout(set = 0, binding = 4, std140) uniform Material {
     vec4 baseColor;
     vec4 emissive; // rgb, w unused
     vec4 surface;  // roughness, metallic, occlusion strength, opacity
     vec4 options;  // alpha cutoff, blend mode (0 opaque, 1 masked, 2 translucent), uv mode
                    // (0 mesh, 1 world triplanar), uv tiling
-    vec4 sides;    // x = two sided
+    vec4 sides;    // x = two sided, y = normal strength
 } material;
 layout(set = 1, binding = 0, std140) uniform Lighting {
     mat4 viewProjection;
@@ -287,6 +288,43 @@ vec4 sampleSurface(sampler2D surfaceTexture, vec3 weights) {
            texture(surfaceTexture, worldPosition.xy * scale) * weights.z;
 }
 
+vec3 unpackNormal(vec4 texel) {
+    vec3 tangentNormal = texel.xyz * 2.0 - 1.0;
+    tangentNormal.xy *= material.sides.y;
+    return tangentNormal;
+}
+
+// Normal mapping without stored tangents (ADR 0054): mesh UVs build a cotangent frame from
+// screen-space derivatives (Schueler); glTF / OpenGL normal maps have +Y up, i.e. towards -v.
+// World-grid surfaces blend one whiteout-combined normal per projection axis (Golus).
+vec3 mappedNormal(vec3 normal, vec3 weights) {
+    if (material.options.z < 0.5) {
+        vec2 uv = meshUv * material.options.w;
+        vec3 dp1 = dFdx(worldPosition);
+        vec3 dp2 = dFdy(worldPosition);
+        vec2 duv1 = dFdx(uv);
+        vec2 duv2 = dFdy(uv);
+        vec3 dp2perp = cross(dp2, normal);
+        vec3 dp1perp = cross(normal, dp1);
+        vec3 tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+        vec3 bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+        float lengthSquared = max(dot(tangent, tangent), dot(bitangent, bitangent));
+        if (lengthSquared <= 1e-20)
+            return normal;
+        float scale = inversesqrt(lengthSquared);
+        vec3 t = unpackNormal(texture(normalTexture, uv));
+        return normalize(tangent * scale * t.x - bitangent * scale * t.y + normal * t.z);
+    }
+    float scale = textureScale * material.options.w;
+    vec3 tx = unpackNormal(texture(normalTexture, worldPosition.zy * scale));
+    vec3 ty = unpackNormal(texture(normalTexture, worldPosition.xz * scale));
+    vec3 tz = unpackNormal(texture(normalTexture, worldPosition.xy * scale));
+    tx = vec3(tx.xy + normal.zy, abs(tx.z) * normal.x);
+    ty = vec3(ty.xy + normal.xz, abs(ty.z) * normal.y);
+    tz = vec3(tz.xy + normal.xy, abs(tz.z) * normal.z);
+    return normalize(tx.zyx * weights.x + ty.xzy * weights.y + tz.xyz * weights.z);
+}
+
 void main() {
     if (solid > 0.5) {
         color = vec4(1.0, 0.32, 0.015, 1.0);
@@ -308,6 +346,9 @@ void main() {
     if (material.options.y > 0.5 && opacity < material.options.x)
         discard;
     vec4 albedo = sampleSurface(baseColorTexture, weights) * material.baseColor * tint;
+    // Shadow lookups keep the geometric normal so their texel-sized biases stay stable.
+    vec3 geometricNormal = normal;
+    normal = mappedNormal(normal, weights);
     vec3 orm = sampleSurface(ormTexture, weights).rgb;
     float occlusion = mix(1.0, orm.r, material.surface.z);
     // Unreal's minimum roughness keeps the GGX highlight from aliasing to a single texel.
@@ -323,7 +364,7 @@ void main() {
 
     vec3 lightDirection = normalize(lighting.sunDirectionIntensity.xyz);
     float noL = max(dot(normal, lightDirection), 0.0);
-    float visibility = shadowVisibility(normal, lightDirection);
+    float visibility = shadowVisibility(geometricNormal, lightDirection);
     float hemisphere = normal.y * 0.5 + 0.5;
     vec3 ambient = mix(lighting.groundAmbient.rgb, lighting.skyAmbient.rgb, hemisphere);
     // Global Illumination off (ADR 0053): a flat ambient term without the sky/ground gradient.
@@ -374,7 +415,7 @@ void main() {
                                       dot(-l, light.directionSpot.xyz));
         if (attenuation <= 0.0)
             continue;
-        attenuation *= localShadowVisibility(light, normal, l, distanceToLight);
+        attenuation *= localShadowVisibility(light, geometricNormal, l, distanceToLight);
         vec3 radiance = light.colorIntensity.rgb * light.colorIntensity.w * attenuation * lightNoL;
         localDiffuse += radiance;
         specular += specularGgx(normal, toEye, l, f0, alpha, radiance);

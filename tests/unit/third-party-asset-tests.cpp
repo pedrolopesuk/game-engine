@@ -44,12 +44,21 @@ void requireBlueprintAlbedoVisible(const std::filesystem::path &root) {
         if (entry.path().extension() != ".fpsobj")
             continue;
         std::ifstream file(entry.path());
-        std::string line, meshPath, texturePath;
+        std::string line, meshPath, texturePath, materialPath;
         while (std::getline(file, line)) {
             if (auto value = quotedField(line, "mesh"); !value.empty())
                 meshPath = value;
             if (auto value = quotedField(line, "texture"); !value.empty())
                 texturePath = value;
+            if (auto value = quotedField(line, "material"); !value.empty())
+                materialPath = value;
+        }
+        // ADR 0054: a Blueprint material (.fpsmat) carries the base colour texture.
+        if (texturePath.empty() && !materialPath.empty()) {
+            std::ifstream material(root / materialPath);
+            while (std::getline(material, line))
+                if (auto value = quotedField(line, "base-color-texture"); !value.empty())
+                    texturePath = value;
         }
         const auto extension = std::filesystem::path(meshPath).extension();
         if (texturePath.empty() || (extension != ".glb" && extension != ".gltf"))

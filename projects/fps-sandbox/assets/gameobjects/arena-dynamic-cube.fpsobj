@@ -1,8 +1,9 @@
-fps-game-object 3
+fps-game-object 7
 name "Physics Crate"
 component mesh
 mesh "third-party/polyhaven/wooden_crate_01/wooden_crate_01.gltf"
-texture "third-party/polyhaven/wooden_crate_01/textures/wooden_crate_01_diff_1k.jpg"
+texture ""
+material "materials/polyhaven/wooden_crate_01.fpsmat"
 tint 1 1 1 1
 tiling 1
 endcomponent

@@ -91,7 +91,8 @@ int main(int argc, char **argv) {
         auto entities = resolve(resources, authored);
         require(std::all_of(entities.begin(), entities.end(),
                             [](const auto &entity) {
-                                return !entity.mesh || !entity.textureAsset.empty();
+                                return !entity.mesh || !entity.textureAsset.empty() ||
+                                       !entity.materialAsset.empty();
                             }),
                 "every visible starter-scene mesh must use its authored material, not the fallback "
                 "checker");

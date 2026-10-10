@@ -1,8 +1,9 @@
-fps-game-object 3
+fps-game-object 7
 name "Long Wooden Crate"
 component mesh
 mesh "third-party/polyhaven/wooden_crate_02/wooden_crate_02.gltf"
-texture "third-party/polyhaven/wooden_crate_02/textures/wooden_crate_02_diff_1k.jpg"
+texture ""
+material "materials/polyhaven/wooden_crate_02.fpsmat"
 tint 1 1 1 1
 tiling 1
 endcomponent

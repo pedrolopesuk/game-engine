@@ -10,6 +10,7 @@
 #include "engine/renderer/renderer.hpp"
 #include "engine/renderer/video-settings.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
+#include "engine/scene/material-import.hpp"
 #include "engine/scene/property-reflection.hpp"
 #include "engine/scene/scene-lights.hpp"
 #include "engine/scene/scene.hpp"
@@ -7962,7 +7963,16 @@ int main() {
                                 {fps::scene::ColliderShape::Box, fps::scene::ColliderMotion::Static,
                                  true, true, 0});
                             scene.find(selected)->meshAsset = projectMesh;
-                            scene.find(selected)->textureAsset = imported.baseColorTexture;
+                            // ADR 0054: the glTF material becomes an imported .fpsmat; its base
+                            // colour and texture live there, so the actor keeps a white tint.
+                            const auto projectMaterial =
+                                fps::scene::importModelMaterial(imported, assets);
+                            if (projectMaterial.empty()) {
+                                scene.find(selected)->textureAsset = imported.baseColorTexture;
+                            } else {
+                                scene.find(selected)->materialAsset = projectMaterial;
+                                scene.find(selected)->tint = {1, 1, 1, 1};
+                            }
                             history.recordScene(sceneBeforeDrop);
                             sceneDirty = true;
                             status = "Imported " + relative + " into assets/" + projectMesh;
