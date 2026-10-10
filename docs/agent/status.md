@@ -5,6 +5,29 @@
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
 
+- **Runtime UI framework, widget graphs and the UI Designer (ADR 0055, 2026-10-10, issues #75/#76):**
+  `.fpsui` Widget Blueprints (14 widget types, versioned text, round-trip + rejection tests) with
+  measure/arrange layout and DPI scaling, hit testing, hover/press/focus, keyboard + gamepad
+  navigation, input modes, bindings and `{Variable}` text, and events routed into `.fpsgraph`
+  (graph **v2**: call arguments, result variables, event payloads; v1 migrates). Script nodes:
+  Create Widget, Add to Viewport, Remove from Parent, Set Visibility/Text/..., Set Input Mode, Show
+  Mouse Cursor, Set Game Paused, Get/Set Scalability Level, Get/Set Video Setting, Apply/Save
+  Video Settings, Quit Game, Open Level. Inter (OFL) drawn through stb_truetype into an atlas; the
+  renderer got an isolated game UI layer (`setGameUiTexture`/`drawGameUi`) and `Window` the pixel
+  size/pointer. Pause is data: `input-actions.fpsinput` binds `pause` to Esc/P/Start and a `ui`
+  context, `ui/game-mode.fpsgraph` (project setting `game-mode-graph`) creates the HUD and toggles
+  `ui/pause-menu.fpsui`, which reproduces the old Esc menu (preset, eight groups, screen %, max
+  FPS, VSync, window mode, FOV, Resume, Quit); the HUD (`ui/hud.fpsui`) is a widget bound to
+  gameplay globals. The hardcoded sandbox menu, `VideoMenu` and the HUD menu fields are removed;
+  the pixel HUD stays as the fallback. Editor: Create > User Interface > Widget Blueprint and a UI
+  Designer (palette drag-in, hierarchy reorder/reparent, canvas preview at selectable resolutions
+  with move/resize handles and anchor presets, Details with Alt+click reset and multi-edit, Graph
+  tab) whose edits share the editor-wide undo timeline; editor Play runs the same GameUi. Docs:
+  `docs/architecture/ui.md`. Checked in screenshots (sandbox pause menu and HUD, editor Play pause
+  menu, Designer); mouse selection in the sandbox menu works, arrow keys could not be driven by
+  SendKeys (numpad scancodes) and are covered by unit tests. Not done: scroll box/grid/text
+  input, Open Level beyond restarting the sandbox level, dragging on the canvas between
+  non-canvas parents.
 - **Character and Weapon assets (ADR 0052, 2026-10-10, issue #94):** the last hardcoded content in
   C++ is data. `.fpschar` (body mesh/texture, clip names + blend speeds, IK joint names, first-person
   hidden joints, eye/body offsets, elbow hints, third-person settings) and `.fpsweapon` (mesh,
