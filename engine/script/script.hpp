@@ -45,7 +45,6 @@ struct Argument {
     Value literal = false;
     std::string variable;
     std::size_t index = 0;
-    bool operator==(const Argument &) const = default;
 };
 
 struct Node {

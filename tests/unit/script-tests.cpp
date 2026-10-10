@@ -186,6 +186,95 @@ int main() {
                     limitedDepth.failure().find("call-depth") != std::string::npos,
                 "recursive native re-entry must be stopped by the call-depth budget");
 
+        // ---- Graph v2: arguments, result variables, event payloads, v1 migration ----
+        {
+            const std::string v1 = R"(fps-graph 1
+node 1 event "OnBegin" bool "false" 1 "then" exec 1 0
+)";
+            const auto migrated = deserialize(v1);
+            require(migrated.nodes.size() == 1 && migrated.nodes[0].arguments.empty() &&
+                        migrated.nodes[0].result.empty(),
+                    "a version 1 graph migrates to version 2 without arguments");
+            require(serialize(migrated).rfind("fps-graph 2", 0) == 0, "migrated graphs save as v2");
+
+            Graph g;
+            g.variables = {{"Open", Type::Boolean, false},
+                           {"Name", Type::String, std::string("none")},
+                           {"Total", Type::Float, 0.0}};
+            Node begin = event(1, "Go");
+            Node query = node(2, Op::Call, "Query");
+            query.result = "Open";
+            Argument fromName;
+            fromName.kind = Argument::Kind::Variable;
+            fromName.variable = "Name";
+            query.arguments = {fromName};
+            Node branchNode;
+            branchNode.id = 3;
+            branchNode.op = Op::Branch;
+            branchNode.pins = {{"in", Type::Execution, false, false},
+                               {"true", Type::Execution, true, false},
+                               {"false", Type::Execution, true, false}};
+            Argument condition;
+            condition.kind = Argument::Kind::Variable;
+            condition.variable = "Open";
+            branchNode.arguments = {condition};
+            Node yes = node(4, Op::SetVariable, "Name");
+            Argument payload;
+            payload.kind = Argument::Kind::EventArg;
+            payload.index = 0;
+            yes.arguments = {payload};
+            Node no = node(5, Op::Log, "closed");
+            g.nodes = {begin, query, branchNode, yes, no};
+            g.links = {{1, "then", 2, "in"},
+                       {2, "then", 3, "in"},
+                       {3, "true", 4, "in"},
+                       {3, "false", 5, "in"}};
+            const auto text = serialize(g);
+            const auto roundTrip = deserialize(text);
+            require(roundTrip.nodes[1].result == "Open" &&
+                        roundTrip.nodes[1].arguments.size() == 1 &&
+                        roundTrip.nodes[1].arguments[0].variable == "Name" &&
+                        roundTrip.nodes[3].arguments[0].kind == Argument::Kind::EventArg &&
+                        serialize(roundTrip) == text,
+                    "arguments and result variables round-trip");
+            Bindings natives;
+            natives.addFunction("Query", {"Query", {Type::String}, {Type::Boolean}},
+                                [](const std::vector<Value> &a) {
+                                    return std::vector<Value>{std::get<std::string>(a.at(0)) ==
+                                                              "none"};
+                                });
+            const auto v2Program = compile(g, natives);
+            require(v2Program.valid(), "a graph using arguments compiles");
+            Instance v2Instance(v2Program, {}, natives);
+            require(v2Instance.emit("Go", {std::string("renamed")}), "event with a payload runs");
+            require(std::get<bool>(v2Instance.variables().at("Open")) &&
+                        std::get<std::string>(v2Instance.variables().at("Name")) == "renamed",
+                    "call result feeds a branchNode and the event payload sets a variable");
+            Instance other(v2Program, {}, natives);
+            require(other.emit("Go", {std::string("later")}),
+                    "the same program runs again with its own variables");
+
+            auto badArity = g;
+            badArity.nodes[1].arguments.clear();
+            require(!compile(badArity, natives).valid(), "wrong argument count is a compile error");
+            auto badResult = g;
+            badResult.nodes[1].result = "Total";
+            require(!compile(badResult, natives).valid(),
+                    "result type mismatch is a compile error");
+            auto badVariable = g;
+            badVariable.nodes[1].arguments[0].variable = "Missing";
+            require(!compile(badVariable, natives).valid(),
+                    "unknown argument variable is a compile error");
+            auto badBranch = g;
+            badBranch.nodes[2].arguments[0].variable = "Name";
+            require(!compile(badBranch, natives).valid(),
+                    "a non-bool branchNode condition is a compile error");
+            require(toString(0.5) == "0.5" && toString(std::int64_t{7}) == "7" &&
+                        toDouble(std::int64_t{3}) == 3 && toBool(std::int64_t{2}) &&
+                        toInteger(2.6) == 3,
+                    "value coercions");
+        }
+
         const auto future = std::string("fps-graph 3") + serialized.substr(serialized.find('\n'));
         bool rejected = false;
         try {
