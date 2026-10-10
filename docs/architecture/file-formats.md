@@ -12,7 +12,8 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053 (scene v18) |
 | `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053 (v6) |
-| `.fpsgraph` | Visual script graph | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADR 0030 |
+| `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
+| `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
 | `.fpsmat` | Render material / material instance (`parent` + overridden fields only): base colour, normal, ORM, emissive, opacity, blend mode, two-sided, UV mode | Material / Material Instance `.uasset` | ADR 0054 (v1) |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
@@ -23,11 +24,29 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsmesh` | Cooked mesh | Static/Skeletal Mesh `.uasset` | `resources.md` |
 | `.fpstable` | Data table | Data Table `.uasset` | `gameplay-data.md`, ADR 0025 |
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
-| `.fpsinput` | Input actions and contexts | Input Action / Input Mapping Context `.uasset` | issue #16 |
+| `.fpsinput` | Input actions and contexts (`gameplay`, and `ui` for menu navigation) | Input Action / Input Mapping Context `.uasset` | issue #16, ADRs 0033, 0055 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
 | `project.fpssettings` | Project settings (defaults, default character/weapon, effect pools and lights, debris budget, local light shadow budget) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052 |
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
+
+### `.fpsui` Widget Blueprint (ADR 0055)
+
+`fps-ui 1`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
+1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
+parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
+Image Button Slider CheckBox ComboBox ProgressBar`. Inside a block each line is `key value`
+(numbers, `0`/`1` bools, quoted strings, enum names, space-separated vectors); only fields that
+differ from the type's defaults are written, `name "<Unique_Name>"` always. Repeated keys: `option
+"<text>"` (Combo Box) and `bind "<property>=<Variable>"` (properties: `visibility percent value
+checked selected enabled`). Unknown keys for the widget type, duplicate keys or names, leaf
+widgets with children, more than 1024 widgets or depth 32, bad references and out-of-range values
+are rejected with a line number. Slot fields (`anchors`, `offsets`, `alignment`, `z-order`,
+`auto-size`, `slot-padding`, `h-align`, `v-align`, `fill`, `fill-weight`) describe how a widget sits
+in its parent. `project.fpssettings` (still version 1, additive) gains `default-font` (`.ttf`) and
+`game-mode-graph` (`.fpsgraph`). `.fpsgraph` **v2** adds, per node line, an argument list
+(`lit <type> "<value>"`, `var "<name>"`, `event <index>`) and a result variable name (v1 files get
+`0 ""` appended on load).
 
 ### Character and weapon assets (ADR 0052)
 

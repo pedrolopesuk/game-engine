@@ -1,0 +1,471 @@
+#pragma once
+
+// Widget Blueprint asset (`.fpsui`, ADR 0055), the engine's UMG equivalent: a versioned text
+// document holding one tree of widgets (Canvas Panel, boxes, Overlay, Border, Size Box, Spacer,
+// Text, Image, Button, Slider, Check Box, Combo Box, Progress Bar), the `.fpsgraph` that handles
+// the widgets' events, and the design resolution used for DPI scaling. Each widget's properties
+// are described once in `WidgetProps::visit`, which drives the text reader/writer, validation and
+// the editor's Details panel (the same reflection as the ADR 0048 assets).
+
+#include "engine/scene/asset-schema.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fps::ui {
+
+using scene::Color;
+using scene::FieldMeta;
+using scene::Float2;
+
+inline constexpr std::uint32_t uiFormatVersion = 1;
+inline constexpr const char *uiSignature = "fps-ui";
+inline constexpr const char *uiExtension = ".fpsui";
+inline constexpr std::size_t maxWidgets = 1024;
+inline constexpr std::size_t maxDepth = 32;
+
+enum class WidgetType : int {
+    CanvasPanel = 0,
+    VerticalBox,
+    HorizontalBox,
+    Overlay,
+    Border,
+    SizeBox,
+    Spacer,
+    Text,
+    Image,
+    Button,
+    Slider,
+    CheckBox,
+    ComboBox,
+    ProgressBar
+};
+inline constexpr int widgetTypeCount = 14;
+
+std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
+std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
+// Panels hold any number of children; Border, Size Box and Button hold one; the rest are leaves.
+bool isPanel(WidgetType type) noexcept;
+std::size_t maxChildren(WidgetType type) noexcept;
+// The widgets that take keyboard/gamepad focus and mouse input.
+bool isInteractive(WidgetType type) noexcept;
+
+enum class Visibility : int {
+    Visible = 0,
+    Collapsed,           // takes no space, not drawn, no input
+    Hidden,              // takes space, not drawn, no input
+    HitTestInvisible,    // drawn, neither it nor its children receive input
+    SelfHitTestInvisible // drawn, only its children receive input
+};
+enum class HAlign : int { Fill = 0, Left, Center, Right };
+enum class VAlign : int { Fill = 0, Top, Center, Bottom };
+enum class Justify : int { Left = 0, Center, Right };
+
+std::string_view visibilityName(Visibility value) noexcept;
+std::optional<Visibility> parseVisibility(std::string_view name) noexcept;
+
+inline constexpr scene::EnumName visibilityNames[] = {{"Visible", 0},
+                                                      {"Collapsed", 1},
+                                                      {"Hidden", 2},
+                                                      {"HitTestInvisible", 3},
+                                                      {"SelfHitTestInvisible", 4}};
+inline constexpr scene::EnumName hAlignNames[] = {
+    {"Fill", 0}, {"Left", 1}, {"Center", 2}, {"Right", 3}};
+inline constexpr scene::EnumName vAlignNames[] = {
+    {"Fill", 0}, {"Top", 1}, {"Center", 2}, {"Bottom", 3}};
+inline constexpr scene::EnumName justifyNames[] = {{"Left", 0}, {"Center", 1}, {"Right", 2}};
+
+// Properties a widget property binding may drive from a variable (`bind <property> "<variable>"`).
+// text properties interpolate `{Variable}` instead and need no binding.
+inline constexpr std::string_view bindableProperties[] = {"visibility", "percent",  "value",
+                                                          "checked",    "selected", "enabled"};
+bool bindableProperty(std::string_view name) noexcept;
+
+// Everything one widget authors except its children. A single flat struct keeps the runtime
+// copy, reflection and undo simple: a widget type simply ignores the fields it does not use,
+// and `visit` only describes the fields of its own type.
+struct WidgetProps {
+    WidgetType type = WidgetType::CanvasPanel;
+    std::string name;
+
+    // ---- Common ----
+    Visibility visibility = Visibility::Visible;
+    bool enabled = true;
+    float renderOpacity = 1;
+
+    // ---- Slot: how a widget sits in its parent ----
+    // Canvas Panel slot: anchors (minX, minY, maxX, maxY, 0..1 of the parent), offsets (left,
+    // top, right, bottom). With equal anchors the offsets are position and size (right/bottom
+    // = width/height), otherwise they are margins from the anchored edges. `alignment` is the
+    // pivot (0..1) of a point-anchored widget; `autoSize` takes the size from the content.
+    Color anchors{0, 0, 0, 0};
+    Color offsets{0, 0, 100, 30};
+    Float2 alignment{0, 0};
+    int zOrder = 0;
+    bool autoSize = false;
+    // Box / Overlay / Border / Size Box / Button slot.
+    Color slotPadding{0, 0, 0, 0}; // left, top, right, bottom
+    HAlign hAlign = HAlign::Fill;
+    VAlign vAlign = VAlign::Fill;
+    bool fill = false; // box slot: share the remaining main-axis space by weight
+    float fillWeight = 1;
+
+    // ---- Content ----
+    std::string text = "Text";
+    std::string texture;      // Image: ".png" / ".jpg" / ".bmp" under the project assets
+    Float2 desiredSize{0, 0}; // Image/Spacer/Slider/Progress Bar/Combo Box size, 0 = natural
+    Float2 widthHeightOverride{0, 0}; // Size Box: fixed width/height, 0 = none
+    Float2 minSize{0, 0};             // Size Box minimum, 0 = none
+    Float2 maxSize{0, 0};             // Size Box maximum, 0 = none
+    float fontSize = 20;
+    Justify justification = Justify::Left;
+    bool wrap = false;
+    float wrapWidth = 0;
+    Color color{.92f, .94f, .97f, 1};         // Text colour / Image tint
+    Color brushColor{.07f, .08f, .11f, .94f}; // Border background
+    Color outlineColor{1, 1, 1, .08f};
+    float outlineThickness = 0;
+    float cornerRadius = 0;
+    Color padding{0, 0, 0, 0}; // Border / Button content padding
+
+    // ---- Button ----
+    Color normalColor{.16f, .18f, .24f, 1};
+    Color hoveredColor{.22f, .26f, .35f, 1};
+    Color pressedColor{.10f, .12f, .17f, 1};
+    Color disabledColor{.12f, .13f, .16f, .7f};
+    Color focusColor{.36f, .62f, 1.f, 1};
+
+    // ---- Slider / Progress Bar / Check Box / Combo Box ----
+    float value = 0;
+    float minValue = 0;
+    float maxValue = 1;
+    float stepSize = 0; // 0 = continuous
+    Color fillColor{.36f, .62f, 1.f, 1};
+    Color trackColor{.2f, .22f, .29f, 1};
+    bool checked = false;
+    int selectedIndex = 0;
+    std::vector<std::string> options;
+
+    // `bind <property> <variable>` entries, stored as "property=variable".
+    std::vector<std::string> bindings;
+
+    template <typename V> void visitCommon(V &v) {
+        v.field("name", name,
+                {.label = "Name",
+                 .tooltip = "Unique widget name; graph events are "
+                            "named <Name>.OnClicked and so on.",
+                 .category = "Identity"});
+        v.field("visibility", visibility,
+                {.label = "Visibility", .enumNames = visibilityNames, .category = "Behavior"});
+        v.field("enabled", enabled, {.label = "Is Enabled", .category = "Behavior"});
+        v.field("opacity", renderOpacity,
+                {.label = "Render Opacity", .minimum = 0, .maximum = 1, .category = "Behavior"});
+    }
+
+    // The slot fields that apply to a child of `parent`; nullopt visits every slot field (file IO).
+    template <typename V> void visitSlot(V &v, std::optional<WidgetType> parent) {
+        const bool all = !parent;
+        const bool canvas = all || *parent == WidgetType::CanvasPanel;
+        const bool box =
+            all || *parent == WidgetType::VerticalBox || *parent == WidgetType::HorizontalBox;
+        const bool padded = all || box || *parent == WidgetType::Overlay ||
+                            *parent == WidgetType::Border || *parent == WidgetType::SizeBox ||
+                            *parent == WidgetType::Button;
+        if (canvas) {
+            v.field("anchors", anchors,
+                    {.label = "Anchors",
+                     .tooltip = "Min X, Min Y, Max X, Max Y as a fraction of the parent.",
+                     .minimum = 0,
+                     .maximum = 1,
+                     .category = "Slot",
+                     .vector4 = true});
+            v.field(
+                "offsets", offsets,
+                {.label = "Offsets",
+                 .tooltip = "Left, Top, Right, Bottom. With equal anchors: X, Y, width, height.",
+                 .minimum = -16384,
+                 .maximum = 16384,
+                 .category = "Slot",
+                 .vector4 = true});
+            v.field("alignment", alignment,
+                    {.label = "Alignment", .minimum = 0, .maximum = 1, .category = "Slot"});
+            v.field("z-order", zOrder,
+                    {.label = "Z-Order", .minimum = -1000, .maximum = 1000, .category = "Slot"});
+            v.field("auto-size", autoSize, {.label = "Size To Content", .category = "Slot"});
+        }
+        if (padded) {
+            v.field("slot-padding", slotPadding,
+                    {.label = "Padding",
+                     .tooltip = "Left, Top, Right, Bottom.",
+                     .minimum = 0,
+                     .maximum = 1024,
+                     .category = "Slot",
+                     .vector4 = true});
+            v.field(
+                "h-align", hAlign,
+                {.label = "Horizontal Alignment", .enumNames = hAlignNames, .category = "Slot"});
+            v.field("v-align", vAlign,
+                    {.label = "Vertical Alignment", .enumNames = vAlignNames, .category = "Slot"});
+        }
+        if (box) {
+            v.field("fill", fill,
+                    {.label = "Size: Fill",
+                     .tooltip = "Take a share of the remaining space instead of the content size.",
+                     .category = "Slot"});
+            v.field("fill-weight", fillWeight,
+                    {.label = "Fill Weight", .minimum = 0, .maximum = 100, .category = "Slot"});
+        }
+    }
+
+    template <typename V> void visitProps(V &v) {
+        switch (type) {
+        case WidgetType::CanvasPanel:
+        case WidgetType::VerticalBox:
+        case WidgetType::HorizontalBox:
+        case WidgetType::Overlay:
+            break;
+        case WidgetType::Border:
+            v.field("brush-color", brushColor,
+                    {.label = "Brush Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field(
+                "outline-color", outlineColor,
+                {.label = "Outline Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field("outline-thickness", outlineThickness,
+                    {.label = "Outline Thickness",
+                     .minimum = 0,
+                     .maximum = 64,
+                     .category = "Appearance"});
+            v.field(
+                "corner-radius", cornerRadius,
+                {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Appearance"});
+            v.field("padding", padding,
+                    {.label = "Content Padding",
+                     .minimum = 0,
+                     .maximum = 1024,
+                     .category = "Content",
+                     .vector4 = true});
+            break;
+        case WidgetType::SizeBox:
+            v.field("size-override", widthHeightOverride,
+                    {.label = "Width / Height Override",
+                     .minimum = 0,
+                     .maximum = 16384,
+                     .category = "Size"});
+            v.field("min-size", minSize,
+                    {.label = "Min Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            v.field("max-size", maxSize,
+                    {.label = "Max Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            break;
+        case WidgetType::Spacer:
+            v.field("size", desiredSize,
+                    {.label = "Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            break;
+        case WidgetType::Text:
+            v.field("text", text,
+                    {.label = "Text",
+                     .tooltip = "Use {Variable} to show a variable, for example {Weapon.Magazine}.",
+                     .category = "Content",
+                     .maxLength = 256});
+            v.field("font-size", fontSize,
+                    {.label = "Font Size", .minimum = 6, .maximum = 256, .category = "Appearance"});
+            v.field("color", color,
+                    {.label = "Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field(
+                "justification", justification,
+                {.label = "Justification", .enumNames = justifyNames, .category = "Appearance"});
+            v.field("wrap", wrap, {.label = "Auto Wrap Text", .category = "Appearance"});
+            v.field("wrap-width", wrapWidth,
+                    {.label = "Wrap Width",
+                     .tooltip = "0 wraps at the "
+                                "width the layout gives the text.",
+                     .minimum = 0,
+                     .maximum = 16384,
+                     .category = "Appearance"});
+            break;
+        case WidgetType::Image:
+            v.field("texture", texture,
+                    {.label = "Image", .extension = "image", .category = "Content"});
+            v.field("color", color,
+                    {.label = "Tint", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field("size", desiredSize,
+                    {.label = "Desired Size",
+                     .tooltip = "0 uses the image's own size.",
+                     .minimum = 0,
+                     .maximum = 16384,
+                     .category = "Size"});
+            break;
+        case WidgetType::Button:
+            v.field("normal-color", normalColor,
+                    {.label = "Normal", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("hovered-color", hoveredColor,
+                    {.label = "Hovered", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("pressed-color", pressedColor,
+                    {.label = "Pressed", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("disabled-color", disabledColor,
+                    {.label = "Disabled", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("focus-color", focusColor,
+                    {.label = "Focus Ring", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("corner-radius", cornerRadius,
+                    {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            v.field("padding", padding,
+                    {.label = "Content Padding",
+                     .minimum = 0,
+                     .maximum = 1024,
+                     .category = "Content",
+                     .vector4 = true});
+            break;
+        case WidgetType::Slider:
+            v.field("value", value,
+                    {.label = "Value", .minimum = -1e6f, .maximum = 1e6f, .category = "Value"});
+            v.field("min-value", minValue,
+                    {.label = "Min Value", .minimum = -1e6f, .maximum = 1e6f, .category = "Value"});
+            v.field("max-value", maxValue,
+                    {.label = "Max Value", .minimum = -1e6f, .maximum = 1e6f, .category = "Value"});
+            v.field("step-size", stepSize,
+                    {.label = "Step Size",
+                     .tooltip = "0 is continuous.",
+                     .minimum = 0,
+                     .maximum = 1e6f,
+                     .category = "Value"});
+            v.field("size", desiredSize,
+                    {.label = "Desired Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            v.field("fill-color", fillColor,
+                    {.label = "Bar Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("track-color", trackColor,
+                    {.label = "Track Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            break;
+        case WidgetType::CheckBox:
+            v.field("checked", checked, {.label = "Is Checked", .category = "Value"});
+            v.field("text", text, {.label = "Label", .category = "Content", .maxLength = 128});
+            v.field("font-size", fontSize,
+                    {.label = "Font Size", .minimum = 6, .maximum = 256, .category = "Appearance"});
+            v.field("color", color,
+                    {.label = "Label Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field("fill-color", fillColor,
+                    {.label = "Check Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("track-color", trackColor,
+                    {.label = "Box Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            break;
+        case WidgetType::ComboBox:
+            v.field("option", options, {.label = "Options", .category = "Content"});
+            v.field("selected-index", selectedIndex,
+                    {.label = "Selected Index", .minimum = 0, .maximum = 15, .category = "Value"});
+            v.field("size", desiredSize,
+                    {.label = "Desired Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            v.field("font-size", fontSize,
+                    {.label = "Font Size", .minimum = 6, .maximum = 256, .category = "Appearance"});
+            v.field("color", color,
+                    {.label = "Text Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            v.field("normal-color", normalColor,
+                    {.label = "Normal", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("hovered-color", hoveredColor,
+                    {.label = "Hovered", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("focus-color", focusColor,
+                    {.label = "Focus Ring", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("corner-radius", cornerRadius,
+                    {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            break;
+        case WidgetType::ProgressBar:
+            v.field("value", value,
+                    {.label = "Percent", .minimum = 0, .maximum = 1, .category = "Value"});
+            v.field("size", desiredSize,
+                    {.label = "Desired Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            v.field("fill-color", fillColor,
+                    {.label = "Fill Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("track-color", trackColor,
+                    {.label = "Background Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("corner-radius", cornerRadius,
+                    {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            break;
+        }
+        v.field("bind", bindings,
+                {.label = "Bindings",
+                 .tooltip = "property=Variable, for example "
+                            "visibility=Combat.HitMarker",
+                 .category = "Bindings"});
+    }
+
+    // Every field of this widget type, as written to the file.
+    template <typename V> void visit(V &v) {
+        visitCommon(v);
+        visitSlot(v, std::nullopt);
+        visitProps(v);
+    }
+    bool operator==(const WidgetProps &) const = default;
+};
+
+struct Widget : WidgetProps {
+    std::vector<Widget> children;
+    bool operator==(const Widget &) const = default;
+};
+
+// A fresh widget of `type` with that type's default look and a name from `name`. These are the
+// defaults the file format omits.
+Widget makeWidget(WidgetType type, std::string name);
+// makeWidget plus starter content (combo options, text) for widgets dragged from the palette.
+Widget makePaletteWidget(WidgetType type, std::string name);
+
+struct UiAsset {
+    // Project-relative `.fpsgraph` handling this widget's events (Widget Blueprint graph); empty
+    // for a purely static widget.
+    std::string graph;
+    // Reference resolution the DPI scale is measured against (layout units).
+    Float2 designSize{1920, 1080};
+    Widget root = makeWidget(WidgetType::CanvasPanel, "Root");
+
+    template <typename V> void visit(V &v) {
+        v.field("graph", graph, {.label = "Graph", .extension = ".fpsgraph", .category = "Widget"});
+        v.field(
+            "design-size", designSize,
+            {.label = "Design Resolution", .minimum = 320, .maximum = 16384, .category = "Widget"});
+    }
+    bool operator==(const UiAsset &) const = default;
+};
+
+// Parses a `.fpsui` document (migrating older versions) and validates it. Throws
+// std::runtime_error naming the line or field for a bad signature, unknown version, unknown or
+// duplicate key, malformed value, or any validation error.
+UiAsset parseUi(std::string_view text);
+// Validates, then writes the document (only fields that differ from the widget defaults).
+// Throws std::invalid_argument listing the first validation error.
+std::string serializeUi(const UiAsset &asset);
+// Structural and per-field problems, empty when the asset is valid.
+std::vector<std::string> validate(const UiAsset &asset);
+// Every project resource the asset names: (path, extension) as in scene::references().
+std::vector<std::pair<std::string, std::string>> references(const UiAsset &asset);
+
+// ---- Tree helpers (names are the stable widget identity, indexes are not) -------------------
+
+Widget *findWidget(Widget &root, std::string_view name);
+const Widget *findWidget(const Widget &root, std::string_view name);
+Widget *findParent(Widget &root, std::string_view name);
+const Widget *findParent(const Widget &root, std::string_view name);
+// `base`, `base_1`, `base_2`, ... not used by any widget in `root`.
+std::string uniqueName(const Widget &root, std::string_view base);
+std::size_t countWidgets(const Widget &root);
+// Visits every widget depth first, parents before children.
+template <typename F> void forEachWidget(Widget &widget, F &&function) {
+    function(widget);
+    for (auto &child : widget.children)
+        forEachWidget(child, function);
+}
+template <typename F> void forEachWidget(const Widget &widget, F &&function) {
+    function(widget);
+    for (const auto &child : widget.children)
+        forEachWidget(child, function);
+}
+// Editing operations used by the designer. All return false (and change nothing) when the
+// request is invalid: unknown names, a full parent, moving a widget into its own subtree, ...
+bool addChild(Widget &root, std::string_view parent, Widget child, std::size_t index = SIZE_MAX);
+bool removeWidget(Widget &root, std::string_view name); // the root cannot be removed
+bool moveWidget(Widget &root, std::string_view name, std::string_view newParent,
+                std::size_t index = SIZE_MAX);
+bool renameWidget(Widget &root, std::string_view from, std::string_view to);
+// Wraps `name` in a new panel/border of `type` (right-click "Wrap With").
+bool wrapWidget(Widget &root, std::string_view name, WidgetType type);
+
+} // namespace fps::ui

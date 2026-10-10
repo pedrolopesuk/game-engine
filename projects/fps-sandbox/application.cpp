@@ -16,6 +16,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "engine/ui/game-ui.hpp"
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
@@ -96,15 +97,6 @@ StarterProject loadStarterProject(const std::filesystem::path &manifest) {
         throw std::runtime_error(
             "starter project asset root or startup scene is missing/outside project");
     return {assetRoot, sceneFile};
-}
-
-std::vector<renderer::HudTextLine> menuHudLines(const renderer::VideoMenu &menu, bool open) {
-    std::vector<renderer::HudTextLine> lines;
-    if (!open)
-        return lines;
-    for (const auto &line : menu.lines())
-        lines.push_back({line.text, line.selected});
-    return lines;
 }
 
 std::vector<scene::Entity> resolveScene(resources::ResourceManager &resources,
@@ -188,9 +180,17 @@ void runApplication(const ApplicationOptions &options) {
         // Load the default data-driven action map.
         auto actionsPath = project.assets / "input-actions.fpsinput";
         std::vector<input::ActionMapError> amapErrors;
+        // Gameplay action names; the game UI routes their presses to the game-mode graph.
+        std::vector<std::string> gameplayActionNames;
         if (std::filesystem::exists(actionsPath)) {
             const auto actionMap = input::loadActionMap(actionsPath, amapErrors);
             inputManager.registerContext("gameplay", 100, actionMap);
+            // Menu navigation actions (ui-up, ui-accept, ...) are read only while a widget owns
+            // input.
+            inputManager.registerContext("ui", 200, actionMap);
+            if (const auto *gameplayContext = actionMap.findContext("gameplay"))
+                for (const auto &action : gameplayContext->actions)
+                    gameplayActionNames.push_back(action.name);
         } else {
             log.warning("subsystem=input event=action-map-missing path=" + actionsPath.string());
         }
@@ -199,12 +199,21 @@ void runApplication(const ApplicationOptions &options) {
         inputManager.pushContext("gameplay");
         // Mirror initial window focus into the input manager.
         inputManager.pushEvent(input::FocusEvent{window.input().focused()});
-        // Wire the Window's engine InputEvent sink to the manager.
+        // Wire the Window's engine InputEvent sink to the manager; the game UI also needs the
+        // primary mouse button state, which actions do not expose.
+        struct InputRouter {
+            input::InputManager *manager = nullptr;
+            bool primaryDown = false;
+        } inputRouter{&inputManager, false};
         window.setInputEventSink(
             [](void *ctx, const input::InputEvent &e) {
-                static_cast<input::InputManager *>(ctx)->pushEvent(e);
+                auto &router = *static_cast<InputRouter *>(ctx);
+                if (const auto *button = std::get_if<input::MouseButtonEvent>(&e);
+                    button && button->button == 1)
+                    router.primaryDown = button->down;
+                router.manager->pushEvent(e);
             },
-            &inputManager);
+            &inputRouter);
         // Load user rebinding overrides from outside project assets.
         const auto userSettingsPath = platform::executableDirectory().parent_path() /
                                       "user-settings" / "input-rebinding.fpsinput";
@@ -518,41 +527,13 @@ void runApplication(const ApplicationOptions &options) {
         std::array<std::array<float, 4>, 3> targetTints{};
         float hitMarker = 0;
         std::uint64_t lastKills = 0;
-        // In-game video settings menu (Esc): the key sink queues arrows, Enter and Escape; the
-        // frame loop feeds them to the menu model while it is open.
-        struct MenuInput {
-            std::vector<renderer::MenuKey> keys;
-            bool toggle = false;
-            bool escapeDown = false;
-        } menuInput;
-        window.setKeySink(
-            [](void *context, std::uint32_t keycode, bool pressed) {
-                auto &input = *static_cast<MenuInput *>(context);
-                constexpr std::uint32_t escape = 0x1b, enter = 0x0d, right = 0x4000004f,
-                                        left = 0x40000050, down = 0x40000051, up = 0x40000052;
-                if (keycode == escape) {
-                    if (pressed && !input.escapeDown)
-                        input.toggle = true;
-                    input.escapeDown = pressed;
-                    return;
-                }
-                if (!pressed)
-                    return;
-                if (keycode == up)
-                    input.keys.push_back(renderer::MenuKey::Up);
-                else if (keycode == down)
-                    input.keys.push_back(renderer::MenuKey::Down);
-                else if (keycode == left)
-                    input.keys.push_back(renderer::MenuKey::Left);
-                else if (keycode == right)
-                    input.keys.push_back(renderer::MenuKey::Right);
-                else if (keycode == enter)
-                    input.keys.push_back(renderer::MenuKey::Confirm);
-            },
-            &menuInput);
-        renderer::VideoMenu videoMenu(videoSettings);
-        bool menuOpen = false;
-        bool pausedByMenu = false;
+        // Game UI (ADR 0055): the pause menu, HUD and every setting screen are `.fpsui` widgets
+        // created by the game-mode graph; the hardcoded Esc menu is gone.
+        std::unique_ptr<ui::GameUi> gameUi;
+        bool uiBlocksInput = false;
+        bool uiCursorShown = true;
+        bool uiCaptured = false;
+        bool requestReturn = false;
         std::uint64_t profileFrames = 0;
         double profileSeconds = 0;
         const bool profile = platform::environmentVariable("FPS_ENGINE_PROFILE").has_value();
@@ -562,11 +543,45 @@ void runApplication(const ApplicationOptions &options) {
                 animationSystem.pause(actor.id, paused);
             for (const auto handle : activeAudio)
                 (void)(paused ? audio.pause(handle) : audio.resume(handle));
-            window.setMouseCaptured(!paused);
             log.info(paused ? "subsystem=game event=paused" : "subsystem=game event=resumed");
-            gameTitle = paused ? "Paused | P: Resume | F: Restart | Q: Return"
-                               : "Playing | P: Pause | F: Restart | Q: Return";
+            gameTitle = paused ? "Paused | Esc: Menu | F: Restart | Q: Return"
+                               : "Playing | Esc: Menu | F: Restart | Q: Return";
         };
+        if (renderer) {
+            ui::GameUiConfig uiConfig;
+            uiConfig.renderer = renderer.get();
+            uiConfig.assetRoot = project.assets;
+            uiConfig.video = &videoSettings;
+            uiConfig.applyVideo = applyVideoSettings;
+            uiConfig.saveVideo = [&]() {
+                const auto failure = renderer::saveVideoSettings(videoSettingsPath, videoSettings);
+                if (!failure.empty())
+                    log.warning("subsystem=video event=settings-save-failed detail=" + failure);
+            };
+            uiConfig.quitGame = [&]() { running = false; };
+            uiConfig.openLevel = [&](const std::string &level) {
+                // The sandbox runs one level: opening it again restarts Play.
+                const auto current =
+                    project.scene.lexically_relative(project.assets.parent_path()).generic_string();
+                if (level != current) {
+                    log.warning("subsystem=ui event=open-level-unsupported level=" + level);
+                    return false;
+                }
+                requestReturn = true;
+                return true;
+            };
+            uiConfig.setGamePaused = [&](bool value) {
+                if (started || !value)
+                    setPaused(value && started);
+            };
+            uiConfig.gamePaused = [&]() { return paused; };
+            uiConfig.log = [&](const std::string &message) {
+                log.info(message);
+                log.flush();
+            };
+            gameUi = std::make_unique<ui::GameUi>(std::move(uiConfig));
+            gameUi->begin();
+        }
         while (running) {
             const auto frame = timing.record(clock.tick());
             titleElapsed += frame.realSeconds;
@@ -619,57 +634,11 @@ void runApplication(const ApplicationOptions &options) {
                     break;
                 }
             }
-            // Esc opens and closes the video settings menu, pausing a running game.
-            if (renderer) {
-                const auto closeMenu = [&]() {
-                    menuOpen = false;
-                    if (pausedByMenu) {
-                        pausedByMenu = false;
-                        setPaused(false);
-                    }
-                    log.info("subsystem=video event=menu-closed");
-                };
-                if (menuInput.toggle) {
-                    menuInput.toggle = false;
-                    if (menuOpen) {
-                        closeMenu();
-                    } else {
-                        menuOpen = true;
-                        videoMenu.setSettings(videoSettings);
-                        videoMenu.clearCloseRequest();
-                        if (started && !paused) {
-                            pausedByMenu = true;
-                            setPaused(true);
-                        }
-                        window.setMouseCaptured(false);
-                        log.info("subsystem=video event=menu-opened");
-                    }
-                    menuInput.keys.clear();
-                }
-                for (const auto key : menuInput.keys) {
-                    if (!menuOpen)
-                        break;
-                    if (videoMenu.handleKey(key)) {
-                        videoSettings = videoMenu.settings();
-                        applyVideoSettings();
-                        const auto failure =
-                            renderer::saveVideoSettings(videoSettingsPath, videoSettings);
-                        if (!failure.empty())
-                            log.warning("subsystem=video event=settings-save-failed detail=" +
-                                        failure);
-                    }
-                    if (videoMenu.closeRequested()) {
-                        videoMenu.clearCloseRequest();
-                        closeMenu();
-                    }
-                }
-                menuInput.keys.clear();
-            }
             // Use the data-driven input manager for Play mode controls.
             auto gameInput = inputManager.buildInputState("gameplay");
             if (renderer) {
                 const auto &startAction = gameInput.action(InputAction::Jump);
-                if (!started && !menuOpen && startAction.pressed) {
+                if (!started && !uiBlocksInput && startAction.pressed) {
                     playStartEntities = runtimeEntities;
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
@@ -740,14 +709,14 @@ void runApplication(const ApplicationOptions &options) {
                     paused = false;
                     lastKills = 0;
                     hitMarker = 0;
-                    window.setMouseCaptured(true);
                     log.info("subsystem=game event=started weapon=" + starterWeapon.weaponId);
                     gameTitle = "Playing " + starterWeapon.displayName +
-                                " | P: Pause | F: Restart | Q: Return";
-                } else if (started && !menuOpen && gameInput.action(InputAction::Pause).pressed) {
-                    setPaused(!paused);
+                                " | Esc: Menu | F: Restart | Q: Return";
                 }
-                if (started && !menuOpen && gameInput.action(InputAction::ReturnToMenu).pressed) {
+                if (started &&
+                    ((!uiBlocksInput && gameInput.action(InputAction::ReturnToMenu).pressed) ||
+                     requestReturn)) {
+                    requestReturn = false;
                     graphRuntime.stop();
                     audio.stopAll();
                     activeAudio.clear();
@@ -892,20 +861,63 @@ void runApplication(const ApplicationOptions &options) {
                 if (started && player)
                     for (const auto &target : playerFrame.targets)
                         targetHealth += static_cast<int>(target.health);
-                renderer->setHud(
-                    {.crosshair = started && player && !paused,
-                     .hitMarkerSeconds = hitMarker,
-                     .reloadProgress = reloadProgress,
-                     .outOfAmmo = started && player && playerFrame.weapon.magazine == 0 &&
-                                  playerFrame.weapon.reserve == 0 && !playerFrame.weapon.reloading,
-                     .magazine = started && player ? playerFrame.weapon.magazine : -1,
-                     .reserve = started && player ? playerFrame.weapon.reserve : -1,
-                     .targetHealth = started && player ? targetHealth : -1,
-                     .playerHealth = started && player ? playerFrame.health : -1,
-                     .menuVisible = menuOpen,
-                     .menuTitle = "VIDEO SETTINGS",
-                     .menuLines = menuHudLines(videoMenu, menuOpen),
-                     .menuFooter = "UP DOWN SELECT  LEFT RIGHT CHANGE  ESC CLOSE"});
+                const renderer::HudState hudState{
+                    .crosshair = started && player && !paused,
+                    .hitMarkerSeconds = hitMarker,
+                    .reloadProgress = reloadProgress,
+                    .outOfAmmo = started && player && playerFrame.weapon.magazine == 0 &&
+                                 playerFrame.weapon.reserve == 0 && !playerFrame.weapon.reloading,
+                    .magazine = started && player ? playerFrame.weapon.magazine : -1,
+                    .reserve = started && player ? playerFrame.weapon.reserve : -1,
+                    .targetHealth = started && player ? targetHealth : -1,
+                    .playerHealth = started && player ? playerFrame.health : -1};
+                if (gameUi) {
+                    gameUi->setHud(hudState, started && player);
+                    ui::GameUiInput uiInput;
+                    if (const auto pointer = window.pointerPosition()) {
+                        uiInput.pointerValid = true;
+                        uiInput.pointerX = pointer->first;
+                        uiInput.pointerY = pointer->second;
+                    }
+                    uiInput.pointerDown = inputRouter.primaryDown;
+                    const auto navPressed = [&](const char *name) {
+                        return inputManager.action("ui", name).pressed;
+                    };
+                    uiInput.navUp = navPressed("ui-up");
+                    uiInput.navDown = navPressed("ui-down");
+                    uiInput.navLeft = navPressed("ui-left");
+                    uiInput.navRight = navPressed("ui-right");
+                    uiInput.navAccept = navPressed("ui-accept");
+                    uiInput.navBack = navPressed("ui-back");
+                    for (const auto &name : gameplayActionNames) {
+                        const auto &state = inputManager.action("gameplay", name);
+                        if (state.pressed)
+                            uiInput.pressedActions.push_back(name);
+                        if (state.released)
+                            uiInput.releasedActions.push_back(name);
+                    }
+                    const auto [windowWidth, windowHeight] = window.pixelSize();
+                    gameUi->update(frame.clampedSeconds, {0, 0, windowWidth, windowHeight},
+                                   uiInput);
+                    gameUi->render(windowWidth, windowHeight);
+                    uiBlocksInput = gameUi->blocksGameInput();
+                    // The UI owns the cursor and mouse capture; apply changes only on transitions
+                    // so Tab (manual capture toggle) keeps working.
+                    const bool wantCursor = !started || gameUi->manager().cursorVisible();
+                    const bool wantCapture = started && !gameUi->manager().cursorVisible();
+                    if (wantCursor != uiCursorShown) {
+                        window.setCursorVisible(wantCursor);
+                        uiCursorShown = wantCursor;
+                    }
+                    if (wantCapture != uiCaptured) {
+                        window.setMouseCaptured(wantCapture);
+                        uiCaptured = wantCapture;
+                    }
+                }
+                // The pixel HUD is only the fallback when no HUD widget was created.
+                renderer->setHud(gameUi && gameUi->hudProvided()
+                                     ? renderer::HudState{.crosshair = false}
+                                     : hudState);
                 if (started && player && !playerFrame.alive)
                     gameTitle = "Defeated | F: Restart | Q: Return";
                 if (started && player)
@@ -1062,6 +1074,8 @@ void runApplication(const ApplicationOptions &options) {
         if (renderer) {
             renderer->finish();
         }
+        if (gameUi)
+            gameUi->end();
         if (player) {
             player.reset();
             log.info("subsystem=physics event=shutdown");

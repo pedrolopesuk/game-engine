@@ -1,0 +1,773 @@
+#include "engine/ui/ui-runtime-internal.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fps::ui {
+
+std::string_view inputModeName(InputMode mode) noexcept {
+    switch (mode) {
+    case InputMode::GameOnly:
+        return "GameOnly";
+    case InputMode::UiOnly:
+        return "UIOnly";
+    case InputMode::GameAndUi:
+        return "GameAndUI";
+    }
+    return "GameOnly";
+}
+
+std::optional<InputMode> parseInputMode(std::string_view name) noexcept {
+    for (const auto mode : {InputMode::GameOnly, InputMode::UiOnly, InputMode::GameAndUi})
+        if (inputModeName(mode) == name)
+            return mode;
+    return std::nullopt;
+}
+
+std::string displayString(const script::Value &value) {
+    return script::toString(value);
+}
+
+float comboItemHeight(const WidgetProps &props) {
+    return props.fontSize * 1.25f + comboItemPadding;
+}
+
+Rect comboPopupRect(const LayoutNode &node, Vec2 viewport) {
+    const float height =
+        comboItemHeight(node.props) * static_cast<float>(node.props.options.size()) +
+        comboPopupPadding * 2;
+    Rect rect{node.rect.x, node.rect.bottom() + 4, node.rect.w, height};
+    if (rect.bottom() > viewport.y && node.rect.y - 4 - height >= 0)
+        rect.y = node.rect.y - 4 - height;
+    return rect;
+}
+
+UiManager::UiManager() : fontPtr(std::make_shared<UiFont>()) {}
+UiManager::~UiManager() = default;
+
+void UiManager::setFont(std::shared_ptr<UiFont> font) {
+    fontPtr = font ? std::move(font) : std::make_shared<UiFont>();
+}
+
+UiManager::Instance *UiManager::find(const std::string &handle) const {
+    const auto found = instances.find(handle);
+    return found == instances.end() ? nullptr : found->second.get();
+}
+
+void UiManager::note(const std::string &message) {
+    if (messages.size() < 256)
+        messages.push_back(message);
+}
+
+// ---- Widgets --------------------------------------------------------------------------------
+
+std::string UiManager::create(const UiAsset &asset, const std::string &assetPath) {
+    auto instance = std::make_unique<Instance>();
+    instance->handle = "W" + std::to_string(nextHandle++);
+    instance->assetPath = assetPath;
+    instance->asset = asset;
+    instance->tree = buildTree(asset.root);
+    if (!asset.graph.empty()) {
+        if (!graphLoader) {
+            note(assetPath + ": no graph loader; graph '" + asset.graph + "' is not running");
+        } else if (const auto text = graphLoader(asset.graph)) {
+            try {
+                const auto graph = script::deserialize(*text);
+                auto bindings = bindingsFactory ? bindingsFactory() : script::Bindings{};
+                auto program = script::compile(graph, bindings);
+                if (!program.valid()) {
+                    for (const auto &diagnostic : program.diagnostics)
+                        if (!diagnostic.warning) {
+                            note(assetPath + ": graph " + asset.graph + " node " +
+                                 std::to_string(diagnostic.nodeId) + ": " + diagnostic.message);
+                            break;
+                        }
+                } else {
+                    instance->graph = std::make_unique<script::Instance>(
+                        std::move(program), script::Limits{}, std::move(bindings));
+                }
+            } catch (const std::exception &error) {
+                note(assetPath + ": graph " + asset.graph + ": " + error.what());
+            }
+        } else {
+            note(assetPath + ": graph '" + asset.graph + "' could not be loaded");
+        }
+    }
+    const auto handle = instance->handle;
+    auto &stored = *instances.emplace(handle, std::move(instance)).first->second;
+    dispatchRaw(stored, "Construct", {});
+    return handle;
+}
+
+bool UiManager::replaceAsset(const std::string &handle, const UiAsset &asset) {
+    auto *instance = find(handle);
+    if (!instance)
+        return false;
+    instance->asset = asset;
+    instance->tree = buildTree(asset.root);
+    return true;
+}
+
+bool UiManager::addToViewport(const std::string &handle, int zOrder) {
+    auto *instance = find(handle);
+    if (!instance)
+        return false;
+    instance->zOrder = zOrder;
+    if (!instance->inViewport) {
+        instance->inViewport = true;
+        instance->stamp = nextOrder++;
+        order.push_back(handle);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](const std::string &a, const std::string &b) {
+        const auto *left = find(a);
+        const auto *right = find(b);
+        if (left->zOrder != right->zOrder)
+            return left->zOrder < right->zOrder;
+        return left->stamp < right->stamp;
+    });
+    return true;
+}
+
+bool UiManager::removeFromParent(const std::string &handle) {
+    auto *instance = find(handle);
+    if (!instance || !instance->inViewport)
+        return false;
+    instance->inViewport = false;
+    std::erase(order, handle);
+    if (hoverHandle == handle) {
+        hoverHandle.clear();
+        hoverNode = -1;
+    }
+    if (pressedHandle == handle) {
+        pressedHandle.clear();
+        pressedNode = -1;
+    }
+    if (focusHandle == handle) {
+        focusHandle.clear();
+        focusNode = -1;
+    }
+    if (popupHandle == handle)
+        closePopup();
+    dispatchRaw(*instance, "Destruct", {});
+    return true;
+}
+
+void UiManager::destroy(const std::string &handle) {
+    if (!find(handle))
+        return;
+    (void)removeFromParent(handle);
+    pendingDestroy.push_back(handle);
+}
+
+void UiManager::flushDestroy() {
+    for (const auto &handle : pendingDestroy)
+        instances.erase(handle);
+    pendingDestroy.clear();
+}
+
+bool UiManager::exists(const std::string &handle) const {
+    return find(handle) != nullptr;
+}
+
+bool UiManager::inViewport(const std::string &handle) const {
+    const auto *instance = find(handle);
+    return instance && instance->inViewport;
+}
+
+std::vector<std::string> UiManager::viewportHandles() const {
+    return order;
+}
+
+const std::string &UiManager::assetPathOf(const std::string &handle) const {
+    static const std::string empty;
+    const auto *instance = find(handle);
+    return instance ? instance->assetPath : empty;
+}
+
+// ---- Properties -----------------------------------------------------------------------------
+
+namespace {
+LayoutNode *nodeNamed(UiManager::Instance *instance, const std::string &widget) {
+    if (!instance)
+        return nullptr;
+    const int index = instance->tree.find(widget);
+    return index < 0 ? nullptr : &instance->tree.nodes[static_cast<std::size_t>(index)];
+}
+} // namespace
+
+bool UiManager::setText(const std::string &handle, const std::string &widget,
+                        const std::string &text) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node)
+        return false;
+    node->props.text = text;
+    node->displayText = text;
+    return true;
+}
+
+bool UiManager::setVisibility(const std::string &handle, const std::string &widget,
+                              Visibility value) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node)
+        return false;
+    node->props.visibility = value;
+    return true;
+}
+
+bool UiManager::setEnabled(const std::string &handle, const std::string &widget, bool enabled) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node)
+        return false;
+    node->props.enabled = enabled;
+    return true;
+}
+
+bool UiManager::setValue(const std::string &handle, const std::string &widget, float value) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node ||
+        (node->props.type != WidgetType::Slider && node->props.type != WidgetType::ProgressBar))
+        return false;
+    node->props.value = node->props.type == WidgetType::Slider
+                            ? std::clamp(value, node->props.minValue, node->props.maxValue)
+                            : std::clamp(value, 0.0f, 1.0f);
+    return true;
+}
+
+bool UiManager::setChecked(const std::string &handle, const std::string &widget, bool checked) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node || node->props.type != WidgetType::CheckBox)
+        return false;
+    node->props.checked = checked;
+    return true;
+}
+
+bool UiManager::setSelectedIndex(const std::string &handle, const std::string &widget, int index) {
+    auto *node = nodeNamed(find(handle), widget);
+    if (!node || node->props.type != WidgetType::ComboBox || node->props.options.empty())
+        return false;
+    node->props.selectedIndex =
+        std::clamp(index, 0, static_cast<int>(node->props.options.size()) - 1);
+    return true;
+}
+
+std::optional<std::string> UiManager::text(const std::string &handle,
+                                           const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<std::string>(node->displayText) : std::nullopt;
+}
+
+std::optional<float> UiManager::value(const std::string &handle, const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<float>(node->props.value) : std::nullopt;
+}
+
+std::optional<bool> UiManager::checked(const std::string &handle, const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<bool>(node->props.checked) : std::nullopt;
+}
+
+std::optional<int> UiManager::selectedIndex(const std::string &handle,
+                                            const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<int>(node->props.selectedIndex) : std::nullopt;
+}
+
+std::optional<Visibility> UiManager::visibility(const std::string &handle,
+                                                const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<Visibility>(node->props.visibility) : std::nullopt;
+}
+
+std::optional<Rect> UiManager::widgetRect(const std::string &handle,
+                                          const std::string &widget) const {
+    const auto *instance = find(handle);
+    const auto *node = nodeNamed(const_cast<Instance *>(instance), widget);
+    if (!node)
+        return std::nullopt;
+    const float s = instance->scale;
+    return Rect{node->rect.x * s, node->rect.y * s, node->rect.w * s, node->rect.h * s};
+}
+
+std::string UiManager::pick(const std::string &handle, float x, float y) const {
+    const auto *instance = find(handle);
+    if (!instance || instance->tree.nodes.empty())
+        return {};
+    const int hit = pickWidget(instance->tree, x / instance->scale, y / instance->scale);
+    return hit < 0 ? std::string() : instance->tree.nodes[static_cast<std::size_t>(hit)].props.name;
+}
+
+float UiManager::scaleOf(const std::string &handle) const {
+    const auto *instance = find(handle);
+    return instance ? instance->scale : 1.0f;
+}
+
+std::string UiManager::focusedWidget() const {
+    const auto *instance = find(focusHandle);
+    if (!instance || focusNode < 0 ||
+        static_cast<std::size_t>(focusNode) >= instance->tree.nodes.size())
+        return {};
+    return instance->tree.nodes[static_cast<std::size_t>(focusNode)].props.name;
+}
+
+// ---- Variables and bindings -----------------------------------------------------------------
+
+void UiManager::setGlobal(const std::string &name, script::Value value) {
+    globals[name] = std::move(value);
+}
+
+const script::Value *UiManager::global(const std::string &name) const {
+    const auto found = globals.find(name);
+    return found == globals.end() ? nullptr : &found->second;
+}
+
+std::string UiManager::interpolate(const std::string &handle, const std::string &format) const {
+    if (format.find('{') == std::string::npos)
+        return format;
+    const auto *instance = find(handle);
+    std::string result;
+    for (std::size_t i = 0; i < format.size(); ++i) {
+        if (format[i] != '{') {
+            result += format[i];
+            continue;
+        }
+        const auto close = format.find('}', i);
+        if (close == std::string::npos) {
+            result += format.substr(i);
+            break;
+        }
+        const auto name = format.substr(i + 1, close - i - 1);
+        const script::Value *found = nullptr;
+        if (instance && instance->graph) {
+            const auto &variables = instance->graph->variables();
+            if (const auto variable = variables.find(name); variable != variables.end())
+                found = &variable->second;
+        }
+        if (!found)
+            found = global(name);
+        if (found)
+            result += displayString(*found);
+        i = close;
+    }
+    return result;
+}
+
+void UiManager::applyBindings(Instance &instance) {
+    const auto resolve = [&](const std::string &name) -> const script::Value * {
+        if (instance.graph) {
+            const auto &variables = instance.graph->variables();
+            if (const auto variable = variables.find(name); variable != variables.end())
+                return &variable->second;
+        }
+        return global(name);
+    };
+    for (std::size_t index = 0; index < instance.tree.nodes.size(); ++index) {
+        auto &node = instance.tree.nodes[index];
+        auto &p = node.props;
+        if (p.type == WidgetType::Text || p.type == WidgetType::CheckBox)
+            node.displayText = interpolate(instance.handle, p.text);
+        const bool interacting =
+            static_cast<int>(index) == pressedNode && instance.handle == pressedHandle;
+        for (const auto &binding : p.bindings) {
+            const auto equals = binding.find('=');
+            if (equals == std::string::npos)
+                continue;
+            const auto property = binding.substr(0, equals);
+            const auto *value = resolve(binding.substr(equals + 1));
+            if (!value)
+                continue;
+            if (property == "visibility") {
+                if (const auto *name = std::get_if<std::string>(value);
+                    name && parseVisibility(*name))
+                    p.visibility = *parseVisibility(*name);
+                else
+                    p.visibility =
+                        script::toBool(*value) ? Visibility::Visible : Visibility::Collapsed;
+            } else if (property == "enabled") {
+                p.enabled = script::toBool(*value);
+            } else if (property == "checked" && p.type == WidgetType::CheckBox) {
+                if (!interacting)
+                    p.checked = script::toBool(*value);
+            } else if ((property == "percent" && p.type == WidgetType::ProgressBar) ||
+                       (property == "value" && p.type == WidgetType::Slider)) {
+                if (!interacting) {
+                    const float number = static_cast<float>(script::toDouble(*value));
+                    p.value = p.type == WidgetType::ProgressBar
+                                  ? std::clamp(number, 0.0f, 1.0f)
+                                  : std::clamp(number, p.minValue, p.maxValue);
+                }
+            } else if (property == "selected" && p.type == WidgetType::ComboBox &&
+                       !p.options.empty() &&
+                       !(&instance == find(popupHandle) && static_cast<int>(index) == popupNode)) {
+                if (const auto *label = std::get_if<std::string>(value)) {
+                    const auto option = std::find(p.options.begin(), p.options.end(), *label);
+                    if (option != p.options.end())
+                        p.selectedIndex = static_cast<int>(option - p.options.begin());
+                } else {
+                    p.selectedIndex = std::clamp(static_cast<int>(script::toInteger(*value)), 0,
+                                                 static_cast<int>(p.options.size()) - 1);
+                }
+            }
+        }
+    }
+}
+
+// ---- Events ---------------------------------------------------------------------------------
+
+std::string UiManager::resolveHandle(const std::string &handle) const {
+    return handle == "Self" && !currentHandle.empty() ? currentHandle : handle;
+}
+
+void UiManager::dispatchRaw(Instance &instance, const std::string &event,
+                            std::vector<script::Value> arguments) {
+    UiEventRecord record{instance.handle, event, arguments, false};
+    const auto outerHandle = currentHandle;
+    currentHandle = instance.handle;
+    if (instance.graph) {
+        record.handled = instance.graph->emit(event, arguments);
+        const auto &lines = instance.graph->logs();
+        for (; instance.logCursor < lines.size(); ++instance.logCursor)
+            if (logLines.size() < 256)
+                logLines.push_back(lines[instance.logCursor]);
+        if (!instance.graph->failure().empty() && !instance.failureReported) {
+            instance.failureReported = true;
+            note(instance.assetPath + ": event " + event + ": " + instance.graph->failure());
+        }
+    }
+    currentHandle = outerHandle;
+    if (event != "Tick") {
+        if (eventLog.size() >= 256)
+            eventLog.erase(eventLog.begin(), eventLog.begin() + 128);
+        eventLog.push_back(std::move(record));
+    }
+}
+
+void UiManager::dispatch(Instance &instance, int node, std::string_view event,
+                         std::vector<script::Value> arguments) {
+    const auto &name = instance.tree.nodes[static_cast<std::size_t>(node)].props.name;
+    dispatchRaw(instance, name + "." + std::string(event), std::move(arguments));
+}
+
+bool UiManager::fire(const std::string &handle, const std::string &event,
+                     const std::vector<script::Value> &arguments) {
+    auto *instance = find(handle);
+    if (!instance)
+        return false;
+    dispatchRaw(*instance, event, arguments);
+    return true;
+}
+
+void UiManager::broadcast(const std::string &event, const std::vector<script::Value> &arguments) {
+    const auto handles = order;
+    for (const auto &handle : handles)
+        if (auto *instance = find(handle); instance && instance->inViewport)
+            dispatchRaw(*instance, event, arguments);
+}
+
+// ---- Interaction ----------------------------------------------------------------------------
+
+bool UiManager::capturesNavigation() const {
+    if (mode_ == InputMode::GameOnly)
+        return false;
+    for (const auto &handle : order)
+        if (const auto *instance = find(handle);
+            instance && !focusableNodes(instance->tree).empty())
+            return true;
+    return false;
+}
+
+void UiManager::closePopup() {
+    popupHandle.clear();
+    popupNode = -1;
+}
+
+void UiManager::changeSlider(Instance &instance, int node, float value) {
+    auto &p = instance.tree.nodes[static_cast<std::size_t>(node)].props;
+    value = std::clamp(value, p.minValue, p.maxValue);
+    if (p.stepSize > 0)
+        value = std::clamp(p.minValue + std::round((value - p.minValue) / p.stepSize) * p.stepSize,
+                           p.minValue, p.maxValue);
+    if (value == p.value)
+        return;
+    p.value = value;
+    dispatch(instance, node, "OnValueChanged", {static_cast<double>(value)});
+}
+
+void UiManager::selectOption(Instance &instance, int node, int index) {
+    auto &p = instance.tree.nodes[static_cast<std::size_t>(node)].props;
+    if (p.options.empty())
+        return;
+    index = std::clamp(index, 0, static_cast<int>(p.options.size()) - 1);
+    if (index == p.selectedIndex)
+        return;
+    p.selectedIndex = index;
+    dispatch(instance, node, "OnSelectionChanged",
+             {static_cast<std::int64_t>(index), p.options[static_cast<std::size_t>(index)]});
+}
+
+void UiManager::activate(Instance &instance, int node) {
+    auto &p = instance.tree.nodes[static_cast<std::size_t>(node)].props;
+    if (!p.enabled)
+        return;
+    switch (p.type) {
+    case WidgetType::Button:
+        dispatch(instance, node, "OnClicked", {});
+        break;
+    case WidgetType::CheckBox:
+        p.checked = !p.checked;
+        dispatch(instance, node, "OnCheckStateChanged", {p.checked});
+        break;
+    case WidgetType::ComboBox:
+        popupHandle = instance.handle;
+        popupNode = node;
+        popupHighlight = p.selectedIndex;
+        break;
+    default:
+        break;
+    }
+}
+
+void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
+    (void)viewport;
+    const bool down = input.pointerDown;
+    const bool pressEdge = down && !wasDown;
+    const bool releaseEdge = !down && wasDown;
+    wasDown = down;
+
+    const bool moved = input.pointerValid && (std::abs(input.pointerX - lastPointerX) > .5f ||
+                                              std::abs(input.pointerY - lastPointerY) > .5f);
+    if (input.pointerValid) {
+        lastPointerX = input.pointerX;
+        lastPointerY = input.pointerY;
+    }
+
+    // ---- Pointer target ----
+    std::string targetHandle;
+    int targetNode = -1;
+    bool overPopup = false;
+    int popupItem = -1;
+    if (input.pointerValid) {
+        if (auto *popup = find(popupHandle); popup && popupNode >= 0) {
+            const float px = input.pointerX / popup->scale, py = input.pointerY / popup->scale;
+            const auto &combo = popup->tree.nodes[static_cast<std::size_t>(popupNode)];
+            const auto rect = comboPopupRect(combo, popup->layoutViewport);
+            if (rect.contains(px, py)) {
+                overPopup = true;
+                popupItem = std::clamp(static_cast<int>((py - rect.y - comboPopupPadding) /
+                                                        comboItemHeight(combo.props)),
+                                       0, static_cast<int>(combo.props.options.size()) - 1);
+            }
+        }
+        if (!overPopup)
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                auto *instance = find(*it);
+                if (!instance || !instance->inViewport)
+                    continue;
+                const int hit = hitTest(instance->tree, input.pointerX / instance->scale,
+                                        input.pointerY / instance->scale, true);
+                if (hit >= 0) {
+                    targetHandle = instance->handle;
+                    targetNode = hit;
+                    break;
+                }
+            }
+    }
+    overUi = overPopup || targetNode >= 0;
+    if (overPopup)
+        popupHighlight = popupItem;
+
+    // Hover enter/leave.
+    if (targetHandle != hoverHandle || targetNode != hoverNode) {
+        if (auto *old = find(hoverHandle);
+            old && hoverNode >= 0 && static_cast<std::size_t>(hoverNode) < old->tree.nodes.size())
+            dispatch(*old, hoverNode, "OnUnhovered", {});
+        hoverHandle = targetHandle;
+        hoverNode = targetNode;
+        if (auto *now = find(hoverHandle); now && hoverNode >= 0)
+            dispatch(*now, hoverNode, "OnHovered", {});
+    }
+    if (moved && targetNode >= 0 && pressedHandle.empty()) {
+        focusHandle = targetHandle;
+        focusNode = targetNode;
+        focusVisible = false;
+    }
+
+    // ---- Pointer buttons ----
+    if (pressEdge && input.pointerValid) {
+        if (popupNode >= 0) {
+            if (overPopup) {
+                if (auto *popup = find(popupHandle))
+                    selectOption(*popup, popupNode, popupItem);
+            }
+            closePopup();
+        } else if (targetNode >= 0) {
+            auto *instance = find(targetHandle);
+            auto &p = instance->tree.nodes[static_cast<std::size_t>(targetNode)].props;
+            if (p.enabled) {
+                pressedHandle = targetHandle;
+                pressedNode = targetNode;
+                focusHandle = targetHandle;
+                focusNode = targetNode;
+                focusVisible = false;
+                if (p.type == WidgetType::ComboBox)
+                    activate(*instance, targetNode);
+            }
+        }
+    }
+    if (auto *instance = find(pressedHandle);
+        instance && pressedNode >= 0 &&
+        static_cast<std::size_t>(pressedNode) < instance->tree.nodes.size()) {
+        const auto &node = instance->tree.nodes[static_cast<std::size_t>(pressedNode)];
+        if (node.props.type == WidgetType::Slider && down && input.pointerValid) {
+            const float r = sliderHandleRadius;
+            const float span = std::max(1.0f, node.rect.w - 2 * r);
+            const float t =
+                std::clamp((input.pointerX / instance->scale - node.rect.x - r) / span, 0.0f, 1.0f);
+            changeSlider(*instance, pressedNode,
+                         node.props.minValue + t * (node.props.maxValue - node.props.minValue));
+        }
+    }
+    if (releaseEdge || (!down && !pressedHandle.empty())) {
+        if (auto *instance = find(pressedHandle);
+            instance && pressedNode >= 0 &&
+            static_cast<std::size_t>(pressedNode) < instance->tree.nodes.size()) {
+            const auto type =
+                instance->tree.nodes[static_cast<std::size_t>(pressedNode)].props.type;
+            if (pressedHandle == hoverHandle && pressedNode == hoverNode &&
+                (type == WidgetType::Button || type == WidgetType::CheckBox))
+                activate(*instance, pressedNode);
+        }
+        pressedHandle.clear();
+        pressedNode = -1;
+    }
+
+    // ---- Keyboard / gamepad navigation ----
+    const bool anyNav =
+        input.up || input.down || input.left || input.right || input.accept || input.back;
+    if (!anyNav)
+        return;
+    focusVisible = true;
+    if (popupNode >= 0) {
+        auto *popup = find(popupHandle);
+        if (!popup) {
+            closePopup();
+            return;
+        }
+        const int count = static_cast<int>(
+            popup->tree.nodes[static_cast<std::size_t>(popupNode)].props.options.size());
+        if (input.up)
+            popupHighlight = std::max(0, popupHighlight - 1);
+        if (input.down)
+            popupHighlight = std::min(count - 1, popupHighlight + 1);
+        if (input.accept) {
+            selectOption(*popup, popupNode, popupHighlight);
+            closePopup();
+        }
+        if (input.back)
+            closePopup();
+        return;
+    }
+    auto *focused = find(focusHandle);
+    if (!focused || !focused->inViewport || focusNode < 0 ||
+        static_cast<std::size_t>(focusNode) >= focused->tree.nodes.size()) {
+        focused = nullptr;
+        for (auto it = order.rbegin(); it != order.rend() && !focused; ++it) {
+            auto *instance = find(*it);
+            if (!instance)
+                continue;
+            if (const auto candidates = focusableNodes(instance->tree); !candidates.empty()) {
+                focused = instance;
+                focusHandle = instance->handle;
+                focusNode = candidates.front();
+            }
+        }
+        if (focused && (input.up || input.down || input.left || input.right))
+            return; // the first press only shows where focus starts
+    }
+    if (!focused) {
+        if (input.back)
+            for (auto it = order.rbegin(); it != order.rend(); ++it)
+                if (auto *instance = find(*it); instance && instance->graph) {
+                    dispatchRaw(*instance, "Back", {});
+                    break;
+                }
+        return;
+    }
+    const int direction = input.up ? 0 : input.down ? 1 : input.left ? 2 : input.right ? 3 : -1;
+    if (direction >= 0) {
+        const auto type = focused->tree.nodes[static_cast<std::size_t>(focusNode)].props.type;
+        const auto &p = focused->tree.nodes[static_cast<std::size_t>(focusNode)].props;
+        if (type == WidgetType::Slider && (direction == 2 || direction == 3)) {
+            const float step = p.stepSize > 0 ? p.stepSize : (p.maxValue - p.minValue) / 20;
+            changeSlider(*focused, focusNode, p.value + (direction == 3 ? step : -step));
+        } else if (type == WidgetType::ComboBox && (direction == 2 || direction == 3)) {
+            selectOption(*focused, focusNode, p.selectedIndex + (direction == 3 ? 1 : -1));
+        } else {
+            focusNode = navigate(focused->tree, focusNode, direction);
+        }
+    }
+    if (input.accept)
+        activate(*focused, focusNode);
+    if (input.back) {
+        for (auto it = order.rbegin(); it != order.rend(); ++it)
+            if (auto *instance = find(*it); instance && instance->graph) {
+                dispatchRaw(*instance, "Back", {});
+                break;
+            }
+    }
+}
+
+void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFrame &input) {
+    const auto handles = order;
+    auto &font = *fontPtr;
+    for (const auto &handle : handles) {
+        auto *instance = find(handle);
+        if (!instance || !instance->inViewport)
+            continue;
+        instance->scale =
+            dpiScaleFor(viewportPixels.x, viewportPixels.y, instance->asset.designSize) * userScale;
+        const float scale = instance->scale;
+        if (!design)
+            applyBindings(*instance);
+        LayoutServices services;
+        services.measureText = [&font, scale](std::string_view text, float fontSize,
+                                              float wrapWidth) {
+            const int px = UiFont::clampPixelSize(fontSize * scale);
+            const auto lines = font.wrap(text, px, wrapWidth * scale);
+            float width = 0;
+            for (const auto &line : lines)
+                width = std::max(width, font.measure(line, px));
+            return Vec2{width / scale,
+                        font.lineHeight(px) * static_cast<float>(lines.size()) / scale};
+        };
+        services.imageSize = [this](const std::string &path) -> Vec2 {
+            if (path.empty() || !imageLoader)
+                return {};
+            auto &font = *fontPtr;
+            if (const auto *entry = font.findImage(path))
+                return {static_cast<float>(entry->width), static_cast<float>(entry->height)};
+            std::uint32_t width = 0, height = 0;
+            std::vector<std::uint8_t> rgba;
+            if (!imageLoader(path, width, height, rgba) || width == 0 || height == 0 ||
+                rgba.size() != static_cast<std::size_t>(width) * height * 4) {
+                font.image(path, 0, 0, {}); // negative cache: do not reload every frame
+                return {};
+            }
+            const auto &entry = font.image(path, width, height, rgba);
+            return {static_cast<float>(entry.width), static_cast<float>(entry.height)};
+        };
+        instance->layoutViewport = {viewportPixels.x / scale, viewportPixels.y / scale};
+        computeLayout(instance->tree, instance->layoutViewport, services);
+    }
+    if (!design)
+        processInput(viewportPixels, input);
+    for (const auto &handle : handles) {
+        auto *instance = find(handle);
+        if (!instance || !instance->inViewport || !instance->graph)
+            continue;
+        (void)instance->graph->advance(deltaSeconds);
+        dispatchRaw(*instance, "Tick", {deltaSeconds});
+    }
+    flushDestroy();
+}
+
+} // namespace fps::ui

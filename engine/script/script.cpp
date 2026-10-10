@@ -5,10 +5,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -185,6 +188,69 @@ Type typeOf(const Value &value) {
         value);
 }
 
+std::string toString(const Value &value) {
+    return std::visit(
+        [](const auto &item) -> std::string {
+            using T = std::decay_t<decltype(item)>;
+            if constexpr (std::is_same_v<T, bool>)
+                return item ? "true" : "false";
+            else if constexpr (std::is_same_v<T, std::string>)
+                return item;
+            else if constexpr (std::is_same_v<T, core::Vec3>) {
+                std::ostringstream out;
+                out << item.x << ' ' << item.y << ' ' << item.z;
+                return out.str();
+            } else if constexpr (std::is_same_v<T, double>) {
+                char buffer[64]{};
+                std::snprintf(buffer, sizeof buffer, "%.3f", item);
+                std::string text = buffer;
+                while (!text.empty() && text.back() == '0')
+                    text.pop_back();
+                if (!text.empty() && text.back() == '.')
+                    text.pop_back();
+                return text.empty() ? "0" : text;
+            } else
+                return std::to_string(item);
+        },
+        value);
+}
+
+double toDouble(const Value &value, double fallback) {
+    if (const auto *real = std::get_if<double>(&value))
+        return *real;
+    if (const auto *integer = std::get_if<std::int64_t>(&value))
+        return static_cast<double>(*integer);
+    if (const auto *boolean = std::get_if<bool>(&value))
+        return *boolean ? 1 : 0;
+    if (const auto *text = std::get_if<std::string>(&value)) {
+        char *end = nullptr;
+        const double parsed = std::strtod(text->c_str(), &end);
+        if (end != text->c_str())
+            return parsed;
+    }
+    return fallback;
+}
+
+bool toBool(const Value &value, bool fallback) {
+    if (const auto *boolean = std::get_if<bool>(&value))
+        return *boolean;
+    if (const auto *text = std::get_if<std::string>(&value))
+        return *text == "true" || *text == "1";
+    if (std::holds_alternative<double>(value) || std::holds_alternative<std::int64_t>(value))
+        return toDouble(value) != 0;
+    return fallback;
+}
+
+std::int64_t toInteger(const Value &value, std::int64_t fallback) {
+    if (const auto *integer = std::get_if<std::int64_t>(&value))
+        return *integer;
+    if (std::holds_alternative<double>(value) || std::holds_alternative<bool>(value) ||
+        std::holds_alternative<std::string>(value))
+        return static_cast<std::int64_t>(
+            std::llround(toDouble(value, static_cast<double>(fallback))));
+    return fallback;
+}
+
 void Bindings::addFunction(std::string name, Function signature, NativeFunction function) {
     if (name.empty() || !function || signatures.contains(name))
         throw std::invalid_argument("invalid or duplicate native script function");
@@ -232,7 +298,8 @@ Program compile(const Graph &graph, const Bindings &bindings) {
         }
         nodes.emplace(node.id, &node);
         indices[node.id] = result.instructions.size();
-        result.instructions.push_back({node.op, node.id, node.name, {}, node.value});
+        result.instructions.push_back(
+            {node.op, node.id, node.name, {}, node.value, node.arguments, node.result});
     }
     std::map<std::string, Type, std::less<>> variableTypes;
     for (const auto &variable : graph.variables) {
@@ -281,19 +348,75 @@ Program compile(const Graph &graph, const Bindings &bindings) {
                 {id, false, "unknown native function '" + node->name + "'"});
         if (node->op == Op::EmitEvent && !bindings.event(node->name))
             result.diagnostics.push_back({id, false, "unknown native event '" + node->name + "'"});
+        // Statically known type of an argument; nullopt for event payloads (checked at run time).
+        const auto argumentType = [&](const Argument &argument) -> std::optional<Type> {
+            if (argument.kind == Argument::Kind::Literal)
+                return typeOf(argument.literal);
+            if (argument.kind == Argument::Kind::Variable) {
+                const auto found = variableTypes.find(argument.variable);
+                if (found == variableTypes.end())
+                    return std::nullopt;
+                return found->second;
+            }
+            return std::nullopt;
+        };
+        for (const auto &argument : node->arguments)
+            if (argument.kind == Argument::Kind::Variable &&
+                !variableTypes.contains(argument.variable))
+                result.diagnostics.push_back(
+                    {id, false,
+                     "argument references unknown variable '" + argument.variable + "'"});
         if ((node->op == Op::SetVariable || node->op == Op::Add) &&
             !variableTypes.contains(node->name))
             result.diagnostics.push_back({id, false, "unknown variable '" + node->name + "'"});
-        else if (node->op == Op::SetVariable && typeOf(node->value) != variableTypes.at(node->name))
-            result.diagnostics.push_back(
-                {id, false, "set value type does not match variable '" + node->name + "'"});
-        else if (node->op == Op::Add &&
-                 (typeOf(node->value) != variableTypes.at(node->name) ||
-                  (typeOf(node->value) != Type::Integer && typeOf(node->value) != Type::Float)))
+        else if (node->op == Op::SetVariable) {
+            const auto given = node->arguments.empty() ? std::optional<Type>(typeOf(node->value))
+                                                       : argumentType(node->arguments.front());
+            if (given && *given != variableTypes.at(node->name))
+                result.diagnostics.push_back(
+                    {id, false, "set value type does not match variable '" + node->name + "'"});
+        } else if (node->op == Op::Add &&
+                   (typeOf(node->value) != variableTypes.at(node->name) ||
+                    (typeOf(node->value) != Type::Integer && typeOf(node->value) != Type::Float)))
             result.diagnostics.push_back(
                 {id, false, "add requires a matching integer/float variable '" + node->name + "'"});
-        if (node->op == Op::Branch && !std::holds_alternative<bool>(node->value))
-            result.diagnostics.push_back({id, false, "branch condition must be bool"});
+        if (node->op == Op::Branch) {
+            const auto given = node->arguments.empty() ? std::optional<Type>(typeOf(node->value))
+                                                       : argumentType(node->arguments.front());
+            if (given && *given != Type::Boolean)
+                result.diagnostics.push_back({id, false, "branch condition must be bool"});
+        }
+        if (node->op == Op::Call) {
+            if (const auto *signature = bindings.function(node->name)) {
+                if (node->arguments.size() != signature->inputs.size())
+                    result.diagnostics.push_back({id, false,
+                                                  "'" + node->name + "' takes " +
+                                                      std::to_string(signature->inputs.size()) +
+                                                      " arguments, the node supplies " +
+                                                      std::to_string(node->arguments.size())});
+                else
+                    for (std::size_t i = 0; i < node->arguments.size(); ++i) {
+                        const auto given = argumentType(node->arguments[i]);
+                        if (given && *given != signature->inputs[i])
+                            result.diagnostics.push_back({id, false,
+                                                          "argument " + std::to_string(i) +
+                                                              " of '" + node->name +
+                                                              "' has the wrong type"});
+                    }
+                if (!node->result.empty()) {
+                    if (signature->outputs.empty())
+                        result.diagnostics.push_back(
+                            {id, false, "'" + node->name + "' returns nothing to store"});
+                    else if (!variableTypes.contains(node->result))
+                        result.diagnostics.push_back(
+                            {id, false, "unknown result variable '" + node->result + "'"});
+                    else if (variableTypes.at(node->result) != signature->outputs.front())
+                        result.diagnostics.push_back(
+                            {id, false,
+                             "result variable '" + node->result + "' has the wrong type"});
+                }
+            }
+        }
         if (node->op == Op::Delay &&
             (!std::holds_alternative<double>(node->value) ||
              !std::isfinite(std::get<double>(node->value)) || std::get<double>(node->value) < 0))
@@ -370,18 +493,40 @@ std::string serialize(const Graph &graph) {
         for (const auto &pin : node.pins)
             out << ' ' << std::quoted(pin.name) << ' ' << typeName(pin.type) << ' ' << pin.output
                 << ' ' << pin.required;
-        out << '\n';
+        out << ' ' << node.arguments.size();
+        for (const auto &argument : node.arguments) {
+            if (argument.kind == Argument::Kind::Literal)
+                out << " lit " << typeName(typeOf(argument.literal)) << ' '
+                    << std::quoted(encodeValue(argument.literal));
+            else if (argument.kind == Argument::Kind::Variable)
+                out << " var " << std::quoted(argument.variable);
+            else
+                out << " event " << argument.index;
+        }
+        out << ' ' << std::quoted(node.result) << '\n';
     }
     for (const auto &link : graph.links)
         out << "link " << link.fromNode << ' ' << std::quoted(link.fromPin) << ' ' << link.toNode
             << ' ' << std::quoted(link.toPin) << '\n';
-    return "fps-graph 1\n" + out.str();
+    return "fps-graph 2\n" + out.str();
 }
 
 Graph deserialize(std::string_view text) {
     if (text.size() > 4 * 1024 * 1024)
         throw std::runtime_error("graph exceeds 4 MiB limit");
-    const auto migrated = scene::migrateVersionedDocument(text, "fps-graph", 1, {});
+    // v1 nodes carry no arguments and no result variable: append `0 ""` to every node line.
+    const std::vector<scene::DocumentMigration> migrations{{1, [](std::string_view document) {
+                                                                std::istringstream in{
+                                                                    std::string(document)};
+                                                                std::string line, result;
+                                                                while (std::getline(in, line)) {
+                                                                    if (line.rfind("node ", 0) == 0)
+                                                                        line += " 0 \"\"";
+                                                                    result += line + '\n';
+                                                                }
+                                                                return result;
+                                                            }}};
+    const auto migrated = scene::migrateVersionedDocument(text, "fps-graph", 2, migrations);
     const auto newline = migrated.find('\n');
     std::istringstream in(migrated.substr(newline + 1));
     Graph graph;
@@ -437,6 +582,34 @@ Graph deserialize(std::string_view text) {
                 pin.type = parseType(type);
                 item.pins.push_back(std::move(pin));
             }
+            std::size_t argumentCount{};
+            if (!(row >> argumentCount) || argumentCount > 32)
+                throw std::runtime_error("malformed node arguments");
+            for (std::size_t i = 0; i < argumentCount; ++i) {
+                Argument argument;
+                std::string argumentKind;
+                if (!(row >> argumentKind))
+                    throw std::runtime_error("malformed node argument");
+                if (argumentKind == "lit") {
+                    std::string literalType, literal;
+                    if (!(row >> literalType >> std::quoted(literal)))
+                        throw std::runtime_error("malformed literal argument");
+                    argument.kind = Argument::Kind::Literal;
+                    argument.literal = decodeValue(parseType(literalType), literal);
+                } else if (argumentKind == "var") {
+                    argument.kind = Argument::Kind::Variable;
+                    if (!(row >> std::quoted(argument.variable)))
+                        throw std::runtime_error("malformed variable argument");
+                } else if (argumentKind == "event") {
+                    argument.kind = Argument::Kind::EventArg;
+                    if (!(row >> argument.index) || argument.index > 16)
+                        throw std::runtime_error("malformed event argument");
+                } else
+                    throw std::runtime_error("unknown argument kind '" + argumentKind + "'");
+                item.arguments.push_back(std::move(argument));
+            }
+            if (!(row >> std::quoted(item.result)))
+                throw std::runtime_error("malformed node result variable");
             graph.nodes.push_back(std::move(item));
         } else if (kind == "link") {
             Link item;
@@ -492,12 +665,17 @@ bool Instance::emit(std::string_view eventName, const std::vector<Value> &argume
         }
     }
     bool found = false;
+    const auto outer = std::move(eventArguments);
+    eventArguments = arguments;
     for (std::size_t i = 0; i < code.instructions.size(); ++i)
         if (code.instructions[i].op == Op::Event && code.instructions[i].name == eventName) {
             found = true;
-            if (!execute(i))
+            if (!execute(i)) {
+                eventArguments = outer;
                 return false;
+            }
         }
+    eventArguments = outer;
     return found;
 }
 bool Instance::advance(double seconds) {
@@ -518,11 +696,16 @@ bool Instance::advance(double seconds) {
         }
         return false;
     });
+    const auto outer = std::move(eventArguments);
+    eventArguments.clear();
     for (const auto &[wake, entry] : ready) {
         (void)wake;
-        if (!execute(entry))
+        if (!execute(entry)) {
+            eventArguments = outer;
             return false;
+        }
     }
+    eventArguments = outer;
     return true;
 }
 const std::map<std::string, Value, std::less<>> &Instance::variables() const {
@@ -533,6 +716,31 @@ const std::vector<std::string> &Instance::logs() const {
 }
 const std::string &Instance::failure() const {
     return error;
+}
+
+bool Instance::evaluate(const Argument &argument, Value &out) {
+    switch (argument.kind) {
+    case Argument::Kind::Literal:
+        out = argument.literal;
+        return true;
+    case Argument::Kind::Variable: {
+        const auto found = values.find(argument.variable);
+        if (found == values.end()) {
+            error = "unknown variable '" + argument.variable + "'";
+            return false;
+        }
+        out = found->second;
+        return true;
+    }
+    case Argument::Kind::EventArg:
+        if (argument.index >= eventArguments.size()) {
+            error = "event payload has no argument " + std::to_string(argument.index);
+            return false;
+        }
+        out = eventArguments[argument.index];
+        return true;
+    }
+    return false;
 }
 
 bool Instance::execute(std::size_t entry) {
@@ -562,9 +770,34 @@ bool Instance::execute(std::size_t entry) {
         case Op::Event:
         case Op::Constant:
             break;
-        case Op::SetVariable:
-            values[instruction.name] = instruction.value;
+        case Op::SetVariable: {
+            Value assigned = instruction.value;
+            if (!instruction.arguments.empty() &&
+                !evaluate(instruction.arguments.front(), assigned)) {
+                --depth;
+                return false;
+            }
+            const auto wanted = typeOf(values[instruction.name]);
+            if (typeOf(assigned) != wanted) {
+                // Event payloads arrive as the closest type; coerce between the scalar types.
+                if (wanted == Type::Float && (std::holds_alternative<std::int64_t>(assigned) ||
+                                              std::holds_alternative<bool>(assigned)))
+                    assigned = toDouble(assigned);
+                else if (wanted == Type::Integer && std::holds_alternative<double>(assigned))
+                    assigned = toInteger(assigned);
+                else if (wanted == Type::Boolean && std::holds_alternative<double>(assigned))
+                    assigned = toBool(assigned);
+                else if (wanted == Type::String)
+                    assigned = toString(assigned);
+                else {
+                    error = "set value type does not match variable '" + instruction.name + "'";
+                    --depth;
+                    return false;
+                }
+            }
+            values[instruction.name] = std::move(assigned);
             break;
+        }
         case Op::Add: {
             auto &slot = values[instruction.name];
             if (auto *integer = std::get_if<std::int64_t>(&slot)) {
@@ -592,8 +825,13 @@ bool Instance::execute(std::size_t entry) {
         }
         case Op::Branch:
             if (instruction.successors.size() > 1) {
-                const auto branch = std::holds_alternative<bool>(instruction.value) &&
-                                    std::get<bool>(instruction.value);
+                Value condition = instruction.value;
+                if (!instruction.arguments.empty() &&
+                    !evaluate(instruction.arguments.front(), condition)) {
+                    --depth;
+                    return false;
+                }
+                const auto branch = toBool(condition);
                 work.push_back(instruction.successors[branch ? 0 : 1]);
                 follow = false;
             }
@@ -611,8 +849,19 @@ bool Instance::execute(std::size_t entry) {
                 --depth;
                 return false;
             }
+            std::vector<Value> callArguments;
+            callArguments.reserve(instruction.arguments.size());
+            for (const auto &argument : instruction.arguments) {
+                Value value;
+                if (!evaluate(argument, value)) {
+                    --depth;
+                    return false;
+                }
+                callArguments.push_back(std::move(value));
+            }
+            std::vector<Value> returned;
             try {
-                (void)(*function)({});
+                returned = (*function)(callArguments);
             } catch (const std::exception &exception) {
                 error = "native function failed: " + std::string(exception.what());
                 --depth;
@@ -621,6 +870,21 @@ bool Instance::execute(std::size_t entry) {
             if (!error.empty()) {
                 --depth;
                 return false;
+            }
+            if (!instruction.result.empty()) {
+                if (returned.empty()) {
+                    error = "native function '" + instruction.name + "' returned no value";
+                    --depth;
+                    return false;
+                }
+                auto &slot = values[instruction.result];
+                if (typeOf(returned.front()) != typeOf(slot)) {
+                    error = "result of '" + instruction.name + "' does not match variable '" +
+                            instruction.result + "'";
+                    --depth;
+                    return false;
+                }
+                slot = std::move(returned.front());
             }
             break;
         }
@@ -640,9 +904,18 @@ bool Instance::execute(std::size_t entry) {
             }
             break;
         }
-        case Op::Log:
-            output.push_back(instruction.name);
+        case Op::Log: {
+            if (!instruction.arguments.empty()) {
+                Value message;
+                if (!evaluate(instruction.arguments.front(), message)) {
+                    --depth;
+                    return false;
+                }
+                output.push_back(instruction.name + toString(message));
+            } else
+                output.push_back(instruction.name);
             break;
+        }
         case Op::Delay:
             if (!std::holds_alternative<double>(instruction.value) ||
                 !std::isfinite(std::get<double>(instruction.value)) ||

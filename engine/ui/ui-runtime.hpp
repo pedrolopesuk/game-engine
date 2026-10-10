@@ -1,0 +1,294 @@
+#pragma once
+
+// Runtime UI (ADR 0055): widget instances created from `.fpsui` assets, the viewport stack,
+// layout, pointer + keyboard + gamepad interaction (hover, press, focus, navigation), property
+// bindings and the events routed into each widget's `.fpsgraph`. The manager neither draws nor
+// reads devices: the host feeds it one `UiInputFrame` per frame and uploads the `UiDrawList` it
+// builds, so the same code runs in the sandbox, in editor Play and in the designer preview.
+
+#include "engine/script/script.hpp"
+#include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-font.hpp"
+#include "engine/ui/ui-layout.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fps::ui {
+
+enum class InputMode : int { GameOnly = 0, UiOnly, GameAndUi };
+std::string_view inputModeName(InputMode mode) noexcept;
+std::optional<InputMode> parseInputMode(std::string_view name) noexcept;
+
+// One frame of UI input. Positions are pixels relative to the UI viewport's top-left corner.
+struct UiInputFrame {
+    bool pointerValid = false;
+    float pointerX = 0;
+    float pointerY = 0;
+    bool pointerDown = false; // primary button state
+    // Pressed this frame (navigation actions: arrows / d-pad / stick, accept, back).
+    bool up = false;
+    bool down = false;
+    bool left = false;
+    bool right = false;
+    bool accept = false;
+    bool back = false;
+};
+
+struct UiVertex {
+    float x = 0;
+    float y = 0;
+    float u = 0;
+    float v = 0;
+    float r = 1;
+    float g = 1;
+    float b = 1;
+    float a = 1;
+};
+
+struct UiDrawList {
+    std::vector<UiVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    void clear() {
+        vertices.clear();
+        indices.clear();
+    }
+};
+
+// Drawing backend for widgets. Coordinates are pixels, colours are authored sRGB with straight
+// alpha. The runtime draws into a vertex list for the renderer; the designer draws into ImGui.
+class UiCanvas {
+  public:
+    virtual ~UiCanvas() = default;
+    virtual void fillRounded(const Rect &rect, float radius, const Color &color) = 0;
+    virtual void ringRounded(const Rect &rect, float radius, float thickness,
+                             const Color &color) = 0;
+    virtual void circle(float centerX, float centerY, float radius, const Color &color) = 0;
+    virtual void line(float x0, float y0, float x1, float y1, float thickness,
+                      const Color &color) = 0;
+    // Draws one line of text; (x, y) is the top-left of its line box.
+    virtual void text(const std::string &text, int pixelSize, float x, float y,
+                      const Color &color) = 0;
+    virtual void image(const std::string &texture, const Rect &rect, const Color &tint) = 0;
+};
+
+// A widget event as it reached the graph (kept for diagnostics and tests).
+struct UiEventRecord {
+    std::string handle;
+    std::string event; // "<Widget>.OnClicked", "Construct", ...
+    std::vector<script::Value> arguments;
+    bool handled = false; // the graph had a matching event node
+};
+
+class UiManager {
+  public:
+    using ImageLoader = std::function<bool(const std::string &path, std::uint32_t &width,
+                                           std::uint32_t &height, std::vector<std::uint8_t> &rgba)>;
+    using GraphLoader = std::function<std::optional<std::string>(const std::string &path)>;
+    using BindingsFactory = std::function<script::Bindings()>;
+
+    UiManager();
+    ~UiManager();
+    UiManager(const UiManager &) = delete;
+    UiManager &operator=(const UiManager &) = delete;
+
+    // ---- Setup ----
+    void setFont(std::shared_ptr<UiFont> font);
+    UiFont &font() {
+        return *fontPtr;
+    }
+    void setImageLoader(ImageLoader loader) {
+        imageLoader = std::move(loader);
+    }
+    void setGraphLoader(GraphLoader loader) {
+        graphLoader = std::move(loader);
+    }
+    // Native functions every widget graph can call (the host registers its UI/settings nodes).
+    void setBindingsFactory(BindingsFactory factory) {
+        bindingsFactory = std::move(factory);
+    }
+    // Multiplies the DPI scale (a user "UI scale" setting).
+    void setUserScale(float scale) {
+        userScale = scale > 0 ? scale : 1;
+    }
+
+    // ---- Widgets (Create Widget / Add to Viewport / Remove from Parent) ----
+    // Creates an instance of `asset` and compiles its graph; returns the handle. Fires the
+    // graph's `Construct` event. A graph that fails to load or compile leaves the widget
+    // working without events and reports the problem in `diagnostics()`.
+    std::string create(const UiAsset &asset, const std::string &assetPath);
+    bool addToViewport(const std::string &handle, int zOrder = 0);
+    // Rebuilds a widget's tree from an edited asset (the designer's live preview).
+    bool replaceAsset(const std::string &handle, const UiAsset &asset);
+    bool removeFromParent(const std::string &handle); // fires `Destruct`; the widget stays alive
+    void destroy(const std::string &handle);
+    bool exists(const std::string &handle) const;
+    // "Self" names the widget whose graph is running (Unreal's Get Self); other handles pass.
+    std::string resolveHandle(const std::string &handle) const;
+    bool inViewport(const std::string &handle) const;
+    std::vector<std::string> viewportHandles() const; // back to front
+    std::size_t widgetCount() const noexcept {
+        return instances.size();
+    }
+    const std::string &assetPathOf(const std::string &handle) const;
+
+    // ---- Widget properties by name (Set Text, Set Visibility, ...) ----
+    bool setText(const std::string &handle, const std::string &widget, const std::string &text);
+    bool setVisibility(const std::string &handle, const std::string &widget, Visibility value);
+    bool setEnabled(const std::string &handle, const std::string &widget, bool enabled);
+    bool setValue(const std::string &handle, const std::string &widget, float value);
+    bool setChecked(const std::string &handle, const std::string &widget, bool checked);
+    bool setSelectedIndex(const std::string &handle, const std::string &widget, int index);
+    // Current state, for tests and natives.
+    std::optional<std::string> text(const std::string &handle, const std::string &widget) const;
+    std::optional<float> value(const std::string &handle, const std::string &widget) const;
+    std::optional<bool> checked(const std::string &handle, const std::string &widget) const;
+    std::optional<int> selectedIndex(const std::string &handle, const std::string &widget) const;
+    std::optional<Visibility> visibility(const std::string &handle,
+                                         const std::string &widget) const;
+    // The widget under (x, y) in viewport pixels, whatever its type (designer picking); empty
+    // when none. Valid after update().
+    std::string pick(const std::string &handle, float x, float y) const;
+    // Layout units to pixels for a widget (the DPI scale in effect after update()).
+    float scaleOf(const std::string &handle) const;
+    // Arranged rectangle of a widget in physical pixels (valid after update()).
+    std::optional<Rect> widgetRect(const std::string &handle, const std::string &widget) const;
+    // Focused widget name of the topmost interactive widget ("" when none).
+    std::string focusedWidget() const;
+    bool popupOpen() const noexcept {
+        return popupNode >= 0;
+    }
+    // Fires a graph event on a widget instance as if the user caused it.
+    bool fire(const std::string &handle, const std::string &event,
+              const std::vector<script::Value> &arguments = {});
+    // Calls a native-free graph event on every widget in the viewport (e.g. game events).
+    void broadcast(const std::string &event, const std::vector<script::Value> &arguments = {});
+
+    // ---- Variables shared by every widget graph and binding (Player.Health, Video.VSync) ----
+    void setGlobal(const std::string &name, script::Value value);
+    const script::Value *global(const std::string &name) const;
+    // Text of `format` with every {Variable} replaced (graph variable, then global).
+    std::string interpolate(const std::string &handle, const std::string &format) const;
+
+    // ---- Input mode ----
+    void setInputMode(InputMode mode) {
+        mode_ = mode;
+    }
+    InputMode inputMode() const noexcept {
+        return mode_;
+    }
+    void setCursorVisible(bool visible) {
+        cursor = visible;
+    }
+    bool cursorVisible() const noexcept {
+        return cursor;
+    }
+    void setGamePaused(bool paused) {
+        gamePaused_ = paused;
+    }
+    bool gamePaused() const noexcept {
+        return gamePaused_;
+    }
+    // True while the pointer is over a widget that wants it (so the game must not fire/look).
+    bool pointerOverUi() const noexcept {
+        return overUi;
+    }
+    // True when UI owns keyboard/gamepad navigation: the mode is not GameOnly and a focusable
+    // widget is in the viewport.
+    bool capturesNavigation() const;
+    // True when the game should ignore its own gameplay input this frame.
+    bool blocksGameInput() const {
+        return mode_ == InputMode::UiOnly || (mode_ == InputMode::GameAndUi && overUi);
+    }
+
+    // ---- Frame ----
+    // Runs bindings, layout, interaction and graph ticks for a viewport of `viewportPixels`.
+    void update(double deltaSeconds, Vec2 viewportPixels, const UiInputFrame &input);
+    // Appends the geometry of every viewport widget, back to front. Coordinates are pixels
+    // relative to the viewport origin, colours are linear.
+    void draw(UiDrawList &list);
+    void draw(UiCanvas &canvas);
+    // Design mode (the UI Designer's preview): bindings and {Variable} text are left as authored
+    // and nothing is interactive.
+    void setDesignMode(bool enabled) {
+        design = enabled;
+    }
+
+    // Logs and errors since the last call to clearMessages().
+    const std::vector<std::string> &diagnostics() const noexcept {
+        return messages;
+    }
+    const std::vector<std::string> &logs() const noexcept {
+        return logLines;
+    }
+    void clearMessages() {
+        messages.clear();
+        logLines.clear();
+    }
+    const std::vector<UiEventRecord> &events() const noexcept {
+        return eventLog;
+    }
+    void clearEvents() {
+        eventLog.clear();
+    }
+
+    struct Instance;
+
+  private:
+    friend struct UiManagerAccess;
+    std::map<std::string, std::unique_ptr<Instance>> instances;
+    std::vector<std::string> order; // viewport order, back to front
+    std::shared_ptr<UiFont> fontPtr;
+    ImageLoader imageLoader;
+    GraphLoader graphLoader;
+    BindingsFactory bindingsFactory;
+    std::map<std::string, script::Value, std::less<>> globals;
+    std::vector<std::string> messages;
+    std::vector<std::string> logLines;
+    std::vector<UiEventRecord> eventLog;
+    std::vector<std::string> pendingDestroy;
+    InputMode mode_ = InputMode::GameOnly;
+    bool cursor = false;
+    bool gamePaused_ = false;
+    bool overUi = false;
+    bool design = false;
+    bool wasDown = false;
+    bool focusVisible = false;
+    float userScale = 1;
+    float lastPointerX = -1, lastPointerY = -1;
+    std::string currentHandle; // widget whose event is being dispatched
+    std::uint64_t nextHandle = 1;
+    std::uint64_t nextOrder = 1;
+    // Interaction target shared across the viewport stack: the widget under the pointer, the
+    // pressed widget (captured until release) and the keyboard/gamepad focus.
+    std::string hoverHandle, pressedHandle, focusHandle;
+    int hoverNode = -1, pressedNode = -1, focusNode = -1;
+    // Open Combo Box popup.
+    std::string popupHandle;
+    int popupNode = -1, popupHighlight = 0;
+
+    Instance *find(const std::string &handle) const;
+    void note(const std::string &message);
+    void dispatch(Instance &instance, int node, std::string_view event,
+                  std::vector<script::Value> arguments);
+    void dispatchRaw(Instance &instance, const std::string &event,
+                     std::vector<script::Value> arguments);
+    void applyBindings(Instance &instance);
+    void closePopup();
+    void activate(Instance &instance, int node);
+    void changeSlider(Instance &instance, int node, float value);
+    void selectOption(Instance &instance, int node, int index);
+    void processInput(Vec2 viewport, const UiInputFrame &input);
+    void flushDestroy();
+};
+
+// Display string of a script value in UI text (shared by {Variable} interpolation and Log).
+std::string displayString(const script::Value &value);
+
+} // namespace fps::ui

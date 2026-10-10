@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace fps::platform {
 
@@ -83,6 +84,11 @@ class Window {
     bool warpMouse(float x, float y);
     // Editor tooling: hide/show the OS cursor (e.g. during an infinite numeric-field drag).
     void setCursorVisible(bool visible);
+    // Client area in physical pixels (the swapchain size) and the pointer inside it in the same
+    // pixels; the pointer is nullopt while the window is unfocused or the mouse is captured.
+    // Used by the game UI, which is laid out in pixels (ADR 0055).
+    std::pair<int, int> pixelSize() const;
+    std::optional<std::pair<float, float>> pointerPosition() const;
     void setTitle(std::string_view title);
     // Switches between windowed, borderless and fullscreen. Leaving windowed remembers the
     // window's position and size and returning restores them. Returns false and keeps the

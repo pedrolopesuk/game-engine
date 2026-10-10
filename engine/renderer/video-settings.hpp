@@ -2,9 +2,10 @@
 
 // Video / user settings (ADR 0053), Unreal's GameUserSettings equivalent: the scalability
 // preset and per-group levels, resolution scale, frame-rate limit, VSync, window mode and field
-// of view; the versioned `user.fpsvideo` file; the Unreal-named console variables; and the menu
-// model behind the sandbox's in-game settings screen. No Vulkan and no window: the editor and
-// the sandbox apply a VideoSettings to the Renderer and Window themselves.
+// of view; the versioned `user.fpsvideo` file; and the Unreal-named console variables. The in-game
+// settings screen is a `.fpsui` widget (ADR 0055) that edits these through script nodes. No
+// Vulkan and no window: the editor and the sandbox apply a VideoSettings to the Renderer and
+// Window themselves.
 
 #include "engine/renderer/scalability.hpp"
 
@@ -79,50 +80,5 @@ struct ConsoleResult {
 ConsoleResult applyVideoConsoleCommand(VideoSettings &settings, std::string_view line);
 // The console variables, for the `help` listing.
 std::vector<std::string> videoConsoleHelp();
-
-// ---- Menu model (sandbox in-game settings, tests) -------------------------------------------
-
-enum class MenuKey : std::uint8_t { Up, Down, Left, Right, Confirm, Back };
-
-struct MenuLine {
-    std::string text; // UPPERCASE ASCII from the HUD font's character set
-    bool selected = false;
-};
-
-// A vertical list of settings rows. Up/Down move the selection, Left/Right change the value of
-// the selected row (presets and group levels cycle through Low..Cinematic, numeric rows step
-// through fixed values). `Back` asks to close; `Confirm` on the last row also closes.
-class VideoMenu {
-  public:
-    explicit VideoMenu(const VideoSettings &settings = {});
-    // Returns true when the settings changed. `closeRequested()` reports Back/Close.
-    bool handleKey(MenuKey key);
-    const VideoSettings &settings() const {
-        return current;
-    }
-    void setSettings(const VideoSettings &settings) {
-        current = settings;
-    }
-    bool closeRequested() const {
-        return closeFlag;
-    }
-    void clearCloseRequest() {
-        closeFlag = false;
-    }
-    std::vector<MenuLine> lines() const;
-    std::size_t rowCount() const;
-    std::size_t selectedRow() const {
-        return selected;
-    }
-
-  private:
-    VideoSettings current;
-    std::size_t selected = 0;
-    bool closeFlag = false;
-};
-
-// Discrete values the menu steps through.
-const std::vector<float> &menuResolutionScales();
-const std::vector<float> &menuFrameRateLimits();
 
 } // namespace fps::renderer

@@ -132,7 +132,7 @@ fps_target_warnings(fps_resources)
 add_library(fps_asset_registry STATIC engine/resources/asset-registry.cpp)
 target_include_directories(fps_asset_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_asset_registry PUBLIC cxx_std_20)
-target_link_libraries(fps_asset_registry PUBLIC fps_game_objects)
+target_link_libraries(fps_asset_registry PUBLIC fps_game_objects fps_ui)
 set_target_properties(fps_asset_registry PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_asset_registry)
 
@@ -238,6 +238,31 @@ target_link_libraries(fps_script PUBLIC fps_scene)
 set_target_properties(fps_script PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_script)
 
+# Runtime UI framework (ADR 0055): `.fpsui` widget assets, layout, interaction, drawing into plain
+# vertex lists, the TrueType font atlas and the widget/settings script nodes. No Vulkan or window:
+# hosts feed input and upload the geometry. stb_truetype is the only third-party code.
+add_library(fps_stb_truetype STATIC engine/ui/stb-truetype-implementation.cpp)
+target_include_directories(fps_stb_truetype SYSTEM PUBLIC ${stb_SOURCE_DIR})
+target_compile_features(fps_stb_truetype PUBLIC cxx_std_20)
+set_target_properties(fps_stb_truetype PROPERTIES CXX_EXTENSIONS OFF)
+
+add_library(fps_ui STATIC engine/ui/ui-asset.cpp engine/ui/ui-font.cpp engine/ui/ui-layout.cpp
+    engine/ui/ui-runtime.cpp engine/ui/ui-draw.cpp engine/ui/ui-script.cpp)
+target_include_directories(fps_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_ui PUBLIC cxx_std_20)
+target_link_libraries(fps_ui PUBLIC fps_scene fps_script fps_video_settings PRIVATE fps_stb_truetype)
+set_target_properties(fps_ui PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_ui)
+
+# Game UI host shared by the sandbox and editor Play (ADR 0055): font, game-mode graph, input
+# routing and upload of the UI geometry to the renderer's game UI layer.
+add_library(fps_game_ui STATIC engine/ui/game-ui.cpp)
+target_include_directories(fps_game_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_game_ui PUBLIC cxx_std_20)
+target_link_libraries(fps_game_ui PUBLIC fps_ui fps_renderer PRIVATE fps_resources fps_scene)
+set_target_properties(fps_game_ui PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_game_ui)
+
 add_library(fps_gameplay_graphs STATIC gameplay/graph-runtime.cpp)
 target_include_directories(fps_gameplay_graphs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay_graphs PUBLIC cxx_std_20)
@@ -302,7 +327,7 @@ add_library(fps_application STATIC projects/fps-sandbox/application.cpp)
 target_link_libraries(fps_application PUBLIC fps_core fps_scene PRIVATE fps_platform fps_renderer fps_player)
 target_link_libraries(fps_application PRIVATE fps_animation fps_audio fps_gameplay_graphs fps_input
     fps_character fps_weapon_audio)
-target_link_libraries(fps_application PRIVATE fps_navigation fps_video_settings)
+target_link_libraries(fps_application PRIVATE fps_navigation fps_video_settings fps_game_ui)
 set_target_properties(fps_application PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_application)
 
@@ -328,7 +353,7 @@ add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/conte
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
     fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs fps_character fps_weapon_audio
-    fps_imgui fps_input fps_video_settings SDL3::SDL3-static)
+    fps_imgui fps_input fps_video_settings fps_game_ui fps_ui SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
@@ -415,6 +440,15 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_editor_content_tests)
     add_test(NAME editor.content-browser COMMAND fps_editor_content_tests)
 
+    add_executable(fps_editor_widget_designer_tests tests/unit/editor-widget-designer-tests.cpp)
+    target_include_directories(fps_editor_widget_designer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(fps_editor_widget_designer_tests PRIVATE fps_ui fps_game_objects)
+    target_compile_features(fps_editor_widget_designer_tests PRIVATE cxx_std_20)
+    set_target_properties(fps_editor_widget_designer_tests PROPERTIES CXX_EXTENSIONS OFF)
+    fps_target_warnings(fps_editor_widget_designer_tests)
+    add_test(NAME editor.widget-designer COMMAND fps_editor_widget_designer_tests)
+    set_tests_properties(editor.widget-designer PROPERTIES TIMEOUT 60)
+
     add_executable(fps_core_tests tests/unit/core-tests.cpp)
     target_link_libraries(fps_core_tests PRIVATE fps_core)
     fps_target_warnings(fps_core_tests)
@@ -443,6 +477,12 @@ if(BUILD_TESTING)
     target_link_libraries(fps_cascade_tests PRIVATE fps_frame_graph)
     fps_target_warnings(fps_cascade_tests)
     add_test(NAME renderer.cascades COMMAND fps_cascade_tests)
+    add_executable(fps_ui_tests tests/unit/ui-tests.cpp)
+    target_link_libraries(fps_ui_tests PRIVATE fps_ui)
+    fps_target_warnings(fps_ui_tests)
+    add_test(NAME ui.framework COMMAND fps_ui_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(ui.framework PROPERTIES TIMEOUT 60)
     add_executable(fps_video_settings_tests tests/unit/video-settings-tests.cpp)
     target_link_libraries(fps_video_settings_tests PRIVATE fps_video_settings)
     fps_target_warnings(fps_video_settings_tests)
@@ -576,7 +616,7 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.navigation COMMAND fps_navigation_tests)
     set_tests_properties(gameplay.navigation PROPERTIES TIMEOUT 30)
     add_executable(fps_editor_asset_tests tests/unit/editor-asset-tests.cpp)
-    target_link_libraries(fps_editor_asset_tests PRIVATE fps_scene fps_player fps_resources
+    target_link_libraries(fps_editor_asset_tests PRIVATE fps_ui fps_scene fps_player fps_resources
         fps_navigation fps_animation fps_script)
     add_dependencies(fps_editor_asset_tests fps_assets)
     fps_target_warnings(fps_editor_asset_tests)

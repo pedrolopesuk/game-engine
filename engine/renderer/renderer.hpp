@@ -123,13 +123,8 @@ struct ShadowSettings {
     bool operator==(const ShadowSettings &) const = default;
 };
 
-// One line of the in-game menu drawn with the HUD's bitmap font (UPPERCASE letters, digits and
-// ": > < % - . /").
-struct HudTextLine {
-    std::string text;
-    bool highlighted = false;
-};
-
+// Gameplay readouts. The shipped HUD is a `.fpsui` widget (ADR 0055) that binds to these values;
+// the renderer's pixel HUD below only draws when no HUD widget is active.
 struct HudState {
     bool crosshair = true;
     float hitMarkerSeconds = 0;
@@ -141,12 +136,6 @@ struct HudState {
     int reserve = -1;
     int targetHealth = -1;
     int playerHealth = -1;
-    // In-game menu (the sandbox's video settings, ADR 0053): a dark panel with a title, the lines
-    // (the highlighted one stands out) and a footer hint, drawn above everything else in the HUD.
-    bool menuVisible = false;
-    std::string menuTitle;
-    std::vector<HudTextLine> menuLines;
-    std::string menuFooter;
 };
 
 // Maps a scene's engine-level world post-process values onto renderer settings.
@@ -192,6 +181,12 @@ class Renderer {
     void setUiTexture(std::uint32_t width, std::uint32_t height,
                       std::span<const std::uint8_t> rgba);
     void drawUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices);
+    // Game UI (ADR 0055): a second atlas and geometry layer drawn inside the constrained
+    // viewport below the editor UI. Vertices are NDC of the full window, like drawUi. Uploading
+    // a new atlas waits for the device, so hosts upload only when the atlas changed.
+    void setGameUiTexture(std::uint32_t width, std::uint32_t height,
+                          std::span<const std::uint8_t> rgba);
+    void drawGameUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices);
     // Editor scene override: draw mesh entities from an editable scene instead of the built-in
     // arena. An empty span restores the built-in confirm-scene.
     void setScenario(std::span<const scene::Entity> entities);

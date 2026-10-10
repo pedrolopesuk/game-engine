@@ -34,6 +34,14 @@ picker with compile errors inline. Content Drawer recognizes stable graph resour
 visual-script compilation. Graph asset editors and live active-instance reload remain outside this
 slice.
 
+`.fpsgraph` version 2 (ADR 0055) adds minimal data flow without a pin-level expression graph: a
+Call node carries typed arguments (a literal, a graph variable, or the event payload entry that
+started the execution) and may store the native's first result in a variable; Branch reads its
+condition, Set its value and Log its message from an argument. Compilation checks argument counts,
+types and variables; `UiManager`/`GameUi` host graphs for widgets and the game mode (events
+`Construct`, `Destruct`, `Tick`, `<Widget>.OnClicked`, `Input.<action>.Pressed`, ...). Version 1
+documents migrate in memory.
+
 This is a first runtime slice, not a full Blueprint VM. Function signatures are represented for native
 registration but graph data-flow arguments/results, comparison and general arithmetic nodes, full typed
 event payload wiring, macros, interfaces, inheritance, ResourceManager identity/reload, GameObject

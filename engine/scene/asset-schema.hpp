@@ -33,6 +33,8 @@ struct FloatRange {
 using Color = std::array<float, 4>;
 // Three authored components (metres, radians or a unit-less direction, see the field's meaning).
 using Float3 = std::array<float, 3>;
+// Two authored components (UI sizes, anchors, alignment).
+using Float2 = std::array<float, 2>;
 
 struct EnumName {
     const char *name;
@@ -48,6 +50,11 @@ struct FieldMeta {
     const char *extension = nullptr;
     std::span<const EnumName> enumNames{};
     const char *category = nullptr;
+    // Plain (non-resource) strings: longest accepted value. Text labels raise it above 64.
+    std::size_t maxLength = 64;
+    // Four-component values that are rectangles/margins, not colours (editor forms draw four
+    // number fields instead of a colour picker).
+    bool vector4 = false;
 };
 
 [[noreturn]] inline void assetFail(const std::string &message) {
@@ -107,6 +114,12 @@ struct Writer {
         out << indent << key;
         for (const float channel : value)
             out << ' ' << formatFloat(channel);
+        out << '\n';
+    }
+    void field(const char *key, Float2 &value, const FieldMeta & = {}) {
+        out << indent << key;
+        for (const float component : value)
+            out << ' ' << formatFloat(component);
         out << '\n';
     }
     void field(const char *key, Float3 &value, const FieldMeta & = {}) {
@@ -202,6 +215,13 @@ struct Reader {
             read(channel, name);
         finish(name);
     }
+    void field(const char *name, Float2 &value, const FieldMeta & = {}) {
+        if (!claim(name))
+            return;
+        for (auto &component : value)
+            read(component, name);
+        finish(name);
+    }
     void field(const char *name, Float3 &value, const FieldMeta & = {}) {
         if (!claim(name))
             return;
@@ -285,6 +305,14 @@ struct Validator {
                 return;
             }
     }
+    void field(const char *key, Float2 &value, const FieldMeta &meta = {}) {
+        for (const float component : value)
+            if (!inRange(component, meta)) {
+                report(key, "components must be finite and within " + formatFloat(meta.minimum) +
+                                ".." + formatFloat(meta.maximum));
+                return;
+            }
+    }
     void field(const char *key, Float3 &value, const FieldMeta &meta = {}) {
         for (const float component : value)
             if (!inRange(component, meta)) {
@@ -298,8 +326,10 @@ struct Validator {
             if (!validAssetReference(value, meta.extension))
                 report(key, std::string("must be empty or a project-relative ") + meta.extension +
                                 " path");
-        } else if (value.size() > 64 || value.find_first_of("\"\r\n") != std::string::npos)
-            report(key, "must be at most 64 single-line characters without quotes");
+        } else if (value.size() > meta.maxLength ||
+                   value.find_first_of("\"\r\n") != std::string::npos)
+            report(key, "must be at most " + std::to_string(meta.maxLength) +
+                            " single-line characters without quotes");
     }
     void field(const char *key, std::vector<std::string> &values, const FieldMeta &meta = {}) {
         if (values.size() > 16)

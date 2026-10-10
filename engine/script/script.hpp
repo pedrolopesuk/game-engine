@@ -37,12 +37,27 @@ struct Pin {
     bool operator==(const Pin &) const = default;
 };
 
+// Where a node's input value comes from (`.fpsgraph` v2): a literal, a graph variable, or the
+// payload of the event that started this execution (for example the new value of a slider).
+struct Argument {
+    enum class Kind : std::uint8_t { Literal, Variable, EventArg };
+    Kind kind = Kind::Literal;
+    Value literal = false;
+    std::string variable;
+    std::size_t index = 0;
+};
+
 struct Node {
     std::uint64_t id = 0;
     Op op = Op::Event;
     std::string name;
     std::vector<Pin> pins;
     Value value = false;
+    // Call: the native's inputs. Branch: arguments[0] is the condition. Set: arguments[0] is the
+    // value. Log: arguments[0] is the message. Empty keeps the node's literal `value`.
+    std::vector<Argument> arguments;
+    // Call: variable that receives the native's first result.
+    std::string result;
 };
 
 struct Link {
@@ -107,6 +122,8 @@ struct Instruction {
     std::string name;
     std::vector<std::size_t> successors;
     Value value = false;
+    std::vector<Argument> arguments;
+    std::string result;
 };
 
 struct Program {
@@ -140,10 +157,18 @@ class Instance {
     std::string error;
     double time = 0;
     std::vector<std::pair<double, std::size_t>> resume;
+    std::vector<Value> eventArguments;
     std::size_t depth = 0;
+    bool evaluate(const Argument &argument, Value &out);
     bool execute(std::size_t entry);
 };
 
 Type typeOf(const Value &value);
+// Display form used by Log nodes and UI text: floats without trailing zeros, bools true/false.
+std::string toString(const Value &value);
+// Numeric/boolean/string coercions natives use for event payloads (int and float interchange).
+double toDouble(const Value &value, double fallback = 0);
+bool toBool(const Value &value, bool fallback = false);
+std::int64_t toInteger(const Value &value, std::int64_t fallback = 0);
 
 } // namespace fps::script

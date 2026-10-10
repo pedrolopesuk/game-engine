@@ -1,0 +1,712 @@
+#pragma once
+
+// UI Designer document model (ADR 0055), the editor's UMG Designer: a Widget Blueprint
+// (`.fpsui`) with its widget graph, the selection, canvas geometry helpers (anchor presets,
+// move/resize math, picking) and editing operations. No ImGui here so the behaviour is unit
+// tested; widget-designer-ui.hpp draws the panels. Every mutating operation leaves undo to the
+// caller, which records a WidgetSnapshot in the editor-wide EditorTransactions timeline.
+
+#include "engine/scene/gameplay-assets.hpp"
+#include "engine/script/script.hpp"
+#include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-layout.hpp"
+#include "projects/fps-editor/widget-snapshot.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fps::editor {
+
+// ---- Preview resolutions -----------------------------------------------------------------
+
+struct ResolutionPreset {
+    const char *label;
+    int width;
+    int height;
+};
+inline constexpr ResolutionPreset resolutionPresets[] = {{"1920 x 1080 (16:9)", 1920, 1080},
+                                                         {"2560 x 1440 (16:9)", 2560, 1440},
+                                                         {"1366 x 768", 1366, 768},
+                                                         {"1280 x 720 (720p)", 1280, 720},
+                                                         {"1024 x 768 (4:3)", 1024, 768},
+                                                         {"2560 x 1080 (21:9)", 2560, 1080},
+                                                         {"1080 x 1920 (portrait)", 1080, 1920}};
+inline constexpr int resolutionPresetCount =
+    static_cast<int>(sizeof(resolutionPresets) / sizeof(resolutionPresets[0]));
+
+// ---- Palette -------------------------------------------------------------------------------
+
+struct PaletteEntry {
+    fps::ui::WidgetType type;
+    const char *category;
+    const char *label;
+    const char *tooltip;
+};
+inline constexpr PaletteEntry palette[] = {
+    {fps::ui::WidgetType::CanvasPanel, "Panel", "Canvas Panel",
+     "Free layout: anchors, offsets, alignment and Z-Order."},
+    {fps::ui::WidgetType::VerticalBox, "Panel", "Vertical Box", "Stacks children top to bottom."},
+    {fps::ui::WidgetType::HorizontalBox, "Panel", "Horizontal Box",
+     "Lines children up left to right."},
+    {fps::ui::WidgetType::Overlay, "Panel", "Overlay", "Layers children on top of each other."},
+    {fps::ui::WidgetType::Border, "Panel", "Border",
+     "One child with a background, outline and padding."},
+    {fps::ui::WidgetType::SizeBox, "Panel", "Size Box", "One child with a forced or limited size."},
+    {fps::ui::WidgetType::Spacer, "Panel", "Spacer", "Empty space of a fixed size."},
+    {fps::ui::WidgetType::Text, "Common", "Text", "A line or paragraph of text."},
+    {fps::ui::WidgetType::Image, "Common", "Image", "A texture with a tint."},
+    {fps::ui::WidgetType::Button, "Common", "Button", "Clickable; holds one child (usually Text)."},
+    {fps::ui::WidgetType::CheckBox, "Common", "Check Box", "Toggle with a label."},
+    {fps::ui::WidgetType::ComboBox, "Common", "Combo Box", "Drop-down list of options."},
+    {fps::ui::WidgetType::Slider, "Common", "Slider", "Drag to pick a value."},
+    {fps::ui::WidgetType::ProgressBar, "Common", "Progress Bar", "Shows a 0..1 fraction."}};
+
+// Default footprint of a widget dropped on a Canvas Panel (X, Y offsets are set by the drop).
+inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
+    switch (type) {
+    case fps::ui::WidgetType::CanvasPanel:
+    case fps::ui::WidgetType::Overlay:
+    case fps::ui::WidgetType::VerticalBox:
+    case fps::ui::WidgetType::HorizontalBox:
+        return {300, 200};
+    case fps::ui::WidgetType::Border:
+    case fps::ui::WidgetType::SizeBox:
+        return {240, 120};
+    case fps::ui::WidgetType::Text:
+        return {200, 32};
+    case fps::ui::WidgetType::Button:
+        return {200, 48};
+    case fps::ui::WidgetType::CheckBox:
+        return {200, 30};
+    case fps::ui::WidgetType::ComboBox:
+        return {220, 40};
+    case fps::ui::WidgetType::Slider:
+        return {240, 28};
+    case fps::ui::WidgetType::ProgressBar:
+        return {240, 16};
+    case fps::ui::WidgetType::Image:
+        return {96, 96};
+    case fps::ui::WidgetType::Spacer:
+        return {32, 32};
+    }
+    return {200, 40};
+}
+
+// ---- Canvas geometry -------------------------------------------------------------------------
+
+using fps::ui::Rect;
+using fps::ui::Vec2;
+
+// Writes `rect` (absolute, in the same units as `parent`) back into a Canvas Panel child's
+// offsets, keeping its anchors and alignment: point anchors store position + size, stretched
+// anchors store margins.
+inline void setCanvasRect(fps::ui::WidgetProps &widget, const Rect &parent, const Rect &rect) {
+    const auto &a = widget.anchors;
+    const float ax0 = parent.x + a[0] * parent.w, ax1 = parent.x + a[2] * parent.w;
+    const float ay0 = parent.y + a[1] * parent.h, ay1 = parent.y + a[3] * parent.h;
+    if (a[0] == a[2]) {
+        widget.offsets[2] = rect.w;
+        widget.offsets[0] = rect.x - ax0 + widget.alignment[0] * rect.w;
+    } else {
+        widget.offsets[0] = rect.x - ax0;
+        widget.offsets[2] = ax1 - rect.right();
+    }
+    if (a[1] == a[3]) {
+        widget.offsets[3] = rect.h;
+        widget.offsets[1] = rect.y - ay0 + widget.alignment[1] * rect.h;
+    } else {
+        widget.offsets[1] = rect.y - ay0;
+        widget.offsets[3] = ay1 - rect.bottom();
+    }
+}
+
+enum class AnchorPreset : int {
+    TopLeft = 0,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    StretchTop,
+    StretchMiddle,
+    StretchBottom,
+    StretchLeft,
+    StretchCenter,
+    StretchRight,
+    StretchAll
+};
+inline constexpr int anchorPresetCount = 16;
+inline constexpr const char *anchorPresetNames[anchorPresetCount] = {
+    "Top Left",     "Top Center",     "Top Right",      "Center Left",
+    "Center",       "Center Right",   "Bottom Left",    "Bottom Center",
+    "Bottom Right", "Stretch Top",    "Stretch Middle", "Stretch Bottom",
+    "Stretch Left", "Stretch Center", "Stretch Right",  "Fill Screen"};
+
+struct AnchorValues {
+    scene::Color anchors;
+    scene::Float2 alignment;
+};
+
+inline AnchorValues anchorPresetValues(AnchorPreset preset) {
+    const int index = static_cast<int>(preset);
+    if (index < 9) {
+        const float x = static_cast<float>(index % 3) * .5f;
+        const float y = static_cast<float>(index / 3) * .5f;
+        return {{x, y, x, y}, {x, y}};
+    }
+    switch (preset) {
+    case AnchorPreset::StretchTop:
+        return {{0, 0, 1, 0}, {0, 0}};
+    case AnchorPreset::StretchMiddle:
+        return {{0, .5f, 1, .5f}, {0, .5f}};
+    case AnchorPreset::StretchBottom:
+        return {{0, 1, 1, 1}, {0, 1}};
+    case AnchorPreset::StretchLeft:
+        return {{0, 0, 0, 1}, {0, 0}};
+    case AnchorPreset::StretchCenter:
+        return {{.5f, 0, .5f, 1}, {.5f, 0}};
+    case AnchorPreset::StretchRight:
+        return {{1, 0, 1, 1}, {1, 0}};
+    default:
+        return {{0, 0, 1, 1}, {0, 0}};
+    }
+}
+
+// Applies an anchor preset keeping the widget where it is (`current` is its arranged rectangle).
+inline void applyAnchorPreset(fps::ui::WidgetProps &widget, const Rect &parent, const Rect &current,
+                              AnchorPreset preset) {
+    const auto values = anchorPresetValues(preset);
+    widget.anchors = values.anchors;
+    widget.alignment = values.alignment;
+    setCanvasRect(widget, parent, current);
+}
+
+enum class DragHandle : int {
+    None = -1,
+    Move = 0,
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest
+};
+
+// The rectangle after dragging `handle` by (dx, dy) from `start`, never smaller than `minSize`.
+inline Rect dragRect(const Rect &start, DragHandle handle, float dx, float dy, float minSize = 4) {
+    Rect r = start;
+    const auto west = [&] {
+        const float right = start.right();
+        r.x = std::min(start.x + dx, right - minSize);
+        r.w = right - r.x;
+    };
+    const auto east = [&] { r.w = std::max(minSize, start.w + dx); };
+    const auto north = [&] {
+        const float bottom = start.bottom();
+        r.y = std::min(start.y + dy, bottom - minSize);
+        r.h = bottom - r.y;
+    };
+    const auto south = [&] { r.h = std::max(minSize, start.h + dy); };
+    switch (handle) {
+    case DragHandle::Move:
+        r.x += dx;
+        r.y += dy;
+        break;
+    case DragHandle::North:
+        north();
+        break;
+    case DragHandle::South:
+        south();
+        break;
+    case DragHandle::East:
+        east();
+        break;
+    case DragHandle::West:
+        west();
+        break;
+    case DragHandle::NorthEast:
+        north();
+        east();
+        break;
+    case DragHandle::NorthWest:
+        north();
+        west();
+        break;
+    case DragHandle::SouthEast:
+        south();
+        east();
+        break;
+    case DragHandle::SouthWest:
+        south();
+        west();
+        break;
+    case DragHandle::None:
+        break;
+    }
+    return r;
+}
+
+// Positions of the eight resize handles of `rect` plus which handle each is.
+struct HandlePoint {
+    DragHandle handle;
+    float x;
+    float y;
+};
+inline std::array<HandlePoint, 8> handlePoints(const Rect &rect) {
+    const float cx = rect.x + rect.w * .5f, cy = rect.y + rect.h * .5f;
+    return {{{DragHandle::NorthWest, rect.x, rect.y},
+             {DragHandle::North, cx, rect.y},
+             {DragHandle::NorthEast, rect.right(), rect.y},
+             {DragHandle::East, rect.right(), cy},
+             {DragHandle::SouthEast, rect.right(), rect.bottom()},
+             {DragHandle::South, cx, rect.bottom()},
+             {DragHandle::SouthWest, rect.x, rect.bottom()},
+             {DragHandle::West, rect.x, cy}}};
+}
+
+inline float snapTo(float value, float step) {
+    return step > 0 ? std::round(value / step) * step : value;
+}
+
+// ---- Multi-edit ----------------------------------------------------------------------------
+
+// Lines of `key value` for every field of `widget` (all visited fields, defaults included).
+inline std::vector<std::string> fieldLines(fps::ui::WidgetProps widget) {
+    std::ostringstream out;
+    scene::schema::Writer writer{out, {}};
+    widget.visit(writer);
+    std::vector<std::string> lines;
+    std::istringstream in(out.str());
+    std::string line;
+    while (std::getline(in, line))
+        lines.push_back(line);
+    return lines;
+}
+
+// Copies every single-valued field that differs between `before` and `after` onto `target`
+// (Details multi-edit). Identity, repeated lists and fields the target's type lacks are left
+// alone. Returns how many fields were applied.
+inline int propagateFields(const fps::ui::WidgetProps &before, const fps::ui::WidgetProps &after,
+                           fps::ui::WidgetProps &target) {
+    if (before.type != after.type)
+        return 0;
+    const auto previous = fieldLines(before);
+    const auto current = fieldLines(after);
+    const std::set<std::string> unchanged(previous.begin(), previous.end());
+    int applied = 0;
+    for (const auto &line : current) {
+        if (unchanged.contains(line))
+            continue;
+        std::istringstream row(line);
+        std::string key;
+        row >> key;
+        if (key == "name" || key == "option" || key == "bind")
+            continue;
+        std::vector<std::string> seen;
+        try {
+            auto copy = target;
+            if (scene::schema::readRecord(copy, key, row, seen)) {
+                target = copy;
+                ++applied;
+            }
+        } catch (const std::exception &) {
+            // A value that does not parse for this widget type is skipped.
+        }
+    }
+    return applied;
+}
+
+// ---- Document --------------------------------------------------------------------------------
+
+class WidgetDocument {
+  public:
+    bool open = true;
+    std::string id; // project-relative path (generic)
+    std::filesystem::path relative;
+    std::filesystem::path absolute;
+    fps::ui::UiAsset asset;
+    fps::ui::UiAsset saved;
+    script::Graph graph;
+    std::string savedGraph; // serialized graph as last loaded or saved
+    std::string graphError;
+    // Selected widget names; the last entry is the primary (shown in Details).
+    std::vector<std::string> selection;
+    int resolution = 0;
+    float zoom = 0; // 0 = fit to the pane
+    bool showGraphTab = false;
+    // Pending Details edit (committed to undo when the field is released).
+    std::optional<WidgetSnapshot> pending;
+
+    static WidgetDocument load(const std::filesystem::path &projectAssets,
+                               const std::filesystem::path &relativePath) {
+        WidgetDocument document;
+        document.relative = relativePath;
+        document.id = relativePath.generic_string();
+        document.absolute = projectAssets / relativePath;
+        document.asset = fps::ui::parseUi(scene::readTextAsset(document.absolute));
+        document.saved = document.asset;
+        document.loadGraph(projectAssets);
+        document.select(document.asset.root.name);
+        return document;
+    }
+
+    void loadGraph(const std::filesystem::path &projectAssets) {
+        graph = {};
+        graphError.clear();
+        savedGraph.clear();
+        if (asset.graph.empty())
+            return;
+        const auto path = projectAssets / asset.graph;
+        if (!std::filesystem::is_regular_file(path)) {
+            graphError = "graph file not found: " + asset.graph;
+            return;
+        }
+        try {
+            graph = script::deserialize(scene::readTextAsset(path));
+            savedGraph = script::serialize(graph);
+        } catch (const std::exception &error) {
+            graphError = error.what();
+        }
+    }
+
+    std::string graphText() const {
+        return asset.graph.empty() ? std::string{} : script::serialize(graph);
+    }
+
+    bool dirty() const {
+        return !(asset == saved) || (!asset.graph.empty() && graphText() != savedGraph);
+    }
+
+    WidgetSnapshot snapshot() const {
+        return {id, asset, graphText()};
+    }
+
+    // Swaps the live state with `snapshot` (used by undo/redo).
+    void exchange(WidgetSnapshot &snapshotValue) {
+        WidgetSnapshot live = snapshot();
+        asset = std::move(snapshotValue.asset);
+        graph = {};
+        if (!snapshotValue.graph.empty()) {
+            try {
+                graph = script::deserialize(snapshotValue.graph);
+            } catch (const std::exception &error) {
+                graphError = error.what();
+            }
+        }
+        snapshotValue = std::move(live);
+        pruneSelection();
+    }
+
+    // ---- Selection ----
+    bool selected(std::string_view name) const {
+        return std::find(selection.begin(), selection.end(), name) != selection.end();
+    }
+    const std::string *primary() const {
+        return selection.empty() ? nullptr : &selection.back();
+    }
+    void select(std::string_view name, bool additive = false, bool toggle = false) {
+        if (!fps::ui::findWidget(asset.root, name))
+            return;
+        const auto found = std::find(selection.begin(), selection.end(), name);
+        if (!additive) {
+            selection.assign(1, std::string(name));
+            return;
+        }
+        if (found != selection.end()) {
+            if (toggle)
+                selection.erase(found);
+            else {
+                selection.erase(found);
+                selection.emplace_back(name);
+            }
+        } else
+            selection.emplace_back(name);
+    }
+    void clearSelection() {
+        selection.clear();
+    }
+    void pruneSelection() {
+        std::erase_if(selection, [&](const std::string &name) {
+            return !fps::ui::findWidget(asset.root, name);
+        });
+        if (selection.empty())
+            selection.push_back(asset.root.name);
+    }
+
+    // ---- Editing ----
+    // Adds a palette widget under `parent` (at `index`, default last). On a Canvas Panel the
+    // widget lands at `canvasPosition` with its default footprint. Selects the new widget.
+    bool addPaletteWidget(fps::ui::WidgetType type, std::string_view parent,
+                          std::size_t index = SIZE_MAX,
+                          std::optional<Vec2> canvasPosition = std::nullopt) {
+        auto *target = fps::ui::findWidget(asset.root, parent);
+        if (!target || fps::ui::maxChildren(target->type) == 0)
+            return false;
+        auto widget = fps::ui::makePaletteWidget(
+            type, fps::ui::uniqueName(asset.root, fps::ui::widgetTypeName(type)));
+        if (target->type == fps::ui::WidgetType::CanvasPanel) {
+            const auto size = defaultCanvasSize(type);
+            const auto at = canvasPosition.value_or(Vec2{16, 16});
+            widget.anchors = {0, 0, 0, 0};
+            widget.alignment = {0, 0};
+            widget.offsets = {at.x, at.y, size[0], size[1]};
+        }
+        const auto name = widget.name;
+        if (!fps::ui::addChild(asset.root, parent, std::move(widget), index))
+            return false;
+        select(name);
+        return true;
+    }
+
+    // Names whose removal is allowed (everything but the root).
+    bool deleteSelection() {
+        bool any = false;
+        const auto names = selection;
+        for (const auto &name : names)
+            any |= fps::ui::removeWidget(asset.root, name);
+        pruneSelection();
+        return any;
+    }
+
+    bool duplicateSelection() {
+        if (selection.empty())
+            return false;
+        std::vector<std::string> created;
+        for (const auto &name : selection) {
+            const auto *source = fps::ui::findWidget(asset.root, name);
+            const auto *parent = fps::ui::findParent(asset.root, name);
+            if (!source || !parent)
+                continue;
+            const auto index = static_cast<std::size_t>(
+                std::find_if(parent->children.begin(), parent->children.end(),
+                             [&](const fps::ui::Widget &w) { return w.name == name; }) -
+                parent->children.begin());
+            auto copy = *source;
+            copy.name = fps::ui::uniqueName(asset.root, name);
+            if (parent->type == fps::ui::WidgetType::CanvasPanel) {
+                copy.offsets[0] += 16;
+                copy.offsets[1] += 16;
+            }
+            const auto copyName = copy.name;
+            if (fps::ui::addChild(asset.root, parent->name, std::move(copy), index + 1))
+                created.push_back(copyName);
+        }
+        if (created.empty())
+            return false;
+        selection = created;
+        return true;
+    }
+
+    bool wrapSelection(fps::ui::WidgetType type) {
+        if (selection.size() != 1)
+            return false;
+        const auto name = selection.front();
+        if (!fps::ui::wrapWidget(asset.root, name, type))
+            return false;
+        const auto *parent = fps::ui::findParent(asset.root, name);
+        if (parent)
+            select(parent->name);
+        return true;
+    }
+
+    // Reparent/reorder. `index` counts among the new parent's children.
+    bool moveWidgetTo(std::string_view name, std::string_view newParent,
+                      std::size_t index = SIZE_MAX) {
+        return fps::ui::moveWidget(asset.root, name, newParent, index);
+    }
+
+    bool rename(std::string_view from, std::string_view to) {
+        if (!fps::ui::renameWidget(asset.root, from, to))
+            return false;
+        for (auto &name : selection)
+            if (name == from)
+                name = std::string(to);
+        // Graph events are named after the widget: keep the handlers attached.
+        const std::string oldPrefix = std::string(from) + ".";
+        for (auto &node : graph.nodes)
+            if (node.op == script::Op::Event && node.name.rfind(oldPrefix, 0) == 0)
+                node.name = std::string(to) + "." + node.name.substr(oldPrefix.size());
+        return true;
+    }
+
+    // ---- Graph ----
+    // Event names a widget of `type` raises (the graph handles `<Widget>.<Event>`).
+    static std::vector<std::string> eventsFor(fps::ui::WidgetType type) {
+        switch (type) {
+        case fps::ui::WidgetType::Button:
+            return {"OnClicked", "OnHovered", "OnUnhovered"};
+        case fps::ui::WidgetType::Slider:
+            return {"OnValueChanged", "OnHovered", "OnUnhovered"};
+        case fps::ui::WidgetType::CheckBox:
+            return {"OnCheckStateChanged", "OnHovered", "OnUnhovered"};
+        case fps::ui::WidgetType::ComboBox:
+            return {"OnSelectionChanged", "OnHovered", "OnUnhovered"};
+        default:
+            return {};
+        }
+    }
+    // Every handler event the graph could use: lifecycle events plus the widgets' events.
+    std::vector<std::string> availableEvents() const {
+        std::vector<std::string> events{"Construct", "Destruct", "Tick", "Back"};
+        fps::ui::forEachWidget(asset.root, [&](const fps::ui::Widget &widget) {
+            for (const auto &event : eventsFor(widget.type))
+                events.push_back(widget.name + "." + event);
+        });
+        return events;
+    }
+    // Adds an Event node named `event` (a handler to attach calls to) unless one exists.
+    std::uint64_t addHandler(const std::string &event) {
+        for (const auto &node : graph.nodes)
+            if (node.op == script::Op::Event && node.name == event)
+                return node.id;
+        const auto nodeId = nextNodeId();
+        script::Node node;
+        node.id = nodeId;
+        node.op = script::Op::Event;
+        node.name = event;
+        node.pins = {{"then", script::Type::Execution, true, false}};
+        graph.nodes.push_back(std::move(node));
+        return nodeId;
+    }
+    // Appends a Call node after the last node of the handler's chain and links it.
+    std::uint64_t appendCall(std::uint64_t handler, const std::string &native,
+                             std::vector<script::Argument> arguments, std::string result = {}) {
+        std::uint64_t tail = handler;
+        for (bool moved = true; moved;) {
+            moved = false;
+            for (const auto &link : graph.links)
+                if (link.fromNode == tail && link.fromPin == "then") {
+                    tail = link.toNode;
+                    moved = true;
+                    break;
+                }
+        }
+        const auto nodeId = nextNodeId();
+        script::Node node;
+        node.id = nodeId;
+        node.op = script::Op::Call;
+        node.name = native;
+        node.pins = {{"in", script::Type::Execution, false, false},
+                     {"then", script::Type::Execution, true, false}};
+        node.arguments = std::move(arguments);
+        node.result = std::move(result);
+        graph.nodes.push_back(std::move(node));
+        graph.links.push_back({tail, "then", nodeId, "in"});
+        return nodeId;
+    }
+    // Removes a node and re-links its predecessor to its successor.
+    void removeNode(std::uint64_t nodeId) {
+        std::uint64_t before = 0, after = 0;
+        std::string beforePin = "then";
+        for (const auto &link : graph.links) {
+            if (link.toNode == nodeId)
+                before = link.fromNode, beforePin = link.fromPin;
+            if (link.fromNode == nodeId && link.fromPin == "then")
+                after = link.toNode;
+        }
+        std::erase_if(graph.links, [&](const script::Link &link) {
+            return link.fromNode == nodeId || link.toNode == nodeId;
+        });
+        std::erase_if(graph.nodes, [&](const script::Node &node) { return node.id == nodeId; });
+        if (before && after)
+            graph.links.push_back({before, beforePin, after, "in"});
+    }
+    // The nodes of a handler's chain, in execution order.
+    std::vector<std::uint64_t> chainOf(std::uint64_t handler) const {
+        std::vector<std::uint64_t> chain;
+        std::uint64_t current = handler;
+        for (std::size_t guard = 0; guard < 256; ++guard) {
+            const auto next =
+                std::find_if(graph.links.begin(), graph.links.end(), [&](const script::Link &link) {
+                    return link.fromNode == current && link.fromPin == "then";
+                });
+            if (next == graph.links.end())
+                break;
+            current = next->toNode;
+            chain.push_back(current);
+        }
+        return chain;
+    }
+    script::Node *node(std::uint64_t nodeId) {
+        const auto found = std::find_if(graph.nodes.begin(), graph.nodes.end(),
+                                        [&](const script::Node &n) { return n.id == nodeId; });
+        return found == graph.nodes.end() ? nullptr : &*found;
+    }
+    const script::Node *node(std::uint64_t nodeId) const {
+        const auto found = std::find_if(graph.nodes.begin(), graph.nodes.end(),
+                                        [&](const script::Node &n) { return n.id == nodeId; });
+        return found == graph.nodes.end() ? nullptr : &*found;
+    }
+
+    // ---- Saving ----
+    // Validates, then writes the widget and (when present) its graph. Throws on failure.
+    void save(const std::filesystem::path &projectAssets) {
+        scene::saveTextAsset(absolute, fps::ui::serializeUi(asset));
+        if (!asset.graph.empty() && graphError.empty()) {
+            const auto path = projectAssets / asset.graph;
+            std::filesystem::create_directories(path.parent_path());
+            scene::saveTextAsset(path, graphText());
+            savedGraph = graphText();
+        }
+        saved = asset;
+    }
+
+  private:
+    std::uint64_t nextNodeId() const {
+        std::uint64_t nodeId = 1;
+        for (const auto &node : graph.nodes)
+            nodeId = std::max(nodeId, node.id + 1);
+        return nodeId;
+    }
+};
+
+// Writes a new widget asset (a Canvas Panel root with a title text) named "NewWidget[N]" into
+// `folder` (project-relative; empty = "ui") and returns its project-relative path. The widget
+// graph is not created until the Graph tab asks for one.
+inline std::filesystem::path createWidgetBlueprint(const std::filesystem::path &assetRoot,
+                                                   std::filesystem::path folder) {
+    if (folder.empty())
+        folder = "ui";
+    std::filesystem::path relative;
+    for (int suffix = 1;; ++suffix) {
+        relative = folder /
+                   ("NewWidget" + (suffix > 1 ? std::to_string(suffix) : std::string()) + ".fpsui");
+        if (!std::filesystem::exists(assetRoot / relative))
+            break;
+    }
+    fps::ui::UiAsset asset;
+    auto title = fps::ui::makePaletteWidget(fps::ui::WidgetType::Text, "Title");
+    title.text = "Hello, UI";
+    title.fontSize = 36;
+    title.anchors = {.5f, .5f, .5f, .5f};
+    title.alignment = {.5f, .5f};
+    title.offsets = {0, 0, 400, 50};
+    title.justification = fps::ui::Justify::Center;
+    asset.root.children.push_back(std::move(title));
+    std::filesystem::create_directories((assetRoot / relative).parent_path());
+    scene::saveTextAsset(assetRoot / relative, fps::ui::serializeUi(asset));
+    return relative.generic_string();
+}
+
+// A new graph file for a widget: `ui/<Widget>.fpsgraph` next to the asset, empty.
+inline std::string newGraphPathFor(const std::filesystem::path &widgetRelative) {
+    auto path = widgetRelative;
+    path.replace_extension(".fpsgraph");
+    return path.generic_string();
+}
+
+} // namespace fps::editor
