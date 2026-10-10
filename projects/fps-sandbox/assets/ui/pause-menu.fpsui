@@ -1,0 +1,482 @@
+fps-ui 1
+graph "ui/pause-menu.fpsgraph"
+design-size 1920 1080
+widget CanvasPanel
+  name "Root"
+  anchors 0 0 1 1
+  offsets 0 0 0 0
+  widget Border
+    name "Dim"
+    anchors 0 0 1 1
+    offsets 0 0 0 0
+    brush-color 0 0 0 0.7
+    corner-radius 0
+  endwidget
+  widget Border
+    name "Panel"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 0 1180 760
+    alignment 0.5 0.5
+    brush-color 0.055 0.065 0.092 1
+    outline-color 1 1 1 0.10
+    outline-thickness 1.5
+    corner-radius 18
+    padding 44 36 44 36
+    widget VerticalBox
+      name "Content"
+      widget Text
+        name "Title"
+        text "PAUSED"
+        font-size 38
+        color 1 1 1 1
+      endwidget
+      widget Text
+        name "Subtitle"
+        text "Settings apply immediately and are saved."
+        font-size 17
+        color 0.72 0.77 0.86 1
+        slot-padding 0 2 0 20
+      endwidget
+      widget HorizontalBox
+        name "Columns"
+        slot-padding 0 8 0 8
+        widget VerticalBox
+          name "LeftColumn"
+          fill 1
+          fill-weight 1
+          widget Text
+            name "GraphicsHeader"
+            text "GRAPHICS QUALITY"
+            font-size 14
+            color 0.36 0.62 1 1
+            slot-padding 0 0 0 8
+          endwidget
+          widget HorizontalBox
+            name "PresetRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "PresetRowLabel"
+              text "Quality Preset"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "PresetCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              option "Custom"
+              bind "selected=Video.Preset"
+            endwidget
+          endwidget
+          widget SizeBox
+            name "PresetGap"
+            size-override 0 10
+          endwidget
+          widget HorizontalBox
+            name "ViewDistanceRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "ViewDistanceRowLabel"
+              text "View Distance"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "ViewDistanceCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.ViewDistanceQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "AntiAliasingRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "AntiAliasingRowLabel"
+              text "Anti-Aliasing"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "AntiAliasingCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.AntiAliasingQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "PostProcessingRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "PostProcessingRowLabel"
+              text "Post Processing"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "PostProcessingCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.PostProcessQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "ShadowsRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "ShadowsRowLabel"
+              text "Shadows"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "ShadowsCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.ShadowQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "ReflectionsRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "ReflectionsRowLabel"
+              text "Reflections"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "ReflectionsCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.ReflectionQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "EffectsRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "EffectsRowLabel"
+              text "Effects"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "EffectsCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.EffectsQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "TexturesRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "TexturesRowLabel"
+              text "Textures"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "TexturesCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.TextureQuality"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "GlobalIlluminationRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "GlobalIlluminationRowLabel"
+              text "Global Illumination"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "GlobalIlluminationCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Low"
+              option "Medium"
+              option "High"
+              option "Epic"
+              option "Cinematic"
+              bind "selected=Video.sg.GlobalIlluminationQuality"
+            endwidget
+          endwidget
+        endwidget
+        widget SizeBox
+          name "ColumnGap"
+          size-override 56 0
+        endwidget
+        widget VerticalBox
+          name "RightColumn"
+          fill 1
+          fill-weight 1
+          widget Text
+            name "DisplayHeader"
+            text "DISPLAY"
+            font-size 14
+            color 0.36 0.62 1 1
+            slot-padding 0 0 0 8
+          endwidget
+          widget HorizontalBox
+            name "ScreenPercentRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "ScreenPercentRowLabel"
+              text "Resolution Scale"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "ScreenPercentCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "50%"
+              option "60%"
+              option "70%"
+              option "75%"
+              option "80%"
+              option "90%"
+              option "100%"
+              option "110%"
+              option "125%"
+              option "150%"
+              option "200%"
+              bind "selected=Video.ScreenPercentage"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "MaxFpsRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "MaxFpsRowLabel"
+              text "Frame Rate Limit"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "MaxFpsCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Unlimited"
+              option "30"
+              option "60"
+              option "72"
+              option "90"
+              option "120"
+              option "144"
+              option "165"
+              option "240"
+              bind "selected=Video.MaxFPS"
+            endwidget
+          endwidget
+          widget HorizontalBox
+            name "WindowModeRow"
+            slot-padding 0 4 0 4
+            widget Text
+              name "WindowModeRowLabel"
+              text "Window Mode"
+              font-size 19
+              color 0.86 0.89 0.95 1
+              v-align Center
+              fill 1
+              fill-weight 1
+            endwidget
+            widget ComboBox
+              name "WindowModeCombo"
+              fill 1
+              fill-weight 1.15
+              size 0 38
+              font-size 18
+              corner-radius 8
+              option "Windowed"
+              option "Borderless"
+              option "Fullscreen"
+              bind "selected=Video.WindowMode"
+            endwidget
+          endwidget
+          widget CheckBox
+            name "VSyncCheck"
+            slot-padding 0 8 0 8
+            text "Vertical sync"
+            font-size 19
+            bind "checked=Video.VSync"
+          endwidget
+          widget Text
+            name "FovLabel"
+            text "Field of View  {Video.FieldOfView}"
+            font-size 19
+            color 0.86 0.89 0.95 1
+            slot-padding 0 4 0 0
+          endwidget
+          widget Slider
+            name "FovSlider"
+            slot-padding 0 2 0 6
+            value 90
+            min-value 60
+            max-value 120
+            step-size 5
+            size 0 30
+            bind "value=Video.FieldOfView"
+          endwidget
+        endwidget
+      endwidget
+      widget HorizontalBox
+        name "Buttons"
+        slot-padding 0 22 0 0
+        widget Button
+          name "ResumeButton"
+          fill 1
+          fill-weight 1
+          normal-color 0.20 0.42 0.86 1
+          hovered-color 0.27 0.50 0.96 1
+          pressed-color 0.14 0.32 0.70 1
+          corner-radius 9
+          padding 16 12 16 12
+          widget Text
+            name "ResumeLabel"
+            text "Resume"
+            font-size 21
+            color 1 1 1 1
+            justification Center
+          endwidget
+        endwidget
+        widget SizeBox
+          name "ButtonGap"
+          size-override 16 0
+        endwidget
+        widget Button
+          name "QuitButton"
+          fill 1
+          fill-weight 1
+          corner-radius 9
+          padding 16 12 16 12
+          widget Text
+            name "QuitLabel"
+            text "Quit Game"
+            font-size 21
+            color 0.95 0.78 0.78 1
+            justification Center
+          endwidget
+        endwidget
+      endwidget
+      widget Text
+        name "Footer"
+        text "Esc / Start  resume      Arrows / D-pad  move      Enter / A  select      Backspace / B  back"
+        font-size 14
+        color 0.5 0.55 0.65 1
+        justification Center
+        slot-padding 0 16 0 0
+      endwidget
+    endwidget
+  endwidget
+endwidget

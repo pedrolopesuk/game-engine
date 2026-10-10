@@ -36,7 +36,9 @@ action reload
 action reset
   keyboard f
 
+# Handled by the game-mode graph (ui/game-mode.fpsgraph): it toggles the pause menu widget.
 action pause
+  keyboard escape
   keyboard p
   gamepad-button start
 
@@ -51,5 +53,34 @@ action look-x
 action look-y
   mouse-motion-y
   gamepad-axis right-y deadzone 0.1 invert
+
+endcontext
+
+# Menu navigation for the game UI (ADR 0055). The UI reads these only while a widget owns input.
+context ui priority 200
+
+action ui-up
+  keyboard up
+  gamepad-button dpad-up
+
+action ui-down
+  keyboard down
+  gamepad-button dpad-down
+
+action ui-left
+  keyboard left
+  gamepad-button dpad-left
+
+action ui-right
+  keyboard right
+  gamepad-button dpad-right
+
+action ui-accept
+  keyboard return
+  gamepad-button south
+
+action ui-back
+  keyboard backspace
+  gamepad-button east
 
 endcontext
