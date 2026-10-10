@@ -2,6 +2,7 @@
 
 #include "engine/scene/scene.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
+#include "projects/fps-editor/widget-snapshot.hpp"
 
 #include <variant>
 #include <vector>
@@ -11,7 +12,7 @@ namespace fps::editor {
 // One editor-wide timeline. Each entry stores the pre-edit value of each captured document;
 // applying history swaps that value with the live one, making the same operation redoable.
 class EditorTransactions {
-    using Snapshot = std::variant<scene::Scene, scene::GameObjectBlueprint>;
+    using Snapshot = std::variant<scene::Scene, scene::GameObjectBlueprint, WidgetSnapshot>;
 
   public:
     class Scope {
@@ -57,9 +58,10 @@ class EditorTransactions {
                 if (const auto *before = std::get_if<scene::Scene>(&snapshot)) {
                     if (scene_ && !scene_->sameContent(*before))
                         return true;
-                } else if (blueprint_ && blueprint_->blueprint !=
-                                             std::get<scene::GameObjectBlueprint>(snapshot)) {
-                    return true;
+                } else if (const auto *blueprintBefore =
+                               std::get_if<scene::GameObjectBlueprint>(&snapshot)) {
+                    if (blueprint_ && blueprint_->blueprint != *blueprintBefore)
+                        return true;
                 }
             }
             return false;
@@ -70,9 +72,10 @@ class EditorTransactions {
                 if (auto *before = std::get_if<scene::Scene>(&snapshot)) {
                     if (scene_)
                         *scene_ = std::move(*before);
-                } else if (blueprint_) {
-                    blueprint_->blueprint =
-                        std::move(std::get<scene::GameObjectBlueprint>(snapshot));
+                } else if (auto *blueprintBefore =
+                               std::get_if<scene::GameObjectBlueprint>(&snapshot)) {
+                    if (blueprint_)
+                        blueprint_->blueprint = std::move(*blueprintBefore);
                 }
             }
             committed_ = true;
@@ -101,6 +104,11 @@ class EditorTransactions {
         push(Entry{before});
     }
 
+    // A Widget Blueprint edit (ADR 0055): `before` is the document state prior to the change.
+    void recordWidget(WidgetSnapshot before) {
+        push(Entry{std::move(before)});
+    }
+
     bool canUndo() const {
         return !undo_.empty();
     }
@@ -109,12 +117,14 @@ class EditorTransactions {
         return !redo_.empty();
     }
 
-    bool undo(scene::Scene &scene, BlueprintDocument &blueprint) {
-        return apply(undo_, redo_, scene, blueprint);
+    bool undo(scene::Scene &scene, BlueprintDocument &blueprint,
+              WidgetSnapshotHost *widgets = nullptr) {
+        return apply(undo_, redo_, scene, blueprint, widgets);
     }
 
-    bool redo(scene::Scene &scene, BlueprintDocument &blueprint) {
-        return apply(redo_, undo_, scene, blueprint);
+    bool redo(scene::Scene &scene, BlueprintDocument &blueprint,
+              WidgetSnapshotHost *widgets = nullptr) {
+        return apply(redo_, undo_, scene, blueprint, widgets);
     }
 
     void clear() {
@@ -133,7 +143,8 @@ class EditorTransactions {
     }
 
     static bool apply(std::vector<Entry> &source, std::vector<Entry> &destination,
-                      scene::Scene &scene, BlueprintDocument &blueprint) {
+                      scene::Scene &scene, BlueprintDocument &blueprint,
+                      WidgetSnapshotHost *widgets) {
         if (source.empty())
             return false;
         Entry current;
@@ -143,6 +154,9 @@ class EditorTransactions {
             if (std::holds_alternative<scene::Scene>(snapshot)) {
                 current.emplace_back(scene);
                 scene = std::move(std::get<scene::Scene>(snapshot));
+            } else if (auto *widget = std::get_if<WidgetSnapshot>(&snapshot)) {
+                if (widgets && widgets->exchange(*widget))
+                    current.emplace_back(std::move(*widget));
             } else if (blueprint.open) {
                 current.emplace_back(blueprint.blueprint);
                 blueprint.blueprint = std::move(std::get<scene::GameObjectBlueprint>(snapshot));

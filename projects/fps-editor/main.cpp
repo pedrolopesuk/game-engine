@@ -14,6 +14,7 @@
 #include "engine/scene/scene-lights.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "engine/ui/game-ui.hpp"
 #include "gameplay/fps/body-sync.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/character-presentation.hpp"
@@ -45,6 +46,7 @@
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
+#include "projects/fps-editor/widget-designer-ui.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -1801,6 +1803,20 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                     status = std::string("Create failed: ") + error.what();
                 }
             }
+        if (ImGui::BeginMenu("User Interface")) {
+            if (ImGui::MenuItem("Widget Blueprint")) {
+                try {
+                    const auto created =
+                        fps::editor::createWidgetBlueprint(browser.sourcePath(0), selectedFolder);
+                    browser.refresh();
+                    editDataPath = created;
+                    status = "Created " + created.generic_string();
+                } catch (const std::exception &error) {
+                    status = std::string("Create failed: ") + error.what();
+                }
+            }
+            ImGui::EndMenu();
+        }
         ImGui::EndPopup();
     }
     ImGui::SameLine();
@@ -2044,6 +2060,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             if (asset.type == "Game Object")
                 openBlueprintPath = asset.relativePath;
             else if (asset.type == "Data Table" || asset.type == "Gameplay Tags" ||
+                     asset.type == "Widget Blueprint" ||
                      fps::editor::gameplayAssetKind(asset.relativePath))
                 editDataPath = asset.relativePath;
         }
@@ -2064,6 +2081,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                     instantiateBlueprintPath = asset.relativePath;
                 ImGui::Separator();
             }
+            if (asset.type == "Widget Blueprint" && projectAsset &&
+                ImGui::MenuItem("Open in UI Designer"))
+                editDataPath = asset.relativePath;
             if ((asset.type == "Data Table" || asset.type == "Gameplay Tags") && projectAsset &&
                 ImGui::MenuItem(asset.type == "Data Table" ? "Edit Data Table"
                                                            : "Edit Gameplay Tags"))
@@ -2293,6 +2313,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         ImGui::Dummy({0, 6});
         if (found->source == 0 && found->type == "Data Table" &&
             ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 28}))
+            editDataPath = found->relativePath;
+        if (found->source == 0 && found->type == "Widget Blueprint" &&
+            ImGui::Button("Open in UI Designer", {ImGui::GetContentRegionAvail().x, 28}))
             editDataPath = found->relativePath;
         if (found->source == 0 && found->type == "Gameplay Tags" &&
             ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 28}))
@@ -2606,9 +2629,15 @@ int main() {
         auto assets = fps::platform::executableDirectory() / "assets";
         auto editorActionsPath = assets / "input-actions.fpsinput";
         std::vector<fps::input::ActionMapError> amapErrors;
+        std::vector<std::string> gameplayActionNames;
         if (std::filesystem::exists(editorActionsPath)) {
             const auto actionMap = fps::input::loadActionMap(editorActionsPath, amapErrors);
             inputManager.registerContext("gameplay", 100, actionMap);
+            // Menu navigation actions for the game UI (ADR 0055).
+            inputManager.registerContext("ui", 200, actionMap);
+            if (const auto *gameplayContext = actionMap.findContext("gameplay"))
+                for (const auto &action : gameplayContext->actions)
+                    gameplayActionNames.push_back(action.name);
         }
         for (const auto &err : amapErrors)
             log.warning("subsystem=input event=action-map-error detail=" + err.message);
@@ -2753,6 +2782,17 @@ int main() {
             io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
                     "Fonts");
         fps::editor::ui::applyTheme();
+        // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
+        ImFont *designerPreviewFont = nullptr;
+        {
+            const auto interPath = fps::platform::executableDirectory() / "starter-project" /
+                                   "assets" / "fonts" / "Inter.ttf";
+            if (std::filesystem::exists(interPath))
+                designerPreviewFont =
+                    io.Fonts->AddFontFromFileTTF(interPath.string().c_str(), 36.0f);
+            io.FontDefault = fps::editor::ui::fonts().regular ? fps::editor::ui::fonts().regular
+                                                              : io.FontDefault;
+        }
         unsigned char *pixels = nullptr;
         int atlasWidth = 0;
         int atlasHeight = 0;
@@ -2831,6 +2871,11 @@ int main() {
         std::unordered_map<std::uint64_t, std::string> lightActorWarnings;
         std::string previousOutputStatus = "Ready";
         bool paused = false;
+        // Game UI for Play (ADR 0055): created on the first Play frame, destroyed on Stop.
+        std::unique_ptr<fps::ui::GameUi> gameUi;
+        fps::renderer::HudState lastHud;
+        bool uiRequestedStop = false;
+        bool uiCursorWasVisible = false;
         bool rightSplitterWasActive = false;
         bool stackSplitterWasActive = false;
         bool dockSplitterWasActive = false;
@@ -2843,6 +2888,21 @@ int main() {
         std::vector<fps::editor::EntityClipboard> entityClipboard;
         std::filesystem::path requestedDataEdit;
         std::vector<fps::editor::GameplayAssetEditor> gameplayEditors;
+        // UI Designer windows (ADR 0055) and the font they measure text with.
+        std::vector<std::unique_ptr<fps::editor::WidgetDesigner>> widgetDesigners;
+        std::shared_ptr<fps::ui::UiFont> designerMeasureFont;
+        struct WidgetHistoryHost final : fps::editor::WidgetSnapshotHost {
+            std::vector<std::unique_ptr<fps::editor::WidgetDesigner>> *designers = nullptr;
+            bool exchange(fps::editor::WidgetSnapshot &snapshot) override {
+                for (auto &designer : *designers)
+                    if (designer->document.id == snapshot.document) {
+                        designer->document.exchange(snapshot);
+                        return true;
+                    }
+                return false;
+            }
+        } widgetHistoryHost;
+        widgetHistoryHost.designers = &widgetDesigners;
         fps::editor::DataTableEditor dataTableEditor;
         fps::editor::GameplayTagEditor gameplayTagEditor;
         std::uint64_t contextEntity = 0;
@@ -3596,7 +3656,12 @@ int main() {
                 graphRuntime.stop();
                 runtimeNavigation.reset();
                 botEntityId = 0;
+                if (gameUi) {
+                    gameUi->end();
+                    gameUi.reset();
+                }
                 window.setMouseCaptured(false);
+                window.setCursorVisible(true);
                 playing = false;
                 paused = false;
                 status = "Stopped; authored scene restored";
@@ -3821,7 +3886,7 @@ int main() {
             const auto undoScene = [&] {
                 finishInspectorTransaction();
                 finishBlueprintTransaction();
-                if (history.undo(scene, blueprintDocument)) {
+                if (history.undo(scene, blueprintDocument, &widgetHistoryHost)) {
                     sceneDirty = !scene.sameContent(savedScene);
                     status = "Undo";
                     selection.prune([&](std::uint64_t id) { return scene.find(id) != nullptr; });
@@ -3831,7 +3896,7 @@ int main() {
             const auto redoScene = [&] {
                 finishInspectorTransaction();
                 finishBlueprintTransaction();
-                if (history.redo(scene, blueprintDocument)) {
+                if (history.redo(scene, blueprintDocument, &widgetHistoryHost)) {
                     sceneDirty = !scene.sameContent(savedScene);
                     status = "Redo";
                     selection.prune([&](std::uint64_t id) { return scene.find(id) != nullptr; });
@@ -4054,6 +4119,13 @@ int main() {
             if (!autoPlayRequested && SDL_getenv("FPS_ENGINE_TEST_AUTOPLAY")) {
                 autoPlayRequested = true;
                 startPlaying();
+            }
+            // FPS_ENGINE_TEST_OPEN_WIDGET=ui/pause-menu.fpsui opens that Widget Blueprint in the
+            // UI Designer on the first frame (visual checks).
+            if (static bool widgetOpenRequested = false; !widgetOpenRequested) {
+                widgetOpenRequested = true;
+                if (const char *widgetPath = SDL_getenv("FPS_ENGINE_TEST_OPEN_WIDGET"))
+                    requestedDataEdit = widgetPath;
             }
             const auto togglePause = [&] {
                 if (!playing) {
@@ -5305,6 +5377,21 @@ int main() {
                                  relative.generic_string())
                                     .c_str());
                         }
+                    } else if (relative.extension() == ".fpsui") {
+                        const auto existing = std::find_if(
+                            widgetDesigners.begin(), widgetDesigners.end(),
+                            [&](const auto &designer) {
+                                return designer->document.id == relative.generic_string();
+                            });
+                        if (existing == widgetDesigners.end())
+                            widgetDesigners.push_back(std::make_unique<fps::editor::WidgetDesigner>(
+                                fps::editor::WidgetDocument::load(assetBrowser.sourcePath(0),
+                                                                  relative)));
+                        else
+                            ImGui::SetWindowFocus(
+                                ("Widget Blueprint - " + relative.generic_string() +
+                                 "###widget-designer-" + relative.generic_string())
+                                    .c_str());
                     } else if (relative.extension() == ".fpstable")
                         dataTableEditor.openFile(absolute, relative);
                     else
@@ -5332,6 +5419,38 @@ int main() {
                     fps::editor::assetCatalog().invalidate();
                 }
             std::erase_if(gameplayEditors, [](const auto &editor) { return !editor.open; });
+            if (!widgetDesigners.empty()) {
+                if (!designerMeasureFont) {
+                    const auto interPath = assetBrowser.sourcePath(0) / "fonts" / "Inter.ttf";
+                    designerMeasureFont = std::make_shared<fps::ui::UiFont>(
+                        std::filesystem::exists(interPath) ? interPath : std::filesystem::path{});
+                }
+                fps::editor::DesignerServices designerServices;
+                designerServices.assetRoot = assetBrowser.sourcePath(0);
+                designerServices.history = &history;
+                designerServices.status = &status;
+                designerServices.measureFont = designerMeasureFont;
+                designerServices.previewFont = designerPreviewFont;
+                for (auto &designer : widgetDesigners) {
+                    if (fps::editor::drawWidgetDesigner(*designer, designerServices)) {
+                        reloadEdited(designer->document.relative);
+                        if (!designer->document.asset.graph.empty()) {
+                            (void)renderer.resourceManager().reloadGraph(
+                                fps::resources::ResourceKind::VisualScript,
+                                designer->document.asset.graph);
+                            reloadEdited(designer->document.asset.graph);
+                        }
+                        fps::editor::assetCatalog().invalidate();
+                    }
+                    // Closing with unsaved changes keeps the window: save or revert first.
+                    if (!designer->document.open && designer->document.dirty()) {
+                        designer->document.open = true;
+                        status = "Save or Revert " + designer->document.id + " before closing it";
+                    }
+                }
+                std::erase_if(widgetDesigners,
+                              [](const auto &designer) { return !designer->document.open; });
+            }
 
             const fps::editor::Viewport viewport{viewportLeft, viewportTop, viewportWidth,
                                                  viewportHeight};
@@ -8272,12 +8391,12 @@ int main() {
                         ? std::clamp(1.f - frame.weapon.reloadRemaining / weapon.reloadSeconds, 0.f,
                                      1.f)
                         : -1.f;
-                renderer.setHud({.crosshair = true,
-                                 .hitMarkerSeconds = hitMarker,
-                                 .reloadProgress = reloadProgress,
-                                 .magazine = frame.weapon.magazine,
-                                 .reserve = frame.weapon.reserve,
-                                 .targetHealth = targetHealth});
+                lastHud = {.crosshair = true,
+                           .hitMarkerSeconds = hitMarker,
+                           .reloadProgress = reloadProgress,
+                           .magazine = frame.weapon.magazine,
+                           .reserve = frame.weapon.reserve,
+                           .targetHealth = targetHealth};
                 if (frame.combat.startedReload) {
                     std::cout << "editor: reload started (mag=" << frame.weapon.magazine
                               << " reserve=" << frame.weapon.reserve << ")\n"
@@ -8289,6 +8408,92 @@ int main() {
                 }
             } else if (!playing) {
                 renderer.setHud({.crosshair = false});
+            }
+            if (playing) {
+                // Game UI: HUD, pause menu and every widget the game-mode graph creates. It runs
+                // while the simulation is paused too (the pause menu pauses it).
+                if (!gameUi) {
+                    fps::ui::GameUiConfig uiConfig;
+                    uiConfig.renderer = &renderer;
+                    uiConfig.assetRoot = assetBrowser.sourcePath(0);
+                    uiConfig.video = &videoSettings;
+                    uiConfig.applyVideo = applyVideoSettings;
+                    uiConfig.saveVideo = [&] {
+                        const auto failure =
+                            fps::renderer::saveVideoSettings(videoSettingsPath, videoSettings);
+                        if (!failure.empty())
+                            log.warning("subsystem=video event=settings-save-failed detail=" +
+                                        failure);
+                    };
+                    // Quit Game ends Play; the stop runs after the UI update, not inside it.
+                    uiConfig.quitGame = [&] { uiRequestedStop = true; };
+                    uiConfig.openLevel = [&](const std::string &level) {
+                        log.warning("subsystem=ui event=open-level-unsupported level=" + level);
+                        status = "Open Level is not available in editor Play: " + level;
+                        return false;
+                    };
+                    uiConfig.setGamePaused = [&](bool value) {
+                        if (value != paused)
+                            togglePause();
+                    };
+                    uiConfig.gamePaused = [&] { return paused; };
+                    uiConfig.log = [&](const std::string &message) {
+                        log.info(message);
+                        log.flush();
+                    };
+                    gameUi = std::make_unique<fps::ui::GameUi>(std::move(uiConfig));
+                    gameUi->begin();
+                    uiCursorWasVisible = false;
+                }
+                gameUi->setHud(lastHud, true);
+                fps::ui::GameUiInput uiInput;
+                const float scale =
+                    io.DisplaySize.x > 0
+                        ? static_cast<float>(window.pixelSize().first) / io.DisplaySize.x
+                        : 1.f;
+                if (!io.WantTextInput && !blueprintDocument.open) {
+                    uiInput.pointerValid = true;
+                    uiInput.pointerX = io.MousePos.x * scale;
+                    uiInput.pointerY = io.MousePos.y * scale;
+                    uiInput.pointerDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                    const auto navPressed = [&](const char *name) {
+                        return inputManager.action("ui", name).pressed;
+                    };
+                    uiInput.navUp = navPressed("ui-up");
+                    uiInput.navDown = navPressed("ui-down");
+                    uiInput.navLeft = navPressed("ui-left");
+                    uiInput.navRight = navPressed("ui-right");
+                    uiInput.navAccept = navPressed("ui-accept");
+                    uiInput.navBack = navPressed("ui-back");
+                    for (const auto &name : gameplayActionNames) {
+                        const auto &state = inputManager.action("gameplay", name);
+                        if (state.pressed)
+                            uiInput.pressedActions.push_back(name);
+                        if (state.released)
+                            uiInput.releasedActions.push_back(name);
+                    }
+                }
+                const auto [pixelWidth, pixelHeight] = window.pixelSize();
+                gameUi->update(deltaSeconds,
+                               {static_cast<int>(viewportLeft * scale),
+                                static_cast<int>(viewportTop * scale),
+                                static_cast<int>(viewportWidth * scale),
+                                static_cast<int>(viewportHeight * scale)},
+                               uiInput);
+                gameUi->render(pixelWidth, pixelHeight);
+                // Closing a menu hands the mouse back to the game.
+                const bool cursorVisible = gameUi->manager().cursorVisible();
+                if (uiCursorWasVisible && !cursorVisible)
+                    window.setMouseCaptured(true);
+                if (!uiCursorWasVisible && cursorVisible)
+                    window.setMouseCaptured(false);
+                uiCursorWasVisible = cursorVisible;
+                renderer.setHud(gameUi->hudProvided() ? fps::renderer::HudState{.crosshair = false}
+                                                      : lastHud);
+                if (uiRequestedStop) {
+                    uiRequestedStop = false;
+                    stopPlaying();
+                }
             }
 
             // Mouse capture is engaged on a viewport click and stays until Esc/release; ImGui gets

@@ -156,6 +156,12 @@ struct DefaultsCapture {
     void field(const char *key, Float3 &value, const FieldMeta & = {}) {
         numbers[key] = {value[0], value[1], value[2], 0};
     }
+    void field(const char *key, scene::Float2 &value, const FieldMeta & = {}) {
+        numbers[key] = {value[0], value[1], 0, 0};
+    }
+    void field(const char *key, Color &value, const FieldMeta & = {}) {
+        numbers[key] = {value[0], value[1], value[2], value[3]};
+    }
     void field(const char *key, std::string &value, const FieldMeta & = {}) {
         strings[key] = value;
     }
@@ -245,10 +251,44 @@ struct SchemaForm {
         changed |= edited;
         ImGui::PopID();
     }
+    void field(const char *key, scene::Float2 &value, const FieldMeta &meta = {}) {
+        label(key, meta);
+        ImGui::PushID(key);
+        const float half = (ImGui::GetContentRegionAvail().x - 4) * .5f;
+        for (int component = 0; component < 2; ++component) {
+            ImGui::PushID(component);
+            ImGui::SetNextItemWidth(component == 0 ? half : -1);
+            changed |= ui::dragFloat("##value", &value[static_cast<std::size_t>(component)],
+                                     defaultFloat(key, value[static_cast<std::size_t>(component)],
+                                                  static_cast<std::size_t>(component)),
+                                     speedFor(meta), meta.minimum, meta.maximum, "%.2f",
+                                     ImGuiSliderFlags_AlwaysClamp, meta.tooltip);
+            ImGui::PopID();
+            if (component == 0)
+                ImGui::SameLine(0, 4);
+        }
+        ImGui::PopID();
+    }
     void field(const char *key, Color &value, const FieldMeta &meta = {}) {
         label(key, meta);
         ImGui::PushID(key);
-        changed |= ImGui::ColorEdit4("##value", value.data(), ImGuiColorEditFlags_Float);
+        if (meta.vector4) {
+            // Rectangles and margins (anchors, offsets, padding): four number fields.
+            const float width = (ImGui::GetContentRegionAvail().x - 12) / 4;
+            for (std::size_t component = 0; component < 4; ++component) {
+                ImGui::PushID(static_cast<int>(component));
+                ImGui::SetNextItemWidth(component == 3 ? -1 : width);
+                changed |= ui::dragFloat("##value", &value[component],
+                                         defaultFloat(key, value[component], component),
+                                         speedFor(meta), meta.minimum, meta.maximum, "%.2f",
+                                         ImGuiSliderFlags_AlwaysClamp, meta.tooltip);
+                ImGui::PopID();
+                if (component != 3)
+                    ImGui::SameLine(0, 4);
+            }
+        } else {
+            changed |= ImGui::ColorEdit4("##value", value.data(), ImGuiColorEditFlags_Float);
+        }
         ImGui::PopID();
         tooltip(meta);
     }
@@ -258,7 +298,7 @@ struct SchemaForm {
         if (meta.extension) {
             changed |= assetPicker("##value", value, meta.extension);
         } else {
-            std::array<char, 65> buffer{};
+            std::vector<char> buffer(meta.maxLength + 1, '\0');
             std::snprintf(buffer.data(), buffer.size(), "%s", value.c_str());
             if (ImGui::InputText("##value", buffer.data(), buffer.size())) {
                 value = buffer.data();
@@ -303,7 +343,10 @@ struct SchemaForm {
                 changed = true;
             }
         } else if (ImGui::Button("+ Add", {80, 0}) && values.size() < 16) {
-            values.emplace_back("joint");
+            // New entries get a sensible starter per list (UI widget options and bindings).
+            values.emplace_back(std::string_view(key) == "option" ? "Option"
+                                : std::string_view(key) == "bind" ? "visibility=Variable"
+                                                                  : "joint");
             changed = true;
         }
         ImGui::PopID();
