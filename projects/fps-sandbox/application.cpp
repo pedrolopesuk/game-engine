@@ -12,6 +12,7 @@
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/platform/window.hpp"
 #include "engine/renderer/renderer.hpp"
+#include "engine/renderer/video-settings.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -94,6 +96,15 @@ StarterProject loadStarterProject(const std::filesystem::path &manifest) {
         throw std::runtime_error(
             "starter project asset root or startup scene is missing/outside project");
     return {assetRoot, sceneFile};
+}
+
+std::vector<renderer::HudTextLine> menuHudLines(const renderer::VideoMenu &menu, bool open) {
+    std::vector<renderer::HudTextLine> lines;
+    if (!open)
+        return lines;
+    for (const auto &line : menu.lines())
+        lines.push_back({line.text, line.selected});
+    return lines;
 }
 
 std::vector<scene::Entity> resolveScene(resources::ResourceManager &resources,
@@ -308,6 +319,7 @@ void runApplication(const ApplicationOptions &options) {
         gameplay::WeaponFeedback weaponFeedback;
         gameplay::SoundCuePlayer cuePlayer;
         std::shared_ptr<const gameplay::GameplayContent> gameplayContent;
+        std::shared_ptr<gameplay::GameplayContent> mutableContent; // Effects level (ADR 0053)
         animation::AnimationSystem animationSystem;
         gameplay::GameplayGraphRuntime graphRuntime;
         std::size_t scriptLogCursor = 0;
@@ -317,9 +329,57 @@ void runApplication(const ApplicationOptions &options) {
         float weaponReloadSeconds = 1;
         bool started = false;
         bool paused = false;
+        // Video / user settings (ADR 0053): `user.fpsvideo` beside the input rebinding file, or
+        // the file named by FPS_ENGINE_VIDEO_SETTINGS. FPS_ENGINE_VIDEO_CVARS ("sg.ShadowQuality 0;
+        // r.ScreenPercentage 50") applies console variables for this run only (profiling).
+        const auto videoSettingsPath =
+            platform::environmentVariable("FPS_ENGINE_VIDEO_SETTINGS")
+                ? std::filesystem::path(*platform::environmentVariable("FPS_ENGINE_VIDEO_SETTINGS"))
+                : platform::executableDirectory().parent_path() / "user-settings" /
+                      renderer::videoSettingsFileName;
+        std::string videoDiagnostic;
+        renderer::VideoSettings videoSettings =
+            renderer::loadVideoSettings(videoSettingsPath, videoDiagnostic);
+        if (!videoDiagnostic.empty())
+            log.warning("subsystem=video event=settings-invalid detail=" + videoDiagnostic);
+        if (const auto cvars = platform::environmentVariable("FPS_ENGINE_VIDEO_CVARS")) {
+            std::istringstream commands(*cvars);
+            std::string command;
+            while (std::getline(commands, command, ';')) {
+                const auto result = renderer::applyVideoConsoleCommand(videoSettings, command);
+                log.info("subsystem=video event=cvar command=\"" + command + "\" result=\"" +
+                         (result.handled ? result.message : "not a video console variable") + "\"");
+            }
+        }
+        const auto applyVideoSettings = [&]() {
+            if (!renderer)
+                return;
+            renderer->setQuality(renderer::resolveQuality(videoSettings.scalability));
+            renderer->setResolutionScale(videoSettings.resolutionScale);
+            renderer->setMaxFps(videoSettings.maxFps);
+            renderer->setVSync(videoSettings.vsync);
+            const auto mode = static_cast<platform::DisplayMode>(videoSettings.windowMode);
+            if (!window.setDisplayMode(mode))
+                log.warning("subsystem=video event=window-mode-refused mode=" +
+                            std::string(renderer::windowModeName(videoSettings.windowMode)));
+            if (mutableContent)
+                mutableContent->setEffectPoolScale(
+                    renderer::resolveQuality(videoSettings.scalability).effectPoolScale);
+            log.info("subsystem=video event=applied preset=" +
+                     std::string(renderer::matchingPreset(videoSettings.scalability)
+                                     ? renderer::qualityLevelName(
+                                           *renderer::matchingPreset(videoSettings.scalability))
+                                     : "Custom") +
+                     " resolution-scale=" + std::to_string(videoSettings.resolutionScale) +
+                     " max-fps=" + std::to_string(videoSettings.maxFps) +
+                     " vsync=" + (videoSettings.vsync ? "1" : "0") + " window-mode=" +
+                     std::string(renderer::windowModeName(videoSettings.windowMode)) +
+                     " fov=" + std::to_string(videoSettings.fieldOfView));
+        };
         if (options.render) {
             renderer = std::make_unique<renderer::Renderer>(window, log, options.requireValidation);
             renderer->setAssetRoot(project.assets);
+            applyVideoSettings();
             {
                 // ADR 0051: the local light shadow budget comes from project.fpssettings.
                 std::vector<std::string> settingsDiagnostics;
@@ -424,8 +484,11 @@ void runApplication(const ApplicationOptions &options) {
             {
                 std::vector<std::string> contentDiagnostics;
                 const std::array<scene::WeaponComponent, 1> weapons{starterWeapon};
-                gameplayContent = gameplay::loadGameplayContent(
+                mutableContent = gameplay::loadGameplayContent(
                     renderer->resourceManager(), runtimeEntities, weapons, contentDiagnostics);
+                mutableContent->setEffectPoolScale(
+                    renderer::resolveQuality(videoSettings.scalability).effectPoolScale);
+                gameplayContent = mutableContent;
                 for (const auto &diagnostic : contentDiagnostics)
                     log.info("subsystem=content event=asset-unavailable detail=" + diagnostic);
                 for (const auto &missing :
@@ -455,6 +518,55 @@ void runApplication(const ApplicationOptions &options) {
         std::array<std::array<float, 4>, 3> targetTints{};
         float hitMarker = 0;
         std::uint64_t lastKills = 0;
+        // In-game video settings menu (Esc): the key sink queues arrows, Enter and Escape; the
+        // frame loop feeds them to the menu model while it is open.
+        struct MenuInput {
+            std::vector<renderer::MenuKey> keys;
+            bool toggle = false;
+            bool escapeDown = false;
+        } menuInput;
+        window.setKeySink(
+            [](void *context, std::uint32_t keycode, bool pressed) {
+                auto &input = *static_cast<MenuInput *>(context);
+                constexpr std::uint32_t escape = 0x1b, enter = 0x0d, right = 0x4000004f,
+                                        left = 0x40000050, down = 0x40000051, up = 0x40000052;
+                if (keycode == escape) {
+                    if (pressed && !input.escapeDown)
+                        input.toggle = true;
+                    input.escapeDown = pressed;
+                    return;
+                }
+                if (!pressed)
+                    return;
+                if (keycode == up)
+                    input.keys.push_back(renderer::MenuKey::Up);
+                else if (keycode == down)
+                    input.keys.push_back(renderer::MenuKey::Down);
+                else if (keycode == left)
+                    input.keys.push_back(renderer::MenuKey::Left);
+                else if (keycode == right)
+                    input.keys.push_back(renderer::MenuKey::Right);
+                else if (keycode == enter)
+                    input.keys.push_back(renderer::MenuKey::Confirm);
+            },
+            &menuInput);
+        renderer::VideoMenu videoMenu(videoSettings);
+        bool menuOpen = false;
+        bool pausedByMenu = false;
+        std::uint64_t profileFrames = 0;
+        double profileSeconds = 0;
+        const bool profile = platform::environmentVariable("FPS_ENGINE_PROFILE").has_value();
+        const auto setPaused = [&](bool value) {
+            paused = value;
+            for (const auto &actor : animatedActors)
+                animationSystem.pause(actor.id, paused);
+            for (const auto handle : activeAudio)
+                (void)(paused ? audio.pause(handle) : audio.resume(handle));
+            window.setMouseCaptured(!paused);
+            log.info(paused ? "subsystem=game event=paused" : "subsystem=game event=resumed");
+            gameTitle = paused ? "Paused | P: Resume | F: Restart | Q: Return"
+                               : "Playing | P: Pause | F: Restart | Q: Return";
+        };
         while (running) {
             const auto frame = timing.record(clock.tick());
             titleElapsed += frame.realSeconds;
@@ -507,11 +619,57 @@ void runApplication(const ApplicationOptions &options) {
                     break;
                 }
             }
+            // Esc opens and closes the video settings menu, pausing a running game.
+            if (renderer) {
+                const auto closeMenu = [&]() {
+                    menuOpen = false;
+                    if (pausedByMenu) {
+                        pausedByMenu = false;
+                        setPaused(false);
+                    }
+                    log.info("subsystem=video event=menu-closed");
+                };
+                if (menuInput.toggle) {
+                    menuInput.toggle = false;
+                    if (menuOpen) {
+                        closeMenu();
+                    } else {
+                        menuOpen = true;
+                        videoMenu.setSettings(videoSettings);
+                        videoMenu.clearCloseRequest();
+                        if (started && !paused) {
+                            pausedByMenu = true;
+                            setPaused(true);
+                        }
+                        window.setMouseCaptured(false);
+                        log.info("subsystem=video event=menu-opened");
+                    }
+                    menuInput.keys.clear();
+                }
+                for (const auto key : menuInput.keys) {
+                    if (!menuOpen)
+                        break;
+                    if (videoMenu.handleKey(key)) {
+                        videoSettings = videoMenu.settings();
+                        applyVideoSettings();
+                        const auto failure =
+                            renderer::saveVideoSettings(videoSettingsPath, videoSettings);
+                        if (!failure.empty())
+                            log.warning("subsystem=video event=settings-save-failed detail=" +
+                                        failure);
+                    }
+                    if (videoMenu.closeRequested()) {
+                        videoMenu.clearCloseRequest();
+                        closeMenu();
+                    }
+                }
+                menuInput.keys.clear();
+            }
             // Use the data-driven input manager for Play mode controls.
             auto gameInput = inputManager.buildInputState("gameplay");
             if (renderer) {
                 const auto &startAction = gameInput.action(InputAction::Jump);
-                if (!started && startAction.pressed) {
+                if (!started && !menuOpen && startAction.pressed) {
                     playStartEntities = runtimeEntities;
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
@@ -584,22 +742,10 @@ void runApplication(const ApplicationOptions &options) {
                     log.info("subsystem=game event=started weapon=" + starterWeapon.weaponId);
                     gameTitle = "Playing " + starterWeapon.displayName +
                                 " | P: Pause | F: Restart | Q: Return";
-                } else if (started && gameInput.action(InputAction::Pause).pressed) {
-                    paused = !paused;
-                    for (const auto &actor : animatedActors)
-                        animationSystem.pause(actor.id, paused);
-                    for (const auto handle : activeAudio)
-                        (void)(paused ? audio.pause(handle) : audio.resume(handle));
-                    if (paused)
-                        window.setMouseCaptured(false);
-                    else
-                        window.setMouseCaptured(true);
-                    log.info(paused ? "subsystem=game event=paused"
-                                    : "subsystem=game event=resumed");
-                    gameTitle = paused ? "Paused | P: Resume | F: Restart | Q: Return"
-                                       : "Playing | P: Pause | F: Restart | Q: Return";
+                } else if (started && !menuOpen && gameInput.action(InputAction::Pause).pressed) {
+                    setPaused(!paused);
                 }
-                if (started && gameInput.action(InputAction::ReturnToMenu).pressed) {
+                if (started && !menuOpen && gameInput.action(InputAction::ReturnToMenu).pressed) {
                     graphRuntime.stop();
                     audio.stopAll();
                     activeAudio.clear();
@@ -753,7 +899,11 @@ void runApplication(const ApplicationOptions &options) {
                      .magazine = started && player ? playerFrame.weapon.magazine : -1,
                      .reserve = started && player ? playerFrame.weapon.reserve : -1,
                      .targetHealth = started && player ? targetHealth : -1,
-                     .playerHealth = started && player ? playerFrame.health : -1});
+                     .playerHealth = started && player ? playerFrame.health : -1,
+                     .menuVisible = menuOpen,
+                     .menuTitle = "VIDEO SETTINGS",
+                     .menuLines = menuHudLines(videoMenu, menuOpen),
+                     .menuFooter = "UP DOWN SELECT  LEFT RIGHT CHANGE  ESC CLOSE"});
                 if (started && player && !playerFrame.alive)
                     gameTitle = "Defeated | F: Restart | Q: Return";
                 if (started && player)
@@ -809,9 +959,14 @@ void runApplication(const ApplicationOptions &options) {
                     const auto shake = weaponFeedback.shake();
                     camera.pitch = std::clamp(camera.pitch + shake.pitch, -1.5f, 1.5f);
                     camera.yaw += shake.yaw;
-                    camera.verticalFov *= shake.fovScale;
+                    camera.verticalFov = renderer::verticalFovFromHorizontal(
+                                             videoSettings.fieldOfView, viewportAspect) *
+                                         shake.fovScale;
                     hitMarker = std::max(hitMarker, weaponFeedback.hitMarkerSeconds());
                 }
+                if (!(started && player))
+                    camera.verticalFov = renderer::verticalFovFromHorizontal(
+                        videoSettings.fieldOfView, viewportAspect);
                 renderer->setCamera(camera);
                 if (navigationDebug) {
                     auto [vertices, indices] =
@@ -867,6 +1022,29 @@ void runApplication(const ApplicationOptions &options) {
                 titleElapsed = 0;
             }
             const bool presented = running && renderer && renderer->render();
+            if (profile && presented) {
+                // FPS_ENGINE_PROFILE=1: frame rate and GPU pass times every two seconds.
+                ++profileFrames;
+                profileSeconds += frame.realSeconds;
+                if (profileSeconds >= 2.0) {
+                    const auto stats = renderer->statistics();
+                    std::cerr << "profile fps="
+                              << static_cast<double>(profileFrames) / profileSeconds
+                              << " gpu-shadow-ms=" << stats.gpuShadowMilliseconds
+                              << " gpu-scene-ms=" << stats.gpuSceneMilliseconds
+                              << " gpu-present-ms=" << stats.gpuPresentMilliseconds
+                              << " sun-cascades=" << stats.sunCascades
+                              << " cascades-cached=" << stats.sunShadowCachedCascades
+                              << " sun-draws=" << stats.shadowDrawCalls
+                              << " local-shadowed=" << stats.shadowedLights
+                              << " scene-draws=" << stats.drawCalls
+                              << " scene-target=" << stats.renderWidth << 'x' << stats.renderHeight
+                              << " view-culled=" << stats.viewDistanceCulled << '\n'
+                              << std::flush;
+                    profileFrames = 0;
+                    profileSeconds = 0;
+                }
+            }
             if (options.frameLimit && ++frames >= *options.frameLimit) {
                 log.info("subsystem=application event=frame-limit-reached");
                 running = false;
