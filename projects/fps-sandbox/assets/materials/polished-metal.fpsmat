@@ -1,0 +1,7 @@
+fps-material 1
+# Sample surface (ADR 0054): an instance of the engine default.
+name "Polished Metal"
+parent "materials/default.fpsmat"
+base-color 0.91 0.92 0.92 1
+roughness 0.25
+metallic 1

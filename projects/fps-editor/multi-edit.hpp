@@ -150,6 +150,7 @@ struct EntityMixed {
     std::array<bool, 3> rotation{};
     std::array<bool, 3> scale{};
     bool meshAsset = false;
+    bool materialAsset = false;
     bool tint = false;
     bool target = false;
     bool solidInEditor = false;
@@ -190,6 +191,8 @@ inline EntityMixed mixedFields(std::span<const scene::Entity *const> entities) {
         });
     }
     mixed.meshAsset = mixedValue(entities, [](const scene::Entity &e) { return e.meshAsset; });
+    mixed.materialAsset =
+        mixedValue(entities, [](const scene::Entity &e) { return e.materialAsset; });
     mixed.tint = mixedValue(entities, [](const scene::Entity &e) { return e.tint; });
     mixed.target = mixedValue(entities, [](const scene::Entity &e) { return e.collider.target; });
     mixed.solidInEditor =
@@ -404,6 +407,7 @@ inline void propagateEdit(const scene::Entity &before, const scene::Entity &afte
                      (&target.collider.initialVelocity.x)[axis]);
     }
     copyIfEdited(before.meshAsset, after.meshAsset, target.meshAsset);
+    copyIfEdited(before.materialAsset, after.materialAsset, target.materialAsset);
     copyIfEdited(before.tint, after.tint, target.tint);
     copyIfEdited(before.tiling, after.tiling, target.tiling);
     copyIfEdited(before.target, after.target, target.target);

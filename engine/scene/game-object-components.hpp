@@ -53,6 +53,7 @@ struct MeshComponent {
     std::string textureResource;
     std::array<float, 4> tint{1, 1, 1, 1};
     float tiling = 1;
+    std::string materialResource; // .fpsmat (ADR 0054); empty = the engine default material
     bool operator==(const MeshComponent &) const = default;
 };
 

@@ -270,6 +270,7 @@ struct Renderer::Impl {
     };
     std::unordered_map<std::string, GpuMaterial> gpuMaterials;
     scene::MaterialAsset engineMaterial; // assets/default.fpsmat beside the executable
+    std::unordered_map<std::string, scene::MaterialAsset> projectMaterials; // by .fpsmat path
     VkDescriptorSet material = VK_NULL_HANDLE;
     struct GpuTexture {
         VkImage image = VK_NULL_HANDLE;
@@ -547,6 +548,7 @@ struct Renderer::Impl {
 
     void clearImportedResources() {
         reportedAssetFailures.clear();
+        projectMaterials.clear();
         if (!device ||
             (importedMeshes.empty() && importedTextures.empty() && animatedMeshes.empty()))
             return;
@@ -1677,17 +1679,35 @@ struct Renderer::Impl {
     }
 
     static std::string materialKey(const scene::Entity &entity) {
-        return entity.textureAsset + (usesMeshUv(entity) ? "|mesh" : "|grid");
+        return entity.materialAsset + '|' + entity.textureAsset +
+               (usesMeshUv(entity) ? "|mesh" : "|grid");
     }
 
-    // The entity's surface: the engine default material with the entity's Base Color texture
-    // override and the UV mode of its mesh kind (ADR 0054).
-    scene::MaterialAsset resolvedMaterial(const scene::Entity &entity) const {
+    // A project .fpsmat with its parent chain resolved; re-read when `reload` (the 250 ms
+    // resource recheck) so edits on disk show up while the editor runs.
+    const scene::MaterialAsset &projectMaterial(const std::string &path, bool reload) {
+        const auto found = projectMaterials.find(path);
+        if (found != projectMaterials.end() && !reload)
+            return found->second;
+        auto resolved = scene::resolveMaterial(path, [&](const std::string &file) {
+            if (file.empty() || !scene::validAssetReference(file, ".fpsmat"))
+                throw std::runtime_error("material reference must be a project-relative .fpsmat");
+            return scene::readTextAsset(assetRoot / file);
+        });
+        return projectMaterials.insert_or_assign(path, std::move(resolved)).first->second;
+    }
+
+    // The entity's surface (ADR 0054): its material asset, or the engine default with the UV mode
+    // of its mesh kind; a non-empty entity texture overrides the Base Color texture.
+    scene::MaterialAsset resolvedMaterial(const scene::Entity &entity, bool reload = false) {
         auto shading = engineMaterial;
+        if (entity.materialAsset.empty())
+            shading.uvMode = usesMeshUv(entity) ? scene::MaterialUvMode::Mesh
+                                                : scene::MaterialUvMode::WorldTriplanar;
+        else
+            shading = projectMaterial(entity.materialAsset, reload);
         if (!entity.textureAsset.empty())
             shading.baseColorTexture = entity.textureAsset;
-        shading.uvMode = usesMeshUv(entity) ? scene::MaterialUvMode::Mesh
-                                            : scene::MaterialUvMode::WorldTriplanar;
         return shading;
     }
 
@@ -1837,12 +1857,15 @@ struct Renderer::Impl {
                 textures.emplace(path, linear);
         };
         for (const auto &[key, entity] : surfaces) {
-            (void)key;
-            const auto shading = resolvedMaterial(*entity);
-            addTexture(shading.baseColorTexture, false);
-            addTexture(shading.emissiveTexture, false);
-            addTexture(shading.ormTexture, true);
-            addTexture(shading.opacityTexture, true);
+            try {
+                const auto shading = resolvedMaterial(*entity, recheck);
+                addTexture(shading.baseColorTexture, false);
+                addTexture(shading.emissiveTexture, false);
+                addTexture(shading.ormTexture, true);
+                addTexture(shading.opacityTexture, true);
+            } catch (const std::exception &error) {
+                reportAssetFailure(assetRoot.generic_string() + "|material|" + key, error);
+            }
         }
         for (const auto &[imageAsset, linear] : textures) {
             if (!recheck && textureCached(imageAsset, linear))

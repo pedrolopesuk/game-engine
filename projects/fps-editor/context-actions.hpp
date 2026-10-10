@@ -105,6 +105,7 @@ inline std::uint64_t pasteClipboard(scene::Scene &scene, const EntityClipboard &
         auto *created = edited.find(id);
         created->meshAsset = source.meshAsset;
         created->textureAsset = source.textureAsset;
+        created->materialAsset = source.materialAsset;
         created->gameObject = source.gameObject;
         remap[source.id] = id;
         if (i == 0) {

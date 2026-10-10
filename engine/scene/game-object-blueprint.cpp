@@ -295,6 +295,10 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         add("mesh.texture", "texture reference must be a relative BMP/PNG/JPEG");
                     if (!validResourcePath(value.textureResource, textureExtension))
                         add("mesh.texture", "texture reference must remain inside the project");
+                    if (!value.materialResource.empty() &&
+                        !validResourcePath(value.materialResource, ".fpsmat"))
+                        add("mesh.material",
+                            "material reference must be a project-relative .fpsmat");
                     for (const auto channel : value.tint)
                         if (!std::isfinite(channel) || channel < 0 || channel > 1) {
                             add("mesh.tint", "tint channels must be finite and within 0..1");
@@ -548,7 +552,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             {3, [](std::string_view body) { return std::string(body); }},
             {4, [](std::string_view body) { return std::string(body); }},
             // v5 -> v6 adds light fields with defaults (ADR 0053); records are unchanged.
-            {5, [](std::string_view body) { return std::string(body); }}};
+            {5, [](std::string_view body) { return std::string(body); }},
+            // v6 -> v7 adds the mesh `material` field (ADR 0054); records are unchanged.
+            {6, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -705,6 +711,7 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
     resolvedEntity.mesh = false;
     resolvedEntity.meshAsset.clear();
     resolvedEntity.textureAsset.clear();
+    resolvedEntity.materialAsset.clear();
     resolvedEntity.tint = {1, 1, 1, 1};
     resolvedEntity.tiling = 1;
     resolvedEntity.collider = disabledCollider();
@@ -714,6 +721,7 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             resolvedEntity.mesh = true;
             resolvedEntity.meshAsset = mesh->meshResource;
             resolvedEntity.textureAsset = mesh->textureResource;
+            resolvedEntity.materialAsset = mesh->materialResource;
             resolvedEntity.tint = mesh->tint;
             resolvedEntity.tiling = mesh->tiling;
         } else if (const auto *collider = std::get_if<ColliderComponent>(&component)) {

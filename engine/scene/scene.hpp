@@ -30,6 +30,9 @@ struct Entity {
     std::uint64_t parent = 0; // 0 = root; transform is local to this stable-id parent.
     std::string meshAsset;    // Empty = built-in cube; otherwise project-assets-relative .fpsmesh.
     std::string textureAsset; // Empty = project checker; otherwise project-relative BMP/PNG/JPEG.
+    // Render material (ADR 0054). Empty = the engine default material; otherwise a
+    // project-relative .fpsmat. A non-empty textureAsset overrides its Base Color texture.
+    std::string materialAsset;
     std::optional<GameObjectInstance> gameObject;
     // Editor-only placement blocker (ADR 0041): gizmo moves stop at this entity's bounds. Never
     // read by Play, physics or the sandbox.
@@ -125,7 +128,7 @@ class Scene {
     // v18 (ADR 0053) appends `<dynamic-shadow-distance> <num-cascades>
     // <cascade-distribution-exponent> <cascade-transition-fraction>` to a present `light` record;
     // v17 migrates with the defaults `80 3 3 0.1`.
-    static constexpr std::uint32_t formatVersion = 18;
+    static constexpr std::uint32_t formatVersion = 19;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

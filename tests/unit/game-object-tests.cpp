@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
                     weaponType->fields[2].enumValueCount == 1 &&
                     std::string(weaponType->fields[2].enumValues[0].name) == "hitscan",
                 "weapon descriptors must expose field types, ranges, category and enum metadata");
-        require(scene::propertyType("mesh")->fieldCount == 4 &&
+        require(scene::propertyType("mesh")->fieldCount == 5 &&
                     scene::propertyType("collider")->fieldCount == 17 &&
                     scene::propertyType("animation")->fieldCount == 4 &&
                     scene::propertyType("audio-emitter")->fieldCount == 8 &&
@@ -388,7 +388,7 @@ int main(int argc, char **argv) {
             malformed << "fps-game-object 8\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 8 for fps-game-object; expected 1..6");
+                "unsupported version 8 for fps-game-object; expected 1..7");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,

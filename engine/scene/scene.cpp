@@ -198,6 +198,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
             meshLine.clear();
         }
         output << line << '\n';
+        if (fromVersion == 18 && line.rfind("texture ", 0) == 0)
+            output << "material \"\"\n"; // Engine default material (ADR 0054).
     }
     if (input.bad())
         fail("scene migration could not read document body");
@@ -535,10 +537,10 @@ bool Scene::sameContent(const Scene &other) const {
         const auto &b = other.items[i];
         if (a.id != b.id || a.name != b.name || a.mesh != b.mesh || a.tiling != b.tiling ||
             a.target != b.target || a.parent != b.parent || a.meshAsset != b.meshAsset ||
-            a.textureAsset != b.textureAsset || a.gameObject != b.gameObject ||
-            a.solidInEditor != b.solidInEditor || a.destructible != b.destructible ||
-            a.explosive != b.explosive || a.light != b.light || a.audio != b.audio ||
-            a.collider.physicalMaterial != b.collider.physicalMaterial ||
+            a.textureAsset != b.textureAsset || a.materialAsset != b.materialAsset ||
+            a.gameObject != b.gameObject || a.solidInEditor != b.solidInEditor ||
+            a.destructible != b.destructible || a.explosive != b.explosive || a.light != b.light ||
+            a.audio != b.audio || a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
             a.collider.queryEnabled != b.collider.queryEnabled ||
@@ -762,6 +764,7 @@ void Scene::save(const std::filesystem::path &path) const {
         const auto &entity = *entityPointer;
         validateMeshAsset(entity.meshAsset);
         validateTextureAsset(entity.textureAsset);
+        validateAsset(entity.materialAsset, ".fpsmat");
         validateAsset(entity.gameObject ? entity.gameObject->blueprintResource : "", ".fpsobj");
         if (entity.gameObject)
             validateGameObjectOverrides(entity.gameObject->overrides);
@@ -788,6 +791,7 @@ void Scene::save(const std::filesystem::path &path) const {
         text << "parent " << entity.parent << '\n';
         text << "asset " << std::quoted(entity.meshAsset) << '\n';
         text << "texture " << std::quoted(entity.textureAsset) << '\n';
+        text << "material " << std::quoted(entity.materialAsset) << '\n';
         text << "gameobject "
              << std::quoted(entity.gameObject ? entity.gameObject->blueprintResource : "") << '\n';
         const auto &overrides =
@@ -1011,6 +1015,9 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("entity asset block is truncated");
         if (!std::getline(file, textureLine))
             fail("entity texture block is truncated");
+        std::string renderMaterialLine;
+        if (!std::getline(file, renderMaterialLine))
+            fail("entity material block is truncated");
         if (!std::getline(file, gameObjectLine) || !std::getline(file, overridesLine))
             fail("entity game-object instance block is truncated");
         std::string editorLine;
@@ -1143,6 +1150,13 @@ Scene Scene::load(const std::filesystem::path &path) {
             fail("malformed texture line");
         validateTextureAsset(texture);
         scene.find(created)->textureAsset = texture;
+        std::istringstream renderMaterialStream(renderMaterialLine);
+        std::string renderMaterialKeyword, renderMaterial;
+        if (!(renderMaterialStream >> renderMaterialKeyword >> std::quoted(renderMaterial)) ||
+            renderMaterialKeyword != "material" || !(renderMaterialStream >> std::ws).eof())
+            fail("malformed material line");
+        validateAsset(renderMaterial, ".fpsmat");
+        scene.find(created)->materialAsset = renderMaterial;
         std::istringstream gameObjectStream(gameObjectLine);
         std::string gameObjectKeyword, gameObject;
         if (!(gameObjectStream >> gameObjectKeyword >> std::quoted(gameObject)) ||

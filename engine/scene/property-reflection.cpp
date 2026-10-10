@@ -108,6 +108,8 @@ constexpr PropertyFieldDescriptor meshFields[]{
     FIELD(MeshComponent, meshResource, "mesh", Resource, "Rendering", std::nullopt, std::nullopt),
     FIELD(MeshComponent, textureResource, "texture", Resource, "Rendering", std::nullopt,
           std::nullopt),
+    FIELD(MeshComponent, materialResource, "material", Resource, "Rendering", std::nullopt,
+          std::nullopt),
     FIELD(MeshComponent, tint, "tint", Number, "Rendering", 0.0, 1.0),
     FIELD(MeshComponent, tiling, "tiling", Number, "Rendering", 0.000001, 64.0)};
 constexpr PropertyFieldDescriptor colliderFields[]{

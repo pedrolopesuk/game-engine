@@ -28,9 +28,18 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
   (`opaque | masked | translucent`; translucent draws unlit-sorted until milestone 4), `two-sided`,
   `uv-mode` (`mesh | world-triplanar`), `uv-tiling`.
 - Instance resolution is depth-first with a cycle check and a depth limit of 8.
-- Scene components and `.fpsobj` get a `material` slot replacing `textureAsset`; scene **v19** and
-  `.fpsobj` **v7** migrate an existing texture + tint into an implicit default material (no visual
-  change).
+- Actors and Blueprint mesh components get a `material` slot (Unreal's Element 0 material):
+  scene **v19** writes `material "<path>"` after each entity's `texture` record, `.fpsobj` **v7**
+  adds the mesh component's `material` field. v18 scenes and v6 Blueprints migrate with an empty
+  slot (the engine default, no visual change). The existing texture stays and, when set,
+  overrides the material's Base Color texture, so old content keeps its look. Blueprint
+  instances render their Blueprint's material (Details shows it read-only); plain actors pick a
+  `.fpsmat` in Details > Material (drag-and-drop from the Content Browser works).
+- With a material assigned, its `uv-mode` applies; without one the UV mode follows the mesh kind.
+  The renderer re-reads assigned `.fpsmat` files (and their parents) with the 250 ms resource
+  recheck, so edits on disk show while the editor runs.
+- Samples: `materials/polished-metal`, `glossy-plastic` and `glow-panel` (instances of the
+  default).
 - `projects/fps-sandbox/assets/materials/default.fpsmat` is the engine default (roughness 0.72,
   metallic 0) so no value lives in C++.
 

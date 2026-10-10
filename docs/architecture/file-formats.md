@@ -10,8 +10,8 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053 (scene v18) |
-| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053 (v6) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054 (scene v19: per-actor `material`) |
+| `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054 (v7: mesh `material`) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |

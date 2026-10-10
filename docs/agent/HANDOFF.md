@@ -31,7 +31,9 @@ In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Sli
 `.fpsmat` format + instances; textures get GPU mips and trilinear + anisotropic sampling
 (`sg.TextureQuality`); the renderer shades GGX through a per-surface material set (sRGB colour /
 linear data slots, white fallbacks) built from `assets/default.fpsmat` plus the actor texture.
-Next: slice 3b (scene v19 / `.fpsobj` v7 `material` slot + Details panel). ADR 0055 belongs to
+Slice 3b done: scene v19 / `.fpsobj` v7 `material` slot, Details > Material picker (plain actors;
+Blueprint instances use the Blueprint's), sample materials. Next: slice 4 (tangents, normal maps,
+full glTF material import, Poly Haven re-import). ADR 0055 belongs to
 the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 
 ## How to run

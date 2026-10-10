@@ -615,7 +615,7 @@ void sceneRoundTripAndMigration() {
     const auto path = root.path / "level.fps";
     document.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 18\n", 0) == 0, "scenes save as version 18");
+    require(text.rfind("fps-scene 19\n", 0) == 0, "scenes save as version 19");
     require(text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
                     std::string::npos &&
                 text.find("destructible 1 1 \"destruction/explosive-barrel.fpsdestruct\" 1.5 2 "
@@ -679,7 +679,7 @@ void blueprintRoundTripAndMigration() {
                                                {collider, destructibleSettings, explosive}};
     scene::saveGameObjectBlueprint(root.path / "barrel.fpsobj", blueprint);
     const auto text = read(root.path / "barrel.fpsobj");
-    require(text.rfind("fps-game-object 6\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 7\n", 0) == 0 &&
                 text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
                     std::string::npos &&
                 text.find("component explosive\nenabled 1\nradius 5\n") != std::string::npos,
@@ -767,7 +767,7 @@ void colliderInstanceOverrides() {
     const auto path = root.path / "level.fps";
     level.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 18\n", 0) == 0 &&
+    require(text.rfind("fps-scene 19\n", 0) == 0 &&
                 text.find("collider-overrides 0\nlight 0\naudio 0\nend\n") != std::string::npos &&
                 text.find("collider-overrides " + std::to_string(fields) + " ") !=
                     std::string::npos,

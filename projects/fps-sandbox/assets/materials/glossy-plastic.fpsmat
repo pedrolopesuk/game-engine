@@ -1,0 +1,7 @@
+fps-material 1
+# Sample surface (ADR 0054): an instance of the engine default.
+name "Glossy Plastic"
+parent "materials/default.fpsmat"
+base-color 0.8 0.1 0.08 1
+roughness 0.3
+metallic 0

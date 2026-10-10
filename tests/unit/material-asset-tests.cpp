@@ -1,7 +1,10 @@
 #include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/material-asset.hpp"
+#include "engine/scene/scene.hpp"
 
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -151,6 +154,63 @@ void shippedDefault(const std::filesystem::path &assets) {
             "default material is not stable when re-saved");
 }
 
+// Scene v19 stores the actor's render material after its texture; v18 scenes migrate to the
+// engine default (empty) and bad references are rejected.
+void sceneMaterialSlot() {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("fps-material-scene-" +
+                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+    const auto write = [&](const char *name, const std::string &text) {
+        std::ofstream(root / name, std::ios::binary) << text;
+    };
+    try {
+        scene::Scene level;
+        const auto id = level.create("MetalBox", {}, true, {1, 1, 1, 1}, 1, 0, {});
+        level.find(id)->materialAsset = "materials/polished-metal.fpsmat";
+        level.save(root / "v19.fps");
+        const auto text = scene::readTextAsset(root / "v19.fps");
+        require(text.rfind("fps-scene 19\n", 0) == 0 &&
+                    text.find("texture \"\"\nmaterial \"materials/polished-metal.fpsmat\"\n") !=
+                        std::string::npos,
+                "scene v19 writes the material record after the texture record");
+        const auto loaded = scene::Scene::load(root / "v19.fps");
+        require(loaded.sameContent(level) &&
+                    loaded.find(id)->materialAsset == "materials/polished-metal.fpsmat",
+                "the material slot round-trips");
+
+        auto v18 = text;
+        v18.replace(0, std::string("fps-scene 19").size(), "fps-scene 18");
+        v18.erase(v18.find("material \""),
+                  v18.find('\n', v18.find("material \"")) - v18.find("material \"") + 1);
+        write("v18.fps", v18);
+        require(scene::Scene::load(root / "v18.fps").find(id)->materialAsset.empty(),
+                "v18 scenes migrate to the engine default material");
+
+        auto bad = text;
+        bad.replace(bad.find("polished-metal.fpsmat"), std::string("polished-metal.fpsmat").size(),
+                    "polished-metal.png");
+        write("bad.fps", bad);
+        rejects([&] { (void)scene::Scene::load(root / "bad.fps"); }, ".fpsmat");
+        level.find(id)->materialAsset = "../outside.fpsmat";
+        rejects([&] { level.save(root / "outside.fps"); }, "outside project root");
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+        throw;
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+}
+
+void shippedSamples(const std::filesystem::path &assets) {
+    for (const char *name : {"materials/polished-metal.fpsmat", "materials/glossy-plastic.fpsmat",
+                             "materials/glow-panel.fpsmat"}) {
+        const auto material = scene::parseMaterialDocument(scene::readTextAsset(assets / name));
+        require(!material.asset.name.empty(), std::string("sample material loads: ") + name);
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -161,6 +221,8 @@ int main(int argc, char **argv) {
         rejectsBadData();
         instances();
         shippedDefault(argv[1]);
+        sceneMaterialSlot();
+        shippedSamples(argv[1]);
     } catch (const std::exception &error) {
         std::cerr << "material asset tests failed: " << error.what() << '\n';
         return 1;

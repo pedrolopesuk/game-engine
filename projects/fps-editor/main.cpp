@@ -3035,6 +3035,7 @@ int main() {
                 entity.mesh = derived.mesh;
                 entity.meshAsset = derived.meshAsset;
                 entity.textureAsset = derived.textureAsset;
+                entity.materialAsset = derived.materialAsset;
                 entity.tint = derived.tint;
                 entity.tiling = derived.tiling;
                 entity.collider = derived.collider;
@@ -6013,6 +6014,21 @@ int main() {
                             ImGui::SameLine();
                             ImGui::TextDisabled("%s  (mixed)", fps::editor::mixedValueText);
                         }
+                        fieldLabel("Material");
+                        // Blueprint instances render their Blueprint's mesh material.
+                        if (entity->gameObject) {
+                            ImGui::TextDisabled("%s (Blueprint)",
+                                                entity->materialAsset.empty()
+                                                    ? "Engine Default"
+                                                    : entity->materialAsset.c_str());
+                        } else if (fps::editor::assetPicker(
+                                       "##render-material", entity->materialAsset, ".fpsmat",
+                                       "(Engine Default)", mixed.materialAsset)) {
+                            inspectorChanged = true;
+                        }
+                        ImGui::SetItemTooltip("Material asset (.fpsmat, ADR 0054): base colour, "
+                                              "roughness, metallic, emissive and opacity. The "
+                                              "texture below overrides its Base Color texture.");
                         fieldLabel("Texture");
                         ImGui::TextWrapped("%s", entity->textureAsset.empty()
                                                      ? "assets/checker.bmp"

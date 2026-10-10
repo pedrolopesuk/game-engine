@@ -41,6 +41,11 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 3b (ADR 0054, 2026-10-10):** scene v19 per-actor `material`
+  record and `.fpsobj` v7 mesh `material` field (v18 / v6 migrate to the engine default);
+  Details > Material picker for plain actors; renderer resolves project `.fpsmat` chains with hot
+  reload; samples `polished-metal`, `glossy-plastic`, `glow-panel`. Demo screenshot (build-copy
+  Blueprints edited, not committed): `screenshots/pbr-slice3b-materials-demo.png`.
 - **PBR materials + IBL, slice 3a (ADR 0054, 2026-10-10):** GGX / height-correlated Smith /
   Schlick shading for sun, extra suns and clustered lights, split-sum ambient specular; per-surface
   material descriptor set (base colour, ORM, emissive, opacity + `Material` uniform) with sRGB

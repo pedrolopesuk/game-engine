@@ -1,4 +1,4 @@
-fps-scene 18
+fps-scene 19
 world-post 1 2 1.08 1 0 1
 world-physics -9.81 1.225
 world-light 0.25 0.42 0.88 1 0.9 0.78 1.35 1 0.34 0.4 0.5 0.27 0.26 0.24 0.6 0.74 0.9 0.08 0.22 0.43
@@ -9,6 +9,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-floor.fpsobj"
 weapon-overrides 0
 editor 0
@@ -26,6 +27,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -43,6 +45,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -60,6 +63,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -77,6 +81,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -94,6 +99,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -111,6 +117,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -128,6 +135,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -145,6 +153,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -162,6 +171,7 @@ collider 1 0 1 1 1 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
@@ -179,6 +189,7 @@ collider 1 0 1 1 2 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
@@ -196,6 +207,7 @@ collider 1 0 1 1 3 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/training-target.fpsobj"
 weapon-overrides 0
 editor 0
@@ -213,6 +225,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/animated-flag.fpsobj"
 weapon-overrides 0
 editor 0
@@ -230,6 +243,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/signal-emitter.fpsobj"
 weapon-overrides 0
 editor 0
@@ -247,6 +261,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/starter-bot.fpsobj"
 weapon-overrides 0
 editor 0
@@ -264,6 +279,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -281,6 +297,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -298,6 +315,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-wall.fpsobj"
 weapon-overrides 0
 editor 0
@@ -315,6 +333,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -332,6 +351,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -349,6 +369,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -366,6 +387,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -383,6 +405,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -400,6 +423,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -417,6 +441,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-platform.fpsobj"
 weapon-overrides 0
 editor 0
@@ -434,6 +459,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-small.fpsobj"
 weapon-overrides 0
 editor 0
@@ -451,6 +477,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
@@ -468,6 +495,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-wide.fpsobj"
 weapon-overrides 0
 editor 0
@@ -485,6 +513,7 @@ collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
@@ -502,6 +531,7 @@ collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
@@ -519,6 +549,7 @@ collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
@@ -536,6 +567,7 @@ collider 1 2 1 1 0 0.2 0.35 1 4294967295 3 0.08 0.08 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-dynamic-cube.fpsobj"
 weapon-overrides 0
 editor 0
@@ -553,6 +585,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -570,6 +603,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -587,6 +621,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -604,6 +639,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -621,6 +657,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -638,6 +675,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -655,6 +693,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-accent.fpsobj"
 weapon-overrides 0
 editor 0
@@ -672,6 +711,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
@@ -689,6 +729,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
@@ -706,6 +747,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
@@ -723,6 +765,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
@@ -740,6 +783,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
@@ -757,6 +801,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
@@ -774,6 +819,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
@@ -791,6 +837,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel.fpsobj"
 weapon-overrides 0
 editor 0
@@ -808,6 +855,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
@@ -825,6 +873,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
@@ -842,6 +891,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -859,6 +909,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
@@ -876,6 +927,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-medium.fpsobj"
 weapon-overrides 0
 editor 0
@@ -893,6 +945,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-wide.fpsobj"
 weapon-overrides 0
 editor 0
@@ -910,6 +963,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-crate-small.fpsobj"
 weapon-overrides 0
 editor 0
@@ -927,6 +981,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrier-low.fpsobj"
 weapon-overrides 0
 editor 0
@@ -944,6 +999,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrier-low.fpsobj"
 weapon-overrides 0
 editor 0
@@ -961,6 +1017,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -978,6 +1035,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-cover.fpsobj"
 weapon-overrides 0
 editor 0
@@ -995,6 +1053,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1012,6 +1071,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1029,6 +1089,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-glass-pane.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1046,6 +1107,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/breach-wall-concrete.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1063,6 +1125,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/breach-wall-concrete.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1080,6 +1143,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/breach-wall-wood.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1097,6 +1161,7 @@ collider 1 0 1 1 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/arena-barrel-explosive.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1114,6 +1179,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/ruin-lamp.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1131,6 +1197,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/ruin-lamp.fpsobj"
 weapon-overrides 0
 editor 0
@@ -1148,6 +1215,7 @@ collider 0 0 0 0 0 0.2 0 1 4294967295 0 0.05 0.05 1 0 0 0 0
 parent 0
 asset ""
 texture ""
+material ""
 gameobject "gameobjects/target-spotlight.fpsobj"
 weapon-overrides 0
 editor 0

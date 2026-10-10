@@ -1,0 +1,7 @@
+fps-material 1
+# Sample surface (ADR 0054): an instance of the engine default.
+name "Glow Panel"
+parent "materials/default.fpsmat"
+base-color 0.05 0.05 0.05 1
+roughness 0.5
+emissive 0.2 1.6 3

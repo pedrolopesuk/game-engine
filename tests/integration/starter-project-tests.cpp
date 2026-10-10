@@ -82,8 +82,8 @@ int main(int argc, char **argv) {
                 "starter scene must contain the showcase layout, "
                 "targets, props, banner, emitter, lights and bot");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
-        require(authoredSceneBytes.starts_with("fps-scene 18\n"),
-                "the starter scene must be stored in the current v18 format");
+        require(authoredSceneBytes.starts_with("fps-scene 19\n"),
+                "the starter scene must be stored in the current v19 format");
         require(
             std::all_of(authored.entities().begin(), authored.entities().end(),
                         [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
