@@ -11,28 +11,9 @@
 namespace fps::gameplay {
 namespace {
 
+// Everything tunable (clips, joints, hold pose, sway, recoil, reload) lives in the Character and
+// Weapon assets (ADR 0052); only maths helpers and fixed numerical limits remain here.
 constexpr float pi = 3.14159265f;
-
-// Locomotion reference speeds (m/s) at which each clip plays at full weight.
-constexpr float walkSpeed = 1.6f;
-constexpr float jogSpeed = 4.0f;
-constexpr float sprintSpeed = 7.5f;
-
-constexpr float fireHoldSeconds = .18f;
-constexpr float airFadeRate = 10;
-
-// First-person rifle pose in camera space (forward, right, up), metres: lower right like the UE
-// template. Procedural motion (breathing, bob, recoil, sprint, reload) is layered on top and both
-// hands are placed on the rifle with two-bone IK, so the hold no longer depends on the clips.
-constexpr float viewForward = .50f;
-constexpr float viewRight = .10f;
-constexpr float viewUp = -.14f;
-// Body placement in first person: slightly ahead of the feet and turned into a shooting stance
-// (left shoulder forward) so both arms can reach the rifle.
-constexpr float bodyForward = .10f;
-constexpr float stanceTwist = -.45f;
-// Wrist sits this far behind the palm socket along the knuckle direction.
-constexpr float palmToWrist = .075f;
 
 float clamp01(float value) {
     return std::clamp(value, 0.f, 1.f);
@@ -185,18 +166,65 @@ Rot alignFrames(core::Vec3 a1, core::Vec3 a2, core::Vec3 b1, core::Vec3 b2) {
     return frame(b1, b2) * frame(a1, a2).transposed();
 }
 
-std::size_t clipIndex(const resources::Mesh &mesh, const char *name) {
+std::size_t clipIndex(const resources::Mesh &mesh, const std::string &name) {
     for (std::size_t i = 0; i < mesh.animations.size(); ++i)
         if (mesh.animations[i].name == name)
             return i;
-    throw std::invalid_argument(std::string("character mesh is missing animation clip ") + name);
+    throw std::invalid_argument("character mesh is missing animation clip " + name);
 }
 
-std::size_t jointIndex(const resources::Mesh &mesh, const char *name) {
+std::size_t jointIndex(const resources::Mesh &mesh, const std::string &name) {
     for (std::size_t i = 0; i < mesh.skeleton.size(); ++i)
         if (mesh.skeleton[i].name == name)
             return i;
-    throw std::invalid_argument(std::string("character mesh is missing joint ") + name);
+    throw std::invalid_argument("character mesh is missing joint " + name);
+}
+
+core::Vec3 vec(const scene::Float3 &value) {
+    return {value[0], value[1], value[2]};
+}
+
+// Catmull-Rom segment through p1..p2 (p0/p3 are the neighbours), u in 0..1.
+float catmullRom(float p0, float p1, float p2, float p3, float u) {
+    return .5f * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u +
+                  (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
+}
+
+// Reload choreography state at a reload fraction: which two hand targets the off hand travels
+// between, the eased blend between them and the rifle tilt.
+struct ReloadSample {
+    scene::ReloadHandTarget from = scene::ReloadHandTarget::Handguard;
+    scene::ReloadHandTarget to = scene::ReloadHandTarget::Handguard;
+    float blend = 0;
+    float tilt = 0;
+};
+ReloadSample sampleReload(const std::vector<scene::ReloadKeyframe> &keys, float progress) {
+    ReloadSample sample;
+    if (keys.empty())
+        return sample;
+    if (progress <= keys.front().time) {
+        sample.from = sample.to = keys.front().target;
+        sample.tilt = keys.front().tilt;
+        return sample;
+    }
+    if (progress >= keys.back().time) {
+        sample.from = sample.to = keys.back().target;
+        sample.tilt = keys.back().tilt;
+        return sample;
+    }
+    std::size_t i = 0;
+    while (i + 2 < keys.size() && progress >= keys[i + 1].time)
+        ++i;
+    const auto &a = keys[i];
+    const auto &b = keys[i + 1];
+    const float u = clamp01((progress - a.time) / (b.time - a.time));
+    sample.from = a.target;
+    sample.to = b.target;
+    sample.blend = smooth(u);
+    const float before = i > 0 ? keys[i - 1].tilt : 2 * a.tilt - b.tilt;
+    const float after = i + 2 < keys.size() ? keys[i + 2].tilt : 2 * b.tilt - a.tilt;
+    sample.tilt = catmullRom(before, a.tilt, b.tilt, after, u);
+    return sample;
 }
 
 scene::Entity presentationEntity(std::uint64_t id, std::string name, std::string mesh,
@@ -216,7 +244,8 @@ scene::Entity presentationEntity(std::uint64_t id, std::string name, std::string
 
 } // namespace
 
-LocomotionWeights locomotionWeights(float horizontalSpeed) {
+LocomotionWeights locomotionWeights(float horizontalSpeed, float walkSpeed, float jogSpeed,
+                                    float sprintSpeed) {
     const float speed = std::isfinite(horizontalSpeed) ? std::max(0.f, horizontalSpeed) : 0.f;
     LocomotionWeights weights{0, 0, 0, 0};
     if (speed <= walkSpeed) {
@@ -237,7 +266,8 @@ LocomotionWeights locomotionWeights(float horizontalSpeed) {
     return weights;
 }
 
-UpperBodyAction upperBodyAction(const WeaponState &weapon, float fireRecentSeconds) {
+UpperBodyAction upperBodyAction(const WeaponState &weapon, float fireRecentSeconds,
+                                float fireHoldSeconds) {
     if (weapon.reloading)
         return UpperBodyAction::Reload;
     if (fireRecentSeconds >= 0 && fireRecentSeconds < fireHoldSeconds)
@@ -298,7 +328,7 @@ std::string ammoText(const WeaponState &weapon) {
 struct CharacterPresentation::Impl {
     CharacterAssets assets;
     std::size_t idle = 0, walk = 0, jog = 0, sprint = 0, jump = 0, aimNeutral = 0;
-    std::size_t head = 0, neck = 0;
+    std::vector<std::size_t> hidden;
     struct Arm {
         std::size_t upper = 0, fore = 0, hand = 0, middle = 0, index = 0, pinky = 0;
     };
@@ -312,38 +342,41 @@ struct CharacterPresentation::Impl {
     float airWeight = 0;
     float sprintWeight = 0;
     float sinceShot = -1;
-    float recoil = 0; // 0..1 spring state of the visual kick
+    float recoil = 0; // spring state of the visual kick
     float recoilVelocity = 0;
     float cameraKick = 0;
     float bobPhase = 0;
     float landing = 0;
     bool wasGrounded = true;
+    std::uint32_t random = 0x9E3779B9u; // per-shot kick sampling (deterministic)
 
     explicit Impl(CharacterAssets source) : assets(std::move(source)) {
         if (!assets.body || assets.body->skeleton.empty() ||
             assets.body->skin.size() != assets.body->vertices.size())
             throw std::invalid_argument("character body must be a skinned mesh");
+        const auto errors = scene::validate(assets.character);
+        if (!errors.empty())
+            throw std::invalid_argument("character asset invalid: " + errors.front());
+        const auto weaponErrors = scene::validate(assets.weapon);
+        if (!weaponErrors.empty())
+            throw std::invalid_argument("weapon asset invalid: " + weaponErrors.front());
         const auto &mesh = *assets.body;
-        idle = clipIndex(mesh, "Idle_Loop");
-        walk = clipIndex(mesh, "Walk_Loop");
-        jog = clipIndex(mesh, "Jog_Fwd_Loop");
-        sprint = clipIndex(mesh, "Sprint_Loop");
-        jump = clipIndex(mesh, "Jump_Loop");
-        aimNeutral = clipIndex(mesh, "Pistol_Aim_Neutral");
-        head = jointIndex(mesh, "DEF-head");
-        neck = jointIndex(mesh, "DEF-neck");
-        const auto arm = [&](const char *side) {
-            const std::string s = side;
-            return Arm{jointIndex(mesh, ("DEF-upper_arm." + s).c_str()),
-                       jointIndex(mesh, ("DEF-forearm." + s).c_str()),
-                       jointIndex(mesh, ("DEF-hand." + s).c_str()),
-                       jointIndex(mesh, ("DEF-f_middle.01." + s).c_str()),
-                       jointIndex(mesh, ("DEF-f_index.01." + s).c_str()),
-                       jointIndex(mesh, ("DEF-f_pinky.01." + s).c_str())};
-        };
-        rightArm = arm("R");
-        leftArm = arm("L");
-        const auto spine = jointIndex(mesh, "DEF-spine.002");
+        const auto &c = assets.character;
+        idle = clipIndex(mesh, c.idleClip);
+        walk = clipIndex(mesh, c.walkClip);
+        jog = clipIndex(mesh, c.jogClip);
+        sprint = clipIndex(mesh, c.sprintClip);
+        jump = clipIndex(mesh, c.jumpClip);
+        aimNeutral = clipIndex(mesh, c.aimClip);
+        for (const auto &name : c.hiddenJoints)
+            hidden.push_back(jointIndex(mesh, name));
+        rightArm = Arm{jointIndex(mesh, c.rightUpperArm),    jointIndex(mesh, c.rightForearm),
+                       jointIndex(mesh, c.rightHand),        jointIndex(mesh, c.rightMiddleFinger),
+                       jointIndex(mesh, c.rightIndexFinger), jointIndex(mesh, c.rightPinkyFinger)};
+        leftArm = Arm{jointIndex(mesh, c.leftUpperArm),    jointIndex(mesh, c.leftForearm),
+                      jointIndex(mesh, c.leftHand),        jointIndex(mesh, c.leftMiddleFinger),
+                      jointIndex(mesh, c.leftIndexFinger), jointIndex(mesh, c.leftPinkyFinger)};
+        const auto spine = jointIndex(mesh, c.upperBodyRoot);
         upperBody.assign(mesh.skeleton.size(), false);
         for (std::size_t i = 0; i < mesh.skeleton.size(); ++i) {
             const auto parent = mesh.skeleton[i].parent;
@@ -357,6 +390,16 @@ struct CharacterPresentation::Impl {
         meshOffset = {bind[12], bind[13], bind[14]};
     }
 
+    // Uniform sample of an authored range; a constant range (min == max) returns it exactly.
+    float sample(const scene::FloatRange &range) {
+        if (range.max <= range.min)
+            return range.min;
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        return range.min + (range.max - range.min) * (static_cast<float>(random >> 8) / 16777216.f);
+    }
+
     float duration(std::size_t clip) const {
         return std::max(.001f, assets.body->animations[clip].duration);
     }
@@ -367,7 +410,8 @@ struct CharacterPresentation::Impl {
     }
 
     animation::Pose bodyPose(const CharacterView &view, float seconds, float speed) {
-        const auto w = locomotionWeights(speed);
+        const auto &c = assets.character;
+        const auto w = locomotionWeights(speed, c.walkSpeed, c.jogSpeed, c.sprintSpeed);
         const float cycle = w.idle * duration(idle) + w.walk * duration(walk) +
                             w.jog * duration(jog) + w.sprint * duration(sprint);
         locomotionPhase = std::fmod(locomotionPhase + seconds / std::max(.05f, cycle), 1.f);
@@ -383,7 +427,8 @@ struct CharacterPresentation::Impl {
             pose = pose.empty() ? std::move(sampled)
                                 : animation::blendPoses(pose, sampled, weight / accumulated);
         }
-        airWeight = approach(airWeight, view.grounded ? 0.f : 1.f, airFadeRate, seconds);
+        airWeight =
+            approach(airWeight, view.grounded ? 0.f : 1.f, assets.character.airBlendRate, seconds);
         if (airWeight > 0)
             pose = animation::blendPoses(pose, sampleLoop(jump, clock), airWeight);
         // Torso/shoulders hold a steady two-handed aim; the arms are solved below.
@@ -459,6 +504,8 @@ struct CharacterPresentation::Impl {
     CharacterFrame advance(const CharacterView &view, float seconds) {
         if (!std::isfinite(seconds) || seconds < 0)
             throw std::invalid_argument("character presentation needs a finite non-negative step");
+        const auto &ch = assets.character;
+        const auto &wp = assets.weapon;
         clock += seconds;
         const float speed =
             std::sqrt(view.velocity.x * view.velocity.x + view.velocity.z * view.velocity.z);
@@ -469,36 +516,40 @@ struct CharacterPresentation::Impl {
             sinceShot = 0;
         else if (sinceShot >= 0)
             sinceShot += seconds;
-        frame.action = upperBodyAction(view.weapon, sinceShot);
+        frame.action = upperBodyAction(view.weapon, sinceShot, ch.firePoseSeconds);
 
         // --- Procedural rifle motion --------------------------------------------------------
         // Recoil: an underdamped spring kicked per shot (visual), plus a recovering camera kick.
-        if (view.combat.shots > 0) {
-            recoilVelocity += 9.f * static_cast<float>(view.combat.shots);
-            cameraKick = std::min(.06f, cameraKick + .011f * static_cast<float>(view.combat.shots));
+        for (int shot = 0; shot < view.combat.shots; ++shot) {
+            recoilVelocity += sample(wp.recoilKick);
+            cameraKick += sample(wp.cameraKick);
         }
-        const float stiffness = 260, damping = 22;
-        recoilVelocity += (-stiffness * recoil - damping * recoilVelocity) * seconds;
+        cameraKick = std::min(wp.cameraKickLimit, cameraKick);
+        recoilVelocity +=
+            (-wp.recoilStiffness * recoil - wp.recoilDamping * recoilVelocity) * seconds;
         recoil += recoilVelocity * seconds;
-        cameraKick = approach(cameraKick, 0, .30f, seconds);
-        const bool sprinting = view.grounded && speed > jogSpeed + .5f && !view.weapon.reloading;
-        sprintWeight = approach(sprintWeight, sprinting ? 1.f : 0.f, 6, seconds);
+        cameraKick = approach(cameraKick, 0, wp.cameraKickRecovery, seconds);
+        const bool sprinting =
+            view.grounded && speed > wp.sprintThreshold && !view.weapon.reloading;
+        sprintWeight = approach(sprintWeight, sprinting ? 1.f : 0.f, wp.sprintBlendRate, seconds);
         if (view.grounded && !wasGrounded)
             landing = 1;
         wasGrounded = view.grounded;
-        landing = approach(landing, 0, 4, seconds);
-        const float moving = view.grounded ? std::min(1.f, speed / jogSpeed) : 0;
-        bobPhase += seconds * (2 * pi) * (1.1f + .9f * moving);
-        const float breathe = std::sin(clock * 1.7f);
+        landing = approach(landing, 0, wp.landingRecovery, seconds);
+        const float moving = view.grounded ? std::min(1.f, speed / wp.bobSpeed) : 0;
+        bobPhase += seconds * (2 * pi) * (wp.bobRateIdle + wp.bobRateMove * moving);
+        const float breathe = std::sin(clock * wp.breatheRate);
 
         float reloadProgress = -1;
         if (view.weapon.reloading) {
             const float total = std::max(.01f, view.reloadSeconds);
             reloadProgress = clamp01(1 - view.weapon.reloadRemaining / total);
         }
-        // Reload choreography (0..1): tilt in, magazine out (left hand down), new magazine in,
-        // slap back to the handguard; rifle roll/pitch peak in the middle.
-        const float reloadTilt = reloadProgress < 0 ? 0 : std::sin(pi * reloadProgress);
+        // Reload choreography from the weapon asset's keyframes: the off hand travels between
+        // targets while the rifle tilts in, the magazine swaps and it settles back.
+        const auto reload =
+            reloadProgress < 0 ? ReloadSample{} : sampleReload(wp.reload, reloadProgress);
+        const float reloadTilt = reloadProgress < 0 ? 0 : reload.tilt;
 
         frame.camera = view.camera;
         frame.camera.pitch = std::clamp(view.camera.pitch + cameraKick, -1.5f, 1.5f);
@@ -507,18 +558,26 @@ struct CharacterPresentation::Impl {
         const auto forward = aimForward(yaw, pitch);
         const core::Vec3 right{std::cos(yaw), 0, -std::sin(yaw)};
         const auto up = cross(right, forward);
+        const auto eye = vec(ch.cameraOffset);
+        frame.camera.position =
+            add(add(add(frame.camera.position, scaled(forward, eye.x)), scaled(right, eye.y)),
+                scaled(up, eye.z));
 
-        const float bobX = std::sin(bobPhase * .5f) * .010f * moving;
-        const float bobY = -std::abs(std::cos(bobPhase * .5f)) * .012f * moving;
-        float offsetForward = viewForward - .055f * recoil - .03f * sprintWeight;
-        float offsetRight = viewRight + bobX - .05f * sprintWeight;
-        float offsetUp = viewUp + bobY + .0025f * breathe - .03f * landing - .045f * sprintWeight -
-                         .035f * reloadTilt;
+        const float bobX = std::sin(bobPhase * .5f) * wp.bobSway * moving;
+        const float bobY = -std::abs(std::cos(bobPhase * .5f)) * wp.bobBounce * moving;
+        const float offsetForward =
+            wp.holdOffset[0] - wp.recoilBack * recoil - wp.sprintBack * sprintWeight;
+        const float offsetRight = wp.holdOffset[1] + bobX - wp.sprintShift * sprintWeight;
+        const float offsetUp = wp.holdOffset[2] + bobY + wp.breatheLift * breathe -
+                               wp.landingDip * landing - wp.sprintDrop * sprintWeight -
+                               wp.reloadDrop * reloadTilt;
         // Rifle-local rotation (muzzle up / yaw toward camera-left / roll) on top of the aim.
-        const float muzzleUp =
-            .09f * recoil + .004f * breathe - .25f * reloadTilt - .30f * sprintWeight;
-        const float muzzleLeft = .03f * bobX * 30 + .55f * sprintWeight + .12f * reloadTilt;
-        const float roll = .45f * reloadTilt + .25f * sprintWeight;
+        const float muzzleUp = wp.recoilLift * recoil + wp.breathePitch * breathe -
+                               wp.reloadMuzzleDown * reloadTilt -
+                               wp.sprintMuzzleDown * sprintWeight + wp.holdMuzzlePitch;
+        const float muzzleLeft = wp.bobYaw * bobX + wp.sprintYaw * sprintWeight +
+                                 wp.reloadYaw * reloadTilt + wp.holdMuzzleYaw;
+        const float roll = wp.reloadRoll * reloadTilt + wp.sprintRoll * sprintWeight + wp.holdRoll;
 
         const auto riflePosition =
             add(add(add(frame.camera.position, scaled(forward, offsetForward)),
@@ -537,18 +596,23 @@ struct CharacterPresentation::Impl {
             rotationMatrix.at(1, column) = rifleRotation.c[column].y;
             rotationMatrix.at(2, column) = rifleRotation.c[column].z;
         }
+        auto rifleSize = vec(wp.size);
+        if (rifleSize.x <= 0 || rifleSize.y <= 0 || rifleSize.z <= 0)
+            rifleSize = {.057f, .294f, .85f}; // loadPlayerCharacter resolves 0 to the mesh size
         frame.rifle =
-            presentationEntity(characterRifleId, "Player Rifle", assets.rifleAsset, riflePosition,
-                               assets.rifleSize, eulerFromRotation(rotationMatrix), {1, 1, 1, 1});
-        frame.rifle.textureAsset = assets.rifleTexture;
-        frame.muzzle = socket(assets.muzzleSocket);
+            presentationEntity(characterRifleId, "Player Rifle", wp.mesh, riflePosition, rifleSize,
+                               eulerFromRotation(rotationMatrix), {1, 1, 1, 1});
+        frame.rifle.textureAsset = wp.texture;
+        frame.muzzle = socket(vec(wp.muzzleSocket));
+        frame.ejection = socket(vec(wp.ejectionSocket));
 
         // --- Body placement and two-hand IK -------------------------------------------------
-        const float bodyYaw = yaw + pi + (view.firstPerson ? stanceTwist : 0.f);
+        const float bodyYaw =
+            yaw + pi + (view.firstPerson ? ch.stanceTwist : ch.thirdPersonStanceTwist);
         const core::Vec3 flatForward{-std::sin(yaw), 0, -std::cos(yaw)};
-        auto bodyOrigin = view.feet;
-        if (view.firstPerson)
-            bodyOrigin = add(bodyOrigin, scaled(flatForward, bodyForward));
+        const auto bodyOrigin =
+            add(view.feet,
+                scaled(flatForward, view.firstPerson ? ch.bodyForward : ch.thirdPersonBodyForward));
         const Rot bodyRotation = rotY(bodyYaw);
         const Rot skeletonFromWorld = (bodyRotation * meshFromSkeleton).transposed();
         const auto toSkeleton = [&](core::Vec3 world) {
@@ -559,66 +623,67 @@ struct CharacterPresentation::Impl {
             return skeletonFromWorld.apply(world);
         };
 
-        // Right hand on the pistol grip: knuckles run forward-down along the grip, index above
-        // pinky. Left hand under the handguard, or travelling to the magazine during reloads.
-        const auto rifleUp = rifleRotation.apply({0, 1, 0});
-        const auto rifleForward = rifleRotation.apply({0, 0, 1});
-        const auto rifleSide = rifleRotation.apply({1, 0, 0}); // camera-left of the rifle
-        const auto rightKnuckles =
-            normalized(add(scaled(rifleForward, .55f), scaled(rifleUp, -.8f)));
-        const auto rightAcross = normalized(add(scaled(rifleUp, .8f), scaled(rifleForward, .55f)));
-        const auto rightPalm = socket(assets.gripSocket);
-        const auto rightWrist =
-            sub(add(rightPalm, scaled(rifleSide, -.035f)), scaled(rightKnuckles, palmToWrist));
+        // Right hand on the pistol grip, left hand under the handguard or travelling along the
+        // reload choreography.
+        const auto rightKnuckles = normalized(rifleRotation.apply(vec(wp.rightKnuckles)));
+        const auto rightAcross = normalized(rifleRotation.apply(vec(wp.rightAcross)));
+        const auto rightPalm = socket(vec(wp.gripSocket));
+        const auto rightWrist = sub(add(rightPalm, rifleRotation.apply(vec(wp.rightWristOffset))),
+                                    scaled(rightKnuckles, wp.palmToWrist));
 
-        core::Vec3 leftPalm = socket(assets.handguardSocket);
-        auto leftKnuckles = normalized(add(scaled(rifleSide, -.85f), scaled(rifleUp, .3f)));
-        auto leftAcross = rifleForward;
+        const auto handguard = socket(vec(wp.handguardSocket));
+        core::Vec3 leftPalm = handguard;
+        auto leftKnuckles = normalized(rifleRotation.apply(vec(wp.leftKnuckles)));
+        const auto leftAcross = rifleRotation.apply(vec(wp.leftAcross));
         if (reloadProgress >= 0) {
-            const auto magazine = socket(assets.magazineSocket);
-            const auto pouch = add(add(magazine, scaled(up, -.35f)), scaled(right, -.12f));
-            const float p = reloadProgress;
-            if (p < .25f)
-                leftPalm = lerp(leftPalm, magazine, smooth(p / .25f));
-            else if (p < .5f)
-                leftPalm = lerp(magazine, pouch, smooth((p - .25f) / .25f));
-            else if (p < .75f)
-                leftPalm = lerp(pouch, magazine, smooth((p - .5f) / .25f));
-            else
-                leftPalm =
-                    lerp(magazine, socket(assets.handguardSocket), smooth((p - .75f) / .25f));
-            leftKnuckles = normalized(add(scaled(rifleForward, .6f), scaled(rifleUp, -.4f)));
+            const auto magazine = socket(vec(wp.magazineSocket));
+            const auto pouchOffset = vec(wp.reloadPouchOffset);
+            const auto pouch =
+                add(add(add(magazine, scaled(forward, pouchOffset.x)), scaled(up, pouchOffset.z)),
+                    scaled(right, pouchOffset.y));
+            const auto target = [&](scene::ReloadHandTarget which) {
+                return which == scene::ReloadHandTarget::Magazine ? magazine
+                       : which == scene::ReloadHandTarget::Pouch  ? pouch
+                                                                  : handguard;
+            };
+            leftPalm = lerp(target(reload.from), target(reload.to), reload.blend);
+            leftKnuckles = normalized(rifleRotation.apply(vec(wp.reloadLeftKnuckles)));
         }
         frame.rightGrip = rightPalm;
         frame.leftGrip = leftPalm;
-        const auto leftWrist =
-            sub(add(leftPalm, scaled(rifleUp, -.03f)), scaled(leftKnuckles, palmToWrist));
+        const auto leftWrist = sub(add(leftPalm, rifleRotation.apply(vec(wp.leftWristOffset))),
+                                   scaled(leftKnuckles, wp.palmToWrist));
 
-        // Elbows: down and outward, the right one tucked back, the left one under the rifle.
-        const auto rightPole = add(add(rightWrist, scaled(up, -.6f)), scaled(right, .35f));
-        const auto leftPole = add(add(leftWrist, scaled(up, -.7f)), scaled(right, -.15f));
+        // Elbow hints (forward, right, up) from each wrist in camera space.
+        const auto pole = [&](core::Vec3 wrist, const scene::Float3 &hint) {
+            return add(add(add(wrist, scaled(forward, hint[0])), scaled(right, hint[1])),
+                       scaled(up, hint[2]));
+        };
+        const auto rightPole = pole(rightWrist, ch.rightElbowPole);
+        const auto leftPole = pole(leftWrist, ch.leftElbowPole);
         if (view.firstPerson) {
             solveArm(pose, rightArm, toSkeleton(rightWrist), toSkeleton(rightPole),
                      toSkeletonDirection(rightKnuckles), toSkeletonDirection(rightAcross));
             solveArm(pose, leftArm, toSkeleton(leftWrist), toSkeleton(leftPole),
                      toSkeletonDirection(leftKnuckles), toSkeletonDirection(leftAcross));
-            // The owner never sees their own head: collapse it into the neck (UE "owner no see").
-            pose[neck].scale = {.0001f, .0001f, .0001f};
-            pose[head].scale = {.0001f, .0001f, .0001f};
+            // The owner never sees their own head: collapse the hidden joints (UE "owner no see").
+            for (const auto joint : hidden)
+                pose[joint].scale = {.0001f, .0001f, .0001f};
         }
         frame.bodyVertices = animation::deformPose(*assets.body, pose);
-        frame.body = presentationEntity(characterBodyId, "Player Character", assets.bodyAsset,
-                                        bodyOrigin, {1, 1, 1}, {0, bodyYaw, 0}, assets.bodyTint);
-        frame.body.textureAsset = assets.bodyTexture;
+        frame.body = presentationEntity(characterBodyId, "Player Character", ch.bodyMesh,
+                                        bodyOrigin, {1, 1, 1}, {0, bodyYaw, 0}, ch.bodyTint);
+        frame.body.textureAsset = ch.bodyTexture;
         if (!view.firstPerson) {
             // Third person: the rifle follows the animated right hand.
             const auto joints = animation::poseJointMatrices(*assets.body, pose);
             const auto &hand = joints[rightArm.hand];
             const core::Vec3 handMesh{hand.at(0, 3), hand.at(1, 3), hand.at(2, 3)};
             const auto handWorld = add(bodyOrigin, bodyRotation.apply(handMesh));
-            const auto offset = sub(handWorld, socket(assets.gripSocket));
+            const auto offset = sub(handWorld, socket(vec(wp.gripSocket)));
             frame.rifle.transform.position = add(frame.rifle.transform.position, offset);
             frame.muzzle = add(frame.muzzle, offset);
+            frame.ejection = add(frame.ejection, offset);
         }
 
         return frame;
@@ -638,28 +703,56 @@ void CharacterPresentation::reset() {
     impl = std::make_unique<Impl>(std::move(assets));
 }
 
-std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &resources,
-                                                    std::string &diagnostic) {
-    constexpr const char *body = "third-party/quaternius-ual/mannequin.glb";
-    constexpr const char *rifle = "third-party/quaternius-guns/AssaultRifle2_1.glb";
-    constexpr const char *texture = "third-party/quaternius-guns/AssaultRifle2_1-palette.png";
-    const auto mesh = resources.loadMesh(body);
-    if (!mesh) {
-        diagnostic = "character body unavailable: " + mesh.info.diagnostic.describe();
-        return std::nullopt;
+namespace {
+
+// Loads one presentation asset named by the project settings; a named asset that fails to load
+// is reported and the defaults (equal to the shipped asset values) are used instead.
+template <typename Asset, typename Parse>
+Asset loadPresentationAsset(resources::ResourceManager &resources, resources::ResourceKind kind,
+                            const std::string &path, Parse parse,
+                            std::vector<std::string> &diagnostics) {
+    Asset asset;
+    if (path.empty())
+        return asset;
+    try {
+        const auto text = resources.loadText(kind, path);
+        if (!text)
+            throw std::runtime_error(text.info.diagnostic.describe());
+        return parse(text.data->contents);
+    } catch (const std::exception &error) {
+        diagnostics.push_back(path + ": " + error.what() + " (engine defaults used)");
+        return Asset{};
     }
-    const auto weapon = resources.loadMesh(rifle);
-    if (!weapon) {
-        diagnostic = "character rifle unavailable: " + weapon.info.diagnostic.describe();
-        return std::nullopt;
-    }
+}
+
+} // namespace
+
+std::optional<CharacterAssets> loadPlayerCharacter(resources::ResourceManager &resources,
+                                                   const scene::ProjectSettingsAsset &settings,
+                                                   std::vector<std::string> &diagnostics) {
     CharacterAssets assets;
+    assets.character = loadPresentationAsset<scene::CharacterAsset>(
+        resources, resources::ResourceKind::Character, settings.defaultCharacter,
+        [](const std::string &text) { return scene::parseCharacter(text); }, diagnostics);
+    assets.weapon = loadPresentationAsset<scene::WeaponPresentationAsset>(
+        resources, resources::ResourceKind::Weapon, settings.defaultWeapon,
+        [](const std::string &text) { return scene::parseWeaponPresentation(text); }, diagnostics);
+    const auto mesh = resources.loadMesh(assets.character.bodyMesh);
+    if (!mesh) {
+        diagnostics.push_back("character body unavailable: " + mesh.info.diagnostic.describe());
+        return std::nullopt;
+    }
+    const auto weapon = resources.loadMesh(assets.weapon.mesh);
+    if (!weapon) {
+        diagnostics.push_back("character rifle unavailable: " + weapon.info.diagnostic.describe());
+        return std::nullopt;
+    }
     assets.body = mesh.data;
-    assets.bodyAsset = body;
-    assets.rifleAsset = rifle;
-    assets.rifleTexture = texture;
-    assets.rifleSize = weapon.data->authoredSize;
-    assets.bodyTexture = "materials/white.png";
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        if (!(assets.weapon.size[axis] > 0))
+            assets.weapon.size[axis] = axis == 0   ? weapon.data->authoredSize.x
+                                       : axis == 1 ? weapon.data->authoredSize.y
+                                                   : weapon.data->authoredSize.z;
     return assets;
 }
 

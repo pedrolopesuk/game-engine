@@ -121,6 +121,7 @@ void WeaponFeedback::advance(const FeedbackView &view, float seconds) {
         }
         if (binding.casing) {
             auto casing = base;
+            casing.position = view.ejection && finite(*view.ejection) ? *view.ejection : muzzle;
             casing.effect = binding.casing;
             system.spawn(casing);
         }

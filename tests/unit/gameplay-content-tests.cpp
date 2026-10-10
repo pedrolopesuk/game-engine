@@ -218,6 +218,15 @@ void resourceIdentityAndRegistry(const std::filesystem::path &assets) {
     const auto effect = manager.loadText(resources::ResourceKind::Effect, "fx/explosion.fpsfx");
     require(effect && effect.info.id.value == "fx://fx/explosion.fpsfx",
             "effects load as text snapshots through the resource cache");
+    const auto characterAsset =
+        manager.loadText(resources::ResourceKind::Character, "characters/mannequin.fpschar");
+    require(characterAsset &&
+                characterAsset.info.id.value == "character://characters/mannequin.fpschar",
+            "characters load as text snapshots with a stable identity");
+    const auto weaponAsset =
+        manager.loadText(resources::ResourceKind::Weapon, "weapons/m4.fpsweapon");
+    require(weaponAsset && weaponAsset.info.id.value == "weapon://weapons/m4.fpsweapon",
+            "weapons load as text snapshots with a stable identity");
     const auto wrong = manager.loadText(resources::ResourceKind::SoundCue, "fx/explosion.fpsfx");
     require(!wrong && wrong.info.diagnostic.code == resources::ResourceError::UnsupportedFormat,
             "a mismatched extension is rejected");
@@ -229,7 +238,9 @@ void resourceIdentityAndRegistry(const std::filesystem::path &assets) {
                            asset.kind == resources::ResourceKind::Effect ||
                            asset.kind == resources::ResourceKind::SoundCue ||
                            asset.kind == resources::ResourceKind::DestructionPreset ||
-                           asset.kind == resources::ResourceKind::ProjectSettings
+                           asset.kind == resources::ResourceKind::ProjectSettings ||
+                           asset.kind == resources::ResourceKind::Character ||
+                           asset.kind == resources::ResourceKind::Weapon
                        ? 1
                        : 0;
     require(content >= 40, "the registry inventories the shipped gameplay content");
@@ -237,7 +248,8 @@ void resourceIdentityAndRegistry(const std::filesystem::path &assets) {
         const bool contentIssue =
             issue.assetId.rfind("physmat://", 0) == 0 || issue.assetId.rfind("fx://", 0) == 0 ||
             issue.assetId.rfind("cue://", 0) == 0 || issue.assetId.rfind("destruct://", 0) == 0 ||
-            issue.assetId.rfind("settings://", 0) == 0;
+            issue.assetId.rfind("settings://", 0) == 0 ||
+            issue.assetId.rfind("character://", 0) == 0 || issue.assetId.rfind("weapon://", 0) == 0;
         require(!contentIssue,
                 "shipped content validates: " + issue.assetId + ": " + issue.message);
     }

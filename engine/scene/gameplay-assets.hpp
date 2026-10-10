@@ -446,6 +446,430 @@ struct DestructionPresetAsset {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Character and weapon presentation (ADR 0052)
+//
+// Unreal split: the Character asset (.fpschar) is the skeletal mesh + Animation Blueprint inputs
+// (clip names, joint names for IK, first-person camera), the Weapon asset (.fpsweapon) is the
+// weapon Data Asset (mesh, sockets, hold pose, procedural motion tuning). The defaults below are
+// exactly the values of the shipped mannequin.fpschar / m4.fpsweapon, so a project that names no
+// asset still reproduces the original look. Vectors written (forward, right, up) are metres in
+// camera space (forward along the view, right and up perpendicular); socket and hand vectors are
+// in the weapon mesh's own space (+Z towards the muzzle, +Y up, +X towards the camera-left).
+
+inline constexpr std::uint32_t characterFormatVersion = 1;
+inline constexpr std::uint32_t weaponPresentationFormatVersion = 1;
+
+struct CharacterAsset {
+    std::string name = "Mannequin";
+    // Body
+    std::string bodyMesh = "third-party/quaternius-ual/mannequin.glb"; // skinned mesh
+    std::string bodyTexture = "materials/white.png";
+    Color bodyTint{.78f, .76f, .74f, 1};
+    // Locomotion: clip names inside the body mesh and the speeds (m/s) at which each plays at
+    // full weight; adjacent clips cross-blend.
+    std::string idleClip = "Idle_Loop";
+    std::string walkClip = "Walk_Loop";
+    std::string jogClip = "Jog_Fwd_Loop";
+    std::string sprintClip = "Sprint_Loop";
+    std::string jumpClip = "Jump_Loop";
+    std::string aimClip = "Pistol_Aim_Neutral"; // steady two-handed upper body
+    float walkSpeed = 1.6f;
+    float jogSpeed = 4;
+    float sprintSpeed = 7.5f;
+    float airBlendRate = 10;      // jump clip blend weight per second
+    float firePoseSeconds = .18f; // how long a shot reports the fire pose
+    // Skeleton joints used by the IK and the first-person hide list.
+    std::string upperBodyRoot = "DEF-spine.002"; // this joint and its children follow the aim clip
+    std::string rightUpperArm = "DEF-upper_arm.R";
+    std::string rightForearm = "DEF-forearm.R";
+    std::string rightHand = "DEF-hand.R";
+    std::string rightMiddleFinger = "DEF-f_middle.01.R";
+    std::string rightIndexFinger = "DEF-f_index.01.R";
+    std::string rightPinkyFinger = "DEF-f_pinky.01.R";
+    std::string leftUpperArm = "DEF-upper_arm.L";
+    std::string leftForearm = "DEF-forearm.L";
+    std::string leftHand = "DEF-hand.L";
+    std::string leftMiddleFinger = "DEF-f_middle.01.L";
+    std::string leftIndexFinger = "DEF-f_index.01.L";
+    std::string leftPinkyFinger = "DEF-f_pinky.01.L";
+    // Collapsed to nothing in first person (the owner never sees their own head).
+    std::vector<std::string> hiddenJoints{"DEF-head", "DEF-neck"};
+    // First person
+    Float3 cameraOffset{0, 0, 0};         // eye offset (forward, right, up) from the player camera
+    float bodyForward = .10f;             // body ahead of the feet (m)
+    float stanceTwist = -.45f;            // radians, shooting stance
+    Float3 rightElbowPole{0, .35f, -.6f}; // elbow hint (forward, right, up) from the wrist
+    Float3 leftElbowPole{0, -.15f, -.7f};
+    // Third person
+    float thirdPersonBodyForward = 0;
+    float thirdPersonStanceTwist = 0;
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("body-mesh", bodyMesh,
+                {.label = "Body Mesh",
+                 .tooltip = "Skinned mesh (.glb) with the locomotion clips.",
+                 .extension = "mesh",
+                 .category = "Body"});
+        v.field("body-texture", bodyTexture,
+                {.label = "Body Texture", .extension = "image", .category = "Body"});
+        v.field("body-tint", bodyTint,
+                {.label = "Body Tint", .minimum = 0, .maximum = 1, .category = "Body"});
+        v.field("idle-clip", idleClip, {.label = "Idle Clip", .category = "Locomotion"});
+        v.field("walk-clip", walkClip, {.label = "Walk Clip", .category = "Locomotion"});
+        v.field("jog-clip", jogClip, {.label = "Jog Clip", .category = "Locomotion"});
+        v.field("sprint-clip", sprintClip, {.label = "Sprint Clip", .category = "Locomotion"});
+        v.field("jump-clip", jumpClip, {.label = "Jump Clip", .category = "Locomotion"});
+        v.field("aim-clip", aimClip,
+                {.label = "Aim Clip",
+                 .tooltip = "Upper-body pose held while the arms are solved by IK.",
+                 .category = "Locomotion"});
+        v.field(
+            "walk-speed", walkSpeed,
+            {.label = "Walk Speed (m/s)", .minimum = .1f, .maximum = 50, .category = "Locomotion"});
+        v.field(
+            "jog-speed", jogSpeed,
+            {.label = "Jog Speed (m/s)", .minimum = .1f, .maximum = 50, .category = "Locomotion"});
+        v.field("sprint-speed", sprintSpeed,
+                {.label = "Sprint Speed (m/s)",
+                 .minimum = .1f,
+                 .maximum = 50,
+                 .category = "Locomotion"});
+        v.field("air-blend-rate", airBlendRate,
+                {.label = "Air Blend Rate (1/s)",
+                 .minimum = .1f,
+                 .maximum = 100,
+                 .category = "Locomotion"});
+        v.field("fire-pose-seconds", firePoseSeconds,
+                {.label = "Fire Pose (s)", .minimum = 0, .maximum = 5, .category = "Locomotion"});
+        v.field("upper-body-root", upperBodyRoot,
+                {.label = "Upper Body Root", .category = "Skeleton"});
+        v.field("right-upper-arm", rightUpperArm,
+                {.label = "Right Upper Arm", .category = "Skeleton"});
+        v.field("right-forearm", rightForearm, {.label = "Right Forearm", .category = "Skeleton"});
+        v.field("right-hand", rightHand, {.label = "Right Hand", .category = "Skeleton"});
+        v.field("right-middle-finger", rightMiddleFinger,
+                {.label = "Right Middle Finger", .category = "Skeleton"});
+        v.field("right-index-finger", rightIndexFinger,
+                {.label = "Right Index Finger", .category = "Skeleton"});
+        v.field("right-pinky-finger", rightPinkyFinger,
+                {.label = "Right Pinky Finger", .category = "Skeleton"});
+        v.field("left-upper-arm", leftUpperArm,
+                {.label = "Left Upper Arm", .category = "Skeleton"});
+        v.field("left-forearm", leftForearm, {.label = "Left Forearm", .category = "Skeleton"});
+        v.field("left-hand", leftHand, {.label = "Left Hand", .category = "Skeleton"});
+        v.field("left-middle-finger", leftMiddleFinger,
+                {.label = "Left Middle Finger", .category = "Skeleton"});
+        v.field("left-index-finger", leftIndexFinger,
+                {.label = "Left Index Finger", .category = "Skeleton"});
+        v.field("left-pinky-finger", leftPinkyFinger,
+                {.label = "Left Pinky Finger", .category = "Skeleton"});
+        v.field("hidden-joint", hiddenJoints,
+                {.label = "First-Person Hidden Joints",
+                 .tooltip = "Joints scaled to nothing in first person.",
+                 .category = "Skeleton"});
+        v.field("camera-offset", cameraOffset,
+                {.label = "Eye Offset (fwd, right, up)",
+                 .minimum = -2,
+                 .maximum = 2,
+                 .category = "First Person"});
+        v.field(
+            "body-forward", bodyForward,
+            {.label = "Body Forward (m)", .minimum = -2, .maximum = 2, .category = "First Person"});
+        v.field("stance-twist", stanceTwist,
+                {.label = "Stance Twist (rad)",
+                 .minimum = -3.2f,
+                 .maximum = 3.2f,
+                 .category = "First Person"});
+        v.field("right-elbow-pole", rightElbowPole,
+                {.label = "Right Elbow Hint",
+                 .tooltip = "Where the right elbow bends towards, from the wrist: forward, right, "
+                            "up.",
+                 .minimum = -3,
+                 .maximum = 3,
+                 .category = "First Person"});
+        v.field("left-elbow-pole", leftElbowPole,
+                {.label = "Left Elbow Hint",
+                 .tooltip = "Where the left elbow bends towards, from the wrist: forward, right, "
+                            "up.",
+                 .minimum = -3,
+                 .maximum = 3,
+                 .category = "First Person"});
+        v.field(
+            "third-person-body-forward", thirdPersonBodyForward,
+            {.label = "Body Forward (m)", .minimum = -2, .maximum = 2, .category = "Third Person"});
+        v.field("third-person-stance-twist", thirdPersonStanceTwist,
+                {.label = "Stance Twist (rad)",
+                 .minimum = -3.2f,
+                 .maximum = 3.2f,
+                 .category = "Third Person"});
+    }
+    bool operator==(const CharacterAsset &) const = default;
+};
+
+// Where the off hand travels during a reload.
+enum class ReloadHandTarget : std::uint8_t { Handguard = 0, Magazine = 1, Pouch = 2 };
+inline constexpr EnumName reloadHandTargetNames[]{{"handguard", 0}, {"magazine", 1}, {"pouch", 2}};
+
+// One reload choreography key. `time` is the reload fraction (0..1); the off hand eases (smooth
+// step) between consecutive targets; `tilt` scales the rifle's reload tilt (drop, muzzle down,
+// yaw, roll) and is interpolated with a Catmull-Rom spline through the keys.
+struct ReloadKeyframe {
+    float time = 0;
+    ReloadHandTarget target = ReloadHandTarget::Handguard;
+    float tilt = 0;
+
+    template <typename V> void visit(V &v) {
+        v.field("time", time, {.label = "Time", .minimum = 0, .maximum = 1});
+        v.field("target", target, {.label = "Hand Target", .enumNames = reloadHandTargetNames});
+        v.field("tilt", tilt, {.label = "Rifle Tilt", .minimum = 0, .maximum = 2});
+    }
+    bool operator==(const ReloadKeyframe &) const = default;
+};
+
+struct WeaponPresentationAsset {
+    std::string name = "M4 Rifle";
+    std::string mesh = "third-party/quaternius-guns/AssaultRifle2_1.glb";
+    std::string texture = "third-party/quaternius-guns/AssaultRifle2_1-palette.png";
+    Float3 size{.05696551f, .29444068f, .85f}; // authored extents (m); 0 = the mesh's own size
+    // Mesh-space sockets (metres from the model centre).
+    Float3 gripSocket{0, -.03f, -.165f};       // right palm on the pistol grip
+    Float3 handguardSocket{0, .03f, .17f};     // left palm under the handguard
+    Float3 magazineSocket{0, -.11f, 0};        // magazine well (reload)
+    Float3 muzzleSocket{0, .076f, .43f};       // barrel tip
+    Float3 ejectionSocket{-.03f, .055f, .05f}; // ejection port (shell casings spawn here)
+    // First-person hold pose in camera space (forward, right, up) plus extra aim rotation.
+    Float3 holdOffset{.50f, .10f, -.14f};
+    float holdRoll = 0;
+    float holdMuzzlePitch = 0; // radians, positive raises the muzzle
+    float holdMuzzleYaw = 0;   // radians, positive turns the muzzle camera-left
+    // Hands (mesh space): the wrist sits `palmToWrist` behind the palm along the knuckle direction.
+    float palmToWrist = .075f;
+    Float3 rightWristOffset{-.035f, 0, 0};
+    Float3 leftWristOffset{0, -.03f, 0};
+    Float3 rightKnuckles{0, -.8f, .55f};
+    Float3 rightAcross{0, .8f, .55f};
+    Float3 leftKnuckles{-.85f, .3f, 0};
+    Float3 leftAcross{0, 0, 1};
+    Float3 reloadLeftKnuckles{0, -.4f, .6f};
+    // Sway / breathing
+    float breatheRate = 1.7f;   // rad/s
+    float breatheLift = .0025f; // m
+    float breathePitch = .004f; // rad
+    // Walk bob
+    float bobRateIdle = 1.1f; // cycles/s standing
+    float bobRateMove = .9f;  // extra cycles/s at full speed
+    float bobSpeed = 4;       // m/s at which the bob is full
+    float bobSway = .010f;    // m sideways
+    float bobBounce = .012f;  // m vertical
+    float bobYaw = .9f;       // muzzle yaw per metre of sway
+    // Landing
+    float landingDip = .03f;
+    float landingRecovery = 4;
+    // Sprint pose
+    float sprintThreshold = 4.5f; // m/s above which the rifle lowers
+    float sprintBlendRate = 6;
+    float sprintBack = .03f;
+    float sprintShift = .05f;
+    float sprintDrop = .045f;
+    float sprintMuzzleDown = .30f;
+    float sprintYaw = .55f;
+    float sprintRoll = .25f;
+    // Recoil spring (visual) and camera kick
+    float recoilStiffness = 260;
+    float recoilDamping = 22;
+    FloatRange recoilKick{9, 9}; // spring impulse per shot
+    float recoilBack = .055f;
+    float recoilLift = .09f;
+    FloatRange cameraKick{.011f, .011f}; // radians added per shot
+    float cameraKickLimit = .06f;
+    float cameraKickRecovery = .30f; // radians per second
+    // Reload
+    float reloadDrop = .035f;
+    float reloadMuzzleDown = .25f;
+    float reloadYaw = .12f;
+    float reloadRoll = .45f;
+    Float3 reloadPouchOffset{0, -.12f, -.35f}; // pouch relative to the magazine (fwd, right, up)
+    std::vector<ReloadKeyframe> reload{{0, ReloadHandTarget::Handguard, 0},
+                                       {.25f, ReloadHandTarget::Magazine, .70710678f},
+                                       {.5f, ReloadHandTarget::Pouch, 1},
+                                       {.75f, ReloadHandTarget::Magazine, .70710678f},
+                                       {1, ReloadHandTarget::Handguard, 0}};
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("mesh", mesh, {.label = "Mesh", .extension = "mesh", .category = "Model"});
+        v.field("texture", texture,
+                {.label = "Texture", .extension = "image", .category = "Model"});
+        v.field("size", size,
+                {.label = "Size (m)",
+                 .tooltip = "Authored extents; 0 uses the mesh's own size.",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Model"});
+        v.field("grip-socket", gripSocket,
+                {.label = "Grip", .minimum = -5, .maximum = 5, .category = "Sockets"});
+        v.field("handguard-socket", handguardSocket,
+                {.label = "Handguard", .minimum = -5, .maximum = 5, .category = "Sockets"});
+        v.field("magazine-socket", magazineSocket,
+                {.label = "Magazine", .minimum = -5, .maximum = 5, .category = "Sockets"});
+        v.field("muzzle-socket", muzzleSocket,
+                {.label = "Muzzle", .minimum = -5, .maximum = 5, .category = "Sockets"});
+        v.field("ejection-socket", ejectionSocket,
+                {.label = "Ejection Port", .minimum = -5, .maximum = 5, .category = "Sockets"});
+        v.field("hold-offset", holdOffset,
+                {.label = "Hold Offset (fwd, right, up)",
+                 .minimum = -3,
+                 .maximum = 3,
+                 .category = "First Person Hold"});
+        v.field("hold-roll", holdRoll,
+                {.label = "Roll (rad)",
+                 .minimum = -3.2f,
+                 .maximum = 3.2f,
+                 .category = "First Person Hold"});
+        v.field("hold-muzzle-pitch", holdMuzzlePitch,
+                {.label = "Muzzle Pitch (rad)",
+                 .minimum = -1.6f,
+                 .maximum = 1.6f,
+                 .category = "First Person Hold"});
+        v.field("hold-muzzle-yaw", holdMuzzleYaw,
+                {.label = "Muzzle Yaw (rad)",
+                 .minimum = -1.6f,
+                 .maximum = 1.6f,
+                 .category = "First Person Hold"});
+        v.field("palm-to-wrist", palmToWrist,
+                {.label = "Palm To Wrist (m)", .minimum = 0, .maximum = .5f, .category = "Hands"});
+        v.field("right-wrist-offset", rightWristOffset,
+                {.label = "Right Wrist Offset", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field("left-wrist-offset", leftWristOffset,
+                {.label = "Left Wrist Offset", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "right-knuckles", rightKnuckles,
+            {.label = "Right Knuckle Direction", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "right-across", rightAcross,
+            {.label = "Right Across-Knuckles", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "left-knuckles", leftKnuckles,
+            {.label = "Left Knuckle Direction", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "left-across", leftAcross,
+            {.label = "Left Across-Knuckles", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "reload-left-knuckles", reloadLeftKnuckles,
+            {.label = "Left Knuckles (Reload)", .minimum = -1, .maximum = 1, .category = "Hands"});
+        v.field(
+            "breathe-rate", breatheRate,
+            {.label = "Breathing Rate (rad/s)", .minimum = 0, .maximum = 20, .category = "Sway"});
+        v.field("breathe-lift", breatheLift,
+                {.label = "Breathing Lift (m)", .minimum = 0, .maximum = .1f, .category = "Sway"});
+        v.field(
+            "breathe-pitch", breathePitch,
+            {.label = "Breathing Pitch (rad)", .minimum = 0, .maximum = .5f, .category = "Sway"});
+        v.field(
+            "bob-rate-idle", bobRateIdle,
+            {.label = "Bob Rate Idle (Hz)", .minimum = 0, .maximum = 10, .category = "Walk Bob"});
+        v.field(
+            "bob-rate-move", bobRateMove,
+            {.label = "Bob Rate Extra (Hz)", .minimum = 0, .maximum = 10, .category = "Walk Bob"});
+        v.field("bob-speed", bobSpeed,
+                {.label = "Full Bob Speed (m/s)",
+                 .minimum = .1f,
+                 .maximum = 50,
+                 .category = "Walk Bob"});
+        v.field("bob-sway", bobSway,
+                {.label = "Sideways (m)", .minimum = 0, .maximum = .2f, .category = "Walk Bob"});
+        v.field("bob-bounce", bobBounce,
+                {.label = "Vertical (m)", .minimum = 0, .maximum = .2f, .category = "Walk Bob"});
+        v.field(
+            "bob-yaw", bobYaw,
+            {.label = "Muzzle Yaw Per Metre", .minimum = 0, .maximum = 10, .category = "Walk Bob"});
+        v.field("landing-dip", landingDip,
+                {.label = "Dip (m)", .minimum = 0, .maximum = .5f, .category = "Landing"});
+        v.field("landing-recovery", landingRecovery,
+                {.label = "Recovery (1/s)", .minimum = .1f, .maximum = 100, .category = "Landing"});
+        v.field("sprint-threshold", sprintThreshold,
+                {.label = "Sprint Pose Speed (m/s)",
+                 .minimum = 0,
+                 .maximum = 50,
+                 .category = "Sprint Pose"});
+        v.field("sprint-blend-rate", sprintBlendRate,
+                {.label = "Blend Rate (1/s)",
+                 .minimum = .1f,
+                 .maximum = 100,
+                 .category = "Sprint Pose"});
+        v.field(
+            "sprint-back", sprintBack,
+            {.label = "Pull Back (m)", .minimum = -.5f, .maximum = .5f, .category = "Sprint Pose"});
+        v.field("sprint-shift", sprintShift,
+                {.label = "Shift Left (m)",
+                 .minimum = -.5f,
+                 .maximum = .5f,
+                 .category = "Sprint Pose"});
+        v.field("sprint-drop", sprintDrop,
+                {.label = "Drop (m)", .minimum = -.5f, .maximum = .5f, .category = "Sprint Pose"});
+        v.field("sprint-muzzle-down", sprintMuzzleDown,
+                {.label = "Muzzle Down (rad)",
+                 .minimum = -1.6f,
+                 .maximum = 1.6f,
+                 .category = "Sprint Pose"});
+        v.field("sprint-yaw", sprintYaw,
+                {.label = "Muzzle Yaw (rad)",
+                 .minimum = -1.6f,
+                 .maximum = 1.6f,
+                 .category = "Sprint Pose"});
+        v.field(
+            "sprint-roll", sprintRoll,
+            {.label = "Roll (rad)", .minimum = -3.2f, .maximum = 3.2f, .category = "Sprint Pose"});
+        v.field("recoil-stiffness", recoilStiffness,
+                {.label = "Spring Stiffness", .minimum = 1, .maximum = 5000, .category = "Recoil"});
+        v.field("recoil-damping", recoilDamping,
+                {.label = "Spring Damping", .minimum = 0, .maximum = 500, .category = "Recoil"});
+        v.field("recoil-kick", recoilKick,
+                {.label = "Kick Per Shot", .minimum = 0, .maximum = 100, .category = "Recoil"});
+        v.field("recoil-back", recoilBack,
+                {.label = "Kick Back (m)", .minimum = 0, .maximum = .5f, .category = "Recoil"});
+        v.field(
+            "recoil-lift", recoilLift,
+            {.label = "Muzzle Lift (rad)", .minimum = 0, .maximum = 1.5f, .category = "Recoil"});
+        v.field("camera-kick", cameraKick,
+                {.label = "Camera Kick Per Shot (rad)",
+                 .minimum = 0,
+                 .maximum = .5f,
+                 .category = "Recoil"});
+        v.field(
+            "camera-kick-limit", cameraKickLimit,
+            {.label = "Camera Kick Limit (rad)", .minimum = 0, .maximum = 1, .category = "Recoil"});
+        v.field("camera-kick-recovery", cameraKickRecovery,
+                {.label = "Camera Recovery (rad/s)",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Recoil"});
+        v.field("reload-drop", reloadDrop,
+                {.label = "Tilt Drop (m)", .minimum = -.5f, .maximum = .5f, .category = "Reload"});
+        v.field("reload-muzzle-down", reloadMuzzleDown,
+                {.label = "Tilt Muzzle Down (rad)",
+                 .minimum = -1.6f,
+                 .maximum = 1.6f,
+                 .category = "Reload"});
+        v.field(
+            "reload-yaw", reloadYaw,
+            {.label = "Tilt Yaw (rad)", .minimum = -1.6f, .maximum = 1.6f, .category = "Reload"});
+        v.field(
+            "reload-roll", reloadRoll,
+            {.label = "Tilt Roll (rad)", .minimum = -3.2f, .maximum = 3.2f, .category = "Reload"});
+        v.field("reload-pouch-offset", reloadPouchOffset,
+                {.label = "Pouch Offset (fwd, right, up)",
+                 .tooltip = "Where the off hand fetches the new magazine, relative to the "
+                            "magazine well.",
+                 .minimum = -2,
+                 .maximum = 2,
+                 .category = "Reload"});
+    }
+    bool operator==(const WeaponPresentationAsset &) const = default;
+};
+
+// ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
 inline constexpr std::uint32_t projectSettingsFormatVersion = 1;
@@ -453,6 +877,10 @@ inline constexpr const char *projectSettingsFile = "project.fpssettings";
 
 struct ProjectSettingsAsset {
     std::string defaultPhysicalMaterial; // used when a collider names no material
+    // Player presentation (ADR 0052): the .fpschar / .fpsweapon Play and the sandbox use; empty =
+    // the engine defaults, which equal the shipped mannequin.fpschar / m4.fpsweapon.
+    std::string defaultCharacter;
+    std::string defaultWeapon;
     int maxTracers = 12;
     int maxFlashParts = 6;
     int maxParticles = 288;
@@ -470,6 +898,16 @@ struct ProjectSettingsAsset {
     template <typename V> void visit(V &v) {
         v.field("default-physical-material", defaultPhysicalMaterial,
                 {.label = "Default Physical Material", .extension = ".fpsphysmat"});
+        v.field("default-character", defaultCharacter,
+                {.label = "Default Character",
+                 .tooltip = "Character asset (.fpschar) the player uses in Play.",
+                 .extension = ".fpschar",
+                 .category = "Player"});
+        v.field("default-weapon", defaultWeapon,
+                {.label = "Default Weapon",
+                 .tooltip = "Weapon presentation asset (.fpsweapon) the player holds in Play.",
+                 .extension = ".fpsweapon",
+                 .category = "Player"});
         v.field("max-tracers", maxTracers,
                 {.label = "Max Tracers", .minimum = 0, .maximum = 256, .category = "FX Pools"});
         v.field("max-flash-parts", maxFlashParts,
@@ -526,6 +964,10 @@ EffectAsset parseEffect(std::string_view text);
 std::string serializeEffect(const EffectAsset &asset);
 DestructionPresetAsset parseDestructionPreset(std::string_view text);
 std::string serializeDestructionPreset(const DestructionPresetAsset &asset);
+CharacterAsset parseCharacter(std::string_view text);
+std::string serializeCharacter(const CharacterAsset &asset);
+WeaponPresentationAsset parseWeaponPresentation(std::string_view text);
+std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset);
 ProjectSettingsAsset parseProjectSettings(std::string_view text);
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset);
 
@@ -533,6 +975,8 @@ std::vector<std::string> validate(const PhysicalMaterialAsset &asset);
 std::vector<std::string> validate(const SoundCueAsset &asset);
 std::vector<std::string> validate(const EffectAsset &asset);
 std::vector<std::string> validate(const DestructionPresetAsset &asset);
+std::vector<std::string> validate(const CharacterAsset &asset);
+std::vector<std::string> validate(const WeaponPresentationAsset &asset);
 std::vector<std::string> validate(const ProjectSettingsAsset &asset);
 
 // Every non-empty resource reference (path, extension) an asset names.
@@ -540,6 +984,8 @@ std::vector<std::pair<std::string, std::string>> references(const PhysicalMateri
 std::vector<std::pair<std::string, std::string>> references(const EffectAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const DestructionPresetAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset);
 
 // Atomic temp-file + rename save shared by every gameplay asset writer.
 void saveTextAsset(const std::filesystem::path &path, const std::string &contents);

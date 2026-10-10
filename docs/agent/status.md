@@ -5,6 +5,19 @@
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).
 
+- **Character and Weapon assets (ADR 0052, 2026-10-10, issue #94):** the last hardcoded content in
+  C++ is data. `.fpschar` (body mesh/texture, clip names + blend speeds, IK joint names, first-person
+  hidden joints, eye/body offsets, elbow hints, third-person settings) and `.fpsweapon` (mesh,
+  texture, size, grip/handguard/magazine/muzzle/ejection sockets, hold pose, hands, sway, walk bob,
+  landing, sprint pose, recoil spring and camera kick ranges, reload keyframes) are versioned text
+  assets with round-trip and rejection tests; `project.fpssettings` `default-character` /
+  `default-weapon` choose them (empty = engine defaults equal to the shipped
+  `assets/characters/mannequin.fpschar` / `assets/weapons/m4.fpsweapon`). A scenario replay
+  recorded from the old hardcoded code pins the look (within 3 mm; the reload tilt is a spline
+  through keyframes instead of a sine). Shell casings now spawn at the ejection socket. Editor:
+  Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
+  Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
+  forms is pending.
 - **Lights, Sound Emitters and viewport icons (ADR 0050, 2026-10-09):** LightComponent
   (Directional/Point/Spot) in Blueprints (`.fpsobj` v4) and on scene actors (scene v16, also an
   `audio` record for Sound Emitter actors; v15 migrates); a Directional Light actor drives the sun;

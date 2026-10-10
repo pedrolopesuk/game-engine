@@ -1,0 +1,38 @@
+fps-character 1
+name "Mannequin"
+body-mesh "third-party/quaternius-ual/mannequin.glb"
+body-texture "materials/white.png"
+body-tint 0.78 0.76 0.74 1
+idle-clip "Idle_Loop"
+walk-clip "Walk_Loop"
+jog-clip "Jog_Fwd_Loop"
+sprint-clip "Sprint_Loop"
+jump-clip "Jump_Loop"
+aim-clip "Pistol_Aim_Neutral"
+walk-speed 1.6
+jog-speed 4
+sprint-speed 7.5
+air-blend-rate 10
+fire-pose-seconds 0.18
+upper-body-root "DEF-spine.002"
+right-upper-arm "DEF-upper_arm.R"
+right-forearm "DEF-forearm.R"
+right-hand "DEF-hand.R"
+right-middle-finger "DEF-f_middle.01.R"
+right-index-finger "DEF-f_index.01.R"
+right-pinky-finger "DEF-f_pinky.01.R"
+left-upper-arm "DEF-upper_arm.L"
+left-forearm "DEF-forearm.L"
+left-hand "DEF-hand.L"
+left-middle-finger "DEF-f_middle.01.L"
+left-index-finger "DEF-f_index.01.L"
+left-pinky-finger "DEF-f_pinky.01.L"
+hidden-joint "DEF-head"
+hidden-joint "DEF-neck"
+camera-offset 0 0 0
+body-forward 0.1
+stance-twist -0.45
+right-elbow-pole 0 0.35 -0.6
+left-elbow-pole 0 -0.15 -0.7
+third-person-body-forward 0
+third-person-stance-twist 0

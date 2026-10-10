@@ -3,6 +3,7 @@
 #include "engine/animation/animation-system.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/resources/mesh.hpp"
+#include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
 
@@ -24,18 +25,21 @@ namespace fps::gameplay {
 // sandbox so both look identical.
 
 // Locomotion clip weights for a horizontal speed (m/s): idle, walk, jog, sprint, in that order.
-// Adjacent clips cross-blend linearly; weights always sum to one.
+// Adjacent clips cross-blend linearly; weights always sum to one. The reference speeds come from
+// the Character asset (defaults = the shipped mannequin).
 struct LocomotionWeights {
     float idle = 1;
     float walk = 0;
     float jog = 0;
     float sprint = 0;
 };
-LocomotionWeights locomotionWeights(float horizontalSpeed);
+LocomotionWeights locomotionWeights(float horizontalSpeed, float walkSpeed = 1.6f,
+                                    float jogSpeed = 4, float sprintSpeed = 7.5f);
 
 // Upper-body action chosen from weapon state: reload wins over fire, fire over aim.
 enum class UpperBodyAction : std::uint8_t { Aim, Fire, Reload };
-UpperBodyAction upperBodyAction(const WeaponState &weapon, float fireRecentSeconds);
+UpperBodyAction upperBodyAction(const WeaponState &weapon, float fireRecentSeconds,
+                                float fireHoldSeconds = .18f);
 
 // Reload clip playback rate that makes the authored clip span the weapon's reload time.
 float reloadPlaybackRate(float clipSeconds, float reloadSeconds);
@@ -58,20 +62,13 @@ core::Vec3 solveTwoBoneElbow(core::Vec3 shoulder, core::Vec3 target, core::Vec3 
 // "24 / 96" readout, "RELOADING" while reloading, "EMPTY" with no ammo left anywhere.
 std::string ammoText(const WeaponState &weapon);
 
+// Everything the presentation needs, from the project's Character (.fpschar) and Weapon
+// (.fpsweapon) assets (ADR 0052). Default-constructed assets equal the shipped
+// mannequin.fpschar / m4.fpsweapon values.
 struct CharacterAssets {
-    std::shared_ptr<const resources::Mesh> body; // skinned mannequin (third-party/quaternius-ual)
-    std::string bodyAsset;                       // project-relative path of the body mesh
-    std::string rifleAsset;                      // project-relative static rifle mesh
-    std::string rifleTexture;                    // project-relative rifle texture (may be empty)
-    core::Vec3 rifleSize{.057f, .294f, .85f};    // authored rifle extents (metres)
-    // Rifle-local sockets (metres from the model centre, +Z = muzzle, +Y = up), measured on the
-    // CC0 Quaternius M4 (third-party/quaternius-guns/AssaultRifle2_1.glb).
-    core::Vec3 gripSocket{0, -.03f, -.165f};   // right palm on the pistol grip
-    core::Vec3 handguardSocket{0, .03f, .17f}; // left palm under the handguard
-    core::Vec3 magazineSocket{0, -.11f, .0f};  // magazine well (reload)
-    core::Vec3 muzzleSocket{0, .076f, .43f};   // barrel tip
-    std::string bodyTexture;                   // plain material texture for the untextured body
-    std::array<float, 4> bodyTint{.78f, .76f, .74f, 1}; // neutral mannequin grey
+    std::shared_ptr<const resources::Mesh> body; // skinned body mesh named by `character`
+    scene::CharacterAsset character;
+    scene::WeaponPresentationAsset weapon;
 };
 
 struct CharacterView {
@@ -91,6 +88,7 @@ struct CharacterFrame {
     scene::Entity rifle;                             // rifle entity attached to the right hand
     core::Camera camera;                             // camera with recoil/sway applied
     core::Vec3 muzzle;                               // world muzzle position
+    core::Vec3 ejection;                             // world ejection port (shell casings)
     core::Vec3 rightGrip;                            // world pistol-grip socket (right palm)
     core::Vec3 leftGrip;                             // world left-hand target this frame
     UpperBodyAction action = UpperBodyAction::Aim;
@@ -114,10 +112,13 @@ class CharacterPresentation {
     std::unique_ptr<Impl> impl;
 };
 
-// Bundled CC0 character: Quaternius mannequin + Kenney blaster (LICENSES.md). Returns nullopt and
-// fills diagnostic when a project does not ship them, so callers fall back to the bodiless view.
-std::optional<CharacterAssets> loadDefaultCharacter(resources::ResourceManager &resources,
-                                                    std::string &diagnostic);
+// Loads the Character and Weapon assets the project settings name (empty = the engine defaults,
+// equal to the shipped assets) and their meshes. A named asset that fails to parse is reported in
+// `diagnostics` and replaced by the defaults; missing meshes return nullopt so callers fall back
+// to the bodiless view.
+std::optional<CharacterAssets> loadPlayerCharacter(resources::ResourceManager &resources,
+                                                   const scene::ProjectSettingsAsset &settings,
+                                                   std::vector<std::string> &diagnostics);
 
 // Renderable entities for a frame (body, rifle) appended after the scene's own.
 void appendCharacterEntities(std::vector<scene::Entity> &entities, const CharacterFrame &frame);

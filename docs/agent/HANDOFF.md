@@ -1,4 +1,4 @@
-# Agent handoff — 2026-10-08
+# Agent handoff — 2026-10-10
 
 Start here if you are a new agent (OpenCode, ChatGPT/Codex, Claude). Then read `AGENTS.md`,
 `SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`. File extensions and
@@ -56,9 +56,10 @@ Release 43/43, GPU 45/45.
 | Data-driven content: Physical Materials (`.fpsphysmat`), effects (`.fpsfx`), sound cues (`.fpscue`), destruction presets (`.fpsdestruct`), project settings; BF-style destruction (damage types, stages, cell holes, structural collapse, explosives); schema-driven asset editors; `.fpsobj` v3, scene v14 | done | 0048 |
 | Blueprint instance Collider overrides (per-field, reset to Blueprint, multi-edit), Edit Blueprint from Details, Play banner in Blueprint editor; scene v15 | done | 0049 |
 | Lights: Directional (drives the sun) / Point / Spot components (64 forward lights, inverse-square + spot cones), effect lights on muzzle flash and explosions, Sound Emitter actors, editor viewport icons + helpers, Create > Light / Audio; scene v16, `.fpsobj` v4, `.fpsfx` v2 | done (branch `feat/lights-and-viewport-icons`) | 0050 |
+| Character (`.fpschar`) and Weapon (`.fpsweapon`) assets: mesh/texture, clip and joint names, IK hints, first-person camera and hold pose, sockets (incl. ejection port), sway/bob/landing/sprint, recoil spring and reload keyframes all data; project settings `default-character` / `default-weapon`; shipped `assets/characters/mannequin.fpschar`, `assets/weapons/m4.fpsweapon`; editor Create/forms with Alt+click reset (issue #94) | done (branch `worktree-agent-a2435a7acd94bffba`) | 0052 |
 | Point/Spot shadows (spot map, 6-face point cube in a depth array, PCF, Shadow Bias/Slope Bias, project budget `max-shadowed-lights`/`shadow-resolution`/`shadow-layers`, per-layer cache), clustered forward lighting (16x9x24 froxels, 256 lights), Sky Light (replaces World Settings ambient), up to 4 directional lights + Atmosphere Sun mark, lighting warnings (Details, Output Log, Build > Map Check), depth-aware viewport icons; scene v17, `.fpsobj` v5 | done (branch `worktree-agent-a0de49e2797e95c01`) | 0051 |
 
-Nothing in flight. Last full gate on the ADR 0051 branch: Debug 44/44, Release 44/44, GPU 46/46 (merged `main` before it: 43/43, 43/43, 45/45).
+Nothing in flight. Last full gate on the ADR 0052 branch (character/weapon assets): Debug 44/44, Release 44/44, GPU 46/46. Earlier, on the ADR 0051 branch: Debug 44/44, Release 44/44, GPU 46/46 (merged `main` before it: 43/43, 43/43, 45/45).
 Manual play check of the south ruin (explosive barrel → wall holes → collapse) still pending.
 
 Destruction/content limits (ADR 0048): no recorded explosion sound (pitched CC0 clips); cell walls
@@ -67,20 +68,17 @@ asset editors have no live preview.
 
 ## Known issues / next priorities
 
-1. **Still hardcoded:** player character + weapon presentation (mesh paths, sockets, hold offsets,
-   sway/recoil/reload tuning) in `gameplay/fps/character-presentation.cpp`. Needs Character/Weapon
-   assets (Unreal: Character BP + Anim BP + sockets).
-2. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
+1. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
    sounds). Check licence and format before import.
-3. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no GPU skinning, no true
+2. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no GPU skinning, no true
    additive blending/decal materials, no cascaded sun shadows (one 2048 map), no sky cubemap
    capture/reflections, local shadows are opaque-only and CPU-clustered (ADR 0051).
-4. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
+3. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
    restart keeps things broken (Stop restores).
-5. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.
-6. `tests\integration\editor-visual-test.ps1 -ExerciseStarterProject` clicks an old Play-button
+4. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.
+5. `tests\integration\editor-visual-test.ps1 -ExerciseStarterProject` clicks an old Play-button
    position (toolbar Play is now centred) — fix the script.
-7. Bot is a green box; bot shots have no tracers/sounds.
-8. Time-of-day sun (Unreal SunSky-style) requested as a future feature.
+6. Bot is a green box; bot shots have no tracers/sounds.
+7. Time-of-day sun (Unreal SunSky-style) requested as a future feature.
 
-Open GitHub issues track the long-term roadmap; showcase follow-ups: #94 (character/weapon assets), #95 (collision channels), #96 (visual-test script), #97 (renderer gaps), #98 (destruction follow-ups), #99 (time of day).
+Open GitHub issues track the long-term roadmap; showcase follow-ups: #94 (character/weapon assets, done by ADR 0052), #95 (collision channels), #96 (visual-test script), #97 (renderer gaps), #98 (destruction follow-ups), #99 (time of day).

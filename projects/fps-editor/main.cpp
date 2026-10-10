@@ -1776,7 +1776,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
              {fps::editor::GameplayAssetKind::PhysicalMaterial,
               fps::editor::GameplayAssetKind::Effect, fps::editor::GameplayAssetKind::SoundCue,
               fps::editor::GameplayAssetKind::DestructionPreset,
-              fps::editor::GameplayAssetKind::ProjectSettings})
+              fps::editor::GameplayAssetKind::ProjectSettings,
+              fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
@@ -3865,7 +3866,9 @@ int main() {
                                             fps::resources::ResourceKind::Effect,
                                             fps::resources::ResourceKind::SoundCue,
                                             fps::resources::ResourceKind::DestructionPreset,
-                                            fps::resources::ResourceKind::ProjectSettings})
+                                            fps::resources::ResourceKind::ProjectSettings,
+                                            fps::resources::ResourceKind::Character,
+                                            fps::resources::ResourceKind::Weapon})
                         for (const auto &info : renderer.resourceManager().resources())
                             if (info.id.kind == kind)
                                 (void)renderer.resourceManager().invalidate(info.id);
@@ -3936,13 +3939,17 @@ int main() {
                     for (const auto &started : candidateEmitterPlayback)
                         emitterPlayback.emplace(started.first, started.second);
                     player = std::move(candidatePlayer);
-                    std::string characterDiagnostic;
-                    if (auto characterAssets = fps::gameplay::loadDefaultCharacter(
-                            renderer.resourceManager(), characterDiagnostic))
+                    std::vector<std::string> characterDiagnostics;
+                    if (auto characterAssets = fps::gameplay::loadPlayerCharacter(
+                            renderer.resourceManager(), playContent->settings(),
+                            characterDiagnostics))
                         playCharacter = std::make_unique<fps::gameplay::CharacterPresentation>(
                             std::move(*characterAssets));
-                    else
-                        std::cout << "editor: " << characterDiagnostic << '\n' << std::flush;
+                    for (const auto &diagnostic : characterDiagnostics) {
+                        std::cout << "editor: " << diagnostic << '\n' << std::flush;
+                        log.info("subsystem=character event=asset-diagnostic detail=" + diagnostic);
+                        status = "Character: " + diagnostic;
+                    }
                     bot = std::move(candidateBot);
                     runtimeNavigation = std::move(candidateNavigation);
                     botEntityId = candidateBotId;
@@ -7941,6 +7948,7 @@ int main() {
                                        frame.camera.position.y - .12f,
                                        frame.camera.position.z - std::sin(frame.camera.yaw) * .12f -
                                            std::cos(frame.camera.yaw) * .5f};
+                std::optional<fps::core::Vec3> ejection;
                 characterEntities.clear();
                 if (playCharacter) {
                     fps::gameplay::CharacterView view;
@@ -7958,11 +7966,13 @@ int main() {
                                              characterFrame.bodyVertices);
                     *playCamera = characterFrame.camera;
                     muzzle = characterFrame.muzzle;
+                    ejection = characterFrame.ejection;
                 }
                 {
                     fps::gameplay::FeedbackView feedbackView;
                     feedbackView.camera = *playCamera;
                     feedbackView.muzzle = muzzle;
+                    feedbackView.ejection = ejection;
                     feedbackView.weapon = frame.weapon;
                     feedbackView.combat = frame.combat;
                     feedbackView.reloadSeconds = weapon.reloadSeconds;

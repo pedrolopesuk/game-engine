@@ -516,16 +516,18 @@ void runApplication(const ApplicationOptions &options) {
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
                         gameplayContent);
-                    std::string characterDiagnostic;
-                    if (auto assets = gameplay::loadDefaultCharacter(renderer->resourceManager(),
-                                                                     characterDiagnostic)) {
+                    std::vector<std::string> characterDiagnostics;
+                    if (auto assets = gameplay::loadPlayerCharacter(renderer->resourceManager(),
+                                                                    gameplayContent->settings(),
+                                                                    characterDiagnostics)) {
                         character =
                             std::make_unique<gameplay::CharacterPresentation>(std::move(*assets));
                         log.info("subsystem=character event=ready");
                     } else {
-                        log.info("subsystem=character event=unavailable detail=" +
-                                 characterDiagnostic);
+                        log.info("subsystem=character event=unavailable");
                     }
+                    for (const auto &diagnostic : characterDiagnostics)
+                        log.info("subsystem=character event=asset-diagnostic detail=" + diagnostic);
                     auto botWorld = runtimeEntities;
                     std::erase_if(botWorld,
                                   [&](const auto &item) { return item.id == botEntityId; });
@@ -759,6 +761,7 @@ void runApplication(const ApplicationOptions &options) {
                 if (started && player)
                     camera = playerFrame.camera;
                 core::Vec3 muzzle = camera.position;
+                std::optional<core::Vec3> ejection;
                 if (started && player && character) {
                     // Body, rifle and shot effects ride on top of the simulated scene each frame.
                     gameplay::CharacterView view;
@@ -779,6 +782,7 @@ void runApplication(const ApplicationOptions &options) {
                                               characterFrame.bodyVertices);
                     camera = characterFrame.camera;
                     muzzle = characterFrame.muzzle;
+                    ejection = characterFrame.ejection;
                 } else if (started && player) {
                     characterScene = runtimeEntities;
                     // Bodiless fallback: shots leave from just below and right of the eye.
@@ -793,6 +797,7 @@ void runApplication(const ApplicationOptions &options) {
                     gameplay::FeedbackView feedbackView;
                     feedbackView.camera = camera;
                     feedbackView.muzzle = muzzle;
+                    feedbackView.ejection = ejection;
                     feedbackView.weapon = playerFrame.weapon;
                     if (!paused)
                         feedbackView.combat = playerFrame.combat;

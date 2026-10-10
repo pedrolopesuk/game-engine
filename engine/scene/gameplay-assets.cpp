@@ -152,6 +152,62 @@ std::vector<std::string> validate(const DestructionPresetAsset &asset) {
     return errors;
 }
 
+std::vector<std::string> validate(const CharacterAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    const auto requireText = [&](const char *key, const std::string &value) {
+        if (value.empty())
+            errors.push_back(std::string(key) + ": must not be empty");
+    };
+    requireText("name", asset.name);
+    requireText("body-mesh", asset.bodyMesh);
+    requireText("idle-clip", asset.idleClip);
+    requireText("walk-clip", asset.walkClip);
+    requireText("jog-clip", asset.jogClip);
+    requireText("sprint-clip", asset.sprintClip);
+    requireText("jump-clip", asset.jumpClip);
+    requireText("aim-clip", asset.aimClip);
+    requireText("upper-body-root", asset.upperBodyRoot);
+    requireText("right-upper-arm", asset.rightUpperArm);
+    requireText("right-forearm", asset.rightForearm);
+    requireText("right-hand", asset.rightHand);
+    requireText("right-middle-finger", asset.rightMiddleFinger);
+    requireText("right-index-finger", asset.rightIndexFinger);
+    requireText("right-pinky-finger", asset.rightPinkyFinger);
+    requireText("left-upper-arm", asset.leftUpperArm);
+    requireText("left-forearm", asset.leftForearm);
+    requireText("left-hand", asset.leftHand);
+    requireText("left-middle-finger", asset.leftMiddleFinger);
+    requireText("left-index-finger", asset.leftIndexFinger);
+    requireText("left-pinky-finger", asset.leftPinkyFinger);
+    if (!(asset.walkSpeed < asset.jogSpeed && asset.jogSpeed < asset.sprintSpeed))
+        errors.push_back("walk-speed: speeds must satisfy walk < jog < sprint");
+    return errors;
+}
+
+std::vector<std::string> validate(const WeaponPresentationAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    if (asset.mesh.empty())
+        errors.push_back("mesh: must not be empty");
+    if (asset.reload.size() < 2 || asset.reload.size() > 16)
+        errors.push_back("keyframe: a reload needs 2 to 16 keyframes");
+    for (std::size_t index = 0; index < asset.reload.size(); ++index) {
+        auto key = asset.reload[index];
+        auto keyErrors = schema::validate(key, "keyframe " + std::to_string(index + 1) + " ");
+        errors.insert(errors.end(), keyErrors.begin(), keyErrors.end());
+        if (index > 0 && !(key.time > asset.reload[index - 1].time))
+            errors.push_back("keyframe " + std::to_string(index + 1) +
+                             " time: keyframes must be in strictly increasing time order");
+    }
+    if (asset.reload.size() >= 2 &&
+        (asset.reload.front().time != 0 || asset.reload.back().time != 1))
+        errors.push_back("keyframe: the first keyframe must be at time 0 and the last at time 1");
+    return errors;
+}
+
 std::vector<std::string> validate(const ProjectSettingsAsset &asset) {
     auto copy = asset;
     return schema::validate(copy);
@@ -188,6 +244,77 @@ ProjectSettingsAsset parseProjectSettings(std::string_view text) {
 }
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset) {
     return serializeFlat(asset, "fps-project-settings", projectSettingsFormatVersion);
+}
+
+CharacterAsset parseCharacter(std::string_view text) {
+    CharacterAsset asset;
+    asset.hiddenJoints.clear(); // the file lists them; defaults only apply without a file
+    std::vector<std::string> seen;
+    readDocument(text, "fps-character", characterFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     return schema::readRecord(asset, key, rest, seen);
+                 });
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-character invalid: " + errors.front());
+    return asset;
+}
+std::string serializeCharacter(const CharacterAsset &asset) {
+    return serializeFlat(asset, "fps-character", characterFormatVersion);
+}
+
+// Weapons nest reload keyframe blocks: `keyframe` opens one, `endkeyframe` closes it.
+WeaponPresentationAsset parseWeaponPresentation(std::string_view text) {
+    WeaponPresentationAsset asset;
+    asset.reload.clear(); // the file authors the choreography
+    std::vector<std::string> seen;
+    std::optional<ReloadKeyframe> open;
+    std::vector<std::string> keySeen;
+    readDocument(text, "fps-weapon", weaponPresentationFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     if (key == "keyframe") {
+                         if (open)
+                             assetFail("nested keyframe; close the previous one with endkeyframe");
+                         if (!(rest >> std::ws).eof())
+                             assetFail("unexpected data after 'keyframe'");
+                         open.emplace();
+                         keySeen.clear();
+                         return true;
+                     }
+                     if (key == "endkeyframe") {
+                         if (!open)
+                             assetFail("endkeyframe without keyframe");
+                         asset.reload.push_back(*open);
+                         open.reset();
+                         return true;
+                     }
+                     if (open)
+                         return schema::readRecord(*open, key, rest, keySeen);
+                     return schema::readRecord(asset, key, rest, seen);
+                 });
+    if (open)
+        assetFail("fps-weapon: keyframe block is missing endkeyframe");
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-weapon invalid: " + errors.front());
+    return asset;
+}
+
+std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset) {
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::invalid_argument("cannot save fps-weapon: " + errors.front());
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << "fps-weapon " << weaponPresentationFormatVersion << '\n';
+    auto copy = asset;
+    schema::write(text, copy);
+    for (auto &key : copy.reload) {
+        text << "keyframe\n";
+        schema::write(text, key, "  ");
+        text << "endkeyframe\n";
+    }
+    return text.str();
 }
 
 // Effects nest emitter blocks: `emitter` opens one, `endemitter` closes it.
@@ -260,6 +387,13 @@ std::vector<std::pair<std::string, std::string>> references(const DestructionPre
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset &asset) {
+    return collect(asset);
+}
+
+std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset) {
     return collect(asset);
 }
 
