@@ -169,6 +169,10 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Destruction Preset";
     case ResourceKind::ProjectSettings:
         return "Project Settings";
+    case ResourceKind::Character:
+        return "Character";
+    case ResourceKind::Weapon:
+        return "Weapon";
     }
     return "Unknown";
 }
@@ -310,6 +314,8 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::SoundCue          ? "cue://"
                             : kind == ResourceKind::DestructionPreset ? "destruct://"
                             : kind == ResourceKind::ProjectSettings   ? "settings://"
+                            : kind == ResourceKind::Character         ? "character://"
+                            : kind == ResourceKind::Weapon            ? "weapon://"
                                                                       : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
@@ -329,7 +335,9 @@ struct ResourceManager::Impl {
             {"fx://", ResourceKind::Effect},
             {"cue://", ResourceKind::SoundCue},
             {"destruct://", ResourceKind::DestructionPreset},
-            {"settings://", ResourceKind::ProjectSettings}};
+            {"settings://", ResourceKind::ProjectSettings},
+            {"character://", ResourceKind::Character},
+            {"weapon://", ResourceKind::Weapon}};
         for (const auto &[prefix, contentKind] : contentPrefixes)
             if (value.starts_with(prefix)) {
                 const auto id = identify(contentKind, value.substr(prefix.size()));
@@ -571,6 +579,8 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::SoundCue          ? extension == ".fpscue"
             : kind == ResourceKind::DestructionPreset ? extension == ".fpsdestruct"
             : kind == ResourceKind::ProjectSettings   ? extension == ".fpssettings"
+            : kind == ResourceKind::Character         ? extension == ".fpschar"
+            : kind == ResourceKind::Weapon            ? extension == ".fpsweapon"
                                                       : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,

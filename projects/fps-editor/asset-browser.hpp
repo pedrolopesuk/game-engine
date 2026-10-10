@@ -390,6 +390,10 @@ class AssetBrowser {
             return resources::ResourceKind::DestructionPreset;
         if (type == "Project Settings")
             return resources::ResourceKind::ProjectSettings;
+        if (type == "Character")
+            return resources::ResourceKind::Character;
+        if (type == "Weapon")
+            return resources::ResourceKind::Weapon;
         return std::nullopt;
     }
 
@@ -432,6 +436,15 @@ class AssetBrowser {
                         summary = preset.name + "; " +
                                   scene::destructionModeNames[static_cast<int>(preset.mode)].name +
                                   " mode, health " + std::to_string(preset.health);
+                    } else if (*kind == resources::ResourceKind::Character) {
+                        const auto character = scene::parseCharacter(text);
+                        summary = character.name + "; body " + character.bodyMesh + ", " +
+                                  std::to_string(character.hiddenJoints.size()) +
+                                  " first-person hidden joints";
+                    } else if (*kind == resources::ResourceKind::Weapon) {
+                        const auto weapon = scene::parseWeaponPresentation(text);
+                        summary = weapon.name + "; mesh " + weapon.mesh + ", " +
+                                  std::to_string(weapon.reload.size()) + " reload keyframes";
                     } else {
                         const auto settings = scene::parseProjectSettings(text);
                         summary = "default material '" + settings.defaultPhysicalMaterial +
@@ -948,6 +961,10 @@ class AssetBrowser {
             return "Destruction Preset";
         if (extension == ".fpssettings")
             return "Project Settings";
+        if (extension == ".fpschar")
+            return "Character";
+        if (extension == ".fpsweapon")
+            return "Weapon";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -24,8 +25,10 @@ namespace fps::gameplay {
 // sandbox and editor Play.
 
 struct FeedbackView {
-    core::Camera camera;     // final camera (after recoil) for this frame
-    core::Vec3 muzzle;       // world muzzle socket
+    core::Camera camera; // final camera (after recoil) for this frame
+    core::Vec3 muzzle;   // world muzzle socket
+    // World ejection port (Weapon asset socket); casings spawn here, at the muzzle when unset.
+    std::optional<core::Vec3> ejection;
     WeaponState weapon;      // weapon state after this frame's ticks
     CombatEvents combat;     // events produced by this frame's ticks
     float reloadSeconds = 2; // configured reload time

@@ -31,6 +31,8 @@ struct FloatRange {
 };
 
 using Color = std::array<float, 4>;
+// Three authored components (metres, radians or a unit-less direction, see the field's meaning).
+using Float3 = std::array<float, 3>;
 
 struct EnumName {
     const char *name;
@@ -105,6 +107,12 @@ struct Writer {
         out << indent << key;
         for (const float channel : value)
             out << ' ' << formatFloat(channel);
+        out << '\n';
+    }
+    void field(const char *key, Float3 &value, const FieldMeta & = {}) {
+        out << indent << key;
+        for (const float component : value)
+            out << ' ' << formatFloat(component);
         out << '\n';
     }
     void field(const char *key, std::string &value, const FieldMeta & = {}) {
@@ -194,6 +202,13 @@ struct Reader {
             read(channel, name);
         finish(name);
     }
+    void field(const char *name, Float3 &value, const FieldMeta & = {}) {
+        if (!claim(name))
+            return;
+        for (auto &component : value)
+            read(component, name);
+        finish(name);
+    }
     void field(const char *name, std::string &value, const FieldMeta & = {}) {
         if (!claim(name))
             return;
@@ -267,6 +282,14 @@ struct Validator {
             if (!inRange(channel, meta)) {
                 report(key, "colour channels must be finite and within " +
                                 formatFloat(meta.minimum) + ".." + formatFloat(meta.maximum));
+                return;
+            }
+    }
+    void field(const char *key, Float3 &value, const FieldMeta &meta = {}) {
+        for (const float component : value)
+            if (!inRange(component, meta)) {
+                report(key, "components must be finite and within " + formatFloat(meta.minimum) +
+                                ".." + formatFloat(meta.maximum));
                 return;
             }
     }

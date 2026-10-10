@@ -1,0 +1,79 @@
+fps-weapon 1
+name "M4 Rifle"
+mesh "third-party/quaternius-guns/AssaultRifle2_1.glb"
+texture "third-party/quaternius-guns/AssaultRifle2_1-palette.png"
+size 0.05696551 0.29444068 0.85
+grip-socket 0 -0.03 -0.165
+handguard-socket 0 0.03 0.17
+magazine-socket 0 -0.11 0
+muzzle-socket 0 0.076 0.43
+ejection-socket -0.03 0.055 0.05
+hold-offset 0.5 0.1 -0.14
+hold-roll 0
+hold-muzzle-pitch 0
+hold-muzzle-yaw 0
+palm-to-wrist 0.075
+right-wrist-offset -0.035 0 0
+left-wrist-offset 0 -0.03 0
+right-knuckles 0 -0.8 0.55
+right-across 0 0.8 0.55
+left-knuckles -0.85 0.3 0
+left-across 0 0 1
+reload-left-knuckles 0 -0.4 0.6
+breathe-rate 1.7
+breathe-lift 0.0025
+breathe-pitch 0.004
+bob-rate-idle 1.1
+bob-rate-move 0.9
+bob-speed 4
+bob-sway 0.01
+bob-bounce 0.012
+bob-yaw 0.9
+landing-dip 0.03
+landing-recovery 4
+sprint-threshold 4.5
+sprint-blend-rate 6
+sprint-back 0.03
+sprint-shift 0.05
+sprint-drop 0.045
+sprint-muzzle-down 0.3
+sprint-yaw 0.55
+sprint-roll 0.25
+recoil-stiffness 260
+recoil-damping 22
+recoil-kick 9 9
+recoil-back 0.055
+recoil-lift 0.09
+camera-kick 0.011 0.011
+camera-kick-limit 0.06
+camera-kick-recovery 0.3
+reload-drop 0.035
+reload-muzzle-down 0.25
+reload-yaw 0.12
+reload-roll 0.45
+reload-pouch-offset 0 -0.12 -0.35
+keyframe
+  time 0
+  target handguard
+  tilt 0
+endkeyframe
+keyframe
+  time 0.25
+  target magazine
+  tilt 0.70710678
+endkeyframe
+keyframe
+  time 0.5
+  target pouch
+  tilt 1
+endkeyframe
+keyframe
+  time 0.75
+  target magazine
+  tilt 0.70710678
+endkeyframe
+keyframe
+  time 1
+  target handguard
+  tilt 0
+endkeyframe

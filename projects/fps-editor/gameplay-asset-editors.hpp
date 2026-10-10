@@ -1,11 +1,12 @@
 #pragma once
 
 // Details-style editors for ADR 0048 gameplay content: Physical Materials (.fpsphysmat), Effects
-// (.fpsfx), Sound Cues (.fpscue), Destruction Presets (.fpsdestruct) and Project Settings
-// (project.fpssettings). The forms are generated from each asset's `visit` field description, so
-// a field added to the engine type appears here with its label, range and resource picker.
-// Editing works on an in-memory copy; Save validates through the engine serializer and replaces
-// the file atomically, so a rejected edit never touches the project.
+// (.fpsfx), Sound Cues (.fpscue), Destruction Presets (.fpsdestruct), Project Settings
+// (project.fpssettings), Characters (.fpschar) and Weapons (.fpsweapon, ADR 0052). The forms are
+// generated from each asset's `visit` field description, so a field added to the engine type
+// appears here with its label, range and resource picker. Editing works on an in-memory copy; Save
+// validates through the engine serializer and replaces the file atomically, so a rejected edit
+// never touches the project.
 
 #include "engine/scene/gameplay-assets.hpp"
 #include "projects/fps-editor/editor-style.hpp"
@@ -31,6 +32,7 @@ namespace fps::editor {
 
 using scene::Color;
 using scene::FieldMeta;
+using scene::Float3;
 using scene::FloatRange;
 using scene::validAssetReference;
 
@@ -136,11 +138,42 @@ inline bool assetPicker(const char *id, std::string &value, const char *extensio
     return changed;
 }
 
+// Records the default value of every reflected numeric/text field of a default-constructed asset
+// so the forms can offer Alt+click reset to the engine default (equal to the shipped asset).
+struct DefaultsCapture {
+    std::map<std::string, std::array<float, 4>> numbers;
+    std::map<std::string, std::string> strings;
+    template <typename T> void field(const char *, T &, const FieldMeta & = {}) {}
+    void field(const char *key, int &value, const FieldMeta & = {}) {
+        numbers[key][0] = static_cast<float>(value);
+    }
+    void field(const char *key, float &value, const FieldMeta & = {}) {
+        numbers[key][0] = value;
+    }
+    void field(const char *key, FloatRange &value, const FieldMeta & = {}) {
+        numbers[key] = {value.min, value.max, 0, 0};
+    }
+    void field(const char *key, Float3 &value, const FieldMeta & = {}) {
+        numbers[key] = {value[0], value[1], value[2], 0};
+    }
+    void field(const char *key, std::string &value, const FieldMeta & = {}) {
+        strings[key] = value;
+    }
+};
+
 // Visitor that draws one Details row per reflected field.
 struct SchemaForm {
     float labelWidth = 120;
     bool changed = false;
     const char *category = nullptr;
+    const DefaultsCapture *defaults = nullptr;
+
+    float defaultFloat(const char *key, float fallback, std::size_t component = 0) const {
+        if (defaults)
+            if (const auto found = defaults->numbers.find(key); found != defaults->numbers.end())
+                return found->second[component];
+        return fallback;
+    }
 
     void header(const FieldMeta &meta) {
         if (meta.category && (!category || std::string_view(category) != meta.category)) {
@@ -171,31 +204,42 @@ struct SchemaForm {
     void field(const char *key, int &value, const FieldMeta &meta = {}) {
         label(key, meta);
         ImGui::PushID(key);
-        changed |= ui::dragInt("##value", &value, value, .2f, static_cast<int>(meta.minimum),
-                               static_cast<int>(meta.maximum), "%d", ImGuiSliderFlags_AlwaysClamp,
-                               meta.tooltip);
+        changed |= ui::dragInt("##value", &value, static_cast<int>(defaultFloat(key, float(value))),
+                               .2f, static_cast<int>(meta.minimum), static_cast<int>(meta.maximum),
+                               "%d", ImGuiSliderFlags_AlwaysClamp, meta.tooltip);
         ImGui::PopID();
     }
     void field(const char *key, float &value, const FieldMeta &meta = {}) {
         label(key, meta);
         ImGui::PushID(key);
-        changed |= ui::dragFloat("##value", &value, value, speedFor(meta), meta.minimum,
-                                 meta.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp, meta.tooltip);
+        changed |=
+            ui::dragFloat("##value", &value, defaultFloat(key, value), speedFor(meta), meta.minimum,
+                          meta.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp, meta.tooltip);
         ImGui::PopID();
+    }
+    void field(const char *key, Float3 &value, const FieldMeta &meta = {}) {
+        label(key, meta);
+        ImGui::PushID(key);
+        const float resets[3]{defaultFloat(key, value[0], 0), defaultFloat(key, value[1], 1),
+                              defaultFloat(key, value[2], 2)};
+        changed |= ui::vectorField("##value", value.data(), resets, speedFor(meta), meta.minimum,
+                                   meta.maximum);
+        ImGui::PopID();
+        tooltip(meta);
     }
     void field(const char *key, FloatRange &value, const FieldMeta &meta = {}) {
         label(key, meta);
         ImGui::PushID(key);
         const float half = (ImGui::GetContentRegionAvail().x - 4) * .5f;
         ImGui::SetNextItemWidth(half);
-        bool edited = ui::dragFloat("##min", &value.min, value.min, speedFor(meta), meta.minimum,
-                                    meta.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp,
-                                    "Minimum of the random range.");
+        bool edited = ui::dragFloat("##min", &value.min, defaultFloat(key, value.min, 0),
+                                    speedFor(meta), meta.minimum, meta.maximum, "%.3f",
+                                    ImGuiSliderFlags_AlwaysClamp, "Minimum of the random range.");
         ImGui::SameLine(0, 4);
         ImGui::SetNextItemWidth(-1);
-        edited |= ui::dragFloat("##max", &value.max, value.max, speedFor(meta), meta.minimum,
-                                meta.maximum, "%.3f", ImGuiSliderFlags_AlwaysClamp,
-                                "Maximum of the random range.");
+        edited |= ui::dragFloat("##max", &value.max, defaultFloat(key, value.max, 1),
+                                speedFor(meta), meta.minimum, meta.maximum, "%.3f",
+                                ImGuiSliderFlags_AlwaysClamp, "Maximum of the random range.");
         if (edited && value.max < value.min)
             value.max = value.min;
         changed |= edited;
@@ -232,7 +276,16 @@ struct SchemaForm {
             ImGui::PushID(static_cast<int>(index));
             ui::propertyLabel(index == 0 ? (meta.label ? meta.label : key) : "", labelWidth);
             ImGui::SetNextItemWidth(-30);
-            changed |= assetPicker("##entry", values[index], meta.extension, "(choose)");
+            if (meta.extension) {
+                changed |= assetPicker("##entry", values[index], meta.extension, "(choose)");
+            } else {
+                std::array<char, 65> buffer{};
+                std::snprintf(buffer.data(), buffer.size(), "%s", values[index].c_str());
+                if (ImGui::InputText("##entry", buffer.data(), buffer.size())) {
+                    values[index] = buffer.data();
+                    changed = true;
+                }
+            }
             ImGui::SameLine(0, 4);
             if (ImGui::SmallButton("x"))
                 remove = index;
@@ -243,9 +296,14 @@ struct SchemaForm {
             changed = true;
         }
         ui::propertyLabel(values.empty() ? (meta.label ? meta.label : key) : "", labelWidth);
-        std::string added;
-        if (assetPicker("##add", added, meta.extension, "+ Add") && !added.empty()) {
-            values.push_back(added);
+        if (meta.extension) {
+            std::string added;
+            if (assetPicker("##add", added, meta.extension, "+ Add") && !added.empty()) {
+                values.push_back(added);
+                changed = true;
+            }
+        } else if (ImGui::Button("+ Add", {80, 0}) && values.size() < 16) {
+            values.emplace_back("joint");
             changed = true;
         }
         ImGui::PopID();
@@ -274,8 +332,16 @@ struct SchemaForm {
 };
 
 template <typename T> bool drawSchemaFields(T &value, float labelWidth) {
+    // Alt+click on a numeric field resets it to the engine default (the shipped asset value).
+    static const DefaultsCapture defaults = [] {
+        DefaultsCapture capture;
+        T fresh{};
+        fresh.visit(capture);
+        return capture;
+    }();
     SchemaForm form;
     form.labelWidth = labelWidth;
+    form.defaults = &defaults;
     value.visit(form);
     return form.changed;
 }
@@ -285,7 +351,9 @@ enum class GameplayAssetKind : int {
     Effect = 1,
     SoundCue = 2,
     DestructionPreset = 3,
-    ProjectSettings = 4
+    ProjectSettings = 4,
+    Character = 5,
+    Weapon = 6
 };
 
 inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem::path &path) {
@@ -300,24 +368,30 @@ inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem:
         return GameplayAssetKind::DestructionPreset;
     if (extension == ".fpssettings")
         return GameplayAssetKind::ProjectSettings;
+    if (extension == ".fpschar")
+        return GameplayAssetKind::Character;
+    if (extension == ".fpsweapon")
+        return GameplayAssetKind::Weapon;
     return std::nullopt;
 }
 
 inline const char *gameplayAssetLabel(GameplayAssetKind kind) {
-    constexpr const char *labels[]{"Physical Material", "Effect", "Sound Cue", "Destruction Preset",
-                                   "Project Settings"};
+    constexpr const char *labels[]{
+        "Physical Material", "Effect",    "Sound Cue", "Destruction Preset",
+        "Project Settings",  "Character", "Weapon"};
     return labels[static_cast<int>(kind)];
 }
 
 inline const char *gameplayAssetExtension(GameplayAssetKind kind) {
-    constexpr const char *extensions[]{".fpsphysmat", ".fpsfx", ".fpscue", ".fpsdestruct",
-                                       ".fpssettings"};
+    constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",   ".fpscue",   ".fpsdestruct",
+                                       ".fpssettings", ".fpschar", ".fpsweapon"};
     return extensions[static_cast<int>(kind)];
 }
 
 using GameplayAssetValue =
     std::variant<scene::PhysicalMaterialAsset, scene::EffectAsset, scene::SoundCueAsset,
-                 scene::DestructionPresetAsset, scene::ProjectSettingsAsset>;
+                 scene::DestructionPresetAsset, scene::ProjectSettingsAsset, scene::CharacterAsset,
+                 scene::WeaponPresentationAsset>;
 
 inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string_view text) {
     switch (kind) {
@@ -331,6 +405,10 @@ inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string
         return scene::parseDestructionPreset(text);
     case GameplayAssetKind::ProjectSettings:
         return scene::parseProjectSettings(text);
+    case GameplayAssetKind::Character:
+        return scene::parseCharacter(text);
+    case GameplayAssetKind::Weapon:
+        return scene::parseWeaponPresentation(text);
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -347,6 +425,10 @@ inline std::string serializeGameplayAsset(const GameplayAssetValue &value) {
                 return scene::serializeSoundCue(asset);
             else if constexpr (std::is_same_v<T, scene::DestructionPresetAsset>)
                 return scene::serializeDestructionPreset(asset);
+            else if constexpr (std::is_same_v<T, scene::CharacterAsset>)
+                return scene::serializeCharacter(asset);
+            else if constexpr (std::is_same_v<T, scene::WeaponPresentationAsset>)
+                return scene::serializeWeaponPresentation(asset);
             else
                 return scene::serializeProjectSettings(asset);
         },
@@ -396,6 +478,16 @@ inline GameplayAssetValue defaultGameplayAsset(GameplayAssetKind kind, const std
     }
     case GameplayAssetKind::ProjectSettings:
         return scene::ProjectSettingsAsset{};
+    case GameplayAssetKind::Character: {
+        scene::CharacterAsset asset;
+        asset.name = name;
+        return asset;
+    }
+    case GameplayAssetKind::Weapon: {
+        scene::WeaponPresentationAsset asset;
+        asset.name = name;
+        return asset;
+    }
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -411,6 +503,8 @@ inline std::filesystem::path createGameplayAsset(const std::filesystem::path &as
         folder = kind == GameplayAssetKind::PhysicalMaterial ? "physics/materials"
                  : kind == GameplayAssetKind::Effect         ? "fx"
                  : kind == GameplayAssetKind::SoundCue       ? "audio/cues"
+                 : kind == GameplayAssetKind::Character      ? "characters"
+                 : kind == GameplayAssetKind::Weapon         ? "weapons"
                                                              : "destruction";
     std::string stem = kind == GameplayAssetKind::ProjectSettings ? "project" : "new-";
     if (kind != GameplayAssetKind::ProjectSettings) {
@@ -506,6 +600,50 @@ inline bool drawEmitters(scene::EffectAsset &effect, float labelWidth) {
     return changed;
 }
 
+// Reload choreography for weapons: ordered keyframes (time, off-hand target, rifle tilt).
+inline bool drawReloadKeyframes(scene::WeaponPresentationAsset &weapon, float labelWidth) {
+    bool changed = false;
+    ImGui::TextDisabled("Reload Choreography");
+    std::optional<std::size_t> remove, duplicate;
+    for (std::size_t index = 0; index < weapon.reload.size(); ++index) {
+        auto &key = weapon.reload[index];
+        ImGui::PushID(static_cast<int>(index));
+        const char *targetName = scene::reloadHandTargetNames[static_cast<int>(key.target)].name;
+        const auto title = "Keyframe " + std::to_string(index + 1) + " (" + targetName + " @ " +
+                           std::to_string(key.time).substr(0, 4) + ")";
+        const bool expanded = ImGui::CollapsingHeader(
+            title.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 110);
+        if (ImGui::SmallButton("Duplicate"))
+            duplicate = index;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Remove"))
+            remove = index;
+        if (expanded)
+            changed |= drawSchemaFields(key, labelWidth);
+        ImGui::PopID();
+    }
+    if (duplicate && weapon.reload.size() < 16) {
+        auto copy = weapon.reload[*duplicate];
+        copy.time = std::min(1.f, copy.time + .05f);
+        weapon.reload.insert(weapon.reload.begin() + static_cast<std::ptrdiff_t>(*duplicate) + 1,
+                             copy);
+        changed = true;
+    }
+    if (remove && weapon.reload.size() > 2) {
+        weapon.reload.erase(weapon.reload.begin() + static_cast<std::ptrdiff_t>(*remove));
+        changed = true;
+    }
+    ImGui::BeginDisabled(weapon.reload.size() >= 16);
+    if (ImGui::Button("Add Keyframe", {120, 26})) {
+        auto key = weapon.reload.empty() ? scene::ReloadKeyframe{} : weapon.reload.back();
+        weapon.reload.push_back(key);
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    return changed;
+}
+
 // Returns true after a successful save so the caller can reload the resource.
 inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &status) {
     if (!editor.open)
@@ -527,6 +665,11 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
             if constexpr (std::is_same_v<std::decay_t<decltype(asset)>, scene::EffectAsset>) {
                 ImGui::Dummy({0, 6});
                 (void)drawEmitters(asset, labelWidth);
+            }
+            if constexpr (std::is_same_v<std::decay_t<decltype(asset)>,
+                                         scene::WeaponPresentationAsset>) {
+                ImGui::Dummy({0, 6});
+                (void)drawReloadKeyframes(asset, labelWidth);
             }
         },
         editor.value);
