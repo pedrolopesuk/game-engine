@@ -1,0 +1,21 @@
+fps-material 1
+# Engine default surface (ADR 0054): the look every untextured draw had under ADR 0043.
+name "Default Material"
+parent ""
+base-color 1 1 1 1
+base-color-texture ""
+normal-texture ""
+normal-strength 1
+orm-texture ""
+roughness 0.72
+metallic 0
+occlusion-strength 1
+emissive 0 0 0
+emissive-texture ""
+opacity 1
+opacity-texture ""
+alpha-cutoff 0.5
+blend-mode opaque
+two-sided 0
+uv-mode world-triplanar
+uv-tiling 1

@@ -18,6 +18,10 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 1/6 (ADR 0054, 2026-10-10):** `.fpsmat` v1 render material /
+  material instance format (parent chain, overrides only, cycle + 8-level depth limit), shipped
+  `materials/default.fpsmat` (roughness 0.72, metallic 0), `core.material-asset` tests. The
+  renderer does not consume it yet (slices 2-6).
 - **Cascaded sun shadows, engine scalability and video settings (ADR 0053, 2026-10-10):** the
   primary Directional Light gets 1-4 texel-snapped cascades (Dynamic Shadow Distance, Num Cascades,
   Cascade Distribution Exponent, Cascade Transition Fraction on the component; scene v18, `.fpsobj`

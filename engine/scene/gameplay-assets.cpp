@@ -1,5 +1,6 @@
 #include "engine/scene/gameplay-assets.hpp"
 
+#include "engine/scene/material-asset.hpp"
 #include "engine/scene/versioned-document.hpp"
 
 #include <algorithm>
@@ -489,6 +490,120 @@ float legacyDestructionHealth(int material) {
     default:
         return 120;
     }
+}
+
+// --- render materials (ADR 0054) ---------------------------------------------------------------
+
+namespace {
+
+constexpr const char *materialSignature = "fps-material";
+
+// `key -> whole line` for every field of a fully written material (all keys are single-valued).
+std::vector<std::pair<std::string, std::string>> materialLines(const MaterialAsset &asset) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    auto copy = asset;
+    schema::write(text, copy);
+    std::vector<std::pair<std::string, std::string>> lines;
+    std::istringstream input(text.str());
+    std::string line;
+    while (std::getline(input, line))
+        lines.emplace_back(line.substr(0, line.find(' ')), line);
+    return lines;
+}
+
+} // namespace
+
+std::vector<std::string> validate(const MaterialAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    return errors;
+}
+
+std::vector<std::pair<std::string, std::string>> references(const MaterialAsset &asset) {
+    return collect(asset);
+}
+
+MaterialDocument parseMaterialDocument(std::string_view text) {
+    MaterialDocument document;
+    readDocument(text, materialSignature, materialFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     return schema::readRecord(document.asset, key, rest, document.overrides);
+                 });
+    const auto errors = validate(document.asset);
+    if (!errors.empty())
+        assetFail(std::string(materialSignature) + " invalid: " + errors.front());
+    return document;
+}
+
+MaterialAsset applyMaterialDocument(const MaterialAsset &base, std::string_view text) {
+    auto asset = base;
+    std::vector<std::string> seen;
+    readDocument(text, materialSignature, materialFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     return schema::readRecord(asset, key, rest, seen);
+                 });
+    // An instance never inherits its parent's name or parent link.
+    if (std::find(seen.begin(), seen.end(), "name") == seen.end())
+        asset.name = MaterialAsset{}.name;
+    if (std::find(seen.begin(), seen.end(), "parent") == seen.end())
+        asset.parent.clear();
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail(std::string(materialSignature) + " invalid: " + errors.front());
+    return asset;
+}
+
+MaterialAsset resolveMaterial(const std::string &path,
+                              const std::function<std::string(const std::string &)> &readText) {
+    std::vector<std::string> chain; // leaf first
+    std::vector<std::string> texts;
+    for (auto current = path; !current.empty();) {
+        if (std::find(chain.begin(), chain.end(), current) != chain.end())
+            assetFail("material parent cycle through '" + current + "'");
+        if (chain.size() == maximumMaterialChainDepth)
+            assetFail("material '" + path + "' has more than " +
+                      std::to_string(maximumMaterialChainDepth) + " parent levels");
+        auto text = readText(current);
+        try {
+            const auto document = parseMaterialDocument(text);
+            chain.push_back(current);
+            current = document.asset.parent;
+        } catch (const std::runtime_error &error) {
+            assetFail("material '" + current + "': " + error.what());
+        }
+        texts.push_back(std::move(text));
+    }
+    MaterialAsset resolved;
+    for (auto index = texts.size(); index-- > 0;)
+        resolved = applyMaterialDocument(resolved, texts[index]);
+    return resolved;
+}
+
+std::string serializeMaterial(const MaterialAsset &asset) {
+    return serializeFlat(asset, materialSignature, materialFormatVersion);
+}
+
+std::string serializeMaterialInstance(const MaterialAsset &asset,
+                                      const MaterialAsset &resolvedParent) {
+    if (asset.parent.empty())
+        throw std::invalid_argument("cannot save fps-material instance: parent is empty");
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::invalid_argument(std::string("cannot save fps-material: ") + errors.front());
+    const auto parentLines = materialLines(resolvedParent);
+    std::ostringstream text;
+    text << materialSignature << ' ' << materialFormatVersion << '\n';
+    for (const auto &[key, line] : materialLines(asset)) {
+        const bool inherited =
+            std::any_of(parentLines.begin(), parentLines.end(),
+                        [&](const auto &parentLine) { return parentLine.second == line; });
+        if (key == "name" || key == "parent" || !inherited)
+            text << line << '\n';
+    }
+    return text.str();
 }
 
 } // namespace fps::scene

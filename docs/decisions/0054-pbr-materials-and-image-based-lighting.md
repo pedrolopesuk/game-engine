@@ -1,0 +1,97 @@
+# ADR 0054: PBR materials (`.fpsmat`) and image-based lighting
+
+- Date: 2026-10-10
+- Status: Proposed - needs human review
+- Owner: FPS Engine project
+- Scope: issue #25 (PBR/IBL); milestone 1 of the rendering programme
+- Amends: ADR 0043 (Lambert + Blinn-Phong, fixed roughness 0.72 / metallic 0, fresnel sky
+  reflection), ADR 0053 (the `sg.ReflectionQuality` toggle now selects IBL quality)
+
+## Context
+
+Every draw shades with Lambert + Blinn-Phong from one base-colour texture. Roughness and metallic are
+hardcoded in C++ (`renderer.cpp` push constants), there is no normal, occlusion or emissive map, all
+textures are uploaded as sRGB without mips, the importer rejects any glTF material beyond base
+colour, and reflections are a fresnel-weighted sky gradient. Unreal's equivalents are the Material /
+Material Instance assets, the default lit GGX shading model and Sky Light captured cubemaps.
+
+## Decision
+
+### 1. Material asset `.fpsmat` (`fps-material 1`)
+
+- Text format read by `readDocument` (same `key value` rules as other gameplay assets).
+- Fields: `parent` (optional `.fpsmat`, makes it a Material Instance: only overridden fields are
+  stored), `base-color` (linear RGBA factor), `base-color-texture`, `normal-texture`,
+  `normal-strength`, `orm-texture` (R occlusion, G roughness, B metallic — glTF/Unreal packing),
+  `roughness`, `metallic`, `occlusion-strength`, `emissive` (linear RGB, nits-scale factor),
+  `emissive-texture`, `opacity`, `opacity-texture`, `alpha-cutoff`, `blend-mode`
+  (`opaque | masked | translucent`; translucent draws unlit-sorted until milestone 4), `two-sided`,
+  `uv-mode` (`mesh | world-triplanar`), `uv-tiling`.
+- Instance resolution is depth-first with a cycle check and a depth limit of 8.
+- Scene components and `.fpsobj` get a `material` slot replacing `textureAsset`; scene **v19** and
+  `.fpsobj` **v7** migrate an existing texture + tint into an implicit default material (no visual
+  change).
+- `projects/fps-sandbox/assets/materials/default.fpsmat` is the engine default (roughness 0.72,
+  metallic 0) so no value lives in C++.
+
+### 2. Textures
+
+- Colour textures (`base-color`, `emissive`) upload as `R8G8B8A8_SRGB`, data textures (normal, ORM,
+  opacity) as `R8G8B8A8_UNORM`; the material decides, not the file.
+- Full mip chains generated on the GPU with `vkCmdBlitImage`; trilinear + anisotropic sampler
+  (anisotropy from `sg.TextureQuality`: 1/4/8/16).
+- Missing slots bind 1x1 engine fallbacks (white, flat normal `0.5,0.5,1`, ORM `1,1,0`).
+
+### 3. Shading
+
+- Default lit model: GGX/Trowbridge-Reitz NDF, height-correlated Smith visibility, Schlick fresnel,
+  Lambert diffuse, `f0 = mix(0.04, baseColor, metallic)`; used for sun, clustered local lights and
+  ambient. Roughness clamped to 0.045 (Unreal's minimum) to avoid specular aliasing.
+- Tangent-space normal mapping with MikkTSpace tangents generated at import (or glTF tangents when
+  present); `.fpsmesh` bumps its version to store tangents, old cooks are re-cooked automatically.
+- Specular occlusion from AO; emissive is added after lighting (replaces the `tint.a > 1.5` hack,
+  which migrates to `emissive`).
+
+### 4. Image-based lighting (Sky Light)
+
+- The sky shader is rendered into a 128² RGBA16F cubemap when the sky/sun settings change (not every
+  frame), then convolved into a 32² irradiance cubemap (or SH9, chosen by test) and a prefiltered
+  specular cubemap (GGX importance sampling, 6 mips mapped to roughness). A 256² split-sum BRDF LUT is
+  generated once at startup.
+- Sky Light data (intensity, recapture on change) is a World Settings field; scene v19.
+- `sg.ReflectionQuality`: Low = irradiance only + flat specular; Medium = 64² prefiltered map;
+  High/Epic = 128² / 256². `r.SkyLight.RealTimeCapture` and `r.ReflectionQuality`-style cvars mirror it.
+- Ground/sky hemispheric ambient stays as the `sg.GlobalIlluminationQuality` Low fallback.
+
+### 5. Import
+
+- glTF importer accepts normal, occlusion, metallic-roughness and emissive textures, factors,
+  double-sided and alpha mode, and writes one `.fpsmat` per glTF material (multiple materials per
+  model become sections).
+- Poly Haven props are re-imported with their full 1k texture sets (normal + ARM), licence rows
+  updated.
+
+### 6. Editor
+
+- Material asset editor (schema form + texture pickers) with a live preview sphere lit by the
+  current sky; Details panel `Material` slot with "Create Instance". Content Browser "New Material".
+- Debug view modes `r.ViewMode` (lit / unlit / normals / roughness / metallic / base colour) arrive in
+  milestone 2 but the shader exposes the switch now.
+
+## Consequences
+
+- Visual change: metals and rough surfaces look physically plausible; existing scenes keep their
+  look within energy-normalisation differences (screenshot check before/after).
+- New shaders: `ibl-capture`, `ibl-irradiance`, `ibl-prefilter`, `brdf-lut` (compute or fullscreen).
+- Per-draw material moves from push constants to a material descriptor set (set 0 grows to 5
+  samplers + a small UBO); draws are sorted by material to limit rebinds.
+- Rows added to `file-formats.md` (`.fpsmat`, scene v19, `.fpsobj` v7, `.fpsmesh` tangents).
+
+## Slices (each gated: format → Debug → Release → GPU tests → diff check)
+
+1. `.fpsmat` parse/instance/migration + unit tests (no rendering change).
+2. Texture colour-space split, mips, anisotropy, fallbacks.
+3. GGX shading + material descriptor set + scene v19 migration (screenshot check).
+4. Tangents + normal/ORM/emissive maps; importer accepts full glTF materials; Poly Haven re-import.
+5. IBL capture/convolution/BRDF LUT + `sg.ReflectionQuality` wiring.
+6. Material editor + live preview; docs (`file-formats.md`, HANDOFF, status).

@@ -14,6 +14,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsobj` | Game Object Blueprint (incl. Light component: Directional/Point/Spot/Sky Light) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053 (v6) |
 | `.fpsgraph` | Visual script graph | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADR 0030 |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADR 0048 |
+| `.fpsmat` | Render material / material instance (`parent` + overridden fields only): base colour, normal, ORM, emissive, opacity, blend mode, two-sided, UV mode | Material / Material Instance `.uasset` | ADR 0054 (v1) |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2) |
 | `.fpscue` | Sound Cue | Sound Cue / MetaSound `.uasset` | ADR 0048 |
 | `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048 |

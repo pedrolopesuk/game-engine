@@ -24,8 +24,13 @@ scripts\build.cmd windows-release --gpu-tests   :: renderer/GPU work
 git diff --check
 ```
 
-Run the format check before the final builds. Last green run on `main`: Debug 43/43,
-Release 43/43, GPU 45/45.
+Run the format check before the final builds. Last green run on `main`: Debug 47/47,
+Release 47/47, GPU 49/49.
+
+In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slice 1/6 done:
+`.fpsmat` format, instances, `default.fpsmat`, tests (`core.material-asset`). Not yet used by the
+renderer. Next: slice 2 (texture colour spaces, mips, anisotropy, fallbacks). ADR 0055 belongs to
+the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 
 ## How to run
 
