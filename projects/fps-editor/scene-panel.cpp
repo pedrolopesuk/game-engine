@@ -26,8 +26,7 @@ bool outlinerSubtreeMatches(const scene::Scene &scene, std::uint64_t parent,
 } // namespace
 
 float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const SelectionSet &selection,
-                   const ImGuiTextFilter &filter, OutlinerEvents &events, float guideX,
-                   OutlinerVisibility *visibility) {
+                   const ImGuiTextFilter &filter, OutlinerEvents &events, float guideX) {
     namespace ui = fps::editor::ui;
     float lastMiddle = -1;
     for (const auto &entity : scene.entities()) {
@@ -48,7 +47,7 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const Select
         if (!children)
             flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
         const bool isSelected = selection.contains(entity.id);
-        const bool primaryActive = isSelected && selection.primary() == entity.id;
+        const bool isPrimary = selection.multiple() && selection.primary() == entity.id;
         if (isSelected)
             flags |= ImGuiTreeNodeFlags_Selected;
         ImGui::TableNextRow();
@@ -80,55 +79,24 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const Select
                      : scene::builtinShapeFromReference(entity.meshAsset) ? ui::Icon::Primitive
                                                                           : ui::Icon::Mesh,
                      {textX + 7, middle},
-                     primaryActive ? ui::color::activeObject
-                     : isSelected  ? ui::color::selectedObject
-                                   : ui::color::textTertiary,
+                     isPrimary    ? ui::color::accent
+                     : isSelected ? ui::color::textPrimary
+                                  : ui::color::textTertiary,
                      14);
         const float textY = middle - ImGui::GetFontSize() * .5f;
-        const bool rowHidden = visibility && visibility->hidden.count(entity.id) > 0;
-        const bool rowLocked = visibility && visibility->locked.count(entity.id) > 0;
-        draw->AddText({textX + 20, textY},
-                      rowHidden ? ui::color::textTertiary : ui::color::textPrimary,
-                      entity.name.c_str());
+        draw->AddText({textX + 20, textY}, ui::color::textPrimary, entity.name.c_str());
         const auto id = "#" + std::to_string(entity.id);
         draw->AddText({textX + 26 + ImGui::CalcTextSize(entity.name.c_str()).x, textY},
                       isSelected ? ui::color::textSecondary : ui::color::textTertiary, id.c_str());
-        // Visibility and selectability toggles (session state, never saved with the scene).
-        for (int toggleIndex = 0; toggleIndex < 2; ++toggleIndex) {
-            ImGui::TableNextColumn();
-            if (!visibility)
-                continue;
-            const bool isEye = toggleIndex == 0;
-            ImGui::PushID(toggleIndex);
-            const float side = 18;
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - side) * .5f);
-            ImU32 iconColor = ui::color::textSecondary;
-            if (isEye && rowHidden)
-                iconColor = ui::color::textDisabled;
-            if (!isEye)
-                iconColor = rowLocked ? ui::color::activeObject : ui::color::textDisabled;
-            if (ui::toolButton(
-                    {.id = isEye ? "eye" : "lock",
-                     .icon = isEye ? (rowHidden ? ui::Icon::EyeOff : ui::Icon::Eye)
-                                   : (rowLocked ? ui::Icon::Lock : ui::Icon::Unlock),
-                     .tooltip = isEye ? (rowHidden ? "Show in viewport" : "Hide in viewport")
-                                      : (rowLocked ? "Allow viewport selection"
-                                                   : "Lock: block viewport selection"),
-                     .active = false,
-                     .size = {side, side},
-                     .iconColor = iconColor,
-                     .iconSize = 12})) {
-                if (isEye)
-                    events.toggledEye = entity.id;
-                else
-                    events.toggledLock = entity.id;
-            }
-            ImGui::PopID();
-        }
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(isSelected ? ui::color::textPrimary
+                                                                       : ui::color::textTertiary));
+        ImGui::TextUnformatted(type);
+        ImGui::PopStyleColor();
         if (children && open) {
-            const float childLast =
-                drawOutliner(scene, entity.id, selection, filter, events,
-                             cursor.x + ImGui::GetFontSize() * .5f + 2, visibility);
+            const float childLast = drawOutliner(scene, entity.id, selection, filter, events,
+                                                 cursor.x + ImGui::GetFontSize() * .5f + 2);
             if (childLast >= 0)
                 draw->AddLine({cursor.x + ImGui::GetFontSize() * .5f + 2, rowMax.y},
                               {cursor.x + ImGui::GetFontSize() * .5f + 2, childLast},

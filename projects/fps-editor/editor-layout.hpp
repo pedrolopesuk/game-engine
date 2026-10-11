@@ -20,37 +20,17 @@ struct EditorLayoutSettings {
     int bottomTab = 0;
     // Footer "Surface Snap" toggle (ADR 0041); optional trailing field in the layout file.
     bool surfaceSnap = false;
-    // Area contents (ADR 0061): which editor type each right-column slot shows. false = Outliner on
-    // top and Details below (default); true = Details on top and Outliner below.
-    bool detailsOnTop = false;
 };
-
-enum class RightAreaType { Outliner, Details };
-enum class RightAreaSlot { Top, Bottom };
-
-// The editor-type switcher in an area header: choosing a type for a slot swaps the two areas when
-// the other slot already shows it, so the right column always holds one of each.
-inline void setRightAreaType(EditorLayoutSettings &settings, RightAreaSlot slot,
-                             RightAreaType type) {
-    const bool detailsTop = slot == RightAreaSlot::Top ? type == RightAreaType::Details
-                                                       : type == RightAreaType::Outliner;
-    settings.detailsOnTop = detailsTop;
-}
-
-inline RightAreaType rightAreaType(const EditorLayoutSettings &settings, RightAreaSlot slot) {
-    const bool details = (slot == RightAreaSlot::Top) == settings.detailsOnTop;
-    return details ? RightAreaType::Details : RightAreaType::Outliner;
-}
 
 struct EditorLayout {
     static constexpr float menuHeight = 0; // the menu bar is the native window menu
-    static constexpr float toolbarHeight = 34;
-    static constexpr float viewportToolbarHeight = 28;
-    static constexpr float toolRailWidth = 36;
+    static constexpr float toolbarHeight = 40;
+    static constexpr float viewportToolbarHeight = 34;
+    static constexpr float toolRailWidth = 44;
     // Matches the viewport toolbar so the footer can host the 28 px snap controls.
-    static constexpr float statusHeight = 26;
-    static constexpr float collapsedDockHeight = 26;
-    static constexpr float splitterSize = 4;
+    static constexpr float statusHeight = 34;
+    static constexpr float collapsedDockHeight = 32;
+    static constexpr float splitterSize = 5;
 
     EditorRect menu;
     EditorRect toolbar;

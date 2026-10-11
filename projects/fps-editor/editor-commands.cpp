@@ -105,8 +105,6 @@ EditorCommandRegistry makeEditorCommandRegistry() {
                   {},
                   "Settings"});
     commands.add({MenuVideoSettings, "Video Settings...", {}, "Settings"});
-    commands.add({MenuThemeDark, "Editor Theme: Dark", {}, "Settings"});
-    commands.add({MenuThemeLight, "Editor Theme: Light", {}, "Settings"});
     return commands;
 }
 

@@ -181,15 +181,6 @@ before distribution. Original scope documents remain owner-authored content.
   text, not sold by itself; the font name rules in the OFL apply to modified versions only.
 - **Use:** the default UI font (`project.fpssettings` `default-font`) and the UI Designer preview.
 
-## Lucide icons 0.469.0 (editor UI icons)
-
-- Source: `lucide-static` 0.469.0 icon font (https://lucide.dev), subset to the ~110 glyphs the
-  editor uses (`projects/fps-editor/assets/lucide-icons.ttf`, generated header
-  `projects/fps-editor/lucide-icons.hpp`).
-- License: ISC (portions MIT, Feather). Full text in `projects/fps-editor/assets/LUCIDE-LICENSE.txt`,
-  also copied next to the editor executable. Glyphs are rasterized into the UI font atlas at start-up.
-- Editor-only; not part of the runtime or the packaged game.
-
 ## miniaudio 0.11.22
 
 - **Capability:** low-level native playback device/callback behind `fps::audio::AudioSystem`'s

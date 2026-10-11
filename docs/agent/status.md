@@ -2,13 +2,6 @@
 
 ## Roadmap status — 2026-10-10
 
-- **Studio design system (ADR 0061):** token module with dark/light themes (Settings > Editor Theme),
-  13 px Inter and compact metrics, Lucide icons in the atlas, Details icon tab strip, section/number
-  field styling, Outliner eye/lock toggles (session state), area headers with editor-type switchers,
-  workspace tabs that store area contents, viewport overlay (view label, selection path, gizmo,
-  zoom/pan/camera/ortho), status bar version text. `editor.studio` tests. Limitations: Ortho is a
-  narrow-FOV approximation; no camera/render toggle in the Outliner; no corner split/join; native menu
-  bar and title bar are not themed. Needs human visual review.
 - **Multi-viewport asset editor windows (ADR 0060):** Blueprint editor, UI Designer and the gameplay
   asset/data table/tag editors open as genuine OS windows by default (ImGui docking branch,
   engine-owned platform and renderer viewport backends, UI-only secondary swapchains). Host modes

@@ -48,10 +48,8 @@
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
-#include "projects/fps-editor/viewport-nav.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 #include "projects/fps-editor/widget-designer-ui.hpp"
-#include "projects/fps-editor/workspace-layout.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -1848,13 +1846,13 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     if (ui::toolButton({.id = "add-folder",
                         .icon = ui::Icon::NewFolder,
                         .tooltip = "Link a source folder",
-                        .size = {22, 22}}))
+                        .size = {28, 28}}))
         SDL_ShowOpenFolderDialog(folderDialogCallback, &folderDialog, native, nullptr, false);
     ImGui::SameLine();
     if (ui::toolButton({.id = "refresh-assets",
                         .icon = ui::Icon::Reload,
                         .tooltip = "Refresh asset list",
-                        .size = {22, 22}})) {
+                        .size = {28, 28}})) {
         batch.reset();
         browser.refresh();
         status = browser.scanError().empty() ? "Asset list refreshed" : browser.scanError();
@@ -1863,19 +1861,19 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         log.flush();
     }
     ImGui::SameLine();
-    if (ImGui::Button(batch ? "Cancel Validation" : "Validate All", {0, 22})) {
+    if (ImGui::Button(batch ? "Cancel Validation" : "Validate All", {0, 28})) {
         if (batch)
             batch.reset();
         else
             batch = 0;
     }
     ImGui::SameLine();
-    if (ImGui::Button("New Blueprint", {0, 22}))
+    if (ImGui::Button("New Blueprint", {0, 28}))
         createBlueprintRequested = true;
     ImGui::SameLine();
     // ADR 0048: data-driven gameplay content is created here and edited in Details-style forms.
     ImGui::BeginDisabled(selectedSource != 0);
-    if (ImGui::Button("Create", {0, 22}))
+    if (ImGui::Button("Create", {0, 28}))
         ImGui::OpenPopup("create-gameplay-asset");
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("create-gameplay-asset")) {
@@ -1945,7 +1943,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(selectedSource != 0);
-    if (ImGui::Button("New Folder", {0, 22}))
+    if (ImGui::Button("New Folder", {0, 28}))
         requestFolderDialog(1, selectedFolder, {});
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -1982,7 +1980,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     // Breadcrumb: each segment is a link back up the hierarchy.
     {
         const auto crumb = [&](const char *id, const std::string &label, bool current) {
-            const ImVec2 size{ImGui::CalcTextSize(label.c_str()).x + 12, 22};
+            const ImVec2 size{ImGui::CalcTextSize(label.c_str()).x + 12, 28};
             const ImVec2 at = ImGui::GetCursorScreenPos();
             const bool clicked = ImGui::InvisibleButton(id, size);
             const bool hovered = ImGui::IsItemHovered();
@@ -2639,22 +2637,22 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         }
         ImGui::Dummy({0, 6});
         if (found->source == 0 && found->type == "Data Table" &&
-            ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 22}))
+            ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 28}))
             editDataPath = found->relativePath;
         if (found->source == 0 && found->type == "Widget Blueprint" &&
-            ImGui::Button("Open in UI Designer", {ImGui::GetContentRegionAvail().x, 22}))
+            ImGui::Button("Open in UI Designer", {ImGui::GetContentRegionAvail().x, 28}))
             editDataPath = found->relativePath;
         if (found->source == 0 && found->type == "Gameplay Tags" &&
-            ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 22}))
+            ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 28}))
             editDataPath = found->relativePath;
         ImGui::BeginDisabled(batch.has_value());
-        if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 22}))
+        if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
             (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
              found->type == "Audio" || found->type == "Navigation" || found->type == "Data Table" ||
              found->type == "Visual Script Graph" || found->type == "Animation Graph") &&
-            ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 22})) {
+            ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
             const auto &reloaded = browser.entries()[index];
@@ -2670,9 +2668,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             const auto assetIndex = static_cast<std::size_t>(found - browser.entries().begin());
             ImGui::BeginDisabled(found->status == fps::editor::AssetStatus::Missing ||
                                  found->status == fps::editor::AssetStatus::Failed);
-            if (ImGui::Button("Open Blueprint", {ImGui::GetContentRegionAvail().x, 22}))
+            if (ImGui::Button("Open Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
                 openBlueprintPath = found->relativePath;
-            if (ImGui::Button("Instantiate in Scene", {ImGui::GetContentRegionAvail().x, 22}))
+            if (ImGui::Button("Instantiate in Scene", {ImGui::GetContentRegionAvail().x, 28}))
                 instantiateBlueprintPath = found->relativePath;
             ImGui::EndDisabled();
             if (found->status == fps::editor::AssetStatus::Unchecked)
@@ -3045,25 +3043,9 @@ int main() {
         io.ConfigViewportsNoDecoration = false;
         io.ConfigDockingTransparentPayload = false;
         fps::editor::ui::loadFonts(
-            io,
-            std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
-                "Fonts",
-            fps::platform::executableDirectory() / "starter-project" / "assets" / "fonts" /
-                "Inter.ttf",
-            fps::platform::executableDirectory() / "editor-assets" / "lucide-icons.ttf");
-        // Editor Theme preference (Settings > Editor Theme), stored beside the layout files.
-        const auto themePath = editorLayoutFile().parent_path() / "editor-theme.txt";
-        const auto applyEditorTheme = [](fps::editor::studio::Theme theme) {
-            fps::editor::ui::color::setPalette(fps::editor::studio::palette(theme));
-            fps::editor::ui::applyTheme();
-        };
-        auto editorTheme = [&] {
-            std::ifstream in(themePath);
-            std::stringstream text;
-            text << in.rdbuf();
-            return fps::editor::studio::parseTheme(text.str());
-        }();
-        applyEditorTheme(editorTheme);
+            io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
+                    "Fonts");
+        fps::editor::ui::applyTheme();
         // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
         ImFont *designerPreviewFont = nullptr;
         {
@@ -3090,8 +3072,6 @@ int main() {
         auto savedAssetWindowPrefs = assetWindowsHost.prefs();
 
         fps::core::Camera camera;
-        bool orthoApprox = false;
-        float orthoPerspectiveFov = 1.f;
         camera.position = {-13, 11, 20};
         camera.yaw = -0.56f;
         camera.pitch = -0.4f;
@@ -3130,26 +3110,8 @@ int main() {
         fps::editor::AssetBrowser assetBrowser(assets, &renderer.resourceManager());
         loadLinkedFolders(assetBrowser);
         fps::editor::EditorLayoutSettings layoutSettings;
-        fps::editor::OutlinerVisibility outlinerVisibility;
         const auto layoutPath = editorLayoutFile();
         loadEditorLayout(layoutPath, layoutSettings);
-        const auto workspacePath = layoutPath.parent_path() / "editor-workspaces.txt";
-        fps::editor::WorkspaceSet workspaces = [&] {
-            std::ifstream in(workspacePath);
-            std::stringstream text;
-            text << in.rdbuf();
-            auto loaded = fps::editor::parseWorkspaces(text.str());
-            const bool detailsOnTop = loaded.layouts[loaded.active].detailsOnTop;
-            loaded.layouts[loaded.active] = layoutSettings;
-            loaded.layouts[loaded.active].detailsOnTop = detailsOnTop;
-            layoutSettings.detailsOnTop = detailsOnTop;
-            return loaded;
-        }();
-        const auto saveWorkspaces = [&] {
-            workspaces.layouts[workspaces.active] = layoutSettings;
-            std::ofstream out(workspacePath, std::ios::trunc);
-            out << fps::editor::serializeWorkspaces(workspaces);
-        };
         const auto blueprintHostPath = blueprintHostFile();
         auto blueprintHost = loadBlueprintHost(blueprintHostPath);
         // Screen rectangle the Blueprint editor occupied last frame (floating window or pane);
@@ -3314,10 +3276,6 @@ int main() {
                         fps::scene::resolveGameObjectInstance(renderer.resourceManager(), entity)
                             .entity;
             return entities;
-        };
-        // Entities viewport picking may hit: Outliner-hidden and locked actors are excluded.
-        const auto pickableViewportEntities = [&] {
-            return outlinerVisibility.pickable(resolvedNavigationEntities());
         };
         // Authored entities with Blueprint render/collider/light/audio fields applied through the
         // per-instance cache (ADR 0049/0050). Failed instances keep no mesh so they stay
@@ -3912,10 +3870,6 @@ int main() {
                                                                layoutSettings);
             // Split mode docks the Blueprint editor beside the level viewport: the level viewport
             // and its toolbar shrink, so rendering, picking and gizmos follow automatically.
-            const auto outlinerRect =
-                layoutSettings.detailsOnTop ? layout.inspector : layout.outliner;
-            const auto detailsRect =
-                layoutSettings.detailsOnTop ? layout.outliner : layout.inspector;
             const auto centralViewport = layout.viewport;
             const auto blueprintSplitLayout =
                 blueprintDocument.open &&
@@ -3948,8 +3902,6 @@ int main() {
             if (viewportWidth > 0 && viewportHeight > 0)
                 camera.verticalFov = fps::renderer::verticalFovFromHorizontal(
                     videoSettings.fieldOfView, viewportWidth / viewportHeight);
-            if (orthoApprox)
-                camera.verticalFov = fps::editor::nav::orthoFieldOfView;
             const bool mouseCaptured = window.mouseCaptured();
             // Pointer input goes to the hovered pane only; the floating Blueprint window sits
             // above the level viewport and takes the pointer while hovered.
@@ -4913,8 +4865,6 @@ int main() {
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
             nativeMenu.setEnabled(MenuDropToSurface, !playing && selected != 0);
             nativeMenu.setChecked(MenuSurfaceSnap, layoutSettings.surfaceSnap);
-            nativeMenu.setChecked(MenuThemeDark, editorTheme == fps::editor::studio::Theme::Dark);
-            nativeMenu.setChecked(MenuThemeLight, editorTheme == fps::editor::studio::Theme::Light);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
             nativeMenu.setChecked(MenuShowIcons, showIcons);
@@ -5128,19 +5078,6 @@ int main() {
                              std::string(fps::renderer::qualityLevelName(level));
                     break;
                 }
-                case MenuThemeDark:
-                case MenuThemeLight: {
-                    editorTheme = command == MenuThemeLight ? fps::editor::studio::Theme::Light
-                                                            : fps::editor::studio::Theme::Dark;
-                    applyEditorTheme(editorTheme);
-                    std::error_code themeError;
-                    std::filesystem::create_directories(themePath.parent_path(), themeError);
-                    std::ofstream(themePath, std::ios::trunc)
-                        << fps::editor::studio::serializeTheme(editorTheme);
-                    status =
-                        std::string("Editor theme: ") + fps::editor::studio::themeName(editorTheme);
-                    break;
-                }
                 case MenuVideoSettings:
                     showVideoSettings = true;
                     break;
@@ -5334,25 +5271,6 @@ int main() {
                 ImGui::PopStyleColor();
                 ImGui::PopFont();
             }
-            // Workspace tabs, right-aligned; each stores its own area layout (ADR 0061).
-            {
-                float tabsWidth = 0;
-                for (const char *name : fps::editor::workspaceNames)
-                    tabsWidth += ImGui::CalcTextSize(name).x + 22 + ui::metric::buttonGap;
-                ImGui::SameLine(
-                    std::max(ImGui::GetCursorPosX() + 24.f, io.DisplaySize.x - tabsWidth - 10.f));
-                ImGui::SetCursorPosY((fps::editor::EditorLayout::toolbarHeight - 22) * .5f);
-                for (std::size_t i = 0; i < fps::editor::workspaceCount; ++i) {
-                    if (i > 0)
-                        ImGui::SameLine(0, ui::metric::buttonGap);
-                    if (ui::workspaceTab(fps::editor::workspaceNames[i], i == workspaces.active) &&
-                        i != workspaces.active) {
-                        layoutSettings = workspaces.switchTo(i, layoutSettings);
-                        saveEditorLayout(layoutPath, layoutSettings);
-                        saveWorkspaces();
-                    }
-                }
-            }
             ui::panelEdges(false, false, true, false);
             ImGui::End();
             ImGui::PopStyleColor();
@@ -5423,7 +5341,7 @@ int main() {
                                     ImGuiCond_Always);
             ImGui::SetNextWindowSize({layout.viewportToolbar.width, layout.viewportToolbar.height},
                                      ImGuiCond_Always);
-            constexpr float viewportButton = 22;
+            constexpr float viewportButton = 28;
             const float viewportBarPad =
                 (fps::editor::EditorLayout::viewportToolbarHeight - viewportButton) * .5f;
             // One frame padding sizes every item in the row to the button height, so text,
@@ -5434,31 +5352,6 @@ int main() {
                                 {4, (viewportButton - ImGui::GetFontSize()) * .5f});
             ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::toolbar));
             ImGui::Begin("Viewport Toolbar", nullptr, chromeBar);
-            {
-                // Area editor-type switcher (the viewport area only hosts the 3D viewport).
-                const ImVec2 origin = ImGui::GetCursorScreenPos();
-                ImGui::PushID("viewport-type");
-                const bool open = ImGui::InvisibleButton("##type", {40, viewportButton});
-                if (ImGui::IsItemHovered())
-                    ImGui::GetWindowDrawList()->AddRectFilled(
-                        origin, {origin.x + 40, origin.y + viewportButton}, ui::color::hover,
-                        ui::metric::rounding);
-                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::Cube,
-                             {origin.x + 14, origin.y + viewportButton * .5f},
-                             ui::color::textPrimary, 14);
-                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::ChevronDown,
-                             {origin.x + 30, origin.y + viewportButton * .5f},
-                             ui::color::textSecondary, 10);
-                ImGui::SetItemTooltip("Editor type");
-                if (open)
-                    ImGui::OpenPopup("##viewport-type-menu");
-                if (ImGui::BeginPopup("##viewport-type-menu")) {
-                    ImGui::Selectable("3D Viewport", true);
-                    ImGui::EndPopup();
-                }
-                ImGui::PopID();
-                ImGui::SameLine(0, 8);
-            }
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Perspective");
             ImGui::SameLine(0, 14);
@@ -5528,175 +5421,6 @@ int main() {
             ImGui::End();
             ImGui::PopStyleColor();
             ImGui::PopStyleVar(3);
-
-            // Viewport overlays (ADR 0061): view label and selection path top-left, navigation
-            // gizmo with zoom/pan/camera/ortho buttons top-right. The label ignores the pointer;
-            // the gizmo window takes it, so picking never fires through the controls.
-            if (!playing && layout.viewport.width > 260 && layout.viewport.height > 200) {
-                constexpr ImGuiWindowFlags overlayFlags =
-                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
-                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar;
-                ImGui::SetNextWindowPos({layout.viewport.x + 10, layout.viewport.y + 8},
-                                        ImGuiCond_Always);
-                ImGui::SetNextWindowSize({320, 40}, ImGuiCond_Always);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-                ImGui::Begin("Viewport View Label", nullptr,
-                             overlayFlags | ImGuiWindowFlags_NoInputs);
-                {
-                    const char *viewName = orthoApprox ? "User Orthographic" : "User Perspective";
-                    std::string path = "(1) " + sceneLabel;
-                    if (const auto *primary = scene.find(selection.primary()))
-                        path += " | " + primary->name;
-                    auto *draw = ImGui::GetWindowDrawList();
-                    const ImVec2 origin = ImGui::GetWindowPos();
-                    // Dark outline keeps the text readable over the bright sky.
-                    const auto outlined = [&](const char *text, float y, ImU32 col) {
-                        for (const auto offset : {ImVec2{1, 0}, ImVec2{-1, 0}, ImVec2{0, 1},
-                                                  ImVec2{0, -1}, ImVec2{1, 1}})
-                            draw->AddText(ui::fonts().regular, ui::fonts().regular->FontSize,
-                                          {origin.x + offset.x, origin.y + y + offset.y},
-                                          IM_COL32(0, 0, 0, 170), text);
-                        draw->AddText(ui::fonts().regular, ui::fonts().regular->FontSize,
-                                      {origin.x, origin.y + y}, col, text);
-                    };
-                    outlined(viewName, 0, ui::color::textPrimary);
-                    outlined(path.c_str(), 17, ui::color::textPrimary);
-                }
-                ImGui::End();
-                ImGui::PopStyleVar();
-
-                constexpr float gizmoWidth = 104;
-                constexpr float gizmoRadius = 34;
-                constexpr float gizmoHeight = 100 + 4 * 26 + 8;
-                ImGui::SetNextWindowPos({layout.viewport.x + layout.viewport.width - gizmoWidth - 8,
-                                         layout.viewport.y + 4},
-                                        ImGuiCond_Always);
-                ImGui::SetNextWindowSize({gizmoWidth, gizmoHeight}, ImGuiCond_Always);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-                ImGui::Begin("Viewport Navigation", nullptr, overlayFlags);
-                {
-                    auto *draw = ImGui::GetWindowDrawList();
-                    const ImVec2 origin = ImGui::GetWindowPos();
-                    const ImVec2 centre{origin.x + gizmoWidth * .5f, origin.y + 50};
-                    ImGui::SetCursorScreenPos({centre.x - 46, centre.y - 46});
-                    ImGui::InvisibleButton("##gizmo", {92, 92});
-                    const bool gizmoHovered = ImGui::IsItemHovered();
-                    const ImVec2 mouse = io.MousePos;
-                    struct GizmoEnd {
-                        int axis;
-                        bool positive;
-                        ImVec2 position;
-                        float depth;
-                    };
-                    std::array<GizmoEnd, 6> ends{};
-                    for (int i = 0; i < 6; ++i) {
-                        const int axis = i / 2;
-                        const bool positive = i % 2 == 0;
-                        const auto projected = fps::editor::nav::projectAxis(
-                            camera, fps::editor::nav::axisVector(axis, positive));
-                        ends[i] = {axis,
-                                   positive,
-                                   {centre.x + projected.x * gizmoRadius,
-                                    centre.y - projected.y * gizmoRadius},
-                                   projected.depth};
-                    }
-                    // Draw far to near; the nearest end under the pointer is the hit.
-                    std::sort(ends.begin(), ends.end(), [](const GizmoEnd &a, const GizmoEnd &b) {
-                        return a.depth > b.depth;
-                    });
-                    int hoveredEnd = -1;
-                    for (int i = 5; i >= 0; --i) {
-                        const float hitRadius = ends[i].positive ? 10.f : 8.f;
-                        const float dx = mouse.x - ends[i].position.x;
-                        const float dy = mouse.y - ends[i].position.y;
-                        if (gizmoHovered && dx * dx + dy * dy <= hitRadius * hitRadius) {
-                            hoveredEnd = i;
-                            break;
-                        }
-                    }
-                    if (gizmoHovered)
-                        draw->AddCircleFilled(centre, gizmoRadius + 14, IM_COL32(255, 255, 255, 28),
-                                              32);
-                    constexpr ImU32 axisColors[3]{ui::color::axisX, ui::color::axisY,
-                                                  ui::color::axisZ};
-                    constexpr const char *axisNames[3]{"X", "Y", "Z"};
-                    for (int i = 0; i < 6; ++i) {
-                        const auto &end = ends[i];
-                        const ImU32 col = axisColors[end.axis];
-                        if (end.positive)
-                            draw->AddLine(centre, end.position, col, 2.f);
-                        const bool hot = i == hoveredEnd;
-                        if (end.positive) {
-                            draw->AddCircleFilled(end.position, 9.f,
-                                                  hot ? IM_COL32(255, 255, 255, 255) : col, 20);
-                            const ImVec2 textSize = ImGui::CalcTextSize(axisNames[end.axis]);
-                            draw->AddText({end.position.x - textSize.x * .5f,
-                                           end.position.y - textSize.y * .5f},
-                                          hot ? IM_COL32(20, 20, 20, 255)
-                                              : IM_COL32(20, 20, 20, 230),
-                                          axisNames[end.axis]);
-                        } else {
-                            draw->AddCircleFilled(
-                                end.position, 7.f,
-                                (col & 0x00FFFFFFu) | (hot ? 0xF0000000u : 0x70000000u), 20);
-                            draw->AddCircle(end.position, 7.f, col, 20, 1.f);
-                        }
-                    }
-                    // Drag on the gizmo orbits; a click on an axis end aligns the view to it.
-                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f))
-                        fps::editor::nav::orbit(camera, io.MouseDelta.x, io.MouseDelta.y);
-                    if (ImGui::IsItemDeactivated() &&
-                        !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f) && hoveredEnd >= 0)
-                        fps::editor::nav::alignToAxis(camera, ends[hoveredEnd].axis,
-                                                      ends[hoveredEnd].positive);
-
-                    // Zoom / pan: hold and drag. Camera: back to the default view. Ortho: toggle.
-                    const float buttonX = centre.x - 12;
-                    float buttonY = origin.y + 100;
-                    const auto navButton = [&](const char *id, ui::Icon icon, const char *tooltip,
-                                               bool active) {
-                        ImGui::SetCursorScreenPos({buttonX, buttonY});
-                        draw->AddCircleFilled({buttonX + 12, buttonY + 12}, 12.f,
-                                              IM_COL32(24, 24, 24, 170), 24);
-                        buttonY += 26;
-                        return ui::toolButton({.id = id,
-                                               .icon = icon,
-                                               .tooltip = tooltip,
-                                               .active = active,
-                                               .size = {24, 24},
-                                               .iconColor = ui::color::textPrimary});
-                    };
-                    navButton("nav-zoom", ui::Icon::ZoomIn, "Zoom: drag up/down", false);
-                    if (ImGui::IsItemActive())
-                        fps::editor::nav::dolly(camera, io.MouseDelta.y);
-                    navButton("nav-pan", ui::Icon::Hand, "Pan: drag", false);
-                    if (ImGui::IsItemActive())
-                        fps::editor::nav::pan(camera, io.MouseDelta.x, io.MouseDelta.y);
-                    if (navButton("nav-camera", ui::Icon::Video, "Reset to the default view",
-                                  false)) {
-                        if (orthoApprox)
-                            orthoApprox = false;
-                        camera.position = {-13, 11, 20};
-                        camera.yaw = -0.56f;
-                        camera.pitch = -0.4f;
-                    }
-                    if (navButton("nav-ortho", ui::Icon::Grid,
-                                  "Perspective / Orthographic (narrow-FOV approximation)",
-                                  orthoApprox)) {
-                        if (orthoApprox)
-                            fps::editor::nav::leaveOrtho(camera, orthoPerspectiveFov);
-                        else {
-                            orthoPerspectiveFov = camera.verticalFov;
-                            fps::editor::nav::enterOrtho(camera, orthoPerspectiveFov);
-                        }
-                        orthoApprox = !orthoApprox;
-                    }
-                }
-                ImGui::End();
-                ImGui::PopStyleVar();
-            }
 
             // Video Settings panel (ADR 0053): scalability preset and groups, resolution scale,
             // frame-rate limit, VSync, window mode and field of view; saved to user.fpsvideo.
@@ -5827,48 +5551,43 @@ int main() {
             }
 
             // Outliner: title strip, search, then a two-column hierarchy table.
-            ImGui::SetNextWindowPos({outlinerRect.x, outlinerRect.y}, ImGuiCond_Always);
-            ImGui::SetNextWindowSize({outlinerRect.width, outlinerRect.height}, ImGuiCond_Always);
+            ImGui::SetNextWindowPos({layout.rightColumn.x, layout.rightColumn.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.outliner.width, layout.outliner.height},
+                                     ImGuiCond_Always);
             ImGui::Begin("World Outliner", nullptr, fixedPanel);
             {
                 const auto count = std::to_string(scene.entities().size()) + " actors";
-                static constexpr const char *rightTypes[]{"Outliner", "Details"};
-                const ui::AreaTypeMenu menu{
-                    .icon = ui::Icon::List, .items = rightTypes, .count = 2, .current = 0};
-                const int chosen = ui::panelHeader("Outliner", count.c_str(), 0, &menu);
-                if (chosen == 1) {
-                    fps::editor::setRightAreaType(layoutSettings,
-                                                  layoutSettings.detailsOnTop
-                                                      ? fps::editor::RightAreaSlot::Bottom
-                                                      : fps::editor::RightAreaSlot::Top,
-                                                  fps::editor::RightAreaType::Details);
-                    saveEditorLayout(layoutPath, layoutSettings);
-                    saveWorkspaces();
-                }
+                ui::panelHeader("Outliner", count.c_str());
             }
             ui::searchField("##outliner-search", "Search actors", outlinerFilter);
             ImGui::Dummy({0, 2});
             ImGui::BeginDisabled(playing);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {2, 3});
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {2, 5});
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {4, 0});
-            constexpr auto outlinerTable =
-                ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoPadOuterX;
-            if (ImGui::BeginTable("outliner-table", 3, outlinerTable)) {
+            constexpr auto outlinerTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                                           ImGuiTableFlags_BordersInnerV |
+                                           ImGuiTableFlags_NoPadOuterX;
+            if (ImGui::BeginTable("outliner-table", 2, outlinerTable)) {
+                ImGui::TableSetupScrollFreeze(0, 1);
                 ImGui::TableSetupColumn("Item Label", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("Visible", ImGuiTableColumnFlags_WidthFixed, 22);
-                ImGui::TableSetupColumn("Lock", ImGuiTableColumnFlags_WidthFixed, 22);
+                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 96);
+                // Full-height header row: same height as item rows, labels centered vertically.
+                ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ui::color::background);
+                for (int column = 0; column < 2; ++column) {
+                    ImGui::TableSetColumnIndex(column);
+                    if (column == 0) // the table has no outer padding; inset the first label
+                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
+                    ImGui::TextUnformatted(ImGui::TableGetColumnName(column));
+                    ImGui::PopStyleColor();
+                }
                 syncSelection();
                 fps::editor::OutlinerEvents outlinerEvents;
-                drawOutliner(scene, 0, selection, outlinerFilter, outlinerEvents, -1,
-                             &outlinerVisibility);
+                drawOutliner(scene, 0, selection, outlinerFilter, outlinerEvents);
                 ImGui::EndTable();
-                if (outlinerEvents.toggledEye != 0)
-                    fps::editor::OutlinerVisibility::toggle(outlinerVisibility.hidden,
-                                                            outlinerEvents.toggledEye);
-                if (outlinerEvents.toggledLock != 0)
-                    fps::editor::OutlinerVisibility::toggle(outlinerVisibility.locked,
-                                                            outlinerEvents.toggledLock);
                 fps::editor::applyOutlinerEvents(selection, outlinerEvents);
                 selected = selection.primary();
                 if (!playing && outlinerEvents.context != 0) {
@@ -6439,7 +6158,7 @@ int main() {
             options.icons = &viewportIcons;
             syncSelection();
             interactViewport(scene, selection, selected, camera, viewport, viewportDrag, history,
-                             sceneDirty, options, pickableViewportEntities);
+                             sceneDirty, options, resolvedNavigationEntities);
             // A quick right-click that did not fly the camera opens the actor (or empty-scene)
             // context menu; holding the right button still flies as before.
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
@@ -6453,7 +6172,7 @@ int main() {
                 rightPressCamera.position.x == camera.position.x &&
                 rightPressCamera.position.y == camera.position.y &&
                 rightPressCamera.position.z == camera.position.z) {
-                const auto hit = fps::editor::pick(pickableViewportEntities(), camera, viewport,
+                const auto hit = fps::editor::pick(resolvedNavigationEntities(), camera, viewport,
                                                    {io.MousePos.x, io.MousePos.y});
                 if (hit != 0) {
                     // Right-clicking a selected actor keeps the multi-selection.
@@ -6469,30 +6188,18 @@ int main() {
                 }
             }
 
-            ImGui::SetNextWindowPos({detailsRect.x, detailsRect.y}, ImGuiCond_Always);
-            ImGui::SetNextWindowSize({detailsRect.width, detailsRect.height}, ImGuiCond_Always);
+            ImGui::SetNextWindowPos({layout.inspector.x, layout.inspector.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
+                                     ImGuiCond_Always);
             ImGui::Begin("Inspector", nullptr, fixedPanel);
             syncSelection();
             const std::string detailContext =
                 selection.multiple() ? std::to_string(selection.size()) + " actors selected"
                 : selected           ? "Actor"
                                      : "No selection";
-            {
-                static constexpr const char *rightTypes[]{"Outliner", "Details"};
-                const ui::AreaTypeMenu menu{
-                    .icon = ui::Icon::Sliders, .items = rightTypes, .count = 2, .current = 1};
-                if (ui::panelHeader("Details", detailContext.c_str(), 0, &menu) == 0) {
-                    fps::editor::setRightAreaType(layoutSettings,
-                                                  layoutSettings.detailsOnTop
-                                                      ? fps::editor::RightAreaSlot::Bottom
-                                                      : fps::editor::RightAreaSlot::Top,
-                                                  fps::editor::RightAreaType::Outliner);
-                    saveEditorLayout(layoutPath, layoutSettings);
-                    saveWorkspaces();
-                }
-            }
+            ui::panelHeader("Details", detailContext.c_str());
             const ImVec2 inspectorPosition = ImGui::GetWindowPos();
-            ImGui::SetCursorScreenPos({inspectorPosition.x + 190, inspectorPosition.y + 1});
+            ImGui::SetCursorScreenPos({inspectorPosition.x + 100, inspectorPosition.y + 1});
             for (const auto &document : documentHost.documents()) {
                 const char *kindLabel =
                     document.kind == fps::editor::AssetEditorKind::Scene ? "Scene" : "Blueprint";
@@ -6517,21 +6224,9 @@ int main() {
             // The property list spans the panel edge to edge so section headers and the scrollbar
             // sit flush with the panel, and everything is clipped to the scroll region.
             // Inset by the 1 px left seam: child windows paint over their parent's edges.
-            const auto *activeDocument = documentHost.active();
-            ui::detailFilter().enabled =
-                !activeDocument || activeDocument->kind == fps::editor::AssetEditorKind::Scene;
-            const float tabStripWidth =
-                ui::detailFilter().enabled ? fps::editor::studio::metrics::tabStripWidth : 0;
-            if (tabStripWidth > 0) {
-                const ImVec2 stripOrigin = ImGui::GetCursorScreenPos();
-                ui::detailTabStrip({inspectorPosition.x, stripOrigin.y},
-                                   inspectorPosition.y + ImGui::GetWindowHeight() - stripOrigin.y);
-                ImGui::SetCursorScreenPos(stripOrigin);
-            }
-            ImGui::SetCursorPosX(1 + tabStripWidth);
+            ImGui::SetCursorPosX(1);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 0});
-            ImGui::BeginChild("Inspector Properties",
-                              {ImGui::GetWindowWidth() - 1 - tabStripWidth, 0},
+            ImGui::BeginChild("Inspector Properties", {ImGui::GetWindowWidth() - 1, 0},
                               ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::PopStyleVar();
             ImGui::BeginDisabled(playing);
@@ -8536,7 +8231,7 @@ int main() {
                                            blueprintErrors.front().message.c_str());
                         ImGui::PopStyleColor();
                     }
-                    if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 22}))
+                    if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
                         saveBlueprint();
                     ImGui::PopID();
                 }
@@ -8623,47 +8318,8 @@ int main() {
                         {strip.x + layout.dock.width, strip.y + ui::metric::dockTab},
                         ui::color::border);
             }
+            ImGui::SetCursorPos({4, 0});
             constexpr const char *dockTabs[]{"Content", "Output Log", "Console", "Diagnostics"};
-            {
-                const ui::AreaTypeMenu dockMenu{
-                    .icon = layoutSettings.bottomTab == 0 ? ui::Icon::Folder : ui::Icon::Terminal,
-                    .items = dockTabs,
-                    .count = 4,
-                    .current = layoutSettings.bottomTab};
-                const ImVec2 origin = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos({origin.x + 4, origin.y + 2});
-                ImGui::PushID("dock-type");
-                const bool open = ImGui::InvisibleButton("##type", {40, ui::metric::dockTab - 4});
-                if (ImGui::IsItemHovered())
-                    ImGui::GetWindowDrawList()->AddRectFilled(
-                        ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ui::color::hover,
-                        ui::metric::rounding);
-                ui::drawIcon(ImGui::GetWindowDrawList(), dockMenu.icon,
-                             {origin.x + 18, origin.y + ui::metric::dockTab * .5f},
-                             ui::color::textPrimary, 14);
-                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::ChevronDown,
-                             {origin.x + 34, origin.y + ui::metric::dockTab * .5f},
-                             ui::color::textSecondary, 10);
-                ImGui::SetItemTooltip("Editor type");
-                if (open)
-                    ImGui::OpenPopup("##dock-type-menu");
-                if (ImGui::BeginPopup("##dock-type-menu")) {
-                    for (int i = 0; i < dockMenu.count; ++i)
-                        if (ImGui::Selectable(dockMenu.items[i], i == dockMenu.current)) {
-                            layoutSettings.bottomTab = i;
-                            layoutSettings.dockExpanded = true;
-                            if (i == 0)
-                                assetBrowser.refresh();
-                            else
-                                assetValidationBatch.reset();
-                            saveEditorLayout(layoutPath, layoutSettings);
-                            saveWorkspaces();
-                        }
-                    ImGui::EndPopup();
-                }
-                ImGui::PopID();
-            }
-            ImGui::SetCursorPos({48, 0});
             for (int tab = 0; tab < 4; ++tab) {
                 if (tab != 0)
                     ImGui::SameLine();
@@ -8685,7 +8341,7 @@ int main() {
                      .icon =
                          layoutSettings.dockExpanded ? ui::Icon::ChevronDown : ui::Icon::ChevronUp,
                      .tooltip = layoutSettings.dockExpanded ? "Collapse dock" : "Expand dock",
-                     .size = {22, 22},
+                     .size = {28, 28},
                      .iconColor = ui::color::textSecondary})) {
                 layoutSettings.dockExpanded = !layoutSettings.dockExpanded;
                 if (!layoutSettings.dockExpanded)
@@ -8838,7 +8494,7 @@ int main() {
                 const float timingWidth = 120;
                 // Snap controls: same 28 px toggle and 54 px step field as the former toolbar
                 // group, vertically centered in the footer, left of the frame timing.
-                constexpr float snapButton = 22;
+                constexpr float snapButton = 28;
                 constexpr float snapFieldWidth = 54;
                 // Surface Snap toggle (ADR 0041) sits right after the grid snap step field.
                 const float snapGroupWidth = snapButton + 4 + snapFieldWidth + 4 + snapButton;
@@ -8884,10 +8540,9 @@ int main() {
                     ImGui::PushFont(ui::fonts().caption);
                     ImGui::SetCursorPos(restore);
                 }
-                char timing[64];
-                std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS   v%s",
-                              deltaSeconds * 1000, deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f,
-                              FPS_ENGINE_VERSION);
+                char timing[48];
+                std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS", deltaSeconds * 1000,
+                              deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f);
                 ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + layout.status.width -
                                                ImGui::CalcTextSize(timing).x - 10,
                                            origin.y});
@@ -8980,8 +8635,8 @@ int main() {
                         if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
                             extension == ".jpeg") {
                             const auto actorId = fps::editor::pick(
-                                outlinerVisibility.pickable(scene.worldEntities()), camera,
-                                viewport, {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
+                                scene.worldEntities(), camera, viewport,
+                                {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
                             auto *actor = scene.find(actorId);
                             if (!actor || !actor->mesh)
                                 throw std::runtime_error(
@@ -9697,9 +9352,7 @@ int main() {
                 // every frame cost ~15 ms on the starter level, so Blueprint-derived fields are
                 // cached. Failed instances keep no mesh so they stay selectable in the Outliner.
                 const auto authoredRenderEntities = cachedResolvedEntities();
-                auto viewportEntities = authoredRenderEntities;
-                outlinerVisibility.applyToRender(viewportEntities);
-                renderer.setScenario(viewportEntities);
+                renderer.setScenario(authoredRenderEntities);
                 reportLightingWarnings(authoredRenderEntities);
                 // Details-panel warnings for the light actors (next frame).
                 lightActorWarnings.clear();
