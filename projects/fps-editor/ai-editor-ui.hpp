@@ -11,6 +11,7 @@
 #include "engine/ai/blackboard.hpp"
 #include "engine/scene/gameplay-assets.hpp"
 #include "projects/fps-editor/ai-editor.hpp"
+#include "projects/fps-editor/asset-window-host.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/gameplay-asset-editors.hpp"
 
@@ -127,6 +128,7 @@ struct BlackboardEditor {
     ai::BlackboardAsset asset;
     ai::BlackboardAsset saved;
     std::string error;
+    bool closePrompt = false; // unsaved-changes prompt after the window was closed (ADR 0060)
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         asset = saved = ai::parseBlackboard(scene::readTextAsset(absolute));
@@ -146,9 +148,18 @@ inline bool drawBlackboardEditor(BlackboardEditor &editor, std::string &status) 
         return false;
     bool savedNow = false;
     const auto title = "Blackboard - " + editor.relative.generic_string() +
-                       (editor.dirty() ? " *" : "") + "###blackboard-editor";
-    ImGui::SetNextWindowSize({460, 480}, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse)) {
+                       (editor.dirty() ? " *" : "") + "###blackboard-editor-" +
+                       editor.relative.generic_string();
+    const auto windowKey = "blackboard:" + editor.relative.generic_string();
+    assetWindows().prepare(windowKey, {460, 480}, {130, 100});
+    const bool visible = ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    // Closing with unsaved changes asks first instead of dropping the edits.
+    if (!editor.open && editor.dirty()) {
+        editor.open = true;
+        editor.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
@@ -199,8 +210,7 @@ inline bool drawBlackboardEditor(BlackboardEditor &editor, std::string &status) 
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!editor.dirty());
-    if (ImGui::Button("Save", {110, 28})) {
+    const auto save = [&] {
         try {
             const auto problems = ai::validateBlackboard(editor.asset);
             if (!problems.empty())
@@ -213,7 +223,10 @@ inline bool drawBlackboardEditor(BlackboardEditor &editor, std::string &status) 
         } catch (const std::exception &failure) {
             editor.error = failure.what();
         }
-    }
+    };
+    ImGui::BeginDisabled(!editor.dirty());
+    if (ImGui::Button("Save", {110, 28}))
+        save();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!editor.dirty());
@@ -224,6 +237,20 @@ inline bool drawBlackboardEditor(BlackboardEditor &editor, std::string &status) 
         ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
         ImGui::TextWrapped("%s", editor.error.c_str());
         ImGui::PopStyleColor();
+    }
+    switch (drawCloseChangesPrompt(editor.closePrompt, editor.relative.filename().string(),
+                                   ai::validateBlackboard(editor.asset).empty())) {
+    case CloseChoice::Save:
+        save();
+        if (editor.error.empty())
+            editor.open = false;
+        break;
+    case CloseChoice::Discard:
+        editor.asset = editor.saved;
+        editor.open = false;
+        break;
+    default:
+        break;
     }
     ImGui::End();
     return savedNow;
@@ -239,6 +266,7 @@ struct BehaviorTreeEditor {
     ai::BehaviorTreeAsset saved;
     NodePath selected;
     std::string error;
+    bool closePrompt = false; // unsaved-changes prompt after the window was closed (ADR 0060)
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         asset = saved = ai::parseBehaviorTree(scene::readTextAsset(absolute));
@@ -423,9 +451,17 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         return false;
     bool savedNow = false;
     const auto title = "Behavior Tree - " + editor.relative.generic_string() +
-                       (editor.dirty() ? " *" : "") + "###behavior-tree-editor";
-    ImGui::SetNextWindowSize({920, 560}, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse)) {
+                       (editor.dirty() ? " *" : "") + "###behavior-tree-editor-" +
+                       editor.relative.generic_string();
+    const auto windowKey = "behavior-tree:" + editor.relative.generic_string();
+    assetWindows().prepare(windowKey, {920, 560}, {150, 110});
+    const bool visible = ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    if (!editor.open && editor.dirty()) {
+        editor.open = true;
+        editor.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
@@ -447,7 +483,7 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
     ImGui::Columns(2, "##bt-columns", true);
     // Left column: node tree.
     {
-        ImGui::BeginChild("##bt-tree", {0, ImGui::GetContentRegionAvail().y - 0});
+        ImGui::BeginChild("##bt-tree", {0, ImGui::GetContentRegionAvail().y - 48});
         std::set<std::string> activeNames;
         if (liveDebug)
             activeNames.insert(liveDebug->activePath.begin(), liveDebug->activePath.end());
@@ -458,7 +494,7 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
     }
     // Right column: details + live blackboard.
     {
-        ImGui::BeginChild("##bt-details", {0, ImGui::GetContentRegionAvail().y - 0});
+        ImGui::BeginChild("##bt-details", {0, ImGui::GetContentRegionAvail().y - 48});
         auto *node = findNode(editor.asset, editor.selected);
         if (!node) {
             editor.selected.clear();
@@ -624,8 +660,7 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
     ImGui::Columns(1);
 
     const auto problems = ai::validateBehaviorTree(editor.asset);
-    ImGui::BeginDisabled(!problems.empty() || !editor.dirty());
-    if (ImGui::Button("Save", {110, 28})) {
+    const auto save = [&] {
         try {
             scene::saveTextAsset(editor.path, ai::serializeBehaviorTree(editor.asset));
             editor.saved = editor.asset;
@@ -635,7 +670,10 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         } catch (const std::exception &failure) {
             editor.error = failure.what();
         }
-    }
+    };
+    ImGui::BeginDisabled(!problems.empty() || !editor.dirty());
+    if (ImGui::Button("Save", {110, 28}))
+        save();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!editor.dirty());
@@ -650,6 +688,21 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
         ImGui::TextWrapped("%s", message.c_str());
         ImGui::PopStyleColor();
+    }
+    switch (drawCloseChangesPrompt(editor.closePrompt, editor.relative.filename().string(),
+                                   problems.empty())) {
+    case CloseChoice::Save:
+        save();
+        if (editor.error.empty())
+            editor.open = false;
+        break;
+    case CloseChoice::Discard:
+        editor.asset = editor.saved;
+        editor.selected.clear();
+        editor.open = false;
+        break;
+    default:
+        break;
     }
     ImGui::End();
     return savedNow;

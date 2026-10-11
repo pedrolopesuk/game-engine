@@ -166,6 +166,28 @@ inline void orbit(core::Camera &camera, float dx, float dy) {
     orbit(camera, dx, dy, pivotOf(camera));
 }
 
+// Orbit about an arbitrary world point (the selection, or the view pivot): the camera keeps its
+// offset from `focus` in camera space, so the focus stays at the same place on screen while the
+// view turns. Used for continuous gizmo drags.
+inline void orbitAbout(core::Camera &camera, float dx, float dy, core::Vec3 focus) {
+    const auto r = right(camera);
+    const auto u = up(camera);
+    const auto f = forward(camera);
+    const core::Vec3 offset{camera.position.x - focus.x, camera.position.y - focus.y,
+                            camera.position.z - focus.z};
+    const float a = dot(offset, r);
+    const float b = dot(offset, u);
+    const float c = dot(offset, f);
+    camera.yaw = std::remainder(camera.yaw - dx * 0.01f, 6.2831853f);
+    camera.pitch = std::clamp(camera.pitch - dy * 0.01f, -pitchLimit, pitchLimit);
+    const auto r2 = right(camera);
+    const auto u2 = up(camera);
+    const auto f2 = forward(camera);
+    camera.position = {focus.x + r2.x * a + u2.x * b + f2.x * c,
+                       focus.y + r2.y * a + u2.y * b + f2.y * c,
+                       focus.z + r2.z * a + u2.z * b + f2.z * c};
+}
+
 // Pan: slide in the view plane. `scale` is metres per pixel; orthographic cameras pass the
 // viewport width so one pixel moves the content by exactly one pixel.
 inline void pan(core::Camera &camera, float dx, float dy, float scale = 0.02f,
@@ -227,6 +249,74 @@ inline void alignView(core::Camera &camera, int axis, bool positive, bool autoOr
     if (autoOrtho && !camera.orthographic)
         enterOrthographic(camera, aspect);
     alignToAxis(camera, axis, positive);
+}
+
+// A short animated snap to an axis view. The camera keeps its camera-space offset from `focus`
+// (zero sideways offset for a pivot straight ahead), so the framed content stays put.
+struct SnapAnimation {
+    bool active = false;
+    float elapsed = 0;
+    float duration = 0.22f;
+    float fromYaw = 0, toYaw = 0;
+    float fromPitch = 0, toPitch = 0;
+    core::Vec3 focus;
+    float offsetRight = 0, offsetUp = 0, offsetForward = 0;
+};
+
+inline void startSnap(core::Camera &camera, SnapAnimation &animation, int axis, bool positive,
+                      core::Vec3 focus) {
+    core::Camera target = camera;
+    const auto view = axisVector(axis, positive);
+    lookAlong(target, {-view.x, -view.y, -view.z});
+    const core::Vec3 offset{camera.position.x - focus.x, camera.position.y - focus.y,
+                            camera.position.z - focus.z};
+    animation.active = true;
+    animation.elapsed = 0;
+    animation.fromYaw = camera.yaw;
+    animation.toYaw = camera.yaw + std::remainder(target.yaw - camera.yaw, 6.2831853f);
+    animation.fromPitch = camera.pitch;
+    animation.toPitch = target.pitch;
+    animation.focus = focus;
+    animation.offsetRight = dot(offset, right(camera));
+    animation.offsetUp = dot(offset, up(camera));
+    animation.offsetForward = dot(offset, forward(camera));
+}
+
+// Advances the animation; returns true while it is still running. Smoothstep easing; the final
+// step lands exactly on the target orientation.
+inline bool stepSnap(core::Camera &camera, SnapAnimation &animation, float seconds) {
+    if (!animation.active)
+        return false;
+    animation.elapsed += seconds;
+    const float t = std::clamp(animation.elapsed / animation.duration, 0.f, 1.f);
+    const float eased = t * t * (3.f - 2.f * t);
+    camera.yaw = animation.fromYaw + (animation.toYaw - animation.fromYaw) * eased;
+    camera.pitch = animation.fromPitch + (animation.toPitch - animation.fromPitch) * eased;
+    const auto r = right(camera);
+    const auto u = up(camera);
+    const auto f = forward(camera);
+    camera.position = {animation.focus.x + r.x * animation.offsetRight + u.x * animation.offsetUp +
+                           f.x * animation.offsetForward,
+                       animation.focus.y + r.y * animation.offsetRight + u.y * animation.offsetUp +
+                           f.y * animation.offsetForward,
+                       animation.focus.z + r.z * animation.offsetRight + u.z * animation.offsetUp +
+                           f.z * animation.offsetForward};
+    if (t >= 1.f) {
+        camera.yaw = std::remainder(animation.toYaw, 6.2831853f);
+        animation.active = false;
+    }
+    return animation.active;
+}
+
+// Gizmo click with animation: flips to the opposite end when already aligned, switches to
+// orthographic first when `autoOrtho` (same framing), then eases into the axis view.
+inline void beginSnap(core::Camera &camera, SnapAnimation &animation, int axis, bool positive,
+                      bool autoOrtho, float aspect) {
+    if (isAlignedTo(camera, axis, positive))
+        positive = !positive;
+    if (autoOrtho && !camera.orthographic)
+        enterOrthographic(camera, aspect);
+    startSnap(camera, animation, axis, positive, pivotOf(camera).point);
 }
 
 // Gizmo click: look from the axis end; clicking the end the view already looks from flips to the

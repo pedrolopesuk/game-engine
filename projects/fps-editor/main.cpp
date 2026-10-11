@@ -3107,7 +3107,9 @@ int main() {
         bool viewThroughStart = false;
         fps::core::Camera editorCameraBackup;
         float navZoomDrag = 0;
-        fps::editor::nav::Pivot navOrbitPivot;
+        bool navLogged = false;
+        fps::core::Vec3 navOrbitFocus;
+        fps::editor::nav::SnapAnimation navSnap;
         // FPS_ENGINE_TEST_VIEW=top|bottom|front|back|right|left|ortho|persp|camera: apply one
         // view command on the first frame (screenshots and manual verification).
         int testViewFrames = 0;
@@ -3943,6 +3945,10 @@ int main() {
             if (viewportWidth > 0 && viewportHeight > 0)
                 camera.verticalFov = fps::renderer::verticalFovFromHorizontal(
                     videoSettings.fieldOfView, viewportWidth / viewportHeight);
+            if (navSnap.active && (viewThroughStart || playing))
+                navSnap.active = false;
+            if (navSnap.active)
+                fps::editor::nav::stepSnap(camera, navSnap, io.DeltaTime);
             if (viewThroughStart && playing) {
                 camera = editorCameraBackup;
                 viewThroughStart = false;
@@ -5572,22 +5578,33 @@ int main() {
 
                 constexpr float gizmoWidth = 104;
                 constexpr float gizmoRadius = 34;
-                constexpr float gizmoHeight = 100 + 4 * 32 + 4;
+                constexpr float gizmoHeight = 100 + 4 * 30 + 4;
                 ImGui::SetNextWindowPos({layout.viewport.x + layout.viewport.width - gizmoWidth - 8,
                                          layout.viewport.y + 4},
                                         ImGuiCond_Always);
                 ImGui::SetNextWindowSize({gizmoWidth, gizmoHeight}, ImGuiCond_Always);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
                 ImGui::Begin("Viewport Navigation", nullptr, overlayFlags);
+                // The viewport drop-target window is created later every frame and would sit
+                // above this one and take every click; keep the controls on top.
+                ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
                 {
                     auto *draw = ImGui::GetWindowDrawList();
                     const ImVec2 origin = ImGui::GetWindowPos();
                     const ImVec2 centre{origin.x + gizmoWidth * .5f, origin.y + 50};
+                    if (!navLogged) {
+                        navLogged = true;
+                        std::cout << "editor event=view-overlay gizmo=" << centre.x << ','
+                                  << centre.y << " buttons_x=" << centre.x
+                                  << " buttons_y=" << origin.y + 114 << ',' << origin.y + 144 << ','
+                                  << origin.y + 174 << ',' << origin.y + 204 << '\n'
+                                  << std::flush;
+                    }
                     ImGui::SetCursorScreenPos({centre.x - 46, centre.y - 46});
                     ImGui::BeginDisabled(viewThroughStart);
                     ImGui::InvisibleButton("##gizmo", {92, 92});
                     ImGui::EndDisabled();
-                    const bool gizmoHovered = ImGui::IsItemHovered();
+                    const bool gizmoItemHovered = ImGui::IsItemHovered();
                     const ImVec2 mouse = io.MousePos;
                     struct GizmoEnd {
                         int axis;
@@ -5608,121 +5625,207 @@ int main() {
                                     centre.y - projected.y * gizmoRadius},
                                    projected.depth};
                         hits[i] = {ends[i].position.x, ends[i].position.y, projected.depth,
-                                   positive ? 10.f : 8.f};
+                                   positive ? 9.f : 7.f};
                     }
+                    const bool gizmoActive = ImGui::IsItemActive();
                     const int hoveredIndex =
-                        gizmoHovered
+                        gizmoItemHovered && !gizmoActive
                             ? fps::editor::nav::hitTestGizmo(hits.data(), 6, mouse.x, mouse.y)
                             : -1;
-                    // Draw far to near.
+                    const bool gizmoHot = gizmoItemHovered || gizmoActive;
+                    // Fully transparent at rest; a faint circular backdrop on hover only.
+                    if (gizmoHot)
+                        draw->AddCircleFilled(centre, gizmoRadius + 12, IM_COL32(255, 255, 255, 26),
+                                              40);
+                    // Far to near, so far axes draw behind near ones.
                     std::array<int, 6> order{0, 1, 2, 3, 4, 5};
                     std::sort(order.begin(), order.end(),
                               [&](int a, int b) { return ends[a].depth > ends[b].depth; });
-                    draw->AddCircleFilled(
-                        centre, gizmoRadius + 14,
-                        gizmoHovered ? IM_COL32(21, 21, 21, 150) : IM_COL32(21, 21, 21, 90), 32);
                     constexpr ImU32 axisColors[3]{ui::color::axisX, ui::color::axisY,
                                                   ui::color::axisZ};
                     constexpr const char *axisNames[3]{"X", "Y", "Z"};
+                    const auto withAlpha = [](ImU32 colour, float alpha) {
+                        const auto a = static_cast<ImU32>(std::clamp(alpha, 0.f, 1.f) *
+                                                          static_cast<float>(colour >> 24));
+                        return (colour & 0x00FFFFFFu) | (a << 24);
+                    };
+                    ImFont *letterFont = ui::fonts().caption;
                     for (const int i : order) {
                         const auto &end = ends[i];
-                        const ImU32 col = axisColors[end.axis];
-                        if (end.positive)
-                            draw->AddLine(centre, end.position, col, 2.f);
+                        const ImU32 base = axisColors[end.axis];
+                        // Depth cue: the far side of an axis is dimmer and smaller.
+                        const float near01 = std::clamp(0.5f - end.depth * 0.5f, 0.f, 1.f);
+                        const float alpha = 0.55f + 0.45f * near01;
                         const bool hot = i == hoveredIndex;
+                        const ImU32 col =
+                            hot ? IM_COL32(255, 255, 255, 255) : withAlpha(base, alpha);
+                        // Every dot is joined to the centre by a thin line.
+                        draw->AddLine(centre, end.position, withAlpha(base, alpha * .85f),
+                                      end.positive ? 1.6f : 1.f);
                         if (end.positive) {
-                            draw->AddCircleFilled(end.position, 9.f,
+                            const float radius = 6.5f + 1.5f * near01;
+                            draw->AddCircleFilled(end.position, radius,
                                                   hot ? IM_COL32(255, 255, 255, 255) : col, 20);
-                            const ImVec2 textSize = ImGui::CalcTextSize(axisNames[end.axis]);
-                            draw->AddText({end.position.x - textSize.x * .5f,
-                                           end.position.y - textSize.y * .5f},
-                                          IM_COL32(20, 20, 20, 235), axisNames[end.axis]);
+                            const char *letter = axisNames[end.axis];
+                            const ImVec2 size =
+                                letterFont->CalcTextSizeA(letterFont->FontSize, 1e6f, 0, letter);
+                            draw->AddText(
+                                letterFont, letterFont->FontSize,
+                                {end.position.x - size.x * .5f, end.position.y - size.y * .5f},
+                                IM_COL32(18, 18, 18, 235), letter);
                         } else {
-                            // Negative ends are hollow circles.
-                            draw->AddCircleFilled(
-                                end.position, 7.f,
-                                (col & 0x00FFFFFFu) | (hot ? 0x99000000u : 0x30000000u), 20);
-                            draw->AddCircle(end.position, 7.f, col, 20, 1.5f);
+                            const float radius = 4.f + 1.f * near01;
+                            draw->AddCircleFilled(end.position, radius,
+                                                  hot ? withAlpha(base, .9f) : withAlpha(base, .3f),
+                                                  16);
+                            draw->AddCircle(end.position, radius, col, 16, 1.2f);
                         }
                     }
-                    // Drag on the gizmo orbits; a click on an axis end snaps the view to it.
-                    if (ImGui::IsItemActivated())
-                        navOrbitPivot = fps::editor::nav::pivotOf(camera);
-                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f))
-                        fps::editor::nav::orbit(camera, io.MouseDelta.x, io.MouseDelta.y,
-                                                navOrbitPivot);
-                    if (ImGui::IsItemDeactivated() &&
-                        !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f) && hoveredIndex >= 0) {
-                        fps::editor::nav::snapToAxis(camera, ends[hoveredIndex].axis,
-                                                     ends[hoveredIndex].positive,
-                                                     layoutSettings.autoOrthoOnAxisSnap, navAspect);
-                        status = std::string("View: ") + fps::editor::nav::viewName(camera) +
-                                 (camera.orthographic ? " Orthographic" : " Perspective");
+                    // Click an end: animated snap (again: the opposite end). Drag anywhere in the
+                    // gizmo: orbit about the selection, or the view pivot when nothing is selected.
+                    if (ImGui::IsItemActivated()) {
+                        navSnap.active = false;
+                        const auto *focusEntity = scene.find(selected);
+                        navOrbitFocus = focusEntity ? scene.worldTransform(selected).position
+                                                    : fps::editor::nav::pivotOf(camera).point;
+                    }
+                    if (gizmoActive && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f))
+                        fps::editor::nav::orbitAbout(camera, io.MouseDelta.x, io.MouseDelta.y,
+                                                     navOrbitFocus);
+                    // IsMouseDragging is false on the release frame; the max drag distance is not.
+                    const bool gizmoDragged =
+                        io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] > 9.f;
+                    if (ImGui::IsItemDeactivated() && gizmoDragged)
+                        std::cout << "editor event=view-orbit yaw=" << camera.yaw
+                                  << " pitch=" << camera.pitch << " ortho=" << camera.orthographic
+                                  << '\n'
+                                  << std::flush;
+                    if (ImGui::IsItemDeactivated() && !gizmoDragged) {
+                        const int clicked =
+                            fps::editor::nav::hitTestGizmo(hits.data(), 6, mouse.x, mouse.y);
+                        if (clicked >= 0) {
+                            fps::editor::nav::beginSnap(
+                                camera, navSnap, ends[clicked].axis, ends[clicked].positive,
+                                layoutSettings.autoOrthoOnAxisSnap, navAspect);
+                            std::cout << "editor event=view-snap axis=" << ends[clicked].axis
+                                      << " positive=" << ends[clicked].positive
+                                      << " ortho=" << camera.orthographic << '\n'
+                                      << std::flush;
+                        }
                     }
 
-                    // Buttons: zoom (drag; click frames the selection), pan (drag), camera
-                    // (view through the Player Start) and perspective / orthographic.
+                    // Minimal buttons: icon only, a faint circle on hover, a subtle highlight
+                    // while the state is on. Zoom and Pan are drags; Zoom also frames on a click.
                     const float buttonX = centre.x - 14;
                     float buttonY = origin.y + 100;
                     const auto navButton = [&](const char *id, ui::Icon icon, const char *tooltip,
                                                bool active, bool enabled = true) {
                         ImGui::SetCursorScreenPos({buttonX, buttonY});
-                        draw->AddRectFilled({buttonX, buttonY}, {buttonX + 28, buttonY + 28},
-                                            IM_COL32(21, 21, 21, 170), ui::metric::rounding + 1);
-                        buttonY += 32;
                         ImGui::BeginDisabled(!enabled);
-                        const bool clicked = ui::toolButton({.id = id,
-                                                             .icon = icon,
-                                                             .tooltip = tooltip,
-                                                             .active = active,
-                                                             .size = {28, 28},
-                                                             .iconColor = ui::color::textPrimary});
+                        ImGui::InvisibleButton(id, {28, 28});
                         ImGui::EndDisabled();
-                        return clicked;
-                    };
-                    const auto dragTracked = [&](float &distance) {
-                        if (ImGui::IsItemActive())
-                            distance += std::abs(io.MouseDelta.x) + std::abs(io.MouseDelta.y);
+                        const bool hovered =
+                            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+                        const bool held = ImGui::IsItemActive();
+                        const ImVec2 middle{buttonX + 14, buttonY + 14};
+                        if (active)
+                            draw->AddCircleFilled(middle, 13.f, IM_COL32(69, 137, 255, 46), 24);
+                        if (hovered || held)
+                            draw->AddCircleFilled(middle, 13.f,
+                                                  IM_COL32(255, 255, 255, held ? 52 : 30), 24);
+                        const ImU32 tint = !enabled  ? IM_COL32(222, 222, 222, 90)
+                                           : active  ? ui::color::accent
+                                           : hovered ? IM_COL32(255, 255, 255, 255)
+                                                     : IM_COL32(235, 235, 235, 215);
+                        // A 1 px shadow keeps the icon legible over a bright sky.
+                        ui::drawIcon(draw, icon, {middle.x, middle.y + 1}, IM_COL32(0, 0, 0, 150),
+                                     16);
+                        ui::drawIcon(draw, icon, middle, tint, 16);
+                        if (hovered)
+                            ImGui::SetTooltip("%s", tooltip);
+                        buttonY += 30;
                     };
                     const bool navLocked = viewThroughStart;
-                    const bool zoomClicked = navButton(
-                        "nav-zoom", ui::Icon::ZoomIn,
-                        "Zoom: drag up/down; click to frame the selection", false, !navLocked);
-                    dragTracked(navZoomDrag);
-                    if (ImGui::IsItemActive() && !navLocked)
-                        fps::editor::nav::dolly(camera, io.MouseDelta.y);
-                    if (zoomClicked) {
-                        if (navZoomDrag < 4.f && selected != 0)
-                            frameSelection();
-                        navZoomDrag = 0;
+                    // Draws a button and reports (clicked on release, active, drag distance).
+                    struct ButtonResult {
+                        bool released = false;
+                        bool active = false;
+                    };
+                    const auto track = [&](float &distance) {
+                        ButtonResult result;
+                        result.active = ImGui::IsItemActive();
+                        if (result.active)
+                            distance += std::abs(io.MouseDelta.x) + std::abs(io.MouseDelta.y);
+                        result.released = ImGui::IsItemDeactivated();
+                        return result;
+                    };
+                    // Zoom.
+                    navButton("nav-zoom", ui::Icon::ZoomIn,
+                              "Zoom: drag up/down; click to frame the selection", false,
+                              !navLocked);
+                    {
+                        const auto zoom = track(navZoomDrag);
+                        if (zoom.active && !navLocked) {
+                            navSnap.active = false;
+                            fps::editor::nav::dolly(camera, io.MouseDelta.y);
+                        }
+                        if (zoom.released) {
+                            std::cout << "editor event=view-zoom drag=" << navZoomDrag
+                                      << " ortho=" << camera.orthographic
+                                      << " width=" << camera.orthographicWidth
+                                      << " position=" << camera.position.x << ','
+                                      << camera.position.y << ',' << camera.position.z << '\n'
+                                      << std::flush;
+                            if (navZoomDrag < 4.f && selected != 0 && !navLocked)
+                                frameSelection();
+                            navZoomDrag = 0;
+                        }
                     }
-                    if (!ImGui::IsItemActive() && !zoomClicked)
-                        navZoomDrag = 0;
+                    // Pan.
                     navButton("nav-pan", ui::Icon::Hand, "Pan: drag", false, !navLocked);
-                    if (ImGui::IsItemActive() && !navLocked)
-                        fps::editor::nav::pan(camera, io.MouseDelta.x, io.MouseDelta.y, 0.02f,
-                                              viewportWidth);
+                    {
+                        float ignored = 0;
+                        const auto pan = track(ignored);
+                        if (pan.active && !navLocked) {
+                            navSnap.active = false;
+                            fps::editor::nav::pan(camera, io.MouseDelta.x, io.MouseDelta.y, 0.02f,
+                                                  viewportWidth);
+                        }
+                        if (pan.released)
+                            std::cout << "editor event=view-pan position=" << camera.position.x
+                                      << ',' << camera.position.y << ',' << camera.position.z
+                                      << '\n'
+                                      << std::flush;
+                    }
                     bool hasPlayerStart = false;
                     for (const auto &candidate : scene.entities())
                         hasPlayerStart = hasPlayerStart || candidate.playerStart;
-                    if (navButton("nav-camera", ui::Icon::Video,
-                                  hasPlayerStart
-                                      ? (viewThroughStart ? "Back to the editor camera"
-                                                          : "View through the Player Start camera")
-                                      : "Add a Player Start to view through it",
-                                  viewThroughStart, hasPlayerStart)) {
+                    navButton("nav-camera", ui::Icon::Video,
+                              hasPlayerStart
+                                  ? (viewThroughStart ? "Back to the editor camera"
+                                                      : "View through the Player Start camera")
+                                  : "Add a Player Start to view through it",
+                              viewThroughStart, hasPlayerStart);
+                    if (ImGui::IsItemDeactivated() &&
+                        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                         toggleViewThroughStart();
+                        std::cout << "editor event=view-camera through_start=" << viewThroughStart
+                                  << '\n'
+                                  << std::flush;
                     }
-                    if (navButton("nav-projection",
-                                  camera.orthographic ? ui::Icon::Orthographic
-                                                      : ui::Icon::Perspective,
-                                  camera.orthographic ? "Orthographic: click for perspective"
-                                                      : "Perspective: click for orthographic",
-                                  camera.orthographic, !navLocked)) {
+                    navButton("nav-projection",
+                              camera.orthographic ? ui::Icon::Orthographic : ui::Icon::Perspective,
+                              camera.orthographic ? "Orthographic: click for perspective"
+                                                  : "Perspective: click for orthographic",
+                              camera.orthographic, !navLocked);
+                    if (ImGui::IsItemDeactivated() && ImGui::IsItemHovered() && !navLocked) {
                         if (camera.orthographic)
                             fps::editor::nav::leaveOrthographic(camera, navAspect);
                         else
                             fps::editor::nav::enterOrthographic(camera, navAspect);
+                        std::cout << "editor event=view-projection ortho=" << camera.orthographic
+                                  << '\n'
+                                  << std::flush;
                     }
                 }
                 ImGui::End();
@@ -6231,7 +6334,8 @@ int main() {
                         } else {
                             existing->open = true;
                             ImGui::SetWindowFocus(("Blackboard - " + relative.generic_string() +
-                                                   "###blackboard-editor")
+                                                   "###blackboard-editor-" +
+                                                   relative.generic_string())
                                                       .c_str());
                         }
                     } else if (relative.extension() == ".fpsbt") {
@@ -6245,7 +6349,8 @@ int main() {
                         } else {
                             existing->open = true;
                             ImGui::SetWindowFocus(("Behavior Tree - " + relative.generic_string() +
-                                                   "###behavior-tree-editor")
+                                                   "###behavior-tree-editor-" +
+                                                   relative.generic_string())
                                                       .c_str());
                         }
                     } else if (relative.extension() == ".fpstable")
@@ -8953,7 +9058,8 @@ int main() {
                          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
-                             ImGuiWindowFlags_NoFocusOnAppearing);
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus);
             ImGui::InvisibleButton("ViewportDrop", {viewport.width, viewport.height});
             if (!playing && ImGui::BeginDragDropTarget()) {
                 if (const auto *payload = ImGui::AcceptDragDropPayload("FPS_ASSET_REF")) {

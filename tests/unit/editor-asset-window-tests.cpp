@@ -139,6 +139,9 @@ void everyAssetTypeHasAHost() {
                      {".fpsui", AssetEditorHostKind::UiDesigner},
                      {".fpstable", AssetEditorHostKind::DataTable},
                      {".fptags", AssetEditorHostKind::GameplayTags},
+                     {".fpsbt", AssetEditorHostKind::BehaviorTree},
+                     {".fpsbb", AssetEditorHostKind::Blackboard},
+                     {".fpsmat", AssetEditorHostKind::GameplayAsset},
                      {".fpsphysmat", AssetEditorHostKind::GameplayAsset},
                      {".fpsfx", AssetEditorHostKind::GameplayAsset},
                      {".fpscue", AssetEditorHostKind::GameplayAsset},
@@ -150,7 +153,10 @@ void everyAssetTypeHasAHost() {
                      {".fpsmove", AssetEditorHostKind::GameplayAsset},
                      // No editor exists for these formats: they are not in-window panels either.
                      {".fpsinput", AssetEditorHostKind::None},
-                     {".fpsgraph", AssetEditorHostKind::None},
+                     {".fpsgraph", AssetEditorHostKind::None}, // edited inside the UI Designer
+                     {".fpanim", AssetEditorHostKind::None},
+                     {".fpsnav", AssetEditorHostKind::None},
+                     {".fpsmesh", AssetEditorHostKind::None},
                      {".fps", AssetEditorHostKind::None},
                      {".wav", AssetEditorHostKind::None}};
     for (const auto &row : rows)

@@ -104,7 +104,9 @@ enum class AssetEditorHostKind {
     UiDesigner,
     GameplayAsset,
     DataTable,
-    GameplayTags
+    GameplayTags,
+    BehaviorTree,
+    Blackboard
 };
 
 inline AssetEditorHostKind assetEditorForExtension(std::string_view extension) {
@@ -116,8 +118,12 @@ inline AssetEditorHostKind assetEditorForExtension(std::string_view extension) {
         return AssetEditorHostKind::DataTable;
     if (extension == ".fptags")
         return AssetEditorHostKind::GameplayTags;
+    if (extension == ".fpsbt")
+        return AssetEditorHostKind::BehaviorTree;
+    if (extension == ".fpsbb")
+        return AssetEditorHostKind::Blackboard;
     for (const char *gameplay : {".fpsphysmat", ".fpsfx", ".fpscue", ".fpsdestruct", ".fpssettings",
-                                 ".fpschar", ".fpsweapon", ".fpsgamemode", ".fpsmove"})
+                                 ".fpschar", ".fpsweapon", ".fpsgamemode", ".fpsmove", ".fpsmat"})
         if (extension == gameplay)
             return AssetEditorHostKind::GameplayAsset;
     return AssetEditorHostKind::None;
