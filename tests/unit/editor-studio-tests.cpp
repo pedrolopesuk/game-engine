@@ -1,6 +1,7 @@
 #include "projects/fps-editor/details-categories.hpp"
 #include "projects/fps-editor/outliner-visibility.hpp"
 #include "projects/fps-editor/studio-theme.hpp"
+#include "projects/fps-editor/viewport-nav.hpp"
 #include "projects/fps-editor/workspace-layout.hpp"
 
 #include <cstdlib>
@@ -102,4 +103,51 @@ int main() {
                           "0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n"
                           "0 0 0 0 0 0\n")
               .active == 2);
+
+    // Viewport navigation: click-to-align keeps the pivot and looks along the clicked axis.
+    {
+        fps::core::Camera cam;
+        cam.position = {-13, 11, 20};
+        cam.yaw = -0.56f;
+        cam.pitch = -0.4f;
+        const auto f0 = nav::forward(cam);
+        const fps::core::Vec3 pivot{cam.position.x + f0.x * 10, cam.position.y + f0.y * 10,
+                                    cam.position.z + f0.z * 10};
+        nav::alignToAxis(cam, 0, true); // view from +X: look toward -X
+        const auto f1 = nav::forward(cam);
+        CHECK(std::abs(f1.x + 1) < 1e-3f && std::abs(f1.y) < 1e-3f && std::abs(f1.z) < 1e-3f);
+        CHECK(std::abs(cam.position.x + f1.x * -10 - pivot.x) < 1e-2f ||
+              std::abs(cam.position.x + f1.x * 10 - pivot.x) < 1e-2f);
+        nav::alignToAxis(cam, 2, true); // front
+        CHECK(std::abs(nav::forward(cam).z + 1) < 1e-3f);
+        nav::alignToAxis(cam, 1, true); // top
+        CHECK(nav::forward(cam).y < -0.99f);
+        // +X of a front view points right on screen, +Y up, +Z toward the viewer.
+        nav::alignToAxis(cam, 2, true);
+        const auto px = nav::projectAxis(cam, {1, 0, 0});
+        const auto py = nav::projectAxis(cam, {0, 1, 0});
+        const auto pz = nav::projectAxis(cam, {0, 0, 1});
+        CHECK(px.x > 0.99f && py.y > 0.99f && pz.depth < -0.99f);
+        // Pan slides in the view plane; dolly moves along the view direction.
+        const auto before = cam.position;
+        nav::pan(cam, 10, 0);
+        CHECK(cam.position.x < before.x);
+        nav::dolly(cam, -10);
+        CHECK(cam.position.z < before.z);
+        // Orbit keeps the pivot; ortho enter/leave is a round trip.
+        fps::core::Camera orb;
+        const auto of = nav::forward(orb);
+        const fps::core::Vec3 op{orb.position.x + of.x * 10, orb.position.y + of.y * 10,
+                                 orb.position.z + of.z * 10};
+        nav::orbit(orb, 40, 20);
+        const auto nf = nav::forward(orb);
+        CHECK(std::abs(orb.position.x + nf.x * 10 - op.x) < 1e-2f &&
+              std::abs(orb.position.z + nf.z * 10 - op.z) < 1e-2f);
+        const auto saved = orb.position;
+        nav::enterOrtho(orb, 1.f);
+        CHECK(std::abs(orb.position.x - saved.x) > 1.f);
+        nav::leaveOrtho(orb, 1.f);
+        CHECK(std::abs(orb.position.x - saved.x) < 1e-3f &&
+              std::abs(orb.position.y - saved.y) < 1e-3f);
+    }
 }

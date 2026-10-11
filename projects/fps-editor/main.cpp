@@ -48,6 +48,7 @@
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
+#include "projects/fps-editor/viewport-nav.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 #include "projects/fps-editor/widget-designer-ui.hpp"
 #include "projects/fps-editor/workspace-layout.hpp"
@@ -3077,6 +3078,8 @@ int main() {
         auto savedAssetWindowPrefs = assetWindowsHost.prefs();
 
         fps::core::Camera camera;
+        bool orthoApprox = false;
+        float orthoPerspectiveFov = 1.f;
         camera.position = {-13, 11, 20};
         camera.yaw = -0.56f;
         camera.pitch = -0.4f;
@@ -3933,6 +3936,8 @@ int main() {
             if (viewportWidth > 0 && viewportHeight > 0)
                 camera.verticalFov = fps::renderer::verticalFovFromHorizontal(
                     videoSettings.fieldOfView, viewportWidth / viewportHeight);
+            if (orthoApprox)
+                camera.verticalFov = fps::editor::nav::orthoFieldOfView;
             const bool mouseCaptured = window.mouseCaptured();
             // Pointer input goes to the hovered pane only; the floating Blueprint window sits
             // above the level viewport and takes the pointer while hovered.
@@ -5496,6 +5501,175 @@ int main() {
             ImGui::End();
             ImGui::PopStyleColor();
             ImGui::PopStyleVar(3);
+
+            // Viewport overlays (ADR 0061): view label and selection path top-left, navigation
+            // gizmo with zoom/pan/camera/ortho buttons top-right. The label ignores the pointer;
+            // the gizmo window takes it, so picking never fires through the controls.
+            if (!playing && layout.viewport.width > 260 && layout.viewport.height > 200) {
+                constexpr ImGuiWindowFlags overlayFlags =
+                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar;
+                ImGui::SetNextWindowPos({layout.viewport.x + 10, layout.viewport.y + 8},
+                                        ImGuiCond_Always);
+                ImGui::SetNextWindowSize({320, 40}, ImGuiCond_Always);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+                ImGui::Begin("Viewport View Label", nullptr,
+                             overlayFlags | ImGuiWindowFlags_NoInputs);
+                {
+                    const char *viewName = orthoApprox ? "User Orthographic" : "User Perspective";
+                    std::string path = "(1) " + sceneLabel;
+                    if (const auto *primary = scene.find(selection.primary()))
+                        path += " | " + primary->name;
+                    auto *draw = ImGui::GetWindowDrawList();
+                    const ImVec2 origin = ImGui::GetWindowPos();
+                    // Dark outline keeps the text readable over the bright sky.
+                    const auto outlined = [&](const char *text, float y, ImU32 col) {
+                        for (const auto offset : {ImVec2{1, 0}, ImVec2{-1, 0}, ImVec2{0, 1},
+                                                  ImVec2{0, -1}, ImVec2{1, 1}})
+                            draw->AddText(ui::fonts().regular, ui::fonts().regular->FontSize,
+                                          {origin.x + offset.x, origin.y + y + offset.y},
+                                          IM_COL32(0, 0, 0, 170), text);
+                        draw->AddText(ui::fonts().regular, ui::fonts().regular->FontSize,
+                                      {origin.x, origin.y + y}, col, text);
+                    };
+                    outlined(viewName, 0, ui::color::textPrimary);
+                    outlined(path.c_str(), 17, ui::color::textPrimary);
+                }
+                ImGui::End();
+                ImGui::PopStyleVar();
+
+                constexpr float gizmoWidth = 104;
+                constexpr float gizmoRadius = 34;
+                constexpr float gizmoHeight = 100 + 4 * 26 + 8;
+                ImGui::SetNextWindowPos({layout.viewport.x + layout.viewport.width - gizmoWidth - 8,
+                                         layout.viewport.y + 4},
+                                        ImGuiCond_Always);
+                ImGui::SetNextWindowSize({gizmoWidth, gizmoHeight}, ImGuiCond_Always);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+                ImGui::Begin("Viewport Navigation", nullptr, overlayFlags);
+                {
+                    auto *draw = ImGui::GetWindowDrawList();
+                    const ImVec2 origin = ImGui::GetWindowPos();
+                    const ImVec2 centre{origin.x + gizmoWidth * .5f, origin.y + 50};
+                    ImGui::SetCursorScreenPos({centre.x - 46, centre.y - 46});
+                    ImGui::InvisibleButton("##gizmo", {92, 92});
+                    const bool gizmoHovered = ImGui::IsItemHovered();
+                    const ImVec2 mouse = io.MousePos;
+                    struct GizmoEnd {
+                        int axis;
+                        bool positive;
+                        ImVec2 position;
+                        float depth;
+                    };
+                    std::array<GizmoEnd, 6> ends{};
+                    for (int i = 0; i < 6; ++i) {
+                        const int axis = i / 2;
+                        const bool positive = i % 2 == 0;
+                        const auto projected = fps::editor::nav::projectAxis(
+                            camera, fps::editor::nav::axisVector(axis, positive));
+                        ends[i] = {axis,
+                                   positive,
+                                   {centre.x + projected.x * gizmoRadius,
+                                    centre.y - projected.y * gizmoRadius},
+                                   projected.depth};
+                    }
+                    // Draw far to near; the nearest end under the pointer is the hit.
+                    std::sort(ends.begin(), ends.end(), [](const GizmoEnd &a, const GizmoEnd &b) {
+                        return a.depth > b.depth;
+                    });
+                    int hoveredEnd = -1;
+                    for (int i = 5; i >= 0; --i) {
+                        const float hitRadius = ends[i].positive ? 10.f : 8.f;
+                        const float dx = mouse.x - ends[i].position.x;
+                        const float dy = mouse.y - ends[i].position.y;
+                        if (gizmoHovered && dx * dx + dy * dy <= hitRadius * hitRadius) {
+                            hoveredEnd = i;
+                            break;
+                        }
+                    }
+                    if (gizmoHovered)
+                        draw->AddCircleFilled(centre, gizmoRadius + 14, IM_COL32(255, 255, 255, 28),
+                                              32);
+                    constexpr ImU32 axisColors[3]{ui::color::axisX, ui::color::axisY,
+                                                  ui::color::axisZ};
+                    constexpr const char *axisNames[3]{"X", "Y", "Z"};
+                    for (int i = 0; i < 6; ++i) {
+                        const auto &end = ends[i];
+                        const ImU32 col = axisColors[end.axis];
+                        if (end.positive)
+                            draw->AddLine(centre, end.position, col, 2.f);
+                        const bool hot = i == hoveredEnd;
+                        if (end.positive) {
+                            draw->AddCircleFilled(end.position, 9.f,
+                                                  hot ? IM_COL32(255, 255, 255, 255) : col, 20);
+                            const ImVec2 textSize = ImGui::CalcTextSize(axisNames[end.axis]);
+                            draw->AddText({end.position.x - textSize.x * .5f,
+                                           end.position.y - textSize.y * .5f},
+                                          hot ? IM_COL32(20, 20, 20, 255)
+                                              : IM_COL32(20, 20, 20, 230),
+                                          axisNames[end.axis]);
+                        } else {
+                            draw->AddCircleFilled(
+                                end.position, 7.f,
+                                (col & 0x00FFFFFFu) | (hot ? 0xF0000000u : 0x70000000u), 20);
+                            draw->AddCircle(end.position, 7.f, col, 20, 1.f);
+                        }
+                    }
+                    // Drag on the gizmo orbits; a click on an axis end aligns the view to it.
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f))
+                        fps::editor::nav::orbit(camera, io.MouseDelta.x, io.MouseDelta.y);
+                    if (ImGui::IsItemDeactivated() &&
+                        !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f) && hoveredEnd >= 0)
+                        fps::editor::nav::alignToAxis(camera, ends[hoveredEnd].axis,
+                                                      ends[hoveredEnd].positive);
+
+                    // Zoom / pan: hold and drag. Camera: back to the default view. Ortho: toggle.
+                    const float buttonX = centre.x - 12;
+                    float buttonY = origin.y + 100;
+                    const auto navButton = [&](const char *id, ui::Icon icon, const char *tooltip,
+                                               bool active) {
+                        ImGui::SetCursorScreenPos({buttonX, buttonY});
+                        draw->AddCircleFilled({buttonX + 12, buttonY + 12}, 12.f,
+                                              IM_COL32(24, 24, 24, 170), 24);
+                        buttonY += 26;
+                        return ui::toolButton({.id = id,
+                                               .icon = icon,
+                                               .tooltip = tooltip,
+                                               .active = active,
+                                               .size = {24, 24},
+                                               .iconColor = ui::color::textPrimary});
+                    };
+                    navButton("nav-zoom", ui::Icon::ZoomIn, "Zoom: drag up/down", false);
+                    if (ImGui::IsItemActive())
+                        fps::editor::nav::dolly(camera, io.MouseDelta.y);
+                    navButton("nav-pan", ui::Icon::Hand, "Pan: drag", false);
+                    if (ImGui::IsItemActive())
+                        fps::editor::nav::pan(camera, io.MouseDelta.x, io.MouseDelta.y);
+                    if (navButton("nav-camera", ui::Icon::Video, "Reset to the default view",
+                                  false)) {
+                        if (orthoApprox)
+                            orthoApprox = false;
+                        camera.position = {-13, 11, 20};
+                        camera.yaw = -0.56f;
+                        camera.pitch = -0.4f;
+                    }
+                    if (navButton("nav-ortho", ui::Icon::Grid,
+                                  "Perspective / Orthographic (narrow-FOV approximation)",
+                                  orthoApprox)) {
+                        if (orthoApprox)
+                            fps::editor::nav::leaveOrtho(camera, orthoPerspectiveFov);
+                        else {
+                            orthoPerspectiveFov = camera.verticalFov;
+                            fps::editor::nav::enterOrtho(camera, orthoPerspectiveFov);
+                        }
+                        orthoApprox = !orthoApprox;
+                    }
+                }
+                ImGui::End();
+                ImGui::PopStyleVar();
+            }
 
             // Video Settings panel (ADR 0053): scalability preset and groups, resolution scale,
             // frame-rate limit, VSync, window mode and field of view; saved to user.fpsvideo.
