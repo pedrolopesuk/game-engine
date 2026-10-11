@@ -34,6 +34,7 @@ constexpr std::array<ReflectionMode, qualityLevelCount> reflectionModes{
 constexpr std::array<float, qualityLevelCount> effectPoolScales{0.25f, 0.5f, 1.0f, 1.5f, 2.0f};
 constexpr std::array<unsigned, qualityLevelCount> maxTextureSizes{256, 512, 2048, 4096, 8192};
 constexpr std::array<unsigned, qualityLevelCount> maxAnisotropies{1, 4, 8, 16, 16};
+constexpr std::array<unsigned, qualityLevelCount> reflectionCaptureSizes{32, 32, 64, 128, 256};
 constexpr std::array<GlobalIlluminationMode, qualityLevelCount> globalIlluminationModes{
     GlobalIlluminationMode::Off, GlobalIlluminationMode::Ambient, GlobalIlluminationMode::Ambient,
     GlobalIlluminationMode::Ambient, GlobalIlluminationMode::Ambient};
@@ -158,6 +159,7 @@ ResolvedQuality resolveQuality(const ScalabilitySettings &settings) noexcept {
     quality.localShadowLightScale = localShadowLightScales[shadows];
     quality.localShadowResolutionScale = localShadowResolutionScales[shadows];
     quality.reflections = reflectionModes[at(ScalabilityGroup::Reflections)];
+    quality.reflectionCaptureSize = reflectionCaptureSizes[at(ScalabilityGroup::Reflections)];
     quality.effectPoolScale = effectPoolScales[at(ScalabilityGroup::Effects)];
     quality.maxTextureSize = maxTextureSizes[at(ScalabilityGroup::Textures)];
     quality.maxAnisotropy = maxAnisotropies[at(ScalabilityGroup::Textures)];
@@ -205,6 +207,9 @@ const char *qualityError(const ResolvedQuality &quality) noexcept {
     if (static_cast<unsigned>(quality.reflections) >
         static_cast<unsigned>(ReflectionMode::ScreenSpaceReserved))
         return "reflections";
+    if (quality.reflectionCaptureSize < 4 || quality.reflectionCaptureSize > 1024 ||
+        (quality.reflectionCaptureSize & (quality.reflectionCaptureSize - 1)) != 0)
+        return "reflection-capture-size";
     if (!scaleOk(quality.effectPoolScale))
         return "effect-pool-scale";
     if (quality.maxTextureSize < 1 || quality.maxTextureSize > 16384)

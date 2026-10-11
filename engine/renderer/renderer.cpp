@@ -6,6 +6,7 @@
 #include "engine/renderer/cascades.hpp"
 #include "engine/renderer/frame-graph.hpp"
 #include "engine/renderer/hud-font.hpp"
+#include "engine/renderer/ibl.hpp"
 #include "engine/renderer/lighting.hpp"
 #include "engine/renderer/scalability.hpp"
 #include "engine/renderer/ui-viewports.hpp"
@@ -256,6 +257,14 @@ struct Renderer::Impl {
     UploadedImage whiteColor;
     UploadedImage whiteData;
     UploadedImage flatNormal; // tangent-space +Z
+    // Image-based lighting (ADR 0054): GGX-prefiltered sky reflection cube (lighting binding 5)
+    // and split-sum BRDF table (binding 6), rebuilt when the sky or Reflections size changes.
+    static constexpr std::uint32_t brdfLutSize = 64;
+    UploadedImage environmentCube;
+    UploadedImage brdfLut;
+    VkSampler environmentSampler = VK_NULL_HANDLE;
+    SkyGradient environmentSky{};
+    unsigned environmentSize = 0;
     // One repeating trilinear sampler per anisotropy level 1, 2, 4, 8, 16 (ADR 0054); levels
     // above the GPU limit or without the samplerAnisotropy feature clamp down.
     static constexpr std::size_t samplerLevels = 5;
@@ -2232,6 +2241,7 @@ struct Renderer::Impl {
         localShadowLayoutInfo.pPushConstantRanges = &localShadowRange;
         check(vkCreatePipelineLayout(device, &localShadowLayoutInfo, nullptr, &localShadowLayout),
               "create local shadow pipeline layout");
+        createImageBasedLighting();
         createLightingResources();
         VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push)};
         VkPipelineLayoutCreateInfo layout{};
@@ -2707,8 +2717,238 @@ struct Renderer::Impl {
         return result;
     }
 
+    // Uploads linear float texels (already half-packed) as a sampled image with `levels` mips
+    // and `layers` array layers (6 + cube-compatible for a cube map). `data[level]` holds every
+    // layer of that level back to back.
+    UploadedImage uploadHalfImage(std::uint32_t width, std::uint32_t height, std::uint32_t layers,
+                                  VkFormat format,
+                                  const std::vector<std::vector<std::uint16_t>> &data, bool cube) {
+        const auto levels = static_cast<std::uint32_t>(data.size());
+        VkDeviceSize total = 0;
+        for (const auto &level : data)
+            total += level.size() * sizeof(std::uint16_t);
+        UploadedImage result;
+        result.levels = levels;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        try {
+            VkBufferCreateInfo buffer{};
+            buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            buffer.size = total;
+            buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateBuffer(device, &buffer, nullptr, &staging),
+                  "create lighting texture staging buffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, staging, &requirements);
+            allocate(requirements,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     stagingMemory);
+            check(vkBindBufferMemory(device, staging, stagingMemory, 0),
+                  "bind lighting texture staging buffer");
+            void *mapped = nullptr;
+            check(vkMapMemory(device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped),
+                  "map lighting texture staging buffer");
+            std::vector<VkBufferImageCopy> copies;
+            VkDeviceSize offset = 0;
+            for (std::uint32_t level = 0; level < levels; ++level) {
+                std::memcpy(static_cast<std::uint8_t *>(mapped) + offset, data[level].data(),
+                            data[level].size() * sizeof(std::uint16_t));
+                VkBufferImageCopy copy{};
+                copy.bufferOffset = offset;
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, layers};
+                copy.imageExtent = {std::max(width >> level, 1u), std::max(height >> level, 1u), 1};
+                copies.push_back(copy);
+                offset += data[level].size() * sizeof(std::uint16_t);
+            }
+            vkUnmapMemory(device, stagingMemory);
+
+            VkImageCreateInfo image{};
+            image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            image.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+            image.imageType = VK_IMAGE_TYPE_2D;
+            image.format = format;
+            image.extent = {width, height, 1};
+            image.mipLevels = levels;
+            image.arrayLayers = layers;
+            image.samples = VK_SAMPLE_COUNT_1_BIT;
+            image.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            check(vkCreateImage(device, &image, nullptr, &result.image),
+                  "create lighting texture image");
+            vkGetImageMemoryRequirements(device, result.image, &requirements);
+            allocate(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, result.memory);
+            check(vkBindImageMemory(device, result.image, result.memory, 0),
+                  "bind lighting texture image");
+
+            VkCommandBufferAllocateInfo commandAllocation{};
+            commandAllocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            commandAllocation.commandPool = commandPool;
+            commandAllocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            commandAllocation.commandBufferCount = 1;
+            check(vkAllocateCommandBuffers(device, &commandAllocation, &commands),
+                  "allocate lighting texture upload command");
+            VkCommandBufferBeginInfo begin{};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(commands, &begin), "begin lighting texture upload");
+            VkImageMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = result.image;
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &barrier);
+            vkCmdCopyBufferToImage(commands, staging, result.image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<std::uint32_t>(copies.size()), copies.data());
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                                 1, &barrier);
+            check(vkEndCommandBuffer(commands), "end lighting texture upload");
+            VkFenceCreateInfo fenceInfo{};
+            fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            check(vkCreateFence(device, &fenceInfo, nullptr, &fence),
+                  "create lighting texture fence");
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &commands;
+            check(vkQueueSubmit(graphicsQueue, 1, &submit, fence), "submit lighting texture");
+            check(vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL),
+                  "wait for lighting texture upload");
+            vkDestroyFence(device, fence, nullptr);
+            fence = VK_NULL_HANDLE;
+            vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            commands = VK_NULL_HANDLE;
+            vkDestroyBuffer(device, staging, nullptr);
+            staging = VK_NULL_HANDLE;
+            vkFreeMemory(device, stagingMemory, nullptr);
+            stagingMemory = VK_NULL_HANDLE;
+            VkImageViewCreateInfo view{};
+            view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view.image = result.image;
+            view.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
+            view.format = format;
+            view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
+            check(vkCreateImageView(device, &view, nullptr, &result.view),
+                  "create lighting texture view");
+            return result;
+        } catch (...) {
+            if (fence) {
+                (void)vkDeviceWaitIdle(device);
+                vkDestroyFence(device, fence, nullptr);
+            }
+            if (commands)
+                vkFreeCommandBuffers(device, commandPool, 1, &commands);
+            if (staging)
+                vkDestroyBuffer(device, staging, nullptr);
+            if (stagingMemory)
+                vkFreeMemory(device, stagingMemory, nullptr);
+            destroyImage(result);
+            throw;
+        }
+    }
+
+    static std::vector<std::uint16_t> packHalves(const std::vector<float> &values) {
+        std::vector<std::uint16_t> packed(values.size());
+        std::transform(values.begin(), values.end(), packed.begin(), toHalf);
+        return packed;
+    }
+
+    // Split-sum BRDF table and its clamped linear sampler (ADR 0054); built once.
+    void createImageBasedLighting() {
+        VkSamplerCreateInfo sampling{};
+        sampling.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampling.magFilter = sampling.minFilter = VK_FILTER_LINEAR;
+        sampling.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sampling.addressModeU = sampling.addressModeV = sampling.addressModeW =
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampling.maxLod = VK_LOD_CLAMP_NONE;
+        check(vkCreateSampler(device, &sampling, nullptr, &environmentSampler),
+              "create image-based lighting sampler");
+        brdfLut = uploadHalfImage(brdfLutSize, brdfLutSize, 1, VK_FORMAT_R16G16_SFLOAT,
+                                  {packHalves(environmentBrdfLut(brdfLutSize))}, false);
+        captureEnvironment();
+    }
+
+    // Prefilters the current sky into the reflection cube at the Reflections capture size.
+    void captureEnvironment() {
+        const auto sky = reflectionGradient();
+        const auto size = quality.reflectionCaptureSize;
+        const auto start = std::chrono::steady_clock::now();
+        const auto cube = prefilterSky(sky, size);
+        std::vector<std::vector<std::uint16_t>> levels;
+        levels.reserve(cube.levels);
+        for (const auto &level : cube.mips)
+            levels.push_back(packHalves(level));
+        auto uploaded = uploadHalfImage(size, size, 6, VK_FORMAT_R16G16B16A16_SFLOAT, levels, true);
+        if (environmentCube.image) {
+            // Every frame's lighting set samples the cube; replace it only when the GPU is idle.
+            waitDeviceIdle("wait before replacing the sky reflection capture");
+            destroyImage(environmentCube);
+        }
+        environmentCube = uploaded;
+        environmentSky = sky;
+        environmentSize = size;
+        if (lightingSets[0])
+            writeEnvironmentDescriptors();
+        const auto milliseconds =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        log.info("subsystem=renderer event=sky-reflection-captured size=" + std::to_string(size) +
+                 " mips=" + std::to_string(cube.levels) +
+                 " ms=" + std::to_string(static_cast<int>(milliseconds)));
+    }
+
+    // The Sky Light's reflection source (scene::reflectionSky) as an IBL gradient.
+    SkyGradient reflectionGradient() const {
+        const auto source = scene::reflectionSky(frameLighting, lightingSetup);
+        return {{source.horizon.x, source.horizon.y, source.horizon.z},
+                {source.zenith.x, source.zenith.y, source.zenith.z},
+                {source.ground.x, source.ground.y, source.ground.z}};
+    }
+
+    void ensureEnvironment() {
+        const auto sky = reflectionGradient();
+        if (sky != environmentSky || quality.reflectionCaptureSize != environmentSize)
+            captureEnvironment();
+    }
+
+    void writeEnvironmentDescriptors() {
+        const VkDescriptorImageInfo cube{environmentSampler, environmentCube.view,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo table{environmentSampler, brdfLut.view,
+                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        for (const auto set : lightingSets) {
+            std::array<VkWriteDescriptorSet, 2> writes{};
+            for (std::uint32_t index = 0; index < writes.size(); ++index) {
+                writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[index].dstSet = set;
+                writes[index].dstBinding = 5 + index;
+                writes[index].descriptorCount = 1;
+                writes[index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            }
+            writes[0].pImageInfo = &cube;
+            writes[1].pImageInfo = &table;
+            vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(),
+                                   0, nullptr);
+        }
+    }
+
     void createLightingResources() {
-        const std::array<VkDescriptorSetLayoutBinding, 5> bindings{{
+        const std::array<VkDescriptorSetLayoutBinding, 7> bindings{{
             {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -2716,6 +2956,10 @@ struct Renderer::Impl {
             {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+             nullptr},
+            {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+             nullptr},
+            {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
              nullptr},
         }};
         VkDescriptorSetLayoutCreateInfo layout{};
@@ -2727,7 +2971,7 @@ struct Renderer::Impl {
         const std::array<VkDescriptorPoolSize, 3> sizes{{
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, static_cast<std::uint32_t>(framesInFlight)},
             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-             static_cast<std::uint32_t>(framesInFlight * 2)},
+             static_cast<std::uint32_t>(framesInFlight * 4)},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<std::uint32_t>(framesInFlight * 2)},
         }};
         VkDescriptorPoolCreateInfo pool{};
@@ -2808,6 +3052,7 @@ struct Renderer::Impl {
             vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(),
                                    0, nullptr);
         }
+        writeEnvironmentDescriptors();
     }
 
     void requestPixelReadback(float x, float y) {
@@ -3366,7 +3611,9 @@ struct Renderer::Impl {
         data.qualityParameters = {quality.reflections == ReflectionMode::SkyOnly ? 1.0f : 0.0f,
                                   quality.globalIllumination == GlobalIlluminationMode::Off ? 1.0f
                                                                                             : 0.0f,
-                                  static_cast<float>(quality.pcfRadius), 0};
+                                  static_cast<float>(quality.pcfRadius),
+                                  // w = last mip of the sky reflection cube (ADR 0054)
+                                  static_cast<float>(environmentCube.levels - 1)};
         data.horizonColor = {lit.horizonColor.x, lit.horizonColor.y, lit.horizonColor.z, 0};
         data.zenithColor = {lit.zenithColor.x, lit.zenithColor.y, lit.zenithColor.z, 0};
         const float cosPitch = std::cos(camera.pitch);
@@ -4710,6 +4957,7 @@ struct Renderer::Impl {
         // Detect/reload file revisions before recording commands. Replacing a GPU resource while a
         // frame command buffer refers to its old buffer/image would violate Vulkan lifetimes.
         prepareScenarioResources();
+        ensureEnvironment();
         auto &frame = frames[currentFrame];
         constexpr std::uint64_t timeout = 5'000'000'000ULL;
         check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, timeout), "wait for frame fence");
@@ -5127,6 +5375,11 @@ struct Renderer::Impl {
             if (pipelineLayout) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
             }
+            destroyImage(environmentCube);
+            destroyImage(brdfLut);
+            if (environmentSampler)
+                vkDestroySampler(device, environmentSampler, nullptr);
+            environmentSampler = VK_NULL_HANDLE;
             if (lightingPool)
                 vkDestroyDescriptorPool(device, lightingPool, nullptr);
             lightingPool = VK_NULL_HANDLE;

@@ -69,6 +69,12 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 5 (ADR 0054, 2026-10-10):** image-based reflections: the sky
+  gradient (or the Sky Light's source) is GGX-prefiltered on the CPU into an RGBA16F cube and
+  sampled by roughness, with a precomputed split-sum BRDF table replacing the analytic fit;
+  `sg.ReflectionQuality` High/Epic/Cinematic = 64/128/256 capture. Tests `renderer.ibl`.
+  Screenshots `screenshots/pbr-slice5-ibl-default.png`, `pbr-slice5-ibl-metal-walls.png`
+  (build-copy wall Blueprint set to polished metal, not committed).
 - **PBR materials + IBL, slice 4 (ADR 0054, 2026-10-10):** normal mapping (cotangent frame from
   derivatives for mesh UVs, whiteout triplanar for world-grid surfaces; flat-normal fallback);
   glTF importer reads the full metallic-roughness material (normal, ORM, emissive, factors,

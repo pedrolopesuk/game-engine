@@ -27,7 +27,7 @@ layout(set = 1, binding = 0, std140) uniform Lighting {
     vec4 skyAmbient;
     vec4 groundAmbient;
     // ADR 0053 quality: x = sky reflections on, y = flat ambient (Global Illumination off),
-    // z = sun shadow PCF radius in texels.
+    // z = sun shadow PCF radius in texels, w = last sky reflection mip (ADR 0054).
     vec4 qualityParameters;
     vec4 horizonColor;
     vec4 zenithColor;
@@ -80,6 +80,10 @@ layout(set = 1, binding = 3, std430) readonly buffer Clusters {
 } clusters;
 // Spot: layer = first layer. Point: layers first .. first + 5 are the faces +X -X +Y -Y +Z -Z.
 layout(set = 1, binding = 4) uniform sampler2DArray localShadowMap;
+// Image-based lighting (ADR 0054): GGX-prefiltered sky (mip = roughness * last mip, last mip in
+// qualityParameters.w) and the split-sum BRDF table (u = NoV, v = roughness).
+layout(set = 1, binding = 5) uniform samplerCube skyReflection;
+layout(set = 1, binding = 6) uniform sampler2D environmentBrdfTable;
 layout(location = 0) out vec4 color;
 
 // Visibility (1 = lit) of this fragment in one sun cascade. The receiver is pushed along its
@@ -266,14 +270,9 @@ vec3 specularGgx(vec3 normal, vec3 toEye, vec3 toLight, vec3 f0, float alpha, ve
            fresnelSchlick(f0, voH) * radiance;
 }
 
-// Split-sum environment BRDF, analytic fit (Karis / Lazarov) used until the BRDF LUT of the
-// image-based lighting slice replaces it.
+// Split-sum environment BRDF from the precomputed table (Karis).
 vec3 environmentBrdf(vec3 f0, float roughness, float noV) {
-    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
-    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
-    vec4 r = roughness * c0 + c1;
-    float a004 = min(r.x * r.x, exp2(-9.28 * noV)) * r.x + r.y;
-    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    vec2 ab = texture(environmentBrdfTable, vec2(noV, roughness)).rg;
     return f0 * ab.x + ab.y;
 }
 
@@ -421,17 +420,12 @@ void main() {
         specular += specularGgx(normal, toEye, l, f0, alpha, radiance);
     }
     diffuse += diffuseColor * localDiffuse;
-    // Ambient specular: split-sum environment BRDF over the sky gradient along the reflected
-    // view ray (ADR 0053 sky reflections), or over the ambient term when reflections are off.
-    // Specular occlusion follows the material occlusion.
+    // Ambient specular: the GGX-prefiltered sky reflection (Reflections on) or the ambient term,
+    // through the split-sum BRDF; specular occlusion follows the material occlusion.
     vec3 environment = ambient;
-    if (lighting.qualityParameters.x > 0.5) {
-        vec3 reflected = reflect(-toEye, normal);
-        float skyBlend = smoothstep(0.02, 0.78, reflected.y);
-        vec3 skyColor = reflected.y < 0.0 ? lighting.horizonColor.rgb * 0.82
-                                          : mix(lighting.horizonColor.rgb, lighting.zenithColor.rgb, skyBlend);
-        environment = mix(skyColor, ambient, roughness);
-    }
+    if (lighting.qualityParameters.x > 0.5)
+        environment = textureLod(skyReflection, reflect(-toEye, normal),
+                                 roughness * lighting.qualityParameters.w).rgb;
     specular += environment * environmentBrdf(f0, roughness, noV) * occlusion;
     color = vec4(diffuse + specular + emissive, albedo.a * opacity);
 }

@@ -113,6 +113,39 @@ inline void skyLightAmbient(const WorldLighting &world, const LightComponent &sk
              clamp(sky.lowerColor[2] * sky.intensity)};
 }
 
+// What sky reflections see (ADR 0054), matching the Sky Light's ambient source: the World
+// Settings gradient (ground = horizon haze) without a Sky Light; tinted by colour x intensity for
+// "captured scene"; the light colour above and its lower colour below for "specified colour".
+struct ReflectionSky {
+    core::Vec3 horizon;
+    core::Vec3 zenith;
+    core::Vec3 ground;
+};
+inline ReflectionSky reflectionSky(const WorldLighting &world, const LightingSetup &setup) {
+    ReflectionSky result{
+        world.horizonColor,
+        world.zenithColor,
+        {world.horizonColor.x * .82f, world.horizonColor.y * .82f, world.horizonColor.z * .82f}};
+    if (!setup.sky || !setup.sky->light)
+        return result;
+    const auto &sky = *setup.sky->light;
+    const auto scaled = [&](float value, std::size_t channel) {
+        return std::clamp(value * sky.color[channel] * sky.intensity, 0.f, 4.f);
+    };
+    if (sky.skySource == SkyLightSource::SpecifiedColor) {
+        const core::Vec3 upper{scaled(1, 0), scaled(1, 1), scaled(1, 2)};
+        result.horizon = result.zenith = upper;
+        result.ground = {std::clamp(sky.lowerColor[0] * sky.intensity, 0.f, 4.f),
+                         std::clamp(sky.lowerColor[1] * sky.intensity, 0.f, 4.f),
+                         std::clamp(sky.lowerColor[2] * sky.intensity, 0.f, 4.f)};
+        return result;
+    }
+    const auto tint = [&](const core::Vec3 &value) {
+        return core::Vec3{scaled(value.x, 0), scaled(value.y, 1), scaled(value.z, 2)};
+    };
+    return {tint(result.horizon), tint(result.zenith), tint(result.ground)};
+}
+
 // World Settings, replaced by the level's lights: the primary Directional Light sets the sun
 // direction, colour, intensity and shadow flag; a Sky Light replaces the hemispheric ambient.
 // Horizon and zenith (the sky gradient) always come from World Settings.
