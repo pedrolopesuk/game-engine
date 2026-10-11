@@ -65,6 +65,18 @@ the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved
   "Scalability" dropdown and Settings > Video Settings... edit the same `user.fpsvideo`; the sandbox
   opens an in-game menu with Esc.
 
+## Editor UI direction (2026-10-11)
+
+The owner backed out the "Studio" redesign (ADR 0061, reverted in `a013d3c`; history stays in git)
+and kept the old editor look. ADR 0062 keeps three pieces of it: the Lucide icon subset (ISC) used
+across toolbars, Outliner and Content; the viewport navigation overlay (view label, XYZ gizmo with
+snap/orbit, Zoom/Pan/Camera/Projection buttons, numpad views); and a real orthographic projection
+(`core::Camera::orthographic`, renderer, picking). Do not reintroduce the Studio palette,
+workspace tabs, area headers, Details tab strip or Studio dropdowns. Manual check pending: launch
+`build\windows-release\fps_editor.exe`, click gizmo axes (view switches to Top/Front/... Orthographic,
+second click flips side), drag the gizmo, use Zoom/Pan, add a Player Start and toggle Camera.
+`FPS_ENGINE_TEST_VIEW=top` (or front/right/ortho/camera...) applies a view on start-up.
+
 ## What exists now (showcase work, 2026-10-06 → 10-08)
 
 | Area | State | ADR |

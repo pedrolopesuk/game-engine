@@ -48,6 +48,7 @@
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
+#include "projects/fps-editor/viewport-nav.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 #include "projects/fps-editor/widget-designer-ui.hpp"
 
@@ -206,7 +207,7 @@ std::array<MoveHandle, 3> moveHandles(const fps::scene::Entity &entity,
     const float depth =
         fps::editor::dot(fps::editor::subtract(entity.transform.position, camera.position),
                          fps::editor::forward(camera));
-    const float length = 90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height;
+    const float length = 90 * fps::editor::worldPerPixel(camera, viewport, depth);
     for (std::size_t axis = 0; axis < moveAxes.size(); ++axis) {
         const auto direction =
             fps::editor::gizmoAxis(entity.transform, tool, static_cast<int>(axis), local);
@@ -462,8 +463,7 @@ void interactViewport(fps::scene::Scene &scene, fps::editor::SelectionSet &selec
                         fps::editor::forward(camera));
                     started.coordinate = *coordinate;
                     started.direction = direction;
-                    started.length =
-                        90 * 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height;
+                    started.length = 90 * fps::editor::worldPerPixel(camera, viewport, depth);
                     drag = std::move(started);
                     return;
                 }
@@ -647,7 +647,7 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
                          : fps::core::Vec3{0, 0, 5};
             const float distance = std::sqrt(fps::editor::dot(offset, offset));
             const float unit =
-                2 * std::max(1.f, distance) * std::tan(camera.verticalFov / 2) / viewport.height;
+                fps::editor::worldPerPixel(camera, viewport, std::max(1.f, distance));
             camera.position = fps::editor::add(
                 camera.position, fps::editor::add(fps::editor::scale(right, -look.x * unit),
                                                   fps::editor::scale(up, look.y * unit)));
@@ -660,6 +660,10 @@ void navigateViewport(fps::platform::Window &window, fps::core::Camera &camera,
                 fps::editor::subtract(selected->transform.position,
                                       fps::editor::scale(fps::editor::forward(camera), radius));
         }
+    } else if (overViewport && wheel != 0 && camera.orthographic) {
+        // Orthographic zoom changes the view size; dollying would not change anything.
+        camera.orthographicWidth =
+            std::clamp(camera.orthographicWidth * std::pow(.88f, wheel), .5f, 4000.f);
     } else if (overViewport && wheel != 0) {
         camera.position = fps::editor::add(
             camera.position, fps::editor::scale(fps::editor::forward(camera), wheel * .75f));
@@ -1584,6 +1588,10 @@ void loadEditorLayout(const std::filesystem::path &path,
     int surfaceSnap = 0;
     if (file >> surfaceSnap)
         settings.surfaceSnap = surfaceSnap == 1;
+    // Optional second trailing field (ADR 0062); older files keep the default (on).
+    int autoOrtho = 1;
+    if (file >> autoOrtho)
+        settings.autoOrthoOnAxisSnap = autoOrtho == 1;
 }
 
 void saveEditorLayout(const std::filesystem::path &path,
@@ -1600,7 +1608,8 @@ void saveEditorLayout(const std::filesystem::path &path,
     file << "fps-editor-layout 1\n"
          << settings.rightWidth << ' ' << settings.outlinerHeight << ' '
          << settings.expandedDockHeight << ' ' << (settings.dockExpanded ? 1 : 0) << ' '
-         << settings.bottomTab << ' ' << (settings.surfaceSnap ? 1 : 0) << '\n';
+         << settings.bottomTab << ' ' << (settings.surfaceSnap ? 1 : 0) << ' '
+         << (settings.autoOrthoOnAxisSnap ? 1 : 0) << '\n';
     file.close();
     if (!file)
         return;
@@ -1806,11 +1815,30 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (asset.type == "Image")
             return ui::Icon::Image;
         if (asset.type == "3D Model")
-            return ui::Icon::Primitive;
+            return ui::Icon::Mesh;
+        if (asset.type == "Game Object")
+            return ui::Icon::Cube;
+        if (asset.type == "Audio" || asset.type == "Sound Cue")
+            return ui::Icon::Audio;
         if (asset.type == "Navigation")
-            return ui::Icon::Scene;
+            return ui::Icon::Perspective;
         if (asset.type == "Scene")
             return ui::Icon::Scene;
+        if (asset.type == "Data Table")
+            return ui::Icon::Layers;
+        if (asset.type == "Gameplay Tags")
+            return ui::Icon::Tag;
+        if (asset.type == "Visual Script Graph" || asset.type == "Animation Graph")
+            return ui::Icon::Code;
+        if (asset.type == "Behavior Tree" || asset.type == "Blackboard")
+            return ui::Icon::Brain;
+        if (asset.type == "Widget Blueprint")
+            return ui::Icon::Palette;
+        if (asset.type == "Effect")
+            return ui::Icon::Light;
+        if (asset.type == "Physical Material" || asset.type == "Destruction Preset" ||
+            asset.type == "Player tuning" || asset.type == "Weapon tuning")
+            return ui::Icon::Settings;
         return ui::Icon::Document;
     };
     const auto statusColor = [](const fps::editor::AssetEntry &asset) -> ImU32 {
@@ -3043,8 +3071,10 @@ int main() {
         io.ConfigViewportsNoDecoration = false;
         io.ConfigDockingTransparentPayload = false;
         fps::editor::ui::loadFonts(
-            io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
-                    "Fonts");
+            io,
+            std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
+                "Fonts",
+            fps::platform::executableDirectory() / "editor-assets" / "lucide-icons.ttf");
         fps::editor::ui::applyTheme();
         // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
         ImFont *designerPreviewFont = nullptr;
@@ -3072,6 +3102,17 @@ int main() {
         auto savedAssetWindowPrefs = assetWindowsHost.prefs();
 
         fps::core::Camera camera;
+        // Viewport navigation overlay state (ADR 0062): the Camera button views through the
+        // Player Start and restores this editor camera on the way back.
+        bool viewThroughStart = false;
+        fps::core::Camera editorCameraBackup;
+        float navZoomDrag = 0;
+        fps::editor::nav::Pivot navOrbitPivot;
+        // FPS_ENGINE_TEST_VIEW=top|bottom|front|back|right|left|ortho|persp|camera: apply one
+        // view command on the first frame (screenshots and manual verification).
+        int testViewFrames = 0;
+        std::string testView =
+            SDL_getenv("FPS_ENGINE_TEST_VIEW") ? SDL_getenv("FPS_ENGINE_TEST_VIEW") : "";
         camera.position = {-13, 11, 20};
         camera.yaw = -0.56f;
         camera.pitch = -0.4f;
@@ -3902,6 +3943,28 @@ int main() {
             if (viewportWidth > 0 && viewportHeight > 0)
                 camera.verticalFov = fps::renderer::verticalFovFromHorizontal(
                     videoSettings.fieldOfView, viewportWidth / viewportHeight);
+            if (viewThroughStart && playing) {
+                camera = editorCameraBackup;
+                viewThroughStart = false;
+            }
+            if (viewThroughStart) {
+                // Lock the viewport camera to the lowest-id Player Start, at eye height.
+                const fps::scene::Entity *start = nullptr;
+                for (const auto &candidate : scene.entities())
+                    if (candidate.playerStart && (!start || candidate.id < start->id))
+                        start = &candidate;
+                if (!start) {
+                    camera = editorCameraBackup;
+                    viewThroughStart = false;
+                } else {
+                    const auto transform = scene.worldTransform(start->id);
+                    camera.orthographic = false;
+                    camera.position = {transform.position.x, transform.position.y + 1.6f,
+                                       transform.position.z};
+                    camera.yaw = transform.rotation.y;
+                    camera.pitch = 0;
+                }
+            }
             const bool mouseCaptured = window.mouseCaptured();
             // Pointer input goes to the hovered pane only; the floating Blueprint window sits
             // above the level viewport and takes the pointer while hovered.
@@ -4777,6 +4840,25 @@ int main() {
                     framed = scene.worldTransform(roots.front());
                 fps::editor::frameCamera(camera, framed, viewportWidth / viewportHeight);
             };
+            // Camera button / Numpad 0: view through the lowest-id Player Start, and back.
+            const auto toggleViewThroughStart = [&] {
+                if (viewThroughStart) {
+                    camera = editorCameraBackup;
+                    viewThroughStart = false;
+                    status = "Editor camera";
+                    return;
+                }
+                const bool hasStart =
+                    std::any_of(scene.entities().begin(), scene.entities().end(),
+                                [](const fps::scene::Entity &e) { return e.playerStart; });
+                if (!hasStart) {
+                    status = "Add a Player Start (Create > Player Start) to view through it";
+                    return;
+                }
+                editorCameraBackup = camera;
+                viewThroughStart = true;
+                status = "Viewing through the Player Start (Camera button or Numpad 0 to exit)";
+            };
             // Drop to Surface (ADR 0041): straight down onto the first visible bounds below. With
             // several actors each selection root drops on its own, lowest first, so stacked
             // actors land on the ones already dropped; one undo entry (ADR 0042).
@@ -5353,7 +5435,24 @@ int main() {
             ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::toolbar));
             ImGui::Begin("Viewport Toolbar", nullptr, chromeBar);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Perspective");
+            {
+                const float navAspectBar = viewportWidth / std::max(viewportHeight, 1.f);
+                ImGui::SetNextItemWidth(118);
+                if (ImGui::BeginCombo("##projection",
+                                      camera.orthographic ? "Orthographic" : "Perspective")) {
+                    if (ImGui::Selectable("Perspective", !camera.orthographic))
+                        fps::editor::nav::leaveOrthographic(camera, navAspectBar);
+                    if (ImGui::Selectable("Orthographic", camera.orthographic))
+                        fps::editor::nav::enterOrthographic(camera, navAspectBar);
+                    ImGui::Separator();
+                    if (ImGui::Checkbox("Axis snap switches to Orthographic",
+                                        &layoutSettings.autoOrthoOnAxisSnap))
+                        status = layoutSettings.autoOrthoOnAxisSnap
+                                     ? "Axis views now switch to Orthographic"
+                                     : "Axis views keep the current projection";
+                    ImGui::EndCombo();
+                }
+            }
             ImGui::SameLine(0, 14);
             ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
             ImGui::TextUnformatted("Lit");
@@ -5421,6 +5520,214 @@ int main() {
             ImGui::End();
             ImGui::PopStyleColor();
             ImGui::PopStyleVar(3);
+
+            // Viewport overlays (ADR 0062): view label and selection path top-left, navigation
+            // gizmo with zoom/pan/camera/projection buttons top-right. The label ignores the
+            // pointer; the gizmo window takes it, so picking never fires through the controls.
+            if (!playing && layout.viewport.width > 260 && layout.viewport.height > 200) {
+                constexpr ImGuiWindowFlags overlayFlags =
+                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar;
+                const float navAspect = viewportWidth / std::max(viewportHeight, 1.f);
+                ImGui::SetNextWindowPos({layout.viewport.x + 10, layout.viewport.y + 8},
+                                        ImGuiCond_Always);
+                ImGui::SetNextWindowSize({360, 44}, ImGuiCond_Always);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+                ImGui::Begin("Viewport View Label", nullptr,
+                             overlayFlags | ImGuiWindowFlags_NoInputs);
+                {
+                    const std::string viewName =
+                        viewThroughStart
+                            ? std::string("Player Start Camera")
+                            : std::string(fps::editor::nav::viewName(camera)) +
+                                  (camera.orthographic ? " Orthographic" : " Perspective");
+                    std::string path =
+                        "(" + std::to_string(selection.ids().size()) + ") " + sceneLabel;
+                    if (const auto *primary = scene.find(selection.primary()))
+                        path += " | " + primary->name;
+                    auto *draw = ImGui::GetWindowDrawList();
+                    const ImVec2 origin = ImGui::GetWindowPos();
+                    ImFont *font = ui::fonts().regular;
+                    const float textWidth =
+                        std::max(font->CalcTextSizeA(font->FontSize, 1e6f, 0, viewName.c_str()).x,
+                                 font->CalcTextSizeA(font->FontSize, 1e6f, 0, path.c_str()).x);
+                    // A soft dark backdrop plus a 1 px shadow keep the text readable over a
+                    // bright sky without adding chrome.
+                    draw->AddRectFilled({origin.x - 6, origin.y - 3},
+                                        {origin.x + textWidth + 8, origin.y + 38},
+                                        IM_COL32(15, 15, 15, 96), 4.f);
+                    const auto shadowed = [&](const std::string &text, float y, ImU32 col) {
+                        draw->AddText(font, font->FontSize, {origin.x + 1, origin.y + y + 1},
+                                      IM_COL32(0, 0, 0, 190), text.c_str());
+                        draw->AddText(font, font->FontSize, {origin.x, origin.y + y}, col,
+                                      text.c_str());
+                    };
+                    shadowed(viewName, 0, ui::color::textPrimary);
+                    shadowed(path, 18, ui::color::textSecondary);
+                }
+                ImGui::End();
+                ImGui::PopStyleVar();
+
+                constexpr float gizmoWidth = 104;
+                constexpr float gizmoRadius = 34;
+                constexpr float gizmoHeight = 100 + 4 * 32 + 4;
+                ImGui::SetNextWindowPos({layout.viewport.x + layout.viewport.width - gizmoWidth - 8,
+                                         layout.viewport.y + 4},
+                                        ImGuiCond_Always);
+                ImGui::SetNextWindowSize({gizmoWidth, gizmoHeight}, ImGuiCond_Always);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+                ImGui::Begin("Viewport Navigation", nullptr, overlayFlags);
+                {
+                    auto *draw = ImGui::GetWindowDrawList();
+                    const ImVec2 origin = ImGui::GetWindowPos();
+                    const ImVec2 centre{origin.x + gizmoWidth * .5f, origin.y + 50};
+                    ImGui::SetCursorScreenPos({centre.x - 46, centre.y - 46});
+                    ImGui::BeginDisabled(viewThroughStart);
+                    ImGui::InvisibleButton("##gizmo", {92, 92});
+                    ImGui::EndDisabled();
+                    const bool gizmoHovered = ImGui::IsItemHovered();
+                    const ImVec2 mouse = io.MousePos;
+                    struct GizmoEnd {
+                        int axis;
+                        bool positive;
+                        ImVec2 position;
+                        float depth;
+                    };
+                    std::array<GizmoEnd, 6> ends{};
+                    std::array<fps::editor::nav::GizmoEndHit, 6> hits{};
+                    for (int i = 0; i < 6; ++i) {
+                        const int axis = i / 2;
+                        const bool positive = i % 2 == 0;
+                        const auto projected = fps::editor::nav::projectAxis(
+                            camera, fps::editor::nav::axisVector(axis, positive));
+                        ends[i] = {axis,
+                                   positive,
+                                   {centre.x + projected.x * gizmoRadius,
+                                    centre.y - projected.y * gizmoRadius},
+                                   projected.depth};
+                        hits[i] = {ends[i].position.x, ends[i].position.y, projected.depth,
+                                   positive ? 10.f : 8.f};
+                    }
+                    const int hoveredIndex =
+                        gizmoHovered
+                            ? fps::editor::nav::hitTestGizmo(hits.data(), 6, mouse.x, mouse.y)
+                            : -1;
+                    // Draw far to near.
+                    std::array<int, 6> order{0, 1, 2, 3, 4, 5};
+                    std::sort(order.begin(), order.end(),
+                              [&](int a, int b) { return ends[a].depth > ends[b].depth; });
+                    draw->AddCircleFilled(
+                        centre, gizmoRadius + 14,
+                        gizmoHovered ? IM_COL32(21, 21, 21, 150) : IM_COL32(21, 21, 21, 90), 32);
+                    constexpr ImU32 axisColors[3]{ui::color::axisX, ui::color::axisY,
+                                                  ui::color::axisZ};
+                    constexpr const char *axisNames[3]{"X", "Y", "Z"};
+                    for (const int i : order) {
+                        const auto &end = ends[i];
+                        const ImU32 col = axisColors[end.axis];
+                        if (end.positive)
+                            draw->AddLine(centre, end.position, col, 2.f);
+                        const bool hot = i == hoveredIndex;
+                        if (end.positive) {
+                            draw->AddCircleFilled(end.position, 9.f,
+                                                  hot ? IM_COL32(255, 255, 255, 255) : col, 20);
+                            const ImVec2 textSize = ImGui::CalcTextSize(axisNames[end.axis]);
+                            draw->AddText({end.position.x - textSize.x * .5f,
+                                           end.position.y - textSize.y * .5f},
+                                          IM_COL32(20, 20, 20, 235), axisNames[end.axis]);
+                        } else {
+                            // Negative ends are hollow circles.
+                            draw->AddCircleFilled(
+                                end.position, 7.f,
+                                (col & 0x00FFFFFFu) | (hot ? 0x99000000u : 0x30000000u), 20);
+                            draw->AddCircle(end.position, 7.f, col, 20, 1.5f);
+                        }
+                    }
+                    // Drag on the gizmo orbits; a click on an axis end snaps the view to it.
+                    if (ImGui::IsItemActivated())
+                        navOrbitPivot = fps::editor::nav::pivotOf(camera);
+                    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f))
+                        fps::editor::nav::orbit(camera, io.MouseDelta.x, io.MouseDelta.y,
+                                                navOrbitPivot);
+                    if (ImGui::IsItemDeactivated() &&
+                        !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f) && hoveredIndex >= 0) {
+                        fps::editor::nav::snapToAxis(camera, ends[hoveredIndex].axis,
+                                                     ends[hoveredIndex].positive,
+                                                     layoutSettings.autoOrthoOnAxisSnap, navAspect);
+                        status = std::string("View: ") + fps::editor::nav::viewName(camera) +
+                                 (camera.orthographic ? " Orthographic" : " Perspective");
+                    }
+
+                    // Buttons: zoom (drag; click frames the selection), pan (drag), camera
+                    // (view through the Player Start) and perspective / orthographic.
+                    const float buttonX = centre.x - 14;
+                    float buttonY = origin.y + 100;
+                    const auto navButton = [&](const char *id, ui::Icon icon, const char *tooltip,
+                                               bool active, bool enabled = true) {
+                        ImGui::SetCursorScreenPos({buttonX, buttonY});
+                        draw->AddRectFilled({buttonX, buttonY}, {buttonX + 28, buttonY + 28},
+                                            IM_COL32(21, 21, 21, 170), ui::metric::rounding + 1);
+                        buttonY += 32;
+                        ImGui::BeginDisabled(!enabled);
+                        const bool clicked = ui::toolButton({.id = id,
+                                                             .icon = icon,
+                                                             .tooltip = tooltip,
+                                                             .active = active,
+                                                             .size = {28, 28},
+                                                             .iconColor = ui::color::textPrimary});
+                        ImGui::EndDisabled();
+                        return clicked;
+                    };
+                    const auto dragTracked = [&](float &distance) {
+                        if (ImGui::IsItemActive())
+                            distance += std::abs(io.MouseDelta.x) + std::abs(io.MouseDelta.y);
+                    };
+                    const bool navLocked = viewThroughStart;
+                    const bool zoomClicked = navButton(
+                        "nav-zoom", ui::Icon::ZoomIn,
+                        "Zoom: drag up/down; click to frame the selection", false, !navLocked);
+                    dragTracked(navZoomDrag);
+                    if (ImGui::IsItemActive() && !navLocked)
+                        fps::editor::nav::dolly(camera, io.MouseDelta.y);
+                    if (zoomClicked) {
+                        if (navZoomDrag < 4.f && selected != 0)
+                            frameSelection();
+                        navZoomDrag = 0;
+                    }
+                    if (!ImGui::IsItemActive() && !zoomClicked)
+                        navZoomDrag = 0;
+                    navButton("nav-pan", ui::Icon::Hand, "Pan: drag", false, !navLocked);
+                    if (ImGui::IsItemActive() && !navLocked)
+                        fps::editor::nav::pan(camera, io.MouseDelta.x, io.MouseDelta.y, 0.02f,
+                                              viewportWidth);
+                    bool hasPlayerStart = false;
+                    for (const auto &candidate : scene.entities())
+                        hasPlayerStart = hasPlayerStart || candidate.playerStart;
+                    if (navButton("nav-camera", ui::Icon::Video,
+                                  hasPlayerStart
+                                      ? (viewThroughStart ? "Back to the editor camera"
+                                                          : "View through the Player Start camera")
+                                      : "Add a Player Start to view through it",
+                                  viewThroughStart, hasPlayerStart)) {
+                        toggleViewThroughStart();
+                    }
+                    if (navButton("nav-projection",
+                                  camera.orthographic ? ui::Icon::Orthographic
+                                                      : ui::Icon::Perspective,
+                                  camera.orthographic ? "Orthographic: click for perspective"
+                                                      : "Perspective: click for orthographic",
+                                  camera.orthographic, !navLocked)) {
+                        if (camera.orthographic)
+                            fps::editor::nav::leaveOrthographic(camera, navAspect);
+                        else
+                            fps::editor::nav::enterOrthographic(camera, navAspect);
+                    }
+                }
+                ImGui::End();
+                ImGui::PopStyleVar();
+            }
 
             // Video Settings panel (ADR 0053): scalability preset and groups, resolution scale,
             // frame-rate limit, VSync, window mode and field of view; saved to user.fpsvideo.
@@ -6034,12 +6341,34 @@ int main() {
             }
             navigateViewport(
                 window, camera, viewport, navigationEntity.id != 0 ? &navigationEntity : nullptr,
-                navigation, wheel, deltaSeconds, !playing && viewportDrag.axis < 0,
+                navigation, wheel, deltaSeconds,
+                !playing && viewportDrag.axis < 0 && !viewThroughStart,
                 // An open popup (command palette, menus, dialogs) owns the pointer:
                 // its scrolling and clicks must not also drive the viewport camera.
                 pointerOverViewport && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId));
             const auto *keys = SDL_GetKeyboardState(nullptr);
             const auto pressed = [&](SDL_Scancode key) { return keys[key] && !previousKeys[key]; };
+            if (testViewFrames > 0 || !testView.empty())
+                ++testViewFrames;
+            if (!testView.empty() && !playing && testViewFrames > 30) {
+                const float viewAspect = viewportWidth / std::max(viewportHeight, 1.f);
+                namespace nav = fps::editor::nav;
+                if (testView == "ortho")
+                    nav::enterOrthographic(camera, viewAspect);
+                else if (testView == "persp")
+                    nav::leaveOrthographic(camera, viewAspect);
+                else if (testView == "camera")
+                    toggleViewThroughStart();
+                else {
+                    const std::pair<const char *, std::pair<int, bool>> views[]{
+                        {"top", {1, true}},   {"bottom", {1, false}}, {"front", {2, true}},
+                        {"back", {2, false}}, {"right", {0, true}},   {"left", {0, false}}};
+                    for (const auto &[name, axis] : views)
+                        if (testView == name)
+                            nav::alignView(camera, axis.first, axis.second, true, viewAspect);
+                }
+                testView.clear();
+            }
             if (playing && pressed(SDL_SCANCODE_F9))
                 togglePause();
             if (!playing && (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]) &&
@@ -6077,6 +6406,30 @@ int main() {
                     !keys[SDL_SCANCODE_RALT] && !keys[SDL_SCANCODE_LCTRL] &&
                     !keys[SDL_SCANCODE_RCTRL] && navigationSystem)
                     showNavigation = !showNavigation;
+                // Numpad views (ADR 0062), as in other DCC tools: 1 front, 3 right, 7 top
+                // (Ctrl = the opposite side), 5 perspective / orthographic, 0 Player Start.
+                {
+                    const bool ctrlHeld = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+                    const float viewAspect = viewportWidth / std::max(viewportHeight, 1.f);
+                    const std::array<std::pair<SDL_Scancode, int>, 3> axisKeys{
+                        {{SDL_SCANCODE_KP_1, 2}, {SDL_SCANCODE_KP_3, 0}, {SDL_SCANCODE_KP_7, 1}}};
+                    for (const auto &[key, axis] : axisKeys)
+                        if (pressed(key) && !viewThroughStart) {
+                            fps::editor::nav::alignView(camera, axis, !ctrlHeld,
+                                                        layoutSettings.autoOrthoOnAxisSnap,
+                                                        viewAspect);
+                            status = std::string("View: ") + fps::editor::nav::viewName(camera) +
+                                     (camera.orthographic ? " Orthographic" : " Perspective");
+                        }
+                    if (pressed(SDL_SCANCODE_KP_5) && !viewThroughStart) {
+                        if (camera.orthographic)
+                            fps::editor::nav::leaveOrthographic(camera, viewAspect);
+                        else
+                            fps::editor::nav::enterOrthographic(camera, viewAspect);
+                    }
+                    if (pressed(SDL_SCANCODE_KP_0))
+                        toggleViewThroughStart();
+                }
                 if (pressed(SDL_SCANCODE_X))
                     localSpace = !localSpace;
                 if (pressed(SDL_SCANCODE_C))

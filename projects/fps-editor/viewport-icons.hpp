@@ -132,8 +132,13 @@ inline std::vector<ViewportIcon> layoutIcons(std::span<const scene::Entity> reso
             point->x > viewport.x + viewport.width + half ||
             point->y > viewport.y + viewport.height + half)
             continue;
-        const bool hidden = depthTest && iconOccluded(camera.position, entity.transform.position,
-                                                      resolved, entity.id);
+        // Orthographic views look along parallel rays: the "eye" of this icon is straight back
+        // along the view direction, not the camera position.
+        const auto eye = camera.orthographic
+                             ? subtract(entity.transform.position, scale(ahead, depth))
+                             : camera.position;
+        const bool hidden =
+            depthTest && iconOccluded(eye, entity.transform.position, resolved, entity.id);
         icons.push_back({entity.id, *kind, *point, depth, half, hidden});
     }
     std::stable_sort(icons.begin(), icons.end(),

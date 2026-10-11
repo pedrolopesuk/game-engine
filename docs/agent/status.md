@@ -1,5 +1,18 @@
 # Current implementation status
 
+## Editor icons, viewport navigation and orthographic view (ADR 0062, 2026-10-11)
+
+After the owner reverted the Studio redesign (ADR 0061), the old editor look stays and three pieces
+return: the Lucide icon subset (ISC; toolbar, rail, Outliner type icons, Content file-type icons),
+the viewport navigation overlay (view label and selection path, XYZ gizmo with click-to-snap, flip
+and drag-orbit, Zoom/Pan/Camera/Projection buttons, numpad views) and a real orthographic projection
+in `core::Camera`, the renderer (cascades, clustered lights, sky, specular view vector) and editor
+picking/gizmos. Outliner eye/lock toggles were not restored. Debug CTest 56/56 (including new
+`editor.viewport-nav`, camera, cascade and light ortho checks), Release CTest and Release
+`--gpu-tests` (new ortho readback: shadow and depth/size test) pass; format and `git diff --check`
+pass. **Pending human verification:** the interactive gizmo/buttons in `fps_editor.exe` (clicks,
+drags, Camera button with a Player Start); screenshots were taken with `FPS_ENGINE_TEST_VIEW`.
+
 ## Roadmap status — 2026-10-10
 
 - **Multi-viewport asset editor windows (ADR 0060):** Blueprint editor, UI Designer and the gameplay

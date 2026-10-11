@@ -74,11 +74,24 @@ float drawOutliner(const scene::Scene &scene, std::uint64_t parent, const Select
             lastMiddle = middle;
         }
         const float textX = cursor.x + ImGui::GetFontSize() + 4;
-        ui::drawIcon(draw,
-                     entity.gameObject                                    ? ui::Icon::Document
-                     : scene::builtinShapeFromReference(entity.meshAsset) ? ui::Icon::Primitive
-                                                                          : ui::Icon::Mesh,
-                     {textX + 7, middle},
+        // Type icons (Lucide, ADR 0062): spawn marker, light kind, sound emitter, Blueprint
+        // instance, primitive or static mesh.
+        const auto entityIcon = [&] {
+            if (entity.playerStart)
+                return ui::Icon::Video;
+            if (entity.light)
+                return entity.light->type == scene::LightType::Directional ||
+                               entity.light->type == scene::LightType::Sky
+                           ? ui::Icon::Sun
+                           : ui::Icon::Light;
+            if (entity.audio)
+                return ui::Icon::Audio;
+            if (entity.gameObject)
+                return ui::Icon::Cube;
+            return scene::builtinShapeFromReference(entity.meshAsset) ? ui::Icon::Primitive
+                                                                      : ui::Icon::Mesh;
+        }();
+        ui::drawIcon(draw, entityIcon, {textX + 7, middle},
                      isPrimary    ? ui::color::accent
                      : isSelected ? ui::color::textPrimary
                                   : ui::color::textTertiary,

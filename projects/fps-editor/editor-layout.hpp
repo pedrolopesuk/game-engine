@@ -20,6 +20,9 @@ struct EditorLayoutSettings {
     int bottomTab = 0;
     // Footer "Surface Snap" toggle (ADR 0041); optional trailing field in the layout file.
     bool surfaceSnap = false;
+    // Viewport gizmo: clicking an axis switches to orthographic like professional DCC tools
+    // (ADR 0062); optional second trailing field in the layout file.
+    bool autoOrthoOnAxisSnap = true;
 };
 
 struct EditorLayout {

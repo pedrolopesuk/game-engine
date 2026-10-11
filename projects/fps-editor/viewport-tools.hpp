@@ -216,8 +216,25 @@ inline void flyCamera(core::Camera &camera, Point look, core::Vec3 movement, flo
             add(camera.position, scale(direction, (sprint ? 12.f : 4.f) * seconds / magnitude));
 }
 
+// How far behind the pivot an orthographic editor camera sits, so geometry on both sides of the
+// pivot stays inside the near/far range (ADR 0062).
+constexpr float orthoViewDistance = 40.f;
+
+// World metres covered by one viewport pixel at view `depth` (perspective) or everywhere
+// (orthographic). Gizmo handles use it to keep a constant on-screen size.
+inline float worldPerPixel(const core::Camera &camera, Viewport viewport, float depth) {
+    if (camera.orthographic)
+        return core::orthographicHeight(camera, viewport.width / viewport.height) / viewport.height;
+    return 2 * depth * std::tan(camera.verticalFov / 2) / viewport.height;
+}
+
 inline void frameCamera(core::Camera &camera, const scene::Transform &transform, float aspect) {
     const float radius = std::sqrt(dot(transform.scale, transform.scale)) * .5f;
+    if (camera.orthographic) {
+        camera.orthographicWidth = std::max(1.f, 2.4f * radius * std::max(1.f, aspect));
+        camera.position = subtract(transform.position, scale(forward(camera), orthoViewDistance));
+        return;
+    }
     const float tangent = std::tan(camera.verticalFov / 2) * std::min(1.f, aspect);
     const float distance =
         std::max(1.f, radius * std::sqrt(1 + tangent * tangent) / tangent * 1.2f);
@@ -228,6 +245,14 @@ inline Ray viewportRay(const core::Camera &camera, Viewport viewport, Point poin
     const core::Vec3 right{std::cos(camera.yaw), 0, -std::sin(camera.yaw)};
     const auto f = forward(camera);
     const core::Vec3 up{-right.z * f.y, right.z * f.x - right.x * f.z, right.x * f.y};
+    if (camera.orthographic) {
+        // Parallel rays: the origin slides across the view plane, the direction stays put.
+        const float width = camera.orthographicWidth;
+        const float height = core::orthographicHeight(camera, viewport.width / viewport.height);
+        const float x = (2 * (point.x - viewport.x) / viewport.width - 1) * width * .5f;
+        const float y = (1 - 2 * (point.y - viewport.y) / viewport.height) * height * .5f;
+        return {add(camera.position, add(scale(right, x), scale(up, y))), f};
+    }
     const float tangent = std::tan(camera.verticalFov / 2);
     const float x = (2 * (point.x - viewport.x) / viewport.width - 1) * tangent * viewport.width /
                     viewport.height;

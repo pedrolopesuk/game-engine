@@ -382,6 +382,13 @@ target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_pla
     fps_character fps_audio_cues
     fps_imgui fps_input fps_video_settings fps_game_ui fps_ui SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
+add_custom_command(TARGET fps_editor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-editor/assets/lucide-icons.ttf
+        $<TARGET_FILE_DIR:fps_editor>/editor-assets/lucide-icons.ttf
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-editor/assets/LUCIDE-LICENSE.txt
+        $<TARGET_FILE_DIR:fps_editor>/editor-assets/LUCIDE-LICENSE.txt)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
 # The editor translation unit exceeds the default COFF section limit.
@@ -619,6 +626,13 @@ if(BUILD_TESTING)
     target_link_libraries(fps_editor_selection_tests PRIVATE fps_game_objects)
     fps_target_warnings(fps_editor_selection_tests)
     add_test(NAME editor.selection COMMAND fps_editor_selection_tests)
+    add_executable(fps_editor_viewport_nav_tests tests/unit/editor-viewport-nav-tests.cpp)
+    target_include_directories(fps_editor_viewport_nav_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(fps_editor_viewport_nav_tests PRIVATE fps_scene)
+    fps_target_warnings(fps_editor_viewport_nav_tests)
+    add_test(NAME editor.viewport-nav COMMAND fps_editor_viewport_nav_tests)
+    set_tests_properties(editor.viewport-nav PROPERTIES TIMEOUT 30)
     set_tests_properties(editor.selection PROPERTIES TIMEOUT 30)
     add_executable(fps_script_tests tests/unit/script-tests.cpp)
     target_link_libraries(fps_script_tests PRIVATE fps_script)
