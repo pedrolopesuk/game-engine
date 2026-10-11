@@ -1135,7 +1135,7 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
 // ---- Window ----------------------------------------------------------------------------------
 
 // Draws one designer window; returns true after a successful save so the caller can refresh the
-// Content Drawer. `open` turns false when the window is closed.
+// Content. `open` turns false when the window is closed.
 inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &services) {
     auto &document = designer.document;
     bool saved = false;

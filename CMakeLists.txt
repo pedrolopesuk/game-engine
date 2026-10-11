@@ -457,6 +457,13 @@ if(BUILD_TESTING)
     set_target_properties(fps_editor_asset_window_tests PROPERTIES CXX_EXTENSIONS OFF)
     fps_target_warnings(fps_editor_asset_window_tests)
     add_test(NAME editor.asset-windows COMMAND fps_editor_asset_window_tests)
+    add_executable(fps_editor_content_folder_tests tests/unit/editor-content-folder-tests.cpp)
+    target_include_directories(fps_editor_content_folder_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(fps_editor_content_folder_tests PRIVATE fps_asset_registry)
+    set_target_properties(fps_editor_content_folder_tests PROPERTIES CXX_EXTENSIONS OFF)
+    fps_target_warnings(fps_editor_content_folder_tests)
+    add_test(NAME editor.content-folders
+        COMMAND fps_editor_content_folder_tests "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox")
     add_executable(fps_editor_content_tests tests/unit/editor-content-tests.cpp
         projects/fps-editor/content-browser.cpp)
     target_include_directories(fps_editor_content_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

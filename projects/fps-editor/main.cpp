@@ -85,6 +85,7 @@
 
 // Last: pulls in <windows.h> on Windows.
 #include "projects/fps-editor/asset-window-host.hpp"
+#include "projects/fps-editor/content-folders.hpp"
 #include "projects/fps-editor/native-menu.hpp"
 #include "projects/fps-editor/viewport-backend.hpp"
 
@@ -880,7 +881,7 @@ bool drawCollisionFields(ColliderData &collider, float labelWidth, bool editable
 
 // Destruction settings (ADR 0048) shared by scene actors, Blueprint components and the read-only
 // inherited view: a Destruction Preset asset reference plus per-object overrides. The preset
-// (opened from the Content Drawer) owns stages, cells, structure and debris tuning.
+// (opened from the Content) owns stages, cells, structure and debris tuning.
 bool drawDestructibleFields(fps::scene::DestructibleComponent &value, float labelWidth,
                             bool editable, const fps::editor::DestructibleMixed *mixed = nullptr) {
     namespace ui = fps::editor::ui;
@@ -1522,6 +1523,12 @@ std::filesystem::path assetWindowPrefsFile() {
     return path;
 }
 
+std::filesystem::path contentFoldersFile() {
+    auto path = editorPreferencesFile();
+    path.replace_filename("content-folders.cfg");
+    return path;
+}
+
 fps::editor::AssetWindowPrefs loadAssetWindowPrefs(const std::filesystem::path &path) {
     std::ifstream file(path);
     const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -1702,6 +1709,37 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     namespace ui = fps::editor::ui;
     static int kindFilter = 0;
     static int validationFilter = 0;
+    // Folder tree state (ADR 0060 follow-up): expanded folders persist, folder dialogs are shared
+    // by the toolbar button and the folder context menus.
+    static std::set<std::string> expandedFolders;
+    static bool expandedLoaded = false;
+    static bool expandedDirty = false;
+    static std::vector<std::string> folderCache;
+    static std::size_t folderCacheSource = static_cast<std::size_t>(-1);
+    static int folderCacheAge = 1 << 20;
+    static int folderDialogMode = 0; // 1 create, 2 rename
+    static bool openFolderDialogPopup = false;
+    static std::string folderDialogParent, folderDialogTarget, folderDialogError;
+    static std::array<char, 80> folderDialogName{};
+    if (!expandedLoaded) {
+        expandedLoaded = true;
+        std::ifstream stateFile(contentFoldersFile());
+        const std::string stateText{std::istreambuf_iterator<char>(stateFile),
+                                    std::istreambuf_iterator<char>()};
+        expandedFolders = fps::editor::parseExpandedFolders(stateText);
+    }
+    const auto requestFolderDialog = [&](int mode, const std::string &parent,
+                                         const std::string &target) {
+        folderDialogMode = mode;
+        folderDialogParent = parent;
+        folderDialogTarget = target;
+        folderDialogError.clear();
+        folderDialogName.fill('\0');
+        if (mode == 2)
+            std::snprintf(folderDialogName.data(), folderDialogName.size(), "%s",
+                          std::filesystem::path(target).filename().string().c_str());
+        openFolderDialogPopup = true;
+    };
     const auto inFolder = [&](const fps::editor::AssetEntry &entry) {
         const bool inCollection = !collections || selectedCollection.empty() ||
                                   std::find(collections->members(selectedCollection).begin(),
@@ -1875,7 +1913,13 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         ImGui::EndPopup();
     }
     ImGui::SameLine();
+    ImGui::BeginDisabled(selectedSource != 0);
+    if (ImGui::Button("New Folder", {0, 28}))
+        requestFolderDialog(1, selectedFolder, {});
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     if (collections) {
+        ImGui::SetNextItemWidth(120);
         if (ImGui::BeginCombo("##asset-collection", selectedCollection.empty()
                                                         ? "Collections"
                                                         : selectedCollection.c_str())) {
@@ -1949,23 +1993,45 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         }
     }
     {
+        // Right cluster (item count, search, filters) is laid out from the right edge in screen
+        // space and degrades in order: drop the count, narrow the search, hide the filters. It
+        // never overlaps the breadcrumb on its left, at any width.
         char count[48];
         std::snprintf(count, sizeof(count), "%zu of %zu items", static_cast<std::size_t>(visible),
                       browser.entries().size());
-        constexpr float searchWidth = 240;
+        constexpr float gap = 8, kindWidth = 104, stateWidth = 100, searchMax = 240, searchMin = 96;
+        const float rowY = ImGui::GetItemRectMin().y;
+        const float leftEnd = ImGui::GetItemRectMax().x + 16;
+        const float rightEdge = panelOrigin.x + panelSize.x - 10;
+        const float available = std::max(0.f, rightEdge - leftEnd);
         const float countWidth = ImGui::CalcTextSize(count).x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12, ImGui::GetCursorPosX() +
-                                                                  (panelOrigin.x + panelSize.x) -
-                                                                  ImGui::GetCursorScreenPos().x -
-                                                                  searchWidth - countWidth - 24));
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%s", count);
-        ImGui::SameLine(0, 12);
+        bool showKind = true, showState = true, showCount = true;
+        float searchWidth = searchMax;
+        const auto needed = [&] {
+            return searchWidth + (showCount ? countWidth + gap : 0.f) +
+                   (showKind ? kindWidth + gap : 0.f) + (showState ? stateWidth + gap : 0.f);
+        };
+        if (needed() > available)
+            showCount = false;
+        if (needed() > available)
+            searchWidth = std::max(searchMin, searchWidth - (needed() - available));
+        if (needed() > available)
+            showState = false;
+        if (needed() > available)
+            showKind = false;
+        searchWidth = std::clamp(searchWidth, 40.f, std::max(40.f, available));
+        ImGui::SetCursorScreenPos({std::max(leftEnd, rightEdge - needed()), rowY});
+        if (showCount) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", count);
+            ImGui::SameLine(0, gap);
+        }
         ImGui::SetNextItemWidth(searchWidth);
         if (ImGui::InputTextWithHint("##asset-search", "Search assets", filter.InputBuf,
                                      IM_ARRAYSIZE(filter.InputBuf)))
             filter.Build();
-        ImGui::SameLine();
+        if (!showCount)
+            ImGui::SetItemTooltip("%s", count);
         constexpr const char *kindNames[]{"All kinds",
                                           "Images",
                                           "Meshes",
@@ -1979,12 +2045,17 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
                                           "Effects",
                                           "Sound Cues",
                                           "Destruction Presets"};
-        ImGui::SetNextItemWidth(104);
-        ImGui::Combo("##asset-kind", &kindFilter, kindNames, IM_ARRAYSIZE(kindNames));
-        ImGui::SameLine();
+        if (showKind) {
+            ImGui::SameLine(0, gap);
+            ImGui::SetNextItemWidth(kindWidth);
+            ImGui::Combo("##asset-kind", &kindFilter, kindNames, IM_ARRAYSIZE(kindNames));
+        }
         constexpr const char *stateNames[]{"All states", "Ready", "Unchecked", "Invalid", "Stale"};
-        ImGui::SetNextItemWidth(100);
-        ImGui::Combo("##asset-state", &validationFilter, stateNames, IM_ARRAYSIZE(stateNames));
+        if (showState) {
+            ImGui::SameLine(0, gap);
+            ImGui::SetNextItemWidth(stateWidth);
+            ImGui::Combo("##asset-state", &validationFilter, stateNames, IM_ARRAYSIZE(stateNames));
+        }
     }
     ImGui::PopStyleVar(2);
 
@@ -2032,6 +2103,63 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     ImGui::TextDisabled("SOURCES");
     ImGui::PopFont();
     ImGui::Dummy({0, 4});
+    const bool editableSource = selectedSource == 0;
+    const auto dropOnFolder = [&](const std::string &folder) {
+        if (!ImGui::BeginDragDropTarget())
+            return;
+        if (const auto *payload = ImGui::AcceptDragDropPayload("FPS_ASSET_REF")) {
+            const std::string identity(static_cast<const char *>(payload->Data));
+            const auto colon = identity.find(':');
+            if (colon != std::string::npos && identity.substr(0, colon) == "0" && editableSource) {
+                try {
+                    const auto moved = fps::editor::moveAssetToFolder(
+                        identity.substr(colon + 1), folder,
+                        [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+                            browser.renameMove(from, to);
+                        });
+                    folderCacheAge = 1 << 20;
+                    if (!moved.empty()) {
+                        selectedPath = "0:" + moved.generic_string();
+                        status = "Moved " + identity.substr(colon + 1) + " to " +
+                                 moved.generic_string() + " (references updated)";
+                    }
+                } catch (const std::exception &error) {
+                    status = std::string("Move failed: ") + error.what();
+                }
+            } else {
+                status = "Only project assets can be moved between folders";
+            }
+        }
+        ImGui::EndDragDropTarget();
+    };
+    const auto folderMenu = [&](const std::string &folder) {
+        if (!editableSource || !ImGui::BeginPopupContextItem("folder-context"))
+            return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        if (ImGui::MenuItem("New Folder"))
+            requestFolderDialog(1, folder, {});
+        const bool empty =
+            !folder.empty() && fps::editor::folderIsEmpty(browser.sourcePath(0), folder);
+        if (ImGui::MenuItem("Rename", nullptr, false, empty))
+            requestFolderDialog(2, {}, folder);
+        if (ImGui::MenuItem("Delete", nullptr, false, empty)) {
+            try {
+                fps::editor::deleteEmptyFolder(browser.sourcePath(0), folder);
+                if (selectedFolder == folder)
+                    selectedFolder.clear();
+                expandedFolders.erase(folder);
+                expandedDirty = true;
+                folderCacheAge = 1 << 20;
+                status = "Deleted folder " + folder;
+            } catch (const std::exception &error) {
+                status = std::string("Delete failed: ") + error.what();
+            }
+        }
+        if (!empty && !folder.empty())
+            ImGui::TextDisabled("Only empty folders can be renamed or deleted");
+        ImGui::EndPopup();
+    };
     for (std::size_t source = 0; source < browser.sourceCount(); ++source) {
         const auto id = "##source-" + std::to_string(source);
         if (sourceRow(id.c_str(), browser.sourceName(source), ui::Icon::Folder, 0,
@@ -2039,6 +2167,13 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             selectedSource = source;
             selectedFolder.clear();
             selectedPath.clear();
+        }
+        if (source == 0) {
+            // The assets root accepts dropped assets and offers New Folder.
+            dropOnFolder({});
+            ImGui::PushID("folder-root");
+            folderMenu({});
+            ImGui::PopID();
         }
         if (source != 0 && ImGui::BeginPopupContextItem("linked-source-context")) {
             if (ImGui::IsKeyPressed(ImGuiKey_Escape))
@@ -2057,30 +2192,131 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         }
         if (source != selectedSource)
             continue;
-        std::set<std::string> folders;
-        for (const auto &entry : browser.entries()) {
-            if (entry.source != selectedSource)
-                continue;
-            auto parent = entry.relativePath.parent_path();
-            while (!parent.empty()) {
-                folders.insert(parent.generic_string());
-                parent = parent.parent_path();
+        // Real folders (empty ones included) merged with folders implied by asset paths.
+        if (folderCacheSource != selectedSource || ++folderCacheAge > 45) {
+            folderCacheSource = selectedSource;
+            folderCacheAge = 0;
+            std::set<std::string> merged;
+            for (const auto &folder : fps::editor::listFolders(browser.sourcePath(selectedSource)))
+                merged.insert(folder);
+            for (const auto &entry : browser.entries()) {
+                if (entry.source != selectedSource)
+                    continue;
+                for (auto parent = entry.relativePath.parent_path(); !parent.empty();
+                     parent = parent.parent_path())
+                    merged.insert(parent.generic_string());
             }
+            folderCache.assign(merged.begin(), merged.end());
         }
-        for (const auto &folder : folders) {
-            const std::filesystem::path path(folder);
-            const float indent = static_cast<float>(std::distance(path.begin(), path.end())) * 14;
-            const auto folderId = "##folder-" + folder;
-            if (sourceRow(folderId.c_str(), path.filename().string(), ui::Icon::Folder, indent,
-                          selectedFolder == folder)) {
-                selectedFolder = folder;
+        for (const auto &row :
+             fps::editor::visibleFolderRows(folderCache, expandedFolders, selectedFolder)) {
+            constexpr float rowHeight = 26;
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            const float indent = static_cast<float>(row.depth) * 14;
+            const auto folderId = "##folder-" + row.path;
+            const bool clicked = ImGui::InvisibleButton(folderId.c_str(), {width, rowHeight});
+            const bool hovered = ImGui::IsItemHovered();
+            const bool current = selectedFolder == row.path;
+            const ImVec2 arrowCenter{at.x + 12 + indent, at.y + rowHeight * .5f};
+            const bool onArrow = clicked && row.hasChildren &&
+                                 std::abs(ImGui::GetIO().MousePos.x - arrowCenter.x) <= 9;
+            dropOnFolder(row.path);
+            ImGui::PushID(row.path.c_str());
+            folderMenu(row.path);
+            ImGui::PopID();
+            auto *draw = ImGui::GetWindowDrawList();
+            if (current || hovered)
+                draw->AddRectFilled(at, {at.x + width, at.y + rowHeight},
+                                    current ? ui::color::selected : ui::color::hover);
+            if (row.hasChildren)
+                ui::drawIcon(draw, row.expanded ? ui::Icon::ChevronDown : ui::Icon::ChevronRight,
+                             arrowCenter, ui::color::textTertiary, 10);
+            ui::drawIcon(draw, ui::Icon::Folder, {at.x + 30 + indent, at.y + rowHeight * .5f},
+                         current ? ui::color::textPrimary : IM_COL32(214, 180, 96, 255), 15);
+            draw->AddText({at.x + 44 + indent, at.y + (rowHeight - ImGui::GetFontSize()) * .5f},
+                          current ? ui::color::textPrimary : ui::color::textSecondary,
+                          row.name.c_str());
+            if (onArrow) {
+                if (!expandedFolders.erase(row.path))
+                    expandedFolders.insert(row.path);
+                expandedDirty = true;
+            } else if (clicked) {
+                selectedFolder = row.path;
                 selectedPath.clear();
+                if (row.hasChildren && !row.expanded) {
+                    expandedFolders.insert(row.path);
+                    expandedDirty = true;
+                }
             }
         }
     }
     ImGui::PopStyleVar();
     ImGui::EndChild();
     ImGui::PopStyleVar();
+    if (expandedDirty && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        expandedDirty = false;
+        std::error_code ignored;
+        std::filesystem::create_directories(contentFoldersFile().parent_path(), ignored);
+        std::ofstream stateFile(contentFoldersFile(), std::ios::trunc);
+        stateFile << fps::editor::serializeExpandedFolders(expandedFolders);
+    }
+    if (openFolderDialogPopup) {
+        ImGui::OpenPopup("Folder Name##content-folder");
+        openFolderDialogPopup = false;
+    }
+    if (ImGui::BeginPopupModal("Folder Name##content-folder", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(folderDialogMode == 1
+                                   ? (folderDialogParent.empty()
+                                          ? "New folder in the assets root"
+                                          : ("New folder in " + folderDialogParent).c_str())
+                                   : ("Rename " + folderDialogTarget).c_str());
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
+        const bool submitted =
+            ImGui::InputText("##folder-name", folderDialogName.data(), folderDialogName.size(),
+                             ImGuiInputTextFlags_EnterReturnsTrue);
+        const auto problem = fps::editor::folderNameProblem(folderDialogName.data());
+        if (!folderDialogError.empty() || (!problem.empty() && folderDialogName[0] != '\0')) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
+            ImGui::TextUnformatted(folderDialogError.empty() ? problem.c_str()
+                                                             : folderDialogError.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::BeginDisabled(!problem.empty());
+        if (ImGui::Button("OK", {90, 0}) || (submitted && problem.empty())) {
+            try {
+                if (folderDialogMode == 1) {
+                    const auto created = fps::editor::createContentFolder(
+                        browser.sourcePath(0), folderDialogParent, folderDialogName.data());
+                    selectedFolder = created.generic_string();
+                    if (!folderDialogParent.empty())
+                        expandedFolders.insert(folderDialogParent);
+                    expandedDirty = true;
+                    status = "Created folder " + created.generic_string();
+                } else {
+                    const auto renamed = fps::editor::renameEmptyFolder(
+                        browser.sourcePath(0), folderDialogTarget, folderDialogName.data());
+                    if (selectedFolder == folderDialogTarget)
+                        selectedFolder = renamed.generic_string();
+                    status = "Renamed folder to " + renamed.generic_string();
+                }
+                folderCacheAge = 1 << 20;
+                folderDialogMode = 0;
+                ImGui::CloseCurrentPopup();
+            } catch (const std::exception &error) {
+                folderDialogError = error.what();
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {90, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            folderDialogMode = 0;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 
     // Grid: square cards, thumbnail well, type stripe, name, type and status.
     ImGui::SetCursorScreenPos({panelOrigin.x + sourcesWidth, bodyTop});
@@ -3243,7 +3479,7 @@ int main() {
                     "new Blueprint must be saved as .fpsobj under the project asset root");
             if (std::filesystem::exists(absolute))
                 throw std::runtime_error(
-                    "Blueprint already exists; select it in Content Drawer to open it");
+                    "Blueprint already exists; select it in Content to open it");
             auto relative = absolute.lexically_relative(root);
             auto name = absolute.stem().string();
             if (name.empty())
@@ -3636,7 +3872,21 @@ int main() {
             const auto pointerPane =
                 fps::editor::routeEditorPointer(blueprintDocument.open, layout.viewport,
                                                 blueprintHostRect, io.MousePos.x, io.MousePos.y);
-            const bool pointerOverViewport = pointerPane == fps::editor::EditorPointerPane::Level;
+            // ImGui's hover state from the last frame decides whether an editor window (panel,
+            // popup, floating editor) owns the pointer; the drop-target overlay is not UI.
+            const ImGuiContext &uiContext = *ImGui::GetCurrentContext();
+            const ImGuiWindow *hoveredUi =
+                uiContext.HoveredWindow ? uiContext.HoveredWindow->RootWindow : nullptr;
+            const auto isViewportOverlay = [](const ImGuiWindow *uiWindow) {
+                return uiWindow && std::strcmp(uiWindow->Name, "Viewport model drop target") == 0;
+            };
+            const bool uiItemActive = uiContext.ActiveId != 0 && uiContext.ActiveIdWindow &&
+                                      !isViewportOverlay(uiContext.ActiveIdWindow->RootWindow);
+            const fps::editor::PointerContext pointerContext{
+                viewportBackend.hoveredWindow() == fps::platform::mainWindowId,
+                hoveredUi && !isViewportOverlay(hoveredUi), uiItemActive};
+            const bool pointerOverViewport =
+                fps::editor::viewportTakesPointer(pointerPane, pointerContext);
             const bool pointerOverBlueprint =
                 pointerPane == fps::editor::EditorPointerPane::Blueprint;
             const bool gameHasInput = playing && !paused && (mouseCaptured || pointerOverViewport);
@@ -4409,9 +4659,9 @@ int main() {
                     consoleLines.push_back(status);
                 } else if (command == "content") {
                     toggleAssetBrowser();
-                    consoleLines.push_back(
-                        "Content Drawer " +
-                        std::string(layoutSettings.dockExpanded ? "opened" : "collapsed"));
+                    consoleLines.push_back("Content " + std::string(layoutSettings.dockExpanded
+                                                                        ? "opened"
+                                                                        : "collapsed"));
                 } else {
                     consoleLines.push_back("Unknown command or command unavailable in this mode: " +
                                            command);
@@ -5125,12 +5375,15 @@ int main() {
             // Video Settings panel (ADR 0053): scalability preset and groups, resolution scale,
             // frame-rate limit, VSync, window mode and field of view; saved to user.fpsvideo.
             if (showVideoSettings) {
-                ImGui::SetNextWindowPos({layout.viewport.x + 16, layout.viewport.y + 8},
-                                        ImGuiCond_FirstUseEver);
-                ImGui::SetNextWindowSize({520, std::max(240.f, layout.viewport.height - 16)},
-                                         ImGuiCond_FirstUseEver);
+                // Same OS-window host as the asset editors (ADR 0060).
+                assetWindowsHost.prepare("settings:video",
+                                         {520, std::max(240.f, layout.viewport.height - 16)},
+                                         {layout.viewport.x + 16, layout.viewport.y + 8});
                 ImGui::SetNextWindowSizeConstraints({420, 200}, {760, FLT_MAX});
-                if (ImGui::Begin("Video Settings", &showVideoSettings)) {
+                const bool videoVisible =
+                    ImGui::Begin("Video Settings - Settings", &showVideoSettings);
+                assetWindowsHost.record("settings:video");
+                if (videoVisible) {
                     auto next = videoSettings;
                     const auto levelCombo = [&](const char *label,
                                                 fps::renderer::QualityLevel &level) {
@@ -5472,7 +5725,7 @@ int main() {
                                 }
                             ImGui::EndMenu();
                         }
-                        if (ImGui::MenuItem("Show Blueprint in Content Drawer")) {
+                        if (ImGui::MenuItem("Show Blueprint in Content")) {
                             selectedAsset = "0:" + blueprint;
                             layoutSettings.bottomTab = 0;
                             layoutSettings.dockExpanded = true;
@@ -7964,8 +8217,7 @@ int main() {
                         ui::color::border);
             }
             ImGui::SetCursorPos({4, 0});
-            constexpr const char *dockTabs[]{"Content Drawer", "Output Log", "Console",
-                                             "Diagnostics"};
+            constexpr const char *dockTabs[]{"Content", "Output Log", "Console", "Diagnostics"};
             for (int tab = 0; tab < 4; ++tab) {
                 if (tab != 0)
                     ImGui::SameLine();
@@ -7997,7 +8249,7 @@ int main() {
             ImGui::PopStyleVar();
             if (layoutSettings.dockExpanded) {
                 ImGui::SetCursorPos({0, ui::metric::dockTab});
-                // The Content Drawer lays out its own full-bleed panes; other tabs get padding.
+                // The Content lays out its own full-bleed panes; other tabs get padding.
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                                     layoutSettings.bottomTab == 0 && !playing ? ImVec2{0, 0}
                                                                               : ImVec2{8, 6});

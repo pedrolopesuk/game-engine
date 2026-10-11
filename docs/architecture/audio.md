@@ -77,7 +77,7 @@ handles/cursors are never written to `.fpsobj` or `.fps` files.
 The starter arena includes an original `signal-loop.wav` positional emitter at `(5,0,0)` with a 1–18 m
 attenuation range. The player fires `rifle-shot.wav` through an application-level mapping from
 `CombatEvents.shots` to `playOneShot`; Combat itself has no audio dependency. The editor uses the same
-runtime audio controls during Play/Pause/Resume/Stop. Content Drawer validation reports WAV metadata
+runtime audio controls during Play/Pause/Resume/Stop. Content validation reports WAV metadata
 and ResourceManager failures; the Blueprint Inspector edits the typed emitter properties.
 
 ## Deferred and known limits

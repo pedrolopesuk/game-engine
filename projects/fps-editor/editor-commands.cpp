@@ -67,7 +67,7 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuCreateSpotLight, "Light: Spot", {}, "Create"});
     commands.add({MenuCreateSkyLight, "Light: Sky Light", {}, "Create"});
     commands.add({MenuCreateSoundEmitter, "Audio: Sound Emitter", {}, "Create"});
-    commands.add({MenuContentDrawer, "Content Drawer", "Ctrl+Space", "View"});
+    commands.add({MenuContentDrawer, "Content", "Ctrl+Space", "View"});
     commands.add({MenuBottomDock, "Toggle Bottom Dock", {}, "View"});
     commands.add({MenuCollision, "Collision Overlay", {}, "View"});
     commands.add({MenuShowIcons, "Show Icons", {}, "View"});

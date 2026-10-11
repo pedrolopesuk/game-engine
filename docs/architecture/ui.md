@@ -31,7 +31,7 @@ Layout is computed in layout units; the DPI scale is `min(width/designWidth, hei
 
 ## Build a menu, step by step (the Unreal workflow)
 
-1. **Create it.** Content Drawer > Create > User Interface > Widget Blueprint. It opens in the
+1. **Create it.** Content > Create > User Interface > Widget Blueprint. It opens in the
    UI Designer (double-click any `.fpsui` later). The root is a Canvas Panel.
 2. **Lay it out.** Drag *Border* from the Palette onto the canvas; in Details set Anchors preset
    *Center*, Offsets width/height and Alignment `0.5 0.5` (the anchor preset menu keeps the

@@ -73,13 +73,13 @@ No door, pickup or vehicle component is implied by this closed set.
 ## M4.3 editor authoring workflow
 
 The existing editor owns a typed `BlueprintDocument` while editing; this is UI document state, not a
-parallel runtime resource model. The Content Drawer creates and opens `.fpsobj` files, and save uses
+parallel runtime resource model. The Content creates and opens `.fpsobj` files, and save uses
 `saveGameObjectBlueprint` followed by ResourceManager reload/resolution. The Blueprint Inspector edits
 only the closed Mesh/Collider/Weapon variant alternatives. Adding/removing one of these is safe because
 the vector is validated for duplicate component types and the Blueprint document history stores typed
 snapshots; no reflection, property bags or component registry are involved.
 
-Instantiating from the Content Drawer creates one regular Scene entity with its own stable ID,
+Instantiating from the Content creates one regular Scene entity with its own stable ID,
 Transform, `.fpsobj` resource path and sparse supported overrides. Rendering and Play resolve that
 reference against ResourceManager, so reloading changed Blueprint defaults updates inherited values;
 scene-authored optional WeaponComponent override values remain applied. Scene v7 serialization remains

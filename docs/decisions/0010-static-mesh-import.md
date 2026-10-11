@@ -6,7 +6,7 @@
 
 ## Context
 
-The Content Drawer should browse linked source folders without making saved scenes depend on absolute
+The Content should browse linked source folders without making saved scenes depend on absolute
 source paths. Dropping a model into the viewport must create actual scene geometry and a usable actor.
 The renderer consumes engine-owned TRS and indexed vertices; scene documents use stable entity ids.
 

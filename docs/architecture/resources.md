@@ -7,7 +7,7 @@ ResourceManager lifecycle. The first closed typed schema, `.fpstable` `BotTuning
 ## Scope and ownership
 
 `engine/resources/ResourceManager` is the project-scoped engine CPU resource cache used by the
-renderer and the Content Drawer. It owns real `Image` and `Mesh` load/reload
+renderer and the Content. It owns real `Image` and `Mesh` load/reload
 consumers. Importers in `image.cpp` and `mesh.cpp` continue to validate source formats and produce
 engine-owned values; linked folders remain explicit editor import sources. Renderer GPU images,
 descriptors and buffers remain renderer-owned and are a separate revisioned cache.

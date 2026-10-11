@@ -6,7 +6,7 @@
 
 ## Context
 
-Issue #11 extends the Content Drawer using the existing AssetRegistry, ResourceManager dependency
+Issue #11 extends the Content using the existing AssetRegistry, ResourceManager dependency
 graph, editor asset host, and command palette. A full content browser also calls for renderer-backed
 thumbnails, drag/drop, bulk operations, file watching, redirectors and specialized asset editors;
 those are not prerequisites for useful search, organization, and safe refactoring. Renderer changes

@@ -8,7 +8,7 @@
 
 Roadmap R2 issue #9 calls for a modular editor shell, a multi-document host, command discovery and
 shortcuts. `projects/fps-editor/main.cpp` currently owns window startup, menus, viewport interaction,
-scene and Blueprint editing, Content Drawer, play session, and the frame loop. Existing editor
+scene and Blueprint editing, Content, play session, and the frame loop. Existing editor
 workflows and the M3 visual system must remain stable. The editor uses Dear ImGui 1.91.9b at pinned
 commit `f5befd2d29e66809cd1110a152e375a7f1981f06`.
 
@@ -46,7 +46,7 @@ an external plugin ABI are not part of this slice.
 
 ## Consequences and remaining work
 
-Existing Scene, Blueprint, Content Drawer and Play data/save boundaries remain intact. Scene and
+Existing Scene, Blueprint, Content and Play data/save boundaries remain intact. Scene and
 Blueprint tabs can coexist and use existing independent dirty/save prompts and unified transaction
 history. Native Blueprint workflow verification has a scripted edit failure recorded below. The initial
 extraction is intentionally incremental; preferences, project/world settings,

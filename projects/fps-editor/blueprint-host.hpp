@@ -205,6 +205,23 @@ inline EditorPointerPane routeEditorPointer(bool blueprintOpen, EditorRect level
     return EditorPointerPane::Other;
 }
 
+// What is under the pointer besides the level viewport rectangle (ADR 0060). The viewport takes
+// wheel and clicks only when the pointer is over the main window itself (not a secondary OS
+// window whose desktop-relative coordinates may fall inside the viewport rectangle), no editor UI
+// window (Content, Details, a floating editor, a popup) is hovered, and no UI widget is being
+// dragged. The transparent drop-target overlay the editor lays over the viewport does not count
+// as UI.
+struct PointerContext {
+    bool overMainWindow = true;
+    bool uiWindowHovered = false;
+    bool uiItemActive = false;
+};
+
+inline bool viewportTakesPointer(EditorPointerPane pane, const PointerContext &context) {
+    return pane == EditorPointerPane::Level && context.overMainWindow && !context.uiWindowHovered &&
+           !context.uiItemActive;
+}
+
 // Esc closes the Blueprint editor only when it has focus and nothing else wants the key.
 inline bool blueprintEscapeCloses(bool open, bool hostFocused, bool popupOpen, bool textInput) {
     return open && hostFocused && !popupOpen && !textInput;

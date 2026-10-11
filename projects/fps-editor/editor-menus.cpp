@@ -41,7 +41,7 @@ std::vector<NativeMenuColumn> editorMenuColumns() {
           {0, nullptr},
           {MenuCreateSoundEmitter, "Audio: Sound &Emitter"}}},
         {"&View",
-         {{MenuContentDrawer, "&Content Drawer\tCtrl+Space"},
+         {{MenuContentDrawer, "&Content\tCtrl+Space"},
           {MenuBottomDock, "&Bottom Dock"},
           {0, nullptr},
           {MenuCollision, "C&ollision Overlay"},

@@ -25,14 +25,14 @@ are limited to 256 KiB and 1024 rows. Unknown versions/schema/columns, duplicate
 invalid floats, invalid ranges, and empty tables fail with ResourceManager diagnostics.
 
 `ResourceKind::DataTable` gives each table a stable `table://` project-relative identity and the
-existing manager lifecycle, cache, snapshots, reload, and Content Drawer resource state. The closed
+existing manager lifecycle, cache, snapshots, reload, and Content resource state. The closed
 `resources::BotTuningRow` schema is the first typed table schema, deliberately avoiding a property
 bag or dynamic type/reflection framework. The starter arena runtime selects `StarterBot` from
 `assets/bot-tuning.fpstable`, converts it to the existing validated `BotConfig`, and passes it to the
 existing Bot. Existing `bot.cfg` remains loadable as a compatibility adapter; checked-in legacy data
 formats and `.fps*` formats are unchanged.
 
-The Content Drawer shows table schema/row values read-only through its selected asset details and
+The Content shows table schema/row values read-only through its selected asset details and
 reports parse/import failures. There is no table editor, generic table authoring, arbitrary schema
 registration, data asset inheritance, cooking, or automatic migration. See ADR 0025 for the proposed
 identity/schema decisions and deferred work.

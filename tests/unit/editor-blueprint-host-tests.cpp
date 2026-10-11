@@ -75,6 +75,25 @@ void modeCycleAndLabels() {
             "split label");
 }
 
+void viewportOnlyTakesPointerWhenNothingElseDoes() {
+    const EditorRect viewport{44, 74, 1000, 600};
+    const auto level = routeEditorPointer(false, viewport, {}, 300, 300);
+    require(level == EditorPointerPane::Level, "pointer inside the viewport rect routes to Level");
+    require(viewportTakesPointer(level, {}),
+            "a free pointer over the main window drives the viewport");
+    require(!viewportTakesPointer(level, {.overMainWindow = false}),
+            "a pointer over a secondary OS window never drives the viewport");
+    require(!viewportTakesPointer(level, {.uiWindowHovered = true}),
+            "wheel/clicks inside a panel, popup or docked editor never reach the viewport");
+    require(!viewportTakesPointer(level, {.uiItemActive = true}),
+            "dragging a UI widget across the viewport does not navigate it");
+    const auto outside = routeEditorPointer(false, viewport, {}, 10, 10);
+    require(!viewportTakesPointer(outside, {}), "a pointer outside the viewport rect is not Level");
+    const auto blueprint = routeEditorPointer(true, viewport, {200, 200, 400, 300}, 300, 300);
+    require(!viewportTakesPointer(blueprint, {}),
+            "a floating Blueprint panel above the viewport owns the pointer");
+}
+
 void splitGeometry() {
     const EditorRect toolbar{44, 40, 1000, 34};
     const EditorRect viewport{44, 74, 1000, 600};
@@ -137,6 +156,7 @@ int main() {
         firstRunDefaultsToSeparateWindow();
         lastUsedModeRoundTrips();
         modeCycleAndLabels();
+        viewportOnlyTakesPointerWhenNothingElseDoes();
         splitGeometry();
         windowPlacement();
         pointerRouting();

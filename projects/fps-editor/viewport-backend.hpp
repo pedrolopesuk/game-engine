@@ -17,6 +17,7 @@
 #include <imgui.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,10 @@ class ViewportBackend {
     ImVec2 toImGui(ImVec2 desktop) const {
         return {desktop.x - origin_.x, desktop.y - origin_.y};
     }
+    // The window the pointer was over when beginFrame last polled it (nullopt: another app).
+    std::optional<platform::WindowId> hoveredWindow() const {
+        return hovered_;
+    }
     platform::Window &window() {
         return window_;
     }
@@ -89,6 +94,7 @@ class ViewportBackend {
     bool originKnown_ = false;
     std::uint32_t buttonsOwned_ = 0;
     bool capturing_ = false;
+    std::optional<platform::WindowId> hovered_;
     std::size_t secondaryCount_ = 0;
     std::uint64_t presentedFrames_ = 0;
     std::string error_;

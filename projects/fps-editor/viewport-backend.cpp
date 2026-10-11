@@ -380,6 +380,7 @@ void ViewportBackend::beginFrame(ImGuiIO &io) {
     // while one is held the OS keeps reporting the pointer outside every window (drags).
     const platform::PointerState pointer = window_.pointerState();
     const bool over = pointer.hovered.has_value();
+    hovered_ = pointer.hovered;
     constexpr std::array<std::uint32_t, 3> bits{platform::pointerLeft, platform::pointerRight,
                                                 platform::pointerMiddle};
     for (const auto bit : bits) {

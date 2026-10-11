@@ -95,6 +95,34 @@ inline AssetEditorHostMode otherAssetHostMode(AssetEditorHostMode mode) {
                                                        : AssetEditorHostMode::SeparateWindow;
 }
 
+// Which editor window an asset type opens in. Every editor is hosted by the same OS-window host
+// (AssetWindowHost) with the same Save / Discard / Cancel prompt; `None` types have no editor
+// (they are viewed, imported or edited through the Details panel).
+enum class AssetEditorHostKind {
+    None,
+    Blueprint,
+    UiDesigner,
+    GameplayAsset,
+    DataTable,
+    GameplayTags
+};
+
+inline AssetEditorHostKind assetEditorForExtension(std::string_view extension) {
+    if (extension == ".fpsobj")
+        return AssetEditorHostKind::Blueprint;
+    if (extension == ".fpsui")
+        return AssetEditorHostKind::UiDesigner;
+    if (extension == ".fpstable")
+        return AssetEditorHostKind::DataTable;
+    if (extension == ".fptags")
+        return AssetEditorHostKind::GameplayTags;
+    for (const char *gameplay : {".fpsphysmat", ".fpsfx", ".fpscue", ".fpsdestruct", ".fpssettings",
+                                 ".fpschar", ".fpsweapon", ".fpsgamemode", ".fpsmove"})
+        if (extension == gameplay)
+            return AssetEditorHostKind::GameplayAsset;
+    return AssetEditorHostKind::None;
+}
+
 // "<asset name> - <type>", e.g. "hud.fpsui - UI Designer".
 inline std::string assetWindowTitle(std::string_view assetName, std::string_view type) {
     return std::string(assetName) + " - " + std::string(type);

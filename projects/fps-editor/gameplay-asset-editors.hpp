@@ -127,7 +127,7 @@ inline bool assetPicker(const char *id, std::string &value, const char *extensio
     }
     if (ImGui::BeginDragDropTarget()) {
         if (const auto *payload = ImGui::AcceptDragDropPayload("FPS_ASSET_REF")) {
-            // Content Drawer payloads are "<source>:<relative path>"; only project assets apply.
+            // Content payloads are "<source>:<relative path>"; only project assets apply.
             std::string text(static_cast<const char *>(payload->Data));
             if (text.rfind("0:", 0) == 0 && validAssetReference(text.substr(2), extension)) {
                 value = text.substr(2);

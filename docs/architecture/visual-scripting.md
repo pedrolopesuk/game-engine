@@ -30,7 +30,7 @@ surfaced through engine logs and editor status. The starter target Blueprint ass
 `gameobjects/training-target-hit.fpsgraph`; the former sandbox-only graph consumer is removed.
 
 Blueprint Inspector adds/removes ScriptComponent and lists project `.fpsgraph` files in a validated
-picker with compile errors inline. Content Drawer recognizes stable graph resources and validates
+picker with compile errors inline. Content recognizes stable graph resources and validates
 visual-script compilation. Graph asset editors and live active-instance reload remain outside this
 slice.
 

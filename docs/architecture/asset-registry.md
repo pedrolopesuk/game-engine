@@ -15,9 +15,9 @@ Dependencies and referencers are projected from ResourceManager's existing cycle
 Validation asks the manager to load each supported resource, resolves `.fpsobj` dependencies using
 the existing GameObject resolver, checks dependency targets against the scan, and optionally invokes
 a caller-provided naming rule. The `fps_validate_assets` command provides the first headless consumer;
-the Content Drawer presents dependency/referencer lists for the selected resource.
+the Content presents dependency/referencer lists for the selected resource.
 
-The Content Drawer layers case-insensitive search (filename/path/kind/status and user tags), kind and
+The Content layers case-insensitive search (filename/path/kind/status and user tags), kind and
 validation-state filters, and user collections over the inventory. Collections and per-asset tags are
 stored in version-1 `.fps-editor-content` at the project root, outside `assets/`; unsupported future
 versions fail without replacing the loaded state. These are editor metadata, not runtime resources.

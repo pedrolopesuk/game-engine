@@ -2,7 +2,7 @@
 
 ## M3 polish: Inspector, materials, thumbnails and project/scene flow — 2026-10-05
 
-The existing Content Drawer, linked-source and cooked-mesh pipelines were retained. Bounded BMP/PNG/JPEG
+The existing Content, linked-source and cooked-mesh pipelines were retained. Bounded BMP/PNG/JPEG
 images now share the resource/import/render path; PNG/JPEG decoding uses pinned private stb_image and BMP
 continues through SDL. glTF import carries one shared opaque base-color factor and optional external
 image where supported. Asset tiles asynchronously cache 24×24 image/model previews; invalid and missing
@@ -71,13 +71,13 @@ passed Inspector history, dirty-scene Load/Exit decisions, project Create/Open, 
 Open Scene/reload, dirty-project-switch Save/Discard/Cancel, Hierarchy Parent Undo/Redo, Play-tuning
 failure/recovery/reload, Editor-tools scale/rotate/fly/pan/zoom/frame/orbit, and linked GLTF model plus
 JPEG texture drag. Inspector tests also Add/Delete actors and verify Undo/Redo through serialized scene
-files. Content Drawer captures in both configurations show actual image/model previews and valid PNG/JPEG,
+files. Content captures in both configurations show actual image/model previews and valid PNG/JPEG,
 failed BMP and unsupported FBX diagnostics. `check-format.py` and `git diff --check` pass; compiler `/W4 /WX`
 is enabled. No standalone clang-tidy/static-analyzer configuration is present.
 
 Final evidence is in `C:\Users\main\AppData\Local\Temp\opencode\`, including paired Debug/Release
 captures for hierarchy, Play tuning, editor tools, model/JPEG drag, project Create/Save-As/dirty switch,
-Inspector, unsaved handling and Content Drawer previews. The authored scenes/assets were isolated under
+Inspector, unsaved handling and Content previews. The authored scenes/assets were isolated under
 each `.png.fixture` and removed during test cleanup. `SPECIFICATION.md` §8.1 and §11.3 criteria map:
 
 | M3 criterion | Result | Evidence |
@@ -301,7 +301,7 @@ scene with targets.
 - The UI backend uses SDL mouse state and a scoped SDL→ImGui key bridge; text input covers letters,
   digits, common punctuation and shift, not full IME/dead-keys. The font atlas is ImGui's default.
 - The editor uses value copies and explicit edits; multi-select remains open. Static model import is implemented as described in the
-  current 2026-10-05 Content Drawer follow-up above.
+  current 2026-10-05 Content follow-up above.
 - Static imported geometry uses the shared checker/tint material or supported glTF base-color input;
   exact mesh collision, advanced materials and animation remain open. Image/model previews are implemented.
 

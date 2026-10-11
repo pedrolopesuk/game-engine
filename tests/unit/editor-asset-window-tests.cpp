@@ -130,6 +130,34 @@ void titlesNameTheAssetAndType() {
             "blueprint title");
 }
 
+void everyAssetTypeHasAHost() {
+    struct Row {
+        const char *extension;
+        AssetEditorHostKind host;
+    };
+    const Row rows[]{{".fpsobj", AssetEditorHostKind::Blueprint},
+                     {".fpsui", AssetEditorHostKind::UiDesigner},
+                     {".fpstable", AssetEditorHostKind::DataTable},
+                     {".fptags", AssetEditorHostKind::GameplayTags},
+                     {".fpsphysmat", AssetEditorHostKind::GameplayAsset},
+                     {".fpsfx", AssetEditorHostKind::GameplayAsset},
+                     {".fpscue", AssetEditorHostKind::GameplayAsset},
+                     {".fpsdestruct", AssetEditorHostKind::GameplayAsset},
+                     {".fpssettings", AssetEditorHostKind::GameplayAsset},
+                     {".fpschar", AssetEditorHostKind::GameplayAsset},
+                     {".fpsweapon", AssetEditorHostKind::GameplayAsset},
+                     {".fpsgamemode", AssetEditorHostKind::GameplayAsset},
+                     {".fpsmove", AssetEditorHostKind::GameplayAsset},
+                     // No editor exists for these formats: they are not in-window panels either.
+                     {".fpsinput", AssetEditorHostKind::None},
+                     {".fpsgraph", AssetEditorHostKind::None},
+                     {".fps", AssetEditorHostKind::None},
+                     {".wav", AssetEditorHostKind::None}};
+    for (const auto &row : rows)
+        require(assetEditorForExtension(row.extension) == row.host,
+                (std::string("asset type routes to its editor host: ") + row.extension).c_str());
+}
+
 } // namespace
 
 int main() {
@@ -142,6 +170,7 @@ int main() {
         firstOpenIsCentredOnThePrimaryMonitor();
         oversizedWindowsShrinkToTheirMonitor();
         titlesNameTheAssetAndType();
+        everyAssetTypeHasAHost();
     } catch (const std::exception &error) {
         std::cerr << "editor asset window test failed: " << error.what() << '\n';
         return 1;

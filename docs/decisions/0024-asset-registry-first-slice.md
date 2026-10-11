@@ -22,7 +22,7 @@ This first slice recognizes filesystem rename as removal of the old path ID plus
 path ID. It does not persist redirectors or rewrite existing references; path-based stable IDs and all
 existing `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` formats stay unchanged. Incremental refresh is
 explicit and synchronous; no OS file watcher is introduced. A headless validator command and a small
-Content Drawer reference view consume the same registry API.
+Content reference view consume the same registry API.
 
 ## Consequences and limits
 

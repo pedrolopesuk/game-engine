@@ -1,4 +1,4 @@
-# ADR 0011: Project-owned image assignment from the Content Drawer
+# ADR 0011: Project-owned image assignment from the Content
 
 - Date: 2026-10-05
 - Status: Implemented first texture-assignment slice

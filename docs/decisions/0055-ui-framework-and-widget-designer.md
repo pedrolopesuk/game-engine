@@ -100,7 +100,7 @@ workflow with nothing hardcoded.
 
 ### 6. UI Designer (editor)
 
-- Content Drawer: Create > User Interface > Widget Blueprint, double-click or context menu opens
+- Content: Create > User Interface > Widget Blueprint, double-click or context menu opens
   the Designer. Panels: Palette (drag into the Hierarchy or onto the canvas, double-click adds),
   Hierarchy (select, reorder/reparent by drag, rename, duplicate, delete, wrap), canvas preview at
   selectable resolutions with zoom, move/resize handles for Canvas Panel children, snap, arrow-key

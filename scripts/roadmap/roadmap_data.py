@@ -73,7 +73,7 @@ I("m46-nav", "M4.6 Navigation Foundation", "navigation", "p0", "R1", "foundation
   "Select/pin nav solution (Recast/Detour candidate, review under 3.1) | Nav data resource through ResourceManager | Query + follow API | Editor/runtime debug draw",
   "Dynamic navmesh, multi-agent, links, streaming, crowds (see Advanced Navigation issue)", ["m45-audible"],
   "Keep library types behind engine boundary. Navmesh as a ResourceKind with stale-input detection. Bake from scene colliders, not render meshes.",
-  "Debug visualization in Viewport; bake/rebuild action; stale-data diagnostic in Content Drawer.",
+  "Debug visualization in Viewport; bake/rebuild action; stale-data diagnostic in Content.",
   "Query, reachability, tolerance-based path following.",
   "Route-around-obstacle, unreachable rejection, versioned/stale data, follow-within-tolerance tests; visualization manually inspected.",
   "Spec M4.6 acceptance criteria met; no AI claims.",
@@ -162,7 +162,7 @@ I("asset-registry", "Asset Registry, dependency graph & validation", "content-pi
 
 I("content-browser", "Production Content Browser", "editor", "p1", "R2", "planned",
   "Search, filters, collections, thumbnails, previews, folder ops, bulk operations, drag/drop, migration, reference browsing.",
-  "Current Content Drawer lists assets and diagnostics only.",
+  "Current Content lists assets and diagnostics only.",
   "Thumbnails | Search/filter/collections | Rename/move with reference fixup | Bulk ops | Asset actions menus",
   "Specific asset editors", ["asset-registry", "editor-platform"],
   "Thumbnails use renderer offscreen path (needs render graph issue).", "This IS editor.", "None.",

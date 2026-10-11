@@ -379,7 +379,7 @@ class AssetBrowser {
         refresh();
     }
 
-    // ADR 0048 gameplay content kinds, keyed by Content Drawer type label.
+    // ADR 0048 gameplay content kinds, keyed by Content type label.
     static std::optional<resources::ResourceKind> contentKind(const std::string &type) {
         if (type == "Physical Material")
             return resources::ResourceKind::PhysicalMaterial;
