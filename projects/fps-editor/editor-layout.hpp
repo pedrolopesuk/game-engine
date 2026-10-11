@@ -22,7 +22,7 @@ struct EditorLayoutSettings {
     bool surfaceSnap = false;
     // Viewport gizmo: clicking an axis switches to orthographic like professional DCC tools
     // (ADR 0062); optional second trailing field in the layout file.
-    bool autoOrthoOnAxisSnap = true;
+    bool autoOrthoOnAxisSnap = false;
 };
 
 struct EditorLayout {

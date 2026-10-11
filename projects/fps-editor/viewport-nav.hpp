@@ -110,8 +110,8 @@ inline void lookAlong(core::Camera &camera, core::Vec3 direction) {
     const float horizontal = std::sqrt(direction.x * direction.x + direction.z * direction.z);
     if (horizontal > 1e-4f)
         camera.yaw = std::atan2(-direction.x, -direction.z);
-    else // Top / Bottom: square the view to the nearest world axis so the grid reads upright.
-        camera.yaw = std::round(camera.yaw / halfPi) * halfPi;
+    else // Top / Bottom: a fixed screen-up axis (-Z up on screen for Top) so views are canonical.
+        camera.yaw = 0;
     camera.pitch = std::clamp(std::asin(std::clamp(direction.y, -1.f, 1.f)), -halfPi, halfPi);
 }
 
@@ -251,8 +251,63 @@ inline void alignView(core::Camera &camera, int axis, bool positive, bool autoOr
     alignToAxis(camera, axis, positive);
 }
 
-// A short animated snap to an axis view. The camera keeps its camera-space offset from `focus`
-// (zero sideways offset for a pivot straight ahead), so the framed content stays put.
+// The persistent point and distance the gizmo snaps and orbits about. It follows the selection
+// centre (or the view pivot when nothing is selected) but does NOT drift between gizmo
+// operations: it is only re-derived when the camera was moved by something else since the last
+// gizmo operation (`at` is the camera as the gizmo left it).
+struct GizmoPivot {
+    bool valid = false;
+    core::Vec3 point;
+    float distance = defaultPivotDistance;
+    core::Camera at;
+};
+
+inline bool sameView(const core::Camera &a, const core::Camera &b) {
+    const auto close = [](float x, float y) { return std::abs(x - y) < 1e-4f; };
+    return a.orthographic == b.orthographic && close(a.position.x, b.position.x) &&
+           close(a.position.y, b.position.y) && close(a.position.z, b.position.z) &&
+           close(a.yaw, b.yaw) && close(a.pitch, b.pitch) &&
+           close(a.orthographicWidth, b.orthographicWidth);
+}
+
+// Re-derives the pivot when needed: the selection centre if any (distance = current distance to
+// it), else the view pivot (ground point being looked at, or a fixed distance ahead).
+inline void ensureGizmoPivot(GizmoPivot &pivot, const core::Camera &camera,
+                             const core::Vec3 *selection) {
+    if (pivot.valid && sameView(pivot.at, camera))
+        return;
+    if (selection) {
+        const core::Vec3 d{camera.position.x - selection->x, camera.position.y - selection->y,
+                           camera.position.z - selection->z};
+        pivot.point = *selection;
+        pivot.distance = std::clamp(std::sqrt(dot(d, d)), 3.f, 80.f);
+    } else {
+        const auto view = pivotOf(camera);
+        pivot.point = view.point;
+        pivot.distance = view.distance;
+    }
+    pivot.valid = true;
+    pivot.at = camera;
+}
+
+// Call after the gizmo moved the camera so the pivot is kept for the next operation.
+inline void rememberGizmoView(GizmoPivot &pivot, const core::Camera &camera) {
+    pivot.at = camera;
+}
+
+// The absolute orientation of the view from a gizmo end: +X looks along -X (Right), -X Left, +Y
+// looks down (Top), -Y up (Bottom), +Z looks along -Z (Front), -Z Back. Independent of where the
+// camera currently looks.
+inline void canonicalView(int axis, bool positive, float &yaw, float &pitch) {
+    core::Camera target;
+    const auto view = axisVector(axis, positive);
+    lookAlong(target, {-view.x, -view.y, -view.z});
+    yaw = target.yaw;
+    pitch = target.pitch;
+}
+
+// A short animated snap to an absolute axis view about a fixed pivot: the camera ends exactly at
+// `pivot - forward * distance` with the canonical orientation.
 struct SnapAnimation {
     bool active = false;
     float elapsed = 0;
@@ -260,63 +315,76 @@ struct SnapAnimation {
     float fromYaw = 0, toYaw = 0;
     float fromPitch = 0, toPitch = 0;
     core::Vec3 focus;
-    float offsetRight = 0, offsetUp = 0, offsetForward = 0;
+    float fromRight = 0, fromUp = 0, fromForward = 0;
+    float toForward = -defaultPivotDistance;
+    float targetYaw = 0, targetPitch = 0;
 };
 
 inline void startSnap(core::Camera &camera, SnapAnimation &animation, int axis, bool positive,
-                      core::Vec3 focus) {
-    core::Camera target = camera;
-    const auto view = axisVector(axis, positive);
-    lookAlong(target, {-view.x, -view.y, -view.z});
-    const core::Vec3 offset{camera.position.x - focus.x, camera.position.y - focus.y,
-                            camera.position.z - focus.z};
+                      const GizmoPivot &pivot) {
+    float yaw = 0, pitch = 0;
+    canonicalView(axis, positive, yaw, pitch);
+    const core::Vec3 offset{camera.position.x - pivot.point.x, camera.position.y - pivot.point.y,
+                            camera.position.z - pivot.point.z};
     animation.active = true;
     animation.elapsed = 0;
     animation.fromYaw = camera.yaw;
-    animation.toYaw = camera.yaw + std::remainder(target.yaw - camera.yaw, 6.2831853f);
+    animation.toYaw = camera.yaw + std::remainder(yaw - camera.yaw, 6.2831853f);
     animation.fromPitch = camera.pitch;
-    animation.toPitch = target.pitch;
-    animation.focus = focus;
-    animation.offsetRight = dot(offset, right(camera));
-    animation.offsetUp = dot(offset, up(camera));
-    animation.offsetForward = dot(offset, forward(camera));
+    animation.toPitch = pitch;
+    animation.focus = pivot.point;
+    animation.fromRight = dot(offset, right(camera));
+    animation.fromUp = dot(offset, up(camera));
+    animation.fromForward = dot(offset, forward(camera));
+    animation.toForward = -pivot.distance;
+    animation.targetYaw = yaw;
+    animation.targetPitch = pitch;
 }
 
 // Advances the animation; returns true while it is still running. Smoothstep easing; the final
-// step lands exactly on the target orientation.
+// step lands exactly on the canonical orientation and the pivot distance.
 inline bool stepSnap(core::Camera &camera, SnapAnimation &animation, float seconds) {
     if (!animation.active)
         return false;
     animation.elapsed += seconds;
     const float t = std::clamp(animation.elapsed / animation.duration, 0.f, 1.f);
     const float eased = t * t * (3.f - 2.f * t);
-    camera.yaw = animation.fromYaw + (animation.toYaw - animation.fromYaw) * eased;
-    camera.pitch = animation.fromPitch + (animation.toPitch - animation.fromPitch) * eased;
+    if (t >= 1.f) {
+        camera.yaw = animation.targetYaw;
+        camera.pitch = animation.targetPitch;
+    } else {
+        camera.yaw = animation.fromYaw + (animation.toYaw - animation.fromYaw) * eased;
+        camera.pitch = animation.fromPitch + (animation.toPitch - animation.fromPitch) * eased;
+    }
+    const float a = animation.fromRight * (1.f - eased);
+    const float b = animation.fromUp * (1.f - eased);
+    const float c = animation.fromForward + (animation.toForward - animation.fromForward) * eased;
     const auto r = right(camera);
     const auto u = up(camera);
     const auto f = forward(camera);
-    camera.position = {animation.focus.x + r.x * animation.offsetRight + u.x * animation.offsetUp +
-                           f.x * animation.offsetForward,
-                       animation.focus.y + r.y * animation.offsetRight + u.y * animation.offsetUp +
-                           f.y * animation.offsetForward,
-                       animation.focus.z + r.z * animation.offsetRight + u.z * animation.offsetUp +
-                           f.z * animation.offsetForward};
-    if (t >= 1.f) {
-        camera.yaw = std::remainder(animation.toYaw, 6.2831853f);
+    camera.position = {animation.focus.x + r.x * a + u.x * b + f.x * c,
+                       animation.focus.y + r.y * a + u.y * b + f.y * c,
+                       animation.focus.z + r.z * a + u.z * b + f.z * c};
+    if (t >= 1.f)
         animation.active = false;
-    }
     return animation.active;
 }
 
-// Gizmo click with animation: flips to the opposite end when already aligned, switches to
-// orthographic first when `autoOrtho` (same framing), then eases into the axis view.
-inline void beginSnap(core::Camera &camera, SnapAnimation &animation, int axis, bool positive,
-                      bool autoOrtho, float aspect) {
+// Gizmo click: an absolute view; clicking the end the view already looks from (the dot facing the
+// viewer) goes to the opposite view. With `autoOrtho` the projection switches to orthographic
+// first (the pivot is then re-derived, since the camera moved).
+inline void beginSnap(core::Camera &camera, SnapAnimation &animation, GizmoPivot &pivot, int axis,
+                      bool positive, bool autoOrtho, float aspect, const core::Vec3 *selection) {
+    ensureGizmoPivot(pivot, camera, selection);
     if (isAlignedTo(camera, axis, positive))
         positive = !positive;
-    if (autoOrtho && !camera.orthographic)
+    if (autoOrtho && !camera.orthographic) {
+        const auto keep = pivot.point;
         enterOrthographic(camera, aspect);
-    startSnap(camera, animation, axis, positive, pivotOf(camera).point);
+        pivot.point = keep;
+        pivot.distance = orthoPivotDistance;
+    }
+    startSnap(camera, animation, axis, positive, pivot);
 }
 
 // Gizmo click: look from the axis end; clicking the end the view already looks from flips to the

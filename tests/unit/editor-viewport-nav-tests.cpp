@@ -244,6 +244,98 @@ int main() {
         CHECK(cam.orthographicWidth >= 2 * std::sqrt(48.f) * .5f * 2.f);
     }
 
+    // Absolute gizmo views: every dot maps to a fixed view whatever the camera did before, the
+    // pivot and distance never drift across snaps, and the facing dot toggles to the opposite.
+    {
+        struct Case {
+            int axis;
+            bool positive;
+            const char *name;
+        };
+        const Case cases[]{{0, true, "Right"},   {0, false, "Left"}, {1, true, "Top"},
+                           {1, false, "Bottom"}, {2, true, "Front"}, {2, false, "Back"}};
+        const float aspect = 16.f / 9.f;
+        Camera cam;
+        cam.position = {7, 5, -9};
+        cam.yaw = 2.1f;
+        cam.pitch = -.7f;
+        nav::GizmoPivot pivot;
+        nav::SnapAnimation anim;
+        nav::ensureGizmoPivot(pivot, cam, nullptr);
+        const auto point = pivot.point;
+        const float distance = pivot.distance;
+        // A pseudo-random walk over all six dots, with free orbits in between.
+        unsigned seed = 7;
+        for (int step = 0; step < 60; ++step) {
+            seed = seed * 1103515245u + 12345u;
+            const auto &c = cases[(seed >> 16) % 6];
+            if (step % 3 == 0)
+                nav::orbitAbout(cam, static_cast<float>((seed >> 8) % 90) - 45,
+                                static_cast<float>((seed >> 4) % 60) - 30, pivot.point);
+            nav::rememberGizmoView(pivot, cam);
+            const bool wasFacing = nav::isAlignedTo(cam, c.axis, c.positive);
+            nav::beginSnap(cam, anim, pivot, c.axis, c.positive, false, aspect, nullptr);
+            while (nav::stepSnap(cam, anim, 0.05f)) {
+            }
+            nav::rememberGizmoView(pivot, cam);
+            // Lands exactly on the absolute view (or the opposite one when it was facing us).
+            const bool expectPositive = wasFacing ? !c.positive : c.positive;
+            CHECK(nav::isAlignedTo(cam, c.axis, expectPositive));
+            float yaw = 0, pitch = 0;
+            nav::canonicalView(c.axis, expectPositive, yaw, pitch);
+            CHECK(near(cam.pitch, pitch, 1e-5f) &&
+                  near(std::remainder(cam.yaw - yaw, 6.2831853f), 0, 1e-5f));
+            // The pivot point stays on the view axis at the same distance, with no drift.
+            const auto f = nav::forward(cam);
+            CHECK(near(cam.position.x + f.x * distance, point.x, 1e-3f) &&
+                  near(cam.position.y + f.y * distance, point.y, 1e-3f) &&
+                  near(cam.position.z + f.z * distance, point.z, 1e-3f));
+            CHECK(near(pivot.distance, distance, 1e-6f) && pivot.point == point);
+        }
+        // Canonical conventions.
+        nav::beginSnap(cam, anim, pivot, 1, true, false, aspect, nullptr);
+        while (nav::stepSnap(cam, anim, 0.05f)) {
+        }
+        nav::rememberGizmoView(pivot, cam);
+        CHECK(std::string(nav::viewName(cam)) == "Top" ||
+              std::string(nav::viewName(cam)) == "Bottom");
+        nav::beginSnap(cam, anim, pivot, 1, true, false, aspect, nullptr);
+        while (nav::stepSnap(cam, anim, 0.05f)) {
+        }
+        nav::rememberGizmoView(pivot, cam);
+        const auto first = std::string(nav::viewName(cam));
+        nav::beginSnap(cam, anim, pivot, 1, true, false, aspect, nullptr); // facing dot toggles
+        while (nav::stepSnap(cam, anim, 0.05f)) {
+        }
+        CHECK(first != std::string(nav::viewName(cam)));
+        // Side views keep world up on screen.
+        nav::beginSnap(cam, anim, pivot, 0, true, false, aspect, nullptr);
+        while (nav::stepSnap(cam, anim, 0.05f)) {
+        }
+        CHECK(near(nav::up(cam).y, 1.f, 1e-4f));
+        // A move by anything else (fly, pan) re-derives the pivot from the new view.
+        nav::rememberGizmoView(pivot, cam);
+        cam.position.x += 5;
+        nav::ensureGizmoPivot(pivot, cam, nullptr);
+        CHECK(!(pivot.point == point));
+        // With a selection the pivot is its centre, kept across snaps.
+        const Vec3 selection{3, 1, 3};
+        cam.position = {-6, 4, 8};
+        nav::ensureGizmoPivot(pivot, cam, &selection);
+        CHECK(pivot.point == selection);
+        const float selectionDistance = pivot.distance;
+        for (int i = 0; i < 6; ++i) {
+            nav::beginSnap(cam, anim, pivot, i / 2, i % 2 == 0, false, aspect, &selection);
+            while (nav::stepSnap(cam, anim, 0.05f)) {
+            }
+            nav::rememberGizmoView(pivot, cam);
+            CHECK(pivot.point == selection && near(pivot.distance, selectionDistance, 1e-6f));
+        }
+        // Overlapping dots: the front-most (smallest depth) one is hit.
+        const std::array<nav::GizmoEndHit, 2> stacked{{{50, 50, 0.99f, 9}, {50, 50, -0.99f, 9}}};
+        CHECK(nav::hitTestGizmo(stacked.data(), 2, 50, 50) == 1);
+    }
+
     std::cout << "Viewport navigation tests passed\n";
     return 0;
 }
