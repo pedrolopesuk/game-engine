@@ -6,6 +6,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace fps::editor::studio {
 
@@ -88,6 +90,25 @@ constexpr Palette light() {
         .activeObject = hex(0xd98a00),
         .selectedObject = hex(0xc47c00),
     };
+}
+
+enum class Theme { Dark, Light };
+
+constexpr Palette palette(Theme theme) {
+    return theme == Theme::Light ? light() : dark();
+}
+
+constexpr const char *themeName(Theme theme) {
+    return theme == Theme::Light ? "light" : "dark";
+}
+
+// Preference text: "studio-theme light". Unknown or missing values fall back to Dark.
+inline Theme parseTheme(std::string_view text) {
+    return text.find("light") != std::string_view::npos ? Theme::Light : Theme::Dark;
+}
+
+inline std::string serializeTheme(Theme theme) {
+    return std::string("studio-theme ") + themeName(theme) + "\n";
 }
 
 // Compact metrics at 1x; rows stay about 20 px, fields 4 px round, panels 6 px round.

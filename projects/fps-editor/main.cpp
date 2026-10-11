@@ -3051,7 +3051,19 @@ int main() {
             fps::platform::executableDirectory() / "starter-project" / "assets" / "fonts" /
                 "Inter.ttf",
             fps::platform::executableDirectory() / "editor-assets" / "lucide-icons.ttf");
-        fps::editor::ui::applyTheme();
+        // Editor Theme preference (Settings > Editor Theme), stored beside the layout files.
+        const auto themePath = editorLayoutFile().parent_path() / "editor-theme.txt";
+        const auto applyEditorTheme = [](fps::editor::studio::Theme theme) {
+            fps::editor::ui::color::setPalette(fps::editor::studio::palette(theme));
+            fps::editor::ui::applyTheme();
+        };
+        auto editorTheme = [&] {
+            std::ifstream in(themePath);
+            std::stringstream text;
+            text << in.rdbuf();
+            return fps::editor::studio::parseTheme(text.str());
+        }();
+        applyEditorTheme(editorTheme);
         // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
         ImFont *designerPreviewFont = nullptr;
         {
@@ -4901,6 +4913,8 @@ int main() {
             nativeMenu.setEnabled(MenuDeleteSelected, !playing && selected != 0);
             nativeMenu.setEnabled(MenuDropToSurface, !playing && selected != 0);
             nativeMenu.setChecked(MenuSurfaceSnap, layoutSettings.surfaceSnap);
+            nativeMenu.setChecked(MenuThemeDark, editorTheme == fps::editor::studio::Theme::Dark);
+            nativeMenu.setChecked(MenuThemeLight, editorTheme == fps::editor::studio::Theme::Light);
             nativeMenu.setChecked(MenuBottomDock, layoutSettings.dockExpanded);
             nativeMenu.setChecked(MenuCollision, showCollision);
             nativeMenu.setChecked(MenuShowIcons, showIcons);
@@ -5112,6 +5126,19 @@ int main() {
                     changeVideoSettings(next);
                     status = "Engine Scalability: " +
                              std::string(fps::renderer::qualityLevelName(level));
+                    break;
+                }
+                case MenuThemeDark:
+                case MenuThemeLight: {
+                    editorTheme = command == MenuThemeLight ? fps::editor::studio::Theme::Light
+                                                            : fps::editor::studio::Theme::Dark;
+                    applyEditorTheme(editorTheme);
+                    std::error_code themeError;
+                    std::filesystem::create_directories(themePath.parent_path(), themeError);
+                    std::ofstream(themePath, std::ios::trunc)
+                        << fps::editor::studio::serializeTheme(editorTheme);
+                    status =
+                        std::string("Editor theme: ") + fps::editor::studio::themeName(editorTheme);
                     break;
                 }
                 case MenuVideoSettings:
@@ -8857,9 +8884,10 @@ int main() {
                     ImGui::PushFont(ui::fonts().caption);
                     ImGui::SetCursorPos(restore);
                 }
-                char timing[48];
-                std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS", deltaSeconds * 1000,
-                              deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f);
+                char timing[64];
+                std::snprintf(timing, sizeof(timing), "%.1f ms   %.0f FPS   v%s",
+                              deltaSeconds * 1000, deltaSeconds > 0 ? 1.f / deltaSeconds : 0.f,
+                              FPS_ENGINE_VERSION);
                 ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + layout.status.width -
                                                ImGui::CalcTextSize(timing).x - 10,
                                            origin.y});

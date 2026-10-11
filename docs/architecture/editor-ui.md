@@ -102,4 +102,11 @@ animation graphs have no editor window yet; Behavior Tree/Blackboard editors do 
 
 ## Studio design system (ADR 0061)
 
-`studio-theme.hpp` holds palette (dark default, light variant), metrics and contrast helpers; `editor-style.hpp` maps them to ImGui. `workspace-layout.hpp` persists one layout per workspace tab (`editor-workspaces.txt`, version 1). Pending: area headers/editor-type switchers, split/join, Details icon tab strip, Lucide icons, 13 px body font.
+`studio-theme.hpp` holds the palette (dark default, light variant), metrics, theme preference text and
+contrast helpers; `editor-style.hpp` maps them to ImGui (`ui::color::setPalette` + `applyTheme` for
+runtime switching). Chrome primitives: `panelHeader` with an editor-type menu, `section` (chevron,
+grip, category filter), `detailTabStrip`, `workspaceTab`, `toolButton`, number fields with hover
+arrows. `workspace-layout.hpp` persists one layout (sizes, bottom tab, right-column area order) per
+workspace in `editor-workspaces.txt` (version 2; version 1 loads). `outliner-visibility.hpp` holds the
+session eye/lock state, `viewport-nav.hpp` the overlay navigation math, `details-categories.hpp` the
+Details tab mapping. Tests: `editor.studio`.

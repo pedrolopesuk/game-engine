@@ -150,4 +150,12 @@ int main() {
         CHECK(std::abs(orb.position.x - saved.x) < 1e-3f &&
               std::abs(orb.position.y - saved.y) < 1e-3f);
     }
+
+    // Theme preference text.
+    CHECK(studio::parseTheme(studio::serializeTheme(studio::Theme::Light)) == studio::Theme::Light);
+    CHECK(studio::parseTheme(studio::serializeTheme(studio::Theme::Dark)) == studio::Theme::Dark);
+    CHECK(studio::parseTheme("") == studio::Theme::Dark &&
+          studio::parseTheme("garbage") == studio::Theme::Dark);
+    CHECK(studio::palette(studio::Theme::Light).area.r >
+          studio::palette(studio::Theme::Dark).area.r);
 }

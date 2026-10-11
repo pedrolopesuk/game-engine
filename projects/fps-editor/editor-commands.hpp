@@ -70,6 +70,9 @@ enum MenuCommand : int {
     MenuScalabilityEpic,
     MenuScalabilityCinematic,
     MenuVideoSettings,
+    // Settings > Editor Theme (ADR 0061).
+    MenuThemeDark,
+    MenuThemeLight,
 };
 
 struct EditorCommand {

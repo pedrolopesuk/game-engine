@@ -23,32 +23,34 @@ namespace fps::editor::ui {
 
 namespace color {
 // Studio palette (studio-theme.hpp tokens), surfaces from the gap between areas to raised fields.
-constexpr auto kDark = studio::dark();
-constexpr ImU32 field = studio::pack(kDark.fieldText);
-constexpr ImU32 background = studio::pack(kDark.header);
-constexpr ImU32 panel = studio::pack(kDark.area);
-constexpr ImU32 panelRaised = studio::pack(kDark.toolRow);
-constexpr ImU32 border = studio::pack(kDark.windowGap);
-constexpr ImU32 separator = studio::pack(kDark.outline);
+inline studio::Palette current = studio::dark();
+inline ImU32 field = studio::pack(current.fieldText);
+inline ImU32 background = studio::pack(current.header);
+inline ImU32 panel = studio::pack(current.area);
+inline ImU32 panelRaised = studio::pack(current.toolRow);
+inline ImU32 border = studio::pack(current.windowGap);
+inline ImU32 separator = studio::pack(current.outline);
 // Title bar, menu bar and toolbars share one surface so the top reads as a single band.
-constexpr ImU32 toolbar = background;
-constexpr ImU32 icon = studio::pack(kDark.textSecondary);
+inline ImU32 toolbar = background;
+inline ImU32 popup = IM_COL32(36, 36, 36, 255);
+inline ImU32 scrollGrab = IM_COL32(90, 90, 90, 255);
+inline ImU32 icon = studio::pack(current.textSecondary);
 // Interaction states.
-constexpr ImU32 hover = studio::pack(kDark.hover);
-constexpr ImU32 pressed = studio::pack(kDark.pressed);
-constexpr ImU32 active = studio::pack(kDark.fieldNumber);
-constexpr ImU32 selected = studio::pack(kDark.selection);
-constexpr ImU32 selectedHover = studio::pack(kDark.accent);
+inline ImU32 hover = studio::pack(current.hover);
+inline ImU32 pressed = studio::pack(current.pressed);
+inline ImU32 active = studio::pack(current.fieldNumber);
+inline ImU32 selected = studio::pack(current.selection);
+inline ImU32 selectedHover = studio::pack(current.accent);
 // Text hierarchy.
-constexpr ImU32 textPrimary = studio::pack(kDark.text);
-constexpr ImU32 textSecondary = studio::pack(kDark.textSecondary);
-constexpr ImU32 textTertiary = studio::pack(kDark.textDisabled);
-constexpr ImU32 textDisabled = IM_COL32(110, 110, 110, 255);
+inline ImU32 textPrimary = studio::pack(current.text);
+inline ImU32 textSecondary = studio::pack(current.textSecondary);
+inline ImU32 textTertiary = studio::pack(current.textDisabled);
+inline ImU32 textDisabled = IM_COL32(110, 110, 110, 255);
 // Active object highlight (outliner / viewport outline).
-constexpr ImU32 activeObject = studio::pack(kDark.activeObject);
-constexpr ImU32 selectedObject = studio::pack(kDark.selectedObject);
+inline ImU32 activeObject = studio::pack(current.activeObject);
+inline ImU32 selectedObject = studio::pack(current.selectedObject);
 // Semantic colors; used only for state, never for decoration.
-constexpr ImU32 accent = studio::pack(kDark.accent);
+inline ImU32 accent = studio::pack(current.accent);
 constexpr ImU32 success = IM_COL32(74, 190, 110, 255);
 constexpr ImU32 warning = IM_COL32(241, 194, 27, 255);
 constexpr ImU32 error = IM_COL32(250, 77, 86, 255);
@@ -56,6 +58,34 @@ constexpr ImU32 error = IM_COL32(250, 77, 86, 255);
 constexpr ImU32 axisX = IM_COL32(226, 76, 72, 255);
 constexpr ImU32 axisY = IM_COL32(104, 196, 84, 255);
 constexpr ImU32 axisZ = IM_COL32(70, 140, 240, 255);
+
+// Re-derives every surface and text color from a palette (theme switch). Call applyTheme()
+// afterwards to refresh ImGui's style colors.
+inline void setPalette(const studio::Palette &p) {
+    current = p;
+    field = studio::pack(p.fieldText);
+    background = studio::pack(p.header);
+    panel = studio::pack(p.area);
+    panelRaised = studio::pack(p.toolRow);
+    border = studio::pack(p.windowGap);
+    separator = studio::pack(p.outline);
+    toolbar = background;
+    icon = studio::pack(p.textSecondary);
+    hover = studio::pack(p.hover);
+    pressed = studio::pack(p.pressed);
+    active = studio::pack(p.fieldNumber);
+    selected = studio::pack(p.selection);
+    selectedHover = studio::pack(p.accent);
+    textPrimary = studio::pack(p.text);
+    textSecondary = studio::pack(p.textSecondary);
+    textTertiary = studio::pack(p.textDisabled);
+    textDisabled = studio::pack(p.textDisabled);
+    activeObject = studio::pack(p.activeObject);
+    selectedObject = studio::pack(p.selectedObject);
+    accent = studio::pack(p.accent);
+    popup = studio::pack(p.windowGap);
+    scrollGrab = studio::pack(p.hover);
+}
 
 inline ImVec4 vec(ImU32 value) {
     return ImGui::ColorConvertU32ToFloat4(value);
@@ -156,6 +186,7 @@ inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory,
 inline void applyTheme() {
     ImGui::StyleColorsDark();
     auto &style = ImGui::GetStyle();
+    style.WindowBorderSize = 0;
     style.WindowPadding = {8, 6};
     // Chrome rows are thinner than ImGui's 32 px default minimum; keep them at layout height.
     style.WindowMinSize = {1, 1};
@@ -164,18 +195,19 @@ inline void applyTheme() {
     style.ItemSpacing = {6, 3};
     style.ItemInnerSpacing = {6, 4};
     style.IndentSpacing = 14;
-    style.ScrollbarSize = 10;
+    style.ScrollbarSize = 9;
     style.GrabMinSize = 10;
     // Panels have no ImGui borders; the editor draws one shared 1 px separator per seam.
     style.WindowBorderSize = 0;
     style.ChildBorderSize = 0;
     style.PopupBorderSize = 1;
+    style.TabBarBorderSize = 1;
     style.FrameBorderSize = 0;
     style.WindowRounding = 0;
     style.ChildRounding = 0;
     style.FrameRounding = metric::rounding;
     style.PopupRounding = studio::metrics::panelRounding;
-    style.ScrollbarRounding = 4;
+    style.ScrollbarRounding = 6;
     style.GrabRounding = 2;
     style.TabRounding = metric::rounding;
     style.SeparatorTextBorderSize = 1;
@@ -188,20 +220,20 @@ inline void applyTheme() {
     colors[ImGuiCol_TextDisabled] = vec(color::textTertiary);
     colors[ImGuiCol_WindowBg] = vec(color::panel);
     colors[ImGuiCol_ChildBg] = {0, 0, 0, 0};
-    colors[ImGuiCol_PopupBg] = vec(IM_COL32(36, 36, 36, 255));
+    colors[ImGuiCol_PopupBg] = vec(color::popup);
     colors[ImGuiCol_MenuBarBg] = vec(color::background);
     colors[ImGuiCol_Border] = vec(color::border);
     colors[ImGuiCol_BorderShadow] = {0, 0, 0, 0};
     colors[ImGuiCol_FrameBg] = vec(color::field);
-    colors[ImGuiCol_FrameBgHovered] = vec(IM_COL32(74, 74, 74, 255));
-    colors[ImGuiCol_FrameBgActive] = vec(IM_COL32(84, 84, 84, 255));
+    colors[ImGuiCol_FrameBgHovered] = vec(color::hover);
+    colors[ImGuiCol_FrameBgActive] = vec(color::pressed);
     colors[ImGuiCol_TitleBg] = vec(color::background);
     colors[ImGuiCol_TitleBgActive] = vec(color::background);
     colors[ImGuiCol_TitleBgCollapsed] = vec(color::background);
     colors[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
-    colors[ImGuiCol_ScrollbarGrab] = vec(IM_COL32(64, 64, 64, 255));
-    colors[ImGuiCol_ScrollbarGrabHovered] = vec(IM_COL32(84, 84, 84, 255));
-    colors[ImGuiCol_ScrollbarGrabActive] = vec(IM_COL32(100, 100, 100, 255));
+    colors[ImGuiCol_ScrollbarGrab] = vec(color::scrollGrab);
+    colors[ImGuiCol_ScrollbarGrabHovered] = vec(color::pressed);
+    colors[ImGuiCol_ScrollbarGrabActive] = vec(color::accent);
     colors[ImGuiCol_CheckMark] = vec(color::accent);
     colors[ImGuiCol_SliderGrab] = vec(color::accent);
     colors[ImGuiCol_SliderGrabActive] = vec(color::accent);
@@ -225,7 +257,7 @@ inline void applyTheme() {
     colors[ImGuiCol_TableBorderLight] = vec(color::separator);
     colors[ImGuiCol_TableRowBg] = {0, 0, 0, 0};
     colors[ImGuiCol_TableRowBgAlt] = {0, 0, 0, .10f};
-    colors[ImGuiCol_TextSelectedBg] = vec(IM_COL32(69, 137, 255, 90));
+    colors[ImGuiCol_TextSelectedBg] = vec((color::accent & 0x00FFFFFFu) | 0x80000000u);
     colors[ImGuiCol_DragDropTarget] = vec(color::accent);
     colors[ImGuiCol_NavCursor] = vec(color::accent);
     colors[ImGuiCol_ModalWindowDimBg] = {0, 0, 0, .55f};
@@ -1042,9 +1074,9 @@ bool numericField(const char *id, ImGuiDataType type, T *value, T resetValue, fl
     const char *shown = mixed && ImGui::GetActiveID() != item ? mixedValueText : format;
     const T before = *value;
     // Number fields use the raised field fill with a centred value (Studio design system).
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, color::vec(studio::pack(color::kDark.fieldNumber)));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, color::vec(studio::pack(color::kDark.hover)));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, color::vec(studio::pack(color::kDark.pressed)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, color::vec(studio::pack(color::current.fieldNumber)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, color::vec(studio::pack(color::current.hover)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, color::vec(studio::pack(color::current.pressed)));
     bool changed = ImGui::DragScalar(id, type, value, effective, bounded ? &minimum : nullptr,
                                      bounded ? &maximum : nullptr, shown,
                                      flags | ImGuiSliderFlags_NoSpeedTweaks);
