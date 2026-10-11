@@ -5,6 +5,7 @@
 // main.cpp composes. Colors and metrics live here only; panels never hard-code their own.
 
 #include "projects/fps-editor/drag-field-input.hpp"
+#include "projects/fps-editor/lucide-icons.hpp"
 #include "projects/fps-editor/studio-theme.hpp"
 
 #include <imgui.h>
@@ -81,6 +82,8 @@ struct Fonts {
     ImFont *caption = nullptr;
     // Segoe Fluent Icons (or MDL2 Assets); null when neither system font is installed.
     ImFont *icons = nullptr;
+    // Lucide icon subset (ISC); preferred over the system icon font when present.
+    ImFont *lucide = nullptr;
 };
 
 inline Fonts &fonts() {
@@ -91,8 +94,18 @@ inline Fonts &fonts() {
 // Uses the installed Windows UI family (Segoe UI) without redistributing a font asset; falls back
 // to the embedded ImGui font for every role when it is missing.
 inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory,
-                      const std::filesystem::path &bodyFont = {}) {
+                      const std::filesystem::path &bodyFont = {},
+                      const std::filesystem::path &lucideFont = {}) {
     auto &result = fonts();
+    if (!lucideFont.empty() && std::filesystem::exists(lucideFont)) {
+        static ImVector<ImWchar> ranges;
+        ImFontGlyphRangesBuilder builder;
+        for (const auto cp : lucide::codepoints)
+            builder.AddChar(static_cast<ImWchar>(cp));
+        builder.BuildRanges(&ranges);
+        result.lucide = io.Fonts->AddFontFromFileTTF(
+            lucideFont.string().c_str(), 24.f * metric::iconSize / 14.f, nullptr, ranges.Data);
+    }
     const auto load = [&](const char *file, float size) -> ImFont * {
         const auto path = fontDirectory / file;
         // Segoe UI's ascent reserves room above caps, so text sits ~1 px low in a line box;
@@ -255,6 +268,43 @@ enum class Icon {
     NavBake,
     NavRoute,
     SurfaceSnap,
+    // Lucide-only icons (Studio design system).
+    Eye,
+    EyeOff,
+    Lock,
+    Unlock,
+    Camera,
+    Grip,
+    Sun,
+    Light,
+    Cube,
+    Layers,
+    Settings,
+    Palette,
+    Wrench,
+    Sliders,
+    Orbit,
+    ZoomIn,
+    Hand,
+    Video,
+    Grid,
+    Search,
+    Close,
+    Brain,
+    Bot,
+    Workflow,
+    Terminal,
+    FolderOpen,
+    Activity,
+    Mountain,
+    Code,
+    Tag,
+    Audio,
+    Layout,
+    List,
+    Box,
+    Cursor,
+    Dots,
 };
 
 namespace detail {
@@ -516,9 +566,161 @@ inline unsigned int iconGlyph(Icon icon) {
     return 0;
 }
 
+// Lucide glyph for an icon, or null when the icon only exists in the legacy set.
+inline const char *lucideGlyph(Icon icon) {
+    namespace l = lucide;
+    switch (icon) {
+    case Icon::Select:
+        return l::MousePointer2;
+    case Icon::Move:
+        return l::Move3D;
+    case Icon::Rotate:
+        return l::Rotate3D;
+    case Icon::Scale:
+        return l::Scale3D;
+    case Icon::Play:
+        return l::Play;
+    case Icon::Pause:
+        return l::Pause;
+    case Icon::Stop:
+        return l::Square;
+    case Icon::Save:
+        return l::Save;
+    case Icon::Reload:
+        return l::RefreshCw;
+    case Icon::Undo:
+        return l::Undo2;
+    case Icon::Redo:
+        return l::Redo2;
+    case Icon::AddActor:
+        return l::Plus;
+    case Icon::Snap:
+        return l::Magnet;
+    case Icon::World:
+        return l::Globe;
+    case Icon::Local:
+        return l::Box;
+    case Icon::Collision:
+        return l::Cuboid;
+    case Icon::Frame:
+        return l::Focus;
+    case Icon::ChevronRight:
+        return l::ChevronRight;
+    case Icon::ChevronDown:
+        return l::ChevronDown;
+    case Icon::ChevronUp:
+        return l::ChevronUp;
+    case Icon::Primitive:
+        return l::Box;
+    case Icon::Mesh:
+        return l::Shapes;
+    case Icon::Folder:
+        return l::Folder;
+    case Icon::NewFolder:
+        return l::FolderOpen;
+    case Icon::Document:
+        return l::File;
+    case Icon::Image:
+        return l::Image;
+    case Icon::Scene:
+        return l::MountainSnow;
+    case Icon::Check:
+        return l::Check;
+    case Icon::Eye:
+        return l::Eye;
+    case Icon::EyeOff:
+        return l::EyeOff;
+    case Icon::Lock:
+        return l::Lock;
+    case Icon::Unlock:
+        return l::LockOpen;
+    case Icon::Camera:
+        return l::Camera;
+    case Icon::Grip:
+        return l::GripVertical;
+    case Icon::Sun:
+        return l::Sun;
+    case Icon::Light:
+        return l::Lightbulb;
+    case Icon::Cube:
+        return l::Box;
+    case Icon::Layers:
+        return l::Layers;
+    case Icon::Settings:
+        return l::Settings2;
+    case Icon::Palette:
+        return l::Palette;
+    case Icon::Wrench:
+        return l::Wrench;
+    case Icon::Sliders:
+        return l::SlidersHorizontal;
+    case Icon::Orbit:
+        return l::Orbit;
+    case Icon::ZoomIn:
+        return l::ZoomIn;
+    case Icon::Hand:
+        return l::Hand;
+    case Icon::Video:
+        return l::Video;
+    case Icon::Grid:
+        return l::Grid3x3;
+    case Icon::Search:
+        return l::Search;
+    case Icon::Close:
+        return l::X;
+    case Icon::Brain:
+        return l::Brain;
+    case Icon::Bot:
+        return l::Bot;
+    case Icon::Workflow:
+        return l::Workflow;
+    case Icon::Terminal:
+        return l::Terminal;
+    case Icon::FolderOpen:
+        return l::FolderOpen;
+    case Icon::Activity:
+        return l::Activity;
+    case Icon::Mountain:
+        return l::MountainSnow;
+    case Icon::Code:
+        return l::CodeXml;
+    case Icon::Tag:
+        return l::Tag;
+    case Icon::Audio:
+        return l::Volume2;
+    case Icon::Layout:
+        return l::PanelsTopLeft;
+    case Icon::List:
+        return l::ListTree;
+    case Icon::Box:
+        return l::Boxes;
+    case Icon::Cursor:
+        return l::Crosshair;
+    case Icon::Dots:
+        return l::Ellipsis;
+    default:
+        return nullptr;
+    }
+}
+
 // Draws an icon centered on `c` at `size` px.
 inline void drawIcon(ImDrawList *draw, Icon icon, ImVec2 c, ImU32 col,
                      float size = metric::iconSize) {
+    if (fonts().lucide) {
+        if (const char *text = lucideGlyph(icon)) {
+            ImFont *lf = fonts().lucide;
+            const unsigned int cp = (static_cast<unsigned char>(text[0]) & 0x0Fu) << 12 |
+                                    (static_cast<unsigned char>(text[1]) & 0x3Fu) << 6 |
+                                    (static_cast<unsigned char>(text[2]) & 0x3Fu);
+            const ImFontGlyph *ink = lf->FindGlyph(static_cast<ImWchar>(cp));
+            const float sc = size / lf->FontSize;
+            const ImVec2 ic =
+                ink ? ImVec2{(ink->X0 + ink->X1) * .5f * sc, (ink->Y0 + ink->Y1) * .5f * sc}
+                    : ImVec2{size * .5f, size * .5f};
+            draw->AddText(lf, size, {std::round(c.x - ic.x), std::round(c.y - ic.y)}, col, text);
+            return;
+        }
+    }
     ImFont *font = fonts().icons;
     const unsigned int glyph = iconGlyph(icon); // private-use BMP code point: 3 UTF-8 bytes
     if (!font || glyph == 0) {

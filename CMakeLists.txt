@@ -382,6 +382,13 @@ target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_pla
     fps_character fps_audio_cues
     fps_imgui fps_input fps_video_settings fps_game_ui fps_ui SDL3::SDL3-static)
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
+add_custom_command(TARGET fps_editor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-editor/assets/lucide-icons.ttf
+        $<TARGET_FILE_DIR:fps_editor>/editor-assets/lucide-icons.ttf
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-editor/assets/LUCIDE-LICENSE.txt
+        $<TARGET_FILE_DIR:fps_editor>/editor-assets/LUCIDE-LICENSE.txt)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
 # The editor translation unit exceeds the default COFF section limit.

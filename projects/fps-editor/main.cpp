@@ -3048,7 +3048,8 @@ int main() {
             std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
                 "Fonts",
             fps::platform::executableDirectory() / "starter-project" / "assets" / "fonts" /
-                "Inter.ttf");
+                "Inter.ttf",
+            fps::platform::executableDirectory() / "editor-assets" / "lucide-icons.ttf");
         fps::editor::ui::applyTheme();
         // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
         ImFont *designerPreviewFont = nullptr;
