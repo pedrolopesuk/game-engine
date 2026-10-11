@@ -84,8 +84,14 @@ EditorCommandRegistry makeEditorCommandRegistry() {
     commands.add({MenuAssetRenameMove, "Rename or Move Selected Asset", {}, "Assets"});
     commands.add({MenuBuildNavigation, "Build Navigation", {}, "Build"});
     commands.add({MenuMapCheck, "Map Check", {}, "Build"});
-    commands.add(
-        {MenuToggleBlueprintHost, "Toggle Blueprint Editor: Window / Beside Viewport", {}, "View"});
+    commands.add({MenuToggleBlueprintHost,
+                  "Cycle Blueprint Editor Window: Separate / Docked in Main / Beside Viewport",
+                  {},
+                  "View"});
+    commands.add({MenuToggleAssetWindows,
+                  "Toggle Asset Editors: Separate Windows / Docked in Main Window",
+                  {},
+                  "View"});
     commands.add({MenuNavigationOverlay, "Navigation Overlay", "P", "View"});
     commands.add({MenuVSync, "VSync (r.VSync)", {}, "View"});
     commands.add({MenuPreviewRoute, "Preview Navigation Route", {}, "Build"});

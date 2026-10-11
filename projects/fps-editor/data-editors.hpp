@@ -6,6 +6,7 @@
 
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/resources/data-table.hpp"
+#include "projects/fps-editor/asset-window-host.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 
 #include <imgui.h>
@@ -28,6 +29,7 @@ struct DataTableEditor {
     resources::DataTable table;
     resources::DataTable saved;
     std::string error;
+    bool closePrompt = false; // Closed with unsaved changes: ask in the editor's own window.
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         path = absolute;
@@ -49,6 +51,7 @@ struct GameplayTagEditor {
     std::vector<std::string> saved;
     std::array<char, 128> newTag{};
     std::string error;
+    bool closePrompt = false; // Closed with unsaved changes: ask in the editor's own window.
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         gameplay::GameplayTagRegistry registry;
@@ -92,10 +95,17 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
     if (!editor.open)
         return false;
     bool savedNow = false;
-    const auto title = "Data Table - " + editor.relative.generic_string() +
+    const auto title = assetWindowTitle(editor.relative.filename().string(), "Data Table") +
                        (editor.dirty() ? " *" : "") + "###data-table-editor";
-    ImGui::SetNextWindowSize({820, 360}, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse)) {
+    const auto windowKey = "table:" + editor.relative.generic_string();
+    assetWindows().prepare(windowKey, {820, 360}, {140, 110});
+    const bool visible = ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    if (!editor.open && editor.dirty()) {
+        editor.open = true;
+        editor.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
@@ -187,8 +197,7 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
         editor.table.botTuningRows.push_back(row);
     }
     ImGui::SameLine();
-    ImGui::BeginDisabled(!valid || !editor.dirty());
-    if (ImGui::Button("Save", {110, 28})) {
+    const auto save = [&] {
         try {
             resources::saveDataTable(editor.path, editor.table);
             editor.saved = editor.table;
@@ -198,7 +207,10 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
         } catch (const std::exception &failure) {
             editor.error = failure.what();
         }
-    }
+    };
+    ImGui::BeginDisabled(!valid || !editor.dirty());
+    if (ImGui::Button("Save", {110, 28}))
+        save();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!editor.dirty());
@@ -212,6 +224,20 @@ inline bool drawDataTableEditor(DataTableEditor &editor, std::string &status) {
         ImGui::TextWrapped("%s", message.c_str());
         ImGui::PopStyleColor();
     }
+    switch (
+        drawCloseChangesPrompt(editor.closePrompt, editor.relative.filename().string(), valid)) {
+    case CloseChoice::Save:
+        save();
+        if (editor.error.empty())
+            editor.open = false;
+        break;
+    case CloseChoice::Discard:
+        editor.table = editor.saved;
+        editor.open = false;
+        break;
+    default:
+        break;
+    }
     ImGui::End();
     return savedNow;
 }
@@ -221,10 +247,17 @@ inline bool drawGameplayTagEditor(GameplayTagEditor &editor, std::string &status
     if (!editor.open)
         return false;
     bool savedNow = false;
-    const auto title = "Gameplay Tags - " + editor.relative.generic_string() +
+    const auto title = assetWindowTitle(editor.relative.filename().string(), "Gameplay Tags") +
                        (editor.dirty() ? " *" : "") + "###gameplay-tag-editor";
-    ImGui::SetNextWindowSize({460, 480}, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse)) {
+    const auto windowKey = "tags:" + editor.relative.generic_string();
+    assetWindows().prepare(windowKey, {460, 480}, {160, 130});
+    const bool visible = ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    if (!editor.open && editor.dirty()) {
+        editor.open = true;
+        editor.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
@@ -291,8 +324,7 @@ inline bool drawGameplayTagEditor(GameplayTagEditor &editor, std::string &status
             return name == prefix || name.rfind(prefix + ".", 0) == 0;
         });
     }
-    ImGui::BeginDisabled(!editor.dirty());
-    if (ImGui::Button("Save", {110, 28})) {
+    const auto save = [&] {
         try {
             gameplay::GameplayTagRegistry::save(editor.path, editor.names);
             editor.saved = editor.names;
@@ -302,7 +334,10 @@ inline bool drawGameplayTagEditor(GameplayTagEditor &editor, std::string &status
         } catch (const std::exception &failure) {
             editor.error = failure.what();
         }
-    }
+    };
+    ImGui::BeginDisabled(!editor.dirty());
+    if (ImGui::Button("Save", {110, 28}))
+        save();
     ImGui::SameLine();
     if (ImGui::Button("Revert", {110, 28}))
         editor.names = editor.saved;
@@ -312,6 +347,19 @@ inline bool drawGameplayTagEditor(GameplayTagEditor &editor, std::string &status
         ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::error));
         ImGui::TextWrapped("%s", editor.error.c_str());
         ImGui::PopStyleColor();
+    }
+    switch (drawCloseChangesPrompt(editor.closePrompt, editor.relative.filename().string(), true)) {
+    case CloseChoice::Save:
+        save();
+        if (editor.error.empty())
+            editor.open = false;
+        break;
+    case CloseChoice::Discard:
+        editor.names = editor.saved;
+        editor.open = false;
+        break;
+    default:
+        break;
     }
     ImGui::End();
     return savedNow;

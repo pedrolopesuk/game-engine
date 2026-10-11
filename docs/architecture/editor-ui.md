@@ -65,3 +65,19 @@ Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs wit
 ## Persistence and verification
 
 Panel dimensions, dock expansion, and selected tab are persisted as editor preferences. The native integration harness continues to exercise project, scene, asset, transform, hierarchy, and play behavior after topology changes; pure layout tests cover minimum, reference, and wide desktop sizes. Visual verification requires launching the editor and inspecting the captured workspace.
+
+## Asset editor windows (ADR 0060)
+
+Asset editors (Game Object Blueprint, UI Designer, gameplay asset, data table and tag editors) are
+genuine top-level OS windows by default, created through Dear ImGui multi-viewports on engine-owned
+backends: `platform::Window` secondary windows, `renderer` UI-only swapchains, and
+`projects/fps-editor/viewport-backend.*` mapping the two. ImGui coordinates are desktop minus the main
+window's client origin, so the main layout is unchanged and secondary windows stay put when the main
+window moves. Windows are titled `<asset name> - <type>`; their tabs dock into each other. Host modes:
+Blueprint editor Separate Window (default) / Docked in Main Window / Beside Viewport; other editors
+Separate Window (default) / Docked in Main Window (command palette: Toggle Asset Editors). The last
+choice (`blueprint-host.cfg`, `asset-windows.cfg`) and each asset's desktop rectangle are remembered
+and recovered onto the primary monitor when a monitor disappears. Closing an editor window closes the
+editor, asking Save / Discard / Cancel inside that window when it is dirty; closing the main window
+closes all. Editor-wide shortcuts work from any editor window, level shortcuts only from the main
+window; drag-wrap numeric fields wrap at the edges of the window they started in.

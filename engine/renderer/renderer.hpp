@@ -97,6 +97,13 @@ struct RendererStats {
     double gpuShadowMilliseconds = 0;
     double gpuSceneMilliseconds = 0;
     double gpuPresentMilliseconds = 0;
+    // ADR 0060: UI-only swapchains of secondary OS windows (editor asset editors), frames
+    // presented on them, swapchain rebuilds (resize/out-of-date) and the device-idle waits they
+    // took (viewport creation/destruction/resize only, never steady-state frames).
+    std::uint32_t uiViewports = 0;
+    std::uint64_t uiViewportFrames = 0;
+    std::uint64_t uiViewportSwapchainRecreations = 0;
+    std::uint64_t uiViewportDeviceIdleWaits = 0;
 };
 
 // Screen-space UI vertex (NDC position, font UV, straight-alpha RGBA). The editor converts
@@ -232,6 +239,17 @@ class Renderer {
     // texels and 0..96 layers. Takes effect on the next frame.
     void setShadowSettings(const ShadowSettings &settings);
     ShadowSettings shadowSettings() const;
+    // Secondary-window UI (ADR 0060). A UI viewport is a UI-only swapchain attached to a window
+    // created with platform::Window::createWindow; it draws editor UI geometry with the same
+    // pipeline and font atlas as the main window, in the NDC of its own window. Create and
+    // destroy on the main thread; destroying waits for the GPU once. Ids are never reused.
+    using UiViewportId = std::uint32_t;
+    UiViewportId createUiViewport(std::uint32_t platformWindow);
+    void destroyUiViewport(UiViewportId viewport);
+    // Draws and presents one batch. False while the window is minimized or the swapchain is
+    // rebuilding after a resize/out-of-date result (retry next frame); hard failures throw.
+    bool renderUiViewport(UiViewportId viewport, std::span<const UiVertex> vertices,
+                          std::span<const std::uint32_t> indices);
     // Explicit one-pixel HDR scene readback for GPU diagnostics and renderer acceptance tests.
     // Coordinates are normalized within the rendered image; call readScenePixel after a frame.
     void requestScenePixelReadback(float normalizedX, float normalizedY);

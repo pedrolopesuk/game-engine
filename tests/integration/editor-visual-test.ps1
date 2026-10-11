@@ -222,6 +222,11 @@ endcomponent
         $null = New-Item -ItemType Directory -Path $prefs
         $env:FPS_ENGINE_TEST_PREFS = $prefs
     }
+    # ADR 0060: asset editors default to genuine OS windows, which these scripted clicks inside
+    # the main window cannot reach. Pin the in-window host modes so the workflows keep driving
+    # the main window; the separate-window path is covered by the GPU test and manual checks.
+    Set-Content "$($env:FPS_ENGINE_TEST_PREFS)/blueprint-host.cfg" "fps-blueprint-host 1`nwindow 0.45 0 0 0 0`n" -Encoding ASCII
+    Set-Content "$($env:FPS_ENGINE_TEST_PREFS)/asset-windows.cfg" "fps-asset-windows 1`nmode docked`n" -Encoding ASCII
 }
 
 $process = Start-Process -FilePath ([IO.Path]::GetFullPath($Executable)) -PassThru `

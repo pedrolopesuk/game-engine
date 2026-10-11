@@ -8,6 +8,7 @@
 #include "engine/renderer/hud-font.hpp"
 #include "engine/renderer/lighting.hpp"
 #include "engine/renderer/scalability.hpp"
+#include "engine/renderer/ui-viewports.hpp"
 #include "engine/resources/builtin-mesh.hpp"
 #include "engine/resources/image.hpp"
 #include "engine/resources/mesh.hpp"
@@ -172,6 +173,11 @@ Function load(PFN_vkGetInstanceProcAddr address, VkInstance instance, const char
 struct Renderer::Impl {
     static constexpr std::size_t framesInFlight = 2;
     SDL_Window *window;
+    platform::Window &platformWindow;
+    // Secondary-window UI swapchains (ADR 0060); created on first use, destroyed before the
+    // device.
+    std::unique_ptr<detail::UiViewports> uiViewports;
+    VkColorSpaceKHR swapchainColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     core::Log &log;
     std::filesystem::path assetRoot;
     resources::ResourceManager resourceManager;
@@ -544,7 +550,7 @@ struct Renderer::Impl {
 #undef FPS_DECLARE
 
     Impl(platform::Window &owner, core::Log &log)
-        : window(platform::detail::WindowAccess::sdlWindow(owner)), log(log),
+        : window(platform::detail::WindowAccess::sdlWindow(owner)), platformWindow(owner), log(log),
           assetRoot(platform::executableDirectory() / "assets"), resourceManager(assetRoot) {}
 
     void clearImportedResources() {
@@ -4496,6 +4502,7 @@ struct Renderer::Impl {
             format.format = VK_FORMAT_B8G8R8A8_SRGB;
         }
         swapchainFormat = format.format;
+        swapchainColorSpace = format.colorSpace;
         swapchainSrgb = format.format == VK_FORMAT_B8G8R8A8_SRGB ||
                         format.format == VK_FORMAT_R8G8B8A8_SRGB ||
                         format.format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
@@ -5060,6 +5067,7 @@ struct Renderer::Impl {
             if (result != VK_SUCCESS) {
                 std::fputs("renderer GPU wait failed during cleanup\n", stderr);
             }
+            uiViewports.reset();
             destroySwapchain();
             if (timestampPool)
                 vkDestroyQueryPool(device, timestampPool, nullptr);
@@ -5483,11 +5491,64 @@ RendererStats Renderer::statistics() const {
     stats.hdrSceneColor = impl->sceneFormat == VK_FORMAT_R16G16B16A16_SFLOAT;
     stats.validationErrors = impl->errors.load();
     stats.validationWarnings = impl->warnings.load();
+    if (impl->uiViewports) {
+        const auto &counters = impl->uiViewports->counters();
+        stats.uiViewports = counters.viewports;
+        stats.uiViewportFrames = counters.presentedFrames;
+        stats.uiViewportSwapchainRecreations = counters.swapchainRecreations;
+        stats.uiViewportDeviceIdleWaits = counters.deviceIdleWaits;
+    }
     return stats;
 }
 
 void Renderer::finish() {
     impl->finish();
+}
+
+Renderer::UiViewportId Renderer::createUiViewport(std::uint32_t platformWindow) {
+    auto *native = platform::detail::WindowAccess::sdlWindow(impl->platformWindow, platformWindow);
+    if (!native || platformWindow == 0)
+        throw std::invalid_argument("UI viewport requires a secondary platform window");
+    if (!impl->uiViewports) {
+        if (impl->swapchainFormat == VK_FORMAT_UNDEFINED)
+            throw std::runtime_error("renderer UI viewports need an initialized swapchain");
+        detail::UiViewportDevice device;
+        device.getInstanceProcAddr = impl->getInstanceProcAddr;
+        device.instance = impl->instance;
+        device.physicalDevice = impl->physicalDevice;
+        device.device = impl->device;
+        device.graphicsFamily = impl->graphicsFamily;
+        device.presentFamily = impl->presentFamily;
+        device.graphicsQueue = impl->graphicsQueue;
+        device.presentQueue = impl->presentQueue;
+        device.commandPool = impl->commandPool;
+        device.format = impl->swapchainFormat;
+        device.colorSpace = impl->swapchainColorSpace;
+        auto *self = impl.get();
+        device.memoryType = [self](std::uint32_t bits, VkMemoryPropertyFlags flags) {
+            return self->memoryType(bits, flags);
+        };
+        impl->uiViewports = std::make_unique<detail::UiViewports>(device);
+    }
+    return impl->uiViewports->create(native);
+}
+
+void Renderer::destroyUiViewport(UiViewportId viewport) {
+    if (impl->uiViewports)
+        impl->uiViewports->destroy(viewport);
+}
+
+bool Renderer::renderUiViewport(UiViewportId viewport, std::span<const UiVertex> vertices,
+                                std::span<const std::uint32_t> indices) {
+    if (!impl->uiViewports)
+        throw std::invalid_argument("unknown UI viewport");
+    detail::UiViewportShared shared;
+    shared.pipeline = impl->uiPipeline;
+    shared.layout = impl->uiLayout;
+    shared.atlas = impl->uiTexture.set;
+    shared.atlasReady = impl->uiTexture.ready;
+    shared.format = impl->swapchainFormat;
+    return impl->uiViewports->render(viewport, shared, vertices, indices);
 }
 
 } // namespace fps::renderer

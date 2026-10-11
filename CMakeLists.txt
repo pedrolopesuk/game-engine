@@ -205,7 +205,7 @@ target_link_libraries(fps_frame_graph PUBLIC fps_core)
 set_target_properties(fps_frame_graph PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_frame_graph)
 
-add_library(fps_renderer STATIC engine/renderer/renderer.cpp)
+add_library(fps_renderer STATIC engine/renderer/renderer.cpp engine/renderer/ui-viewports.cpp)
 add_dependencies(fps_renderer fps_shaders fps_assets)
 target_include_directories(fps_renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_renderer PUBLIC cxx_std_20)
@@ -367,7 +367,7 @@ set_target_properties(fps_validate_assets PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_validate_assets)
 
 add_executable(fps_editor projects/fps-editor/main.cpp projects/fps-editor/content-browser.cpp
-    projects/fps-editor/editor-commands.cpp
+    projects/fps-editor/viewport-backend.cpp projects/fps-editor/editor-commands.cpp
     projects/fps-editor/editor-menus.cpp projects/fps-editor/scene-panel.cpp)
 target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_platform fps_player
     fps_resources fps_asset_registry fps_animation fps_audio fps_navigation fps_gameplay_graphs
@@ -451,6 +451,12 @@ if(BUILD_TESTING)
     set_target_properties(fps_editor_blueprint_host_tests PROPERTIES CXX_EXTENSIONS OFF)
     fps_target_warnings(fps_editor_blueprint_host_tests)
     add_test(NAME editor.blueprint-host COMMAND fps_editor_blueprint_host_tests)
+    add_executable(fps_editor_asset_window_tests tests/unit/editor-asset-window-tests.cpp)
+    target_include_directories(fps_editor_asset_window_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(fps_editor_asset_window_tests PRIVATE cxx_std_20)
+    set_target_properties(fps_editor_asset_window_tests PROPERTIES CXX_EXTENSIONS OFF)
+    fps_target_warnings(fps_editor_asset_window_tests)
+    add_test(NAME editor.asset-windows COMMAND fps_editor_asset_window_tests)
     add_executable(fps_editor_content_tests tests/unit/editor-content-tests.cpp
         projects/fps-editor/content-browser.cpp)
     target_include_directories(fps_editor_content_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

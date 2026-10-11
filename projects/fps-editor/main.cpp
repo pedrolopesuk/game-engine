@@ -53,6 +53,10 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -80,7 +84,9 @@
 #include <vector>
 
 // Last: pulls in <windows.h> on Windows.
+#include "projects/fps-editor/asset-window-host.hpp"
 #include "projects/fps-editor/native-menu.hpp"
+#include "projects/fps-editor/viewport-backend.hpp"
 
 namespace {
 using namespace fps::editor;
@@ -1508,6 +1514,43 @@ void saveBlueprintHost(const std::filesystem::path &path,
         std::filesystem::remove(temporary, error);
 }
 
+// Asset editor window preferences (ADR 0060): host mode and the last desktop rectangle of each
+// asset editor window, next to the Blueprint host preference.
+std::filesystem::path assetWindowPrefsFile() {
+    auto path = editorPreferencesFile();
+    path.replace_filename("asset-windows.cfg");
+    return path;
+}
+
+fps::editor::AssetWindowPrefs loadAssetWindowPrefs(const std::filesystem::path &path) {
+    std::ifstream file(path);
+    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    return fps::editor::parseAssetWindowPrefs(text);
+}
+
+void saveAssetWindowPrefs(const std::filesystem::path &path,
+                          const fps::editor::AssetWindowPrefs &prefs) {
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+        return;
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream file(temporary, std::ios::trunc);
+        if (!file)
+            return;
+        file << fps::editor::serializeAssetWindowPrefs(prefs);
+        if (!file)
+            return;
+    }
+    std::filesystem::remove(path, error);
+    error.clear();
+    std::filesystem::rename(temporary, path, error);
+    if (error)
+        std::filesystem::remove(temporary, error);
+}
+
 void loadEditorLayout(const std::filesystem::path &path,
                       fps::editor::EditorLayoutSettings &settings) {
     std::ifstream file(path);
@@ -2534,101 +2577,18 @@ void routeKey(void *context, std::uint32_t keycode, bool pressed) {
 
 } // namespace
 
-namespace {
-
-// Clip UI triangles to each ImGui command's rectangle before submitting the single-atlas batch.
-// This keeps scrolling Outliner/Details contents inside their panels without leaking GPU types.
-void convertDrawData(const ImDrawData &drawData, float width, float height,
-                     std::vector<fps::renderer::UiVertex> &vertices,
-                     std::vector<std::uint32_t> &indices) {
-    vertices.clear();
-    indices.clear();
-    for (int list = 0; list < drawData.CmdListsCount; ++list) {
-        const ImDrawList &commandList = *drawData.CmdLists[list];
-        const auto convert = [&](const ImDrawVert &vertex) {
-            const auto color = vertex.col;
-            // ImGui colors are sRGB; the swapchain encodes linear fragment output back to sRGB.
-            const auto linear = [](unsigned channel) {
-                const float value = static_cast<float>(channel) / 255;
-                return value <= .04045f ? value / 12.92f : std::pow((value + .055f) / 1.055f, 2.4f);
-            };
-            return fps::renderer::UiVertex{vertex.pos.x / width * 2 - 1,
-                                           vertex.pos.y / height * 2 - 1,
-                                           vertex.uv.x,
-                                           vertex.uv.y,
-                                           linear(color & 0xFF),
-                                           linear((color >> 8) & 0xFF),
-                                           linear((color >> 16) & 0xFF),
-                                           static_cast<float>((color >> 24) & 0xFF) / 255};
-        };
-        for (const auto &command : commandList.CmdBuffer) {
-            if (command.UserCallback) {
-                if (command.UserCallback != ImDrawCallback_ResetRenderState) {
-                    command.UserCallback(&commandList, &command);
-                }
-                continue;
-            }
-            const float bounds[]{
-                command.ClipRect.x / width * 2 - 1, command.ClipRect.y / height * 2 - 1,
-                command.ClipRect.z / width * 2 - 1, command.ClipRect.w / height * 2 - 1};
-            for (unsigned element = 0; element + 2 < command.ElemCount; element += 3) {
-                // A triangle clipped by four planes has at most seven vertices.
-                std::array<fps::renderer::UiVertex, 8> polygon{};
-                std::size_t polygonSize = 3;
-                for (unsigned corner = 0; corner < 3; ++corner) {
-                    polygon[corner] =
-                        convert(commandList.VtxBuffer[command.VtxOffset +
-                                                      commandList.IdxBuffer[command.IdxOffset +
-                                                                            element + corner]]);
-                }
-                for (int edge = 0; edge < 4 && polygonSize != 0; ++edge) {
-                    std::array<fps::renderer::UiVertex, 8> clipped{};
-                    std::size_t clippedSize = 0;
-                    const auto distance = [&](const fps::renderer::UiVertex &vertex) {
-                        const float coordinate = edge % 2 == 0 ? vertex.x : vertex.y;
-                        return edge < 2 ? coordinate - bounds[edge] : bounds[edge] - coordinate;
-                    };
-                    auto previous = polygon[polygonSize - 1];
-                    float previousDistance = distance(previous);
-                    for (std::size_t point = 0; point < polygonSize; ++point) {
-                        const auto &current = polygon[point];
-                        const float currentDistance = distance(current);
-                        if ((previousDistance >= 0) != (currentDistance >= 0)) {
-                            const float t = previousDistance / (previousDistance - currentDistance);
-                            const auto mix = [t](float a, float b) { return a + (b - a) * t; };
-                            clipped[clippedSize++] = {
-                                mix(previous.x, current.x), mix(previous.y, current.y),
-                                mix(previous.u, current.u), mix(previous.v, current.v),
-                                mix(previous.r, current.r), mix(previous.g, current.g),
-                                mix(previous.b, current.b), mix(previous.a, current.a)};
-                        }
-                        if (currentDistance >= 0) {
-                            clipped[clippedSize++] = current;
-                        }
-                        previous = current;
-                        previousDistance = currentDistance;
-                    }
-                    polygon = clipped;
-                    polygonSize = clippedSize;
-                }
-                if (polygonSize < 3) {
-                    continue;
-                }
-                const auto base = static_cast<std::uint32_t>(vertices.size());
-                for (std::size_t point = 0; point < polygonSize; ++point) {
-                    vertices.push_back(polygon[point]);
-                }
-                for (std::uint32_t corner = 1; corner + 1 < polygonSize; ++corner) {
-                    indices.insert(indices.end(), {base, base + corner, base + corner + 1});
-                }
-            }
-        }
-    }
-}
-
-} // namespace
-
 int main() {
+#if defined(_MSC_VER) && defined(_DEBUG)
+    // Automation (FPS_ENGINE_NO_CRT_DIALOGS=1) fails on stderr instead of blocking on a modal
+    // CRT assert dialog.
+    if (const char *quiet = SDL_getenv("FPS_ENGINE_NO_CRT_DIALOGS"); quiet && quiet[0] == '1') {
+        for (const int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+            _CrtSetReportMode(type, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+            _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+        }
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    }
+#endif
     try {
         fps::core::Log log(std::nullopt);
         fps::platform::WindowConfig windowConfig;
@@ -2806,6 +2766,12 @@ int main() {
         io.IniFilename = nullptr;
         io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        // Docking and multi-viewports (ADR 0060): asset editors are genuine OS windows whose
+        // tabs dock inside each other. Windows dragged out of an editor keep the OS title bar.
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_ViewportsEnable |
+                          ImGuiConfigFlags_DpiEnableScaleFonts;
+        io.ConfigViewportsNoDecoration = false;
+        io.ConfigDockingTransparentPayload = false;
         fps::editor::ui::loadFonts(
             io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
                     "Fonts");
@@ -2829,6 +2795,11 @@ int main() {
             static_cast<std::uint32_t>(atlasWidth), static_cast<std::uint32_t>(atlasHeight),
             std::span{pixels, static_cast<std::size_t>(atlasWidth) * atlasHeight * 4});
         io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+        fps::editor::ViewportBackend viewportBackend(window, renderer);
+        const auto assetWindowPrefsPath = assetWindowPrefsFile();
+        auto &assetWindowsHost = fps::editor::assetWindows();
+        assetWindowsHost.attach(&viewportBackend, loadAssetWindowPrefs(assetWindowPrefsPath));
+        auto savedAssetWindowPrefs = assetWindowsHost.prefs();
 
         fps::core::Camera camera;
         camera.position = {-13, 11, 20};
@@ -3314,11 +3285,9 @@ int main() {
             blueprintHostFocusRequested = blueprintDocument.open;
             saveBlueprintHost(blueprintHostPath, blueprintHost);
             savedBlueprintHost = blueprintHost;
-            const bool split = mode == fps::editor::BlueprintHostMode::Split;
-            status = split ? "Blueprint editor docked beside the viewport"
-                           : "Blueprint editor opens in its own window";
+            status = std::string("Blueprint editor: ") + fps::editor::blueprintHostModeLabel(mode);
             log.info(std::string("subsystem=editor event=blueprint-host mode=") +
-                     (split ? "split" : "window"));
+                     fps::editor::blueprintHostModeToken(mode));
         };
         const auto closeBlueprint = [&] {
             if (!blueprintDocument.open)
@@ -3333,8 +3302,10 @@ int main() {
                 history.clear();
             }
         };
+        // Opened on the first frame, after the project (and its asset root) is active.
+        std::optional<std::filesystem::path> testBlueprint;
         if (const char *blueprintOverride = SDL_getenv("FPS_ENGINE_TEST_BLUEPRINT"))
-            requestOpenBlueprint(blueprintOverride);
+            testBlueprint = blueprintOverride;
         const auto showFileDialog = [&](FileDialogPurpose purpose, bool saveDialog) {
             static const SDL_DialogFileFilter projectFilter{"FPS Engine Project", "fpsproj"};
             static const SDL_DialogFileFilter sceneFilter{"FPS Engine Scene", "fps"};
@@ -3450,6 +3421,13 @@ int main() {
             inputManager.beginFrame();
             float wheel = 0;
             while (const auto event = window.pollEvent()) {
+                if (event->window != fps::platform::mainWindowId) {
+                    // Secondary OS windows (asset editors): ImGui viewport requests and wheel.
+                    viewportBackend.handleEvent(*event);
+                    if (event->type == fps::platform::WindowEventType::MouseWheel)
+                        io.AddMouseWheelEvent(event->wheelX, event->wheelY);
+                    continue;
+                }
                 if (event->type == fps::platform::WindowEventType::Quit) {
                     if (!sceneDirty && !blueprintDocument.dirty()) {
                         running = false;
@@ -3559,11 +3537,10 @@ int main() {
                     log.flush();
                 }
             }
-            // SDL mouse state is refreshed by the event pump; sample it afterwards.
-            float mouseX = 0;
-            float mouseY = 0;
-            const auto buttons = SDL_GetMouseState(&mouseX, &mouseY);
-            io.MousePos = {mouseX, mouseY};
+            // The pointer is polled in desktop space after the event pump (ADR 0060) so a drag
+            // that leaves one window keeps working and a secondary window gets its own hover.
+            assetWindowsHost.beginFrame();
+            viewportBackend.beginFrame(io);
             if (pendingPointerWarp.x != 0 || pendingPointerWarp.y != 0) {
                 // Our own warp is not hand motion: shift last frame's position so MouseDelta
                 // (which drives DragFloat) only reflects what the user actually moved.
@@ -3575,9 +3552,6 @@ int main() {
                 io.MouseClickedPos[ImGuiMouseButton_Left].y += pendingPointerWarp.y;
                 pendingPointerWarp = {0, 0};
             }
-            io.MouseDown[0] = (buttons & SDL_BUTTON_LMASK) != 0;
-            io.MouseDown[1] = (buttons & SDL_BUTTON_RMASK) != 0;
-            io.MouseDown[2] = (buttons & SDL_BUTTON_MMASK) != 0;
             // Simulation-facing step. A hitch (Play start loading the character, a window drag)
             // must not hand Player a step beyond its 0.25 s fixed-step contract; like the
             // sandbox's clamped frame time, long frames are capped and the excess dropped.
@@ -3609,9 +3583,11 @@ int main() {
                 navigationStale = true;
             }
             const auto *drawerKeys = SDL_GetKeyboardState(nullptr);
+            // Keyboard focus belongs to exactly one of our windows (main or an asset editor).
+            // Editor-wide shortcuts work from any of them; level shortcuts need the main window.
+            const bool appFocused = window.focusedWindow().has_value();
             fps::editor::ui::dragFieldInput().alt =
-                window.input().focused() &&
-                (drawerKeys[SDL_SCANCODE_LALT] || drawerKeys[SDL_SCANCODE_RALT]);
+                appFocused && (drawerKeys[SDL_SCANCODE_LALT] || drawerKeys[SDL_SCANCODE_RALT]);
             if (!playing && window.input().focused() && !io.WantTextInput &&
                 viewportDrag.axis < 0 && navigation == 0 &&
                 (drawerKeys[SDL_SCANCODE_LCTRL] || drawerKeys[SDL_SCANCODE_RCTRL]) &&
@@ -4345,6 +4321,10 @@ int main() {
                 autoPlayRequested = true;
                 startPlaying();
             }
+            if (testBlueprint) {
+                requestOpenBlueprint(*testBlueprint);
+                testBlueprint.reset();
+            }
             // FPS_ENGINE_TEST_OPEN_WIDGET=ui/pause-menu.fpsui opens that Widget Blueprint in the
             // UI Designer on the first frame (visual checks).
             if (static bool widgetOpenRequested = false; !widgetOpenRequested) {
@@ -4465,9 +4445,10 @@ int main() {
             } else {
                 documentHost.close("blueprint");
             }
+            // Fixed chrome is never a docking target for asset editor windows.
             constexpr ImGuiWindowFlags fixedPanel =
                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                ImGuiWindowFlags_NoTitleBar;
+                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoDocking;
             // Fixed-height chrome rows never scroll, even if content is a pixel over.
             constexpr ImGuiWindowFlags chromeBar =
                 fixedPanel | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -4643,7 +4624,13 @@ int main() {
                         closeBlueprint();
                     break;
                 case MenuToggleBlueprintHost:
-                    setBlueprintHostMode(fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                    setBlueprintHostMode(fps::editor::nextBlueprintHostMode(blueprintHost.mode));
+                    break;
+                case MenuToggleAssetWindows:
+                    assetWindowsHost.setMode(
+                        fps::editor::otherAssetHostMode(assetWindowsHost.prefs().mode));
+                    status = std::string("Asset editors: ") +
+                             fps::editor::assetHostModeLabel(assetWindowsHost.prefs().mode);
                     break;
                 case MenuNewBlueprint:
                     if (editable)
@@ -5474,13 +5461,16 @@ int main() {
                         ImGui::Separator();
                         if (ImGui::MenuItem("Open Blueprint"))
                             openBlueprintAt(blueprint);
-                        if (ImGui::MenuItem(blueprintHost.mode ==
-                                                    fps::editor::BlueprintHostMode::Window
-                                                ? "Open Blueprint Beside Viewport"
-                                                : "Open Blueprint in Window")) {
-                            setBlueprintHostMode(
-                                fps::editor::otherBlueprintHostMode(blueprintHost.mode));
-                            requestOpenBlueprint(blueprint);
+                        if (ImGui::BeginMenu("Open Blueprint As")) {
+                            for (const auto mode : {fps::editor::BlueprintHostMode::Separate,
+                                                    fps::editor::BlueprintHostMode::Window,
+                                                    fps::editor::BlueprintHostMode::Split})
+                                if (ImGui::MenuItem(fps::editor::blueprintHostModeLabel(mode),
+                                                    nullptr, blueprintHost.mode == mode)) {
+                                    setBlueprintHostMode(mode);
+                                    requestOpenBlueprint(blueprint);
+                                }
+                            ImGui::EndMenu();
                         }
                         if (ImGui::MenuItem("Show Blueprint in Content Drawer")) {
                             selectedAsset = "0:" + blueprint;
@@ -5740,13 +5730,14 @@ int main() {
                     dropSelectionToSurface();
             }
             // Undo/Redo works anywhere in edit mode, except while typing into a text field.
-            if (!playing && navigation == 0 && viewportDrag.axis < 0 && window.input().focused() &&
+            if (!playing && navigation == 0 && viewportDrag.axis < 0 && appFocused &&
                 !io.WantTextInput) {
                 const bool ctrl = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
                 const bool shift = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
                 // Actor shortcuts stay with the level while the Blueprint editor is focused or
                 // hovered, so Delete/F2/Ctrl+D never edit the scene from the Blueprint pane.
                 const bool levelKeys =
+                    window.input().focused() &&
                     !(blueprintDocument.open && (blueprintHostFocused || pointerOverBlueprint));
                 if (levelKeys && ctrl && !shift && pressed(SDL_SCANCODE_D) && selected != 0)
                     duplicateRequested = true;
@@ -6942,8 +6933,9 @@ int main() {
             ImGui::EndChild();
             ui::panelEdges(true, false, false, true);
             ImGui::End();
-            // Blueprint editor host (ADR 0037): a floating in-app window above the main layout,
-            // or a pane docked beside the level viewport. One host is reused for every Blueprint.
+            // Blueprint editor host (ADR 0037, amended by ADR 0060): its own OS window (default),
+            // a floating panel inside the main window, or a pane docked beside the level
+            // viewport. One host is reused for every Blueprint.
             blueprintHostFocused = false;
             if (!blueprintDocument.open) {
                 blueprintHostRect = {};
@@ -6951,17 +6943,36 @@ int main() {
                 blueprintHostFocusRequested = false;
             } else {
                 const bool docked = blueprintSplitLayout.active;
+                const bool separateWindow =
+                    !docked && blueprintHost.mode == fps::editor::BlueprintHostMode::Separate;
+                const auto blueprintKey =
+                    "blueprint:" + blueprintDocument.relativePath.generic_string();
                 ImGuiWindowFlags hostFlags =
-                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
-                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
-                    ImGuiWindowFlags_NoScrollWithMouse;
+                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+                // A separate window keeps ImGui's title bar as the tab other editors can dock
+                // with; panels in the main window use the custom header alone.
+                if (!separateWindow)
+                    hostFlags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoDocking;
                 if (docked) {
                     const auto &pane = blueprintSplitLayout.pane;
+                    ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
                     ImGui::SetNextWindowPos({pane.x, pane.y}, ImGuiCond_Always);
                     ImGui::SetNextWindowSize({pane.width, pane.height}, ImGuiCond_Always);
                     hostFlags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
                     blueprintWindowPlaced = false;
+                } else if (separateWindow) {
+                    // Restores the last desktop rectangle of this Blueprint's window onto a
+                    // monitor that still exists; the rest is the OS window's own business.
+                    if (!blueprintWindowPlaced) {
+                        assetWindowsHost.forget(blueprintKey);
+                        blueprintWindowPlaced = true;
+                        blueprintHostFocusRequested = true;
+                    }
+                    assetWindowsHost.prepare(blueprintKey, {760, 620}, {80, 80});
+                    ImGui::SetNextWindowSizeConstraints({360, 240}, {FLT_MAX, FLT_MAX});
                 } else {
+                    ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
                     if (!blueprintWindowPlaced) {
                         const auto placed = fps::editor::placeBlueprintWindow(
                             blueprintHost.window, io.DisplaySize.x, io.DisplaySize.y);
@@ -6976,24 +6987,41 @@ int main() {
                     ImGui::SetNextWindowFocus();
                     blueprintHostFocusRequested = false;
                 }
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, docked ? 0.f : 1.f);
-                ImGui::Begin("Blueprint Editor###blueprint-host", nullptr, hostFlags);
+                const std::string hostTitle =
+                    fps::editor::assetWindowTitle(
+                        blueprintDocument.relativePath.filename().string(), "Blueprint Editor") +
+                    (blueprintDocument.dirty() ? " *" : "") + "###blueprint-host";
+                // The OS close button (or the tab's X) closes the editor, asking to save first.
+                bool hostOpen = true;
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,
+                                    docked || separateWindow ? 0.f : 1.f);
+                ImGui::Begin(hostTitle.c_str(), separateWindow ? &hostOpen : nullptr, hostFlags);
                 ImGui::PopStyleVar();
-                const ImVec2 hostPosition = ImGui::GetWindowPos();
-                const ImVec2 hostSize = ImGui::GetWindowSize();
+                if (separateWindow) {
+                    assetWindowsHost.record(blueprintKey);
+                    if (!hostOpen)
+                        closeBlueprint();
+                }
+                // Content starts below the ImGui title bar when one is shown.
+                const float hostInset = ImGui::GetCurrentWindowRead()->TitleBarHeight;
+                const ImVec2 hostPosition{ImGui::GetWindowPos().x,
+                                          ImGui::GetWindowPos().y + hostInset};
+                const ImVec2 hostSize{ImGui::GetWindowSize().x,
+                                      ImGui::GetWindowSize().y - hostInset};
                 const std::string hostMeta = blueprintDocument.relativePath.filename().string() +
                                              (blueprintDocument.dirty() ? "  *" : "");
-                ui::panelHeader("Blueprint", hostMeta.c_str());
-                // Header controls, right-aligned: mode toggle, then Close (X).
+                ui::panelHeader("Blueprint", hostMeta.c_str(), hostInset);
+                // Header controls, right-aligned: host mode menu, then Close (X).
                 constexpr float headerButton = 26;
                 const float headerButtonY =
                     hostPosition.y + (ui::metric::panelHeader - headerButton) * .5f;
-                const char *toggleLabel = fps::editor::blueprintHostToggleLabel(blueprintHost.mode);
-                const float toggleWidth = ImGui::CalcTextSize(toggleLabel).x + 16;
+                const char *toggleLabel = fps::editor::blueprintHostModeLabel(blueprintHost.mode);
+                const float toggleWidth = ImGui::CalcTextSize(toggleLabel).x + 32;
                 const float closeX = hostPosition.x + hostSize.x - headerButton - 6;
                 const float toggleX = closeX - 6 - toggleWidth;
-                // Floating window: the header (left of the buttons) drags the window.
-                if (!docked) {
+                // Floating panel: the header (left of the buttons) drags the window. Separate
+                // windows are moved by the OS title bar.
+                if (!docked && !separateWindow) {
                     ImGui::SetCursorScreenPos(hostPosition);
                     ImGui::InvisibleButton(
                         "##blueprint-host-drag",
@@ -7015,9 +7043,18 @@ int main() {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                                     {8, (headerButton - ImGui::GetFontSize()) * .5f});
                 if (ImGui::Button(toggleLabel, {toggleWidth, headerButton}))
-                    setBlueprintHostMode(fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                    ImGui::OpenPopup("Blueprint Window Mode");
                 ImGui::SetItemTooltip("%s",
-                                      fps::editor::blueprintHostToggleTooltip(blueprintHost.mode));
+                                      fps::editor::blueprintHostModeTooltip(blueprintHost.mode));
+                if (ImGui::BeginPopup("Blueprint Window Mode")) {
+                    for (const auto mode : {fps::editor::BlueprintHostMode::Separate,
+                                            fps::editor::BlueprintHostMode::Window,
+                                            fps::editor::BlueprintHostMode::Split})
+                        if (ImGui::MenuItem(fps::editor::blueprintHostModeLabel(mode), nullptr,
+                                            blueprintHost.mode == mode))
+                            setBlueprintHostMode(mode);
+                    ImGui::EndPopup();
+                }
                 ImGui::SetCursorScreenPos({closeX, headerButtonY});
                 if (ImGui::Button("##blueprint-host-close", {headerButton, headerButton}))
                     closeBlueprint();
@@ -7039,11 +7076,15 @@ int main() {
                                           : "Close Blueprint  Ctrl+Shift+W");
                 ImGui::PopStyleVar();
                 if (ImGui::BeginPopup("Blueprint Host Menu")) {
-                    if (ImGui::MenuItem(blueprintHost.mode == fps::editor::BlueprintHostMode::Window
-                                            ? "Dock Beside Viewport"
-                                            : "Open in Window"))
-                        setBlueprintHostMode(
-                            fps::editor::otherBlueprintHostMode(blueprintHost.mode));
+                    if (ImGui::BeginMenu("Window Mode")) {
+                        for (const auto mode : {fps::editor::BlueprintHostMode::Separate,
+                                                fps::editor::BlueprintHostMode::Window,
+                                                fps::editor::BlueprintHostMode::Split})
+                            if (ImGui::MenuItem(fps::editor::blueprintHostModeLabel(mode), nullptr,
+                                                blueprintHost.mode == mode))
+                                setBlueprintHostMode(mode);
+                        ImGui::EndMenu();
+                    }
                     if (ImGui::MenuItem("Save Blueprint", "Ctrl+Shift+B", false, !playing))
                         saveBlueprint();
                     if (ImGui::MenuItem("Close Blueprint", "Ctrl+Shift+W"))
@@ -7845,8 +7886,13 @@ int main() {
                     ui::panelEdges(false, false, false, true);
                 blueprintHostFocused =
                     ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-                blueprintHostRect = {hostPosition.x, hostPosition.y, hostSize.x, hostSize.y};
-                if (!docked)
+                // Only a panel in the main window takes part in main-window pointer routing; a
+                // separate OS window owns its own pointer.
+                blueprintHostRect = separateWindow
+                                        ? fps::editor::EditorRect{}
+                                        : fps::editor::EditorRect{hostPosition.x, hostPosition.y,
+                                                                  hostSize.x, hostSize.y};
+                if (!docked && !separateWindow)
                     blueprintHost.window = blueprintHostRect;
                 ImGui::End();
                 if (docked) {
@@ -7869,6 +7915,12 @@ int main() {
             if (blueprintHost != savedBlueprintHost && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 saveBlueprintHost(blueprintHostPath, blueprintHost);
                 savedBlueprintHost = blueprintHost;
+            }
+            if (assetWindowsHost.takeDirty() || assetWindowsHost.prefs() != savedAssetWindowPrefs) {
+                if (!ImGui::IsAnyMouseDown()) {
+                    saveAssetWindowPrefs(assetWindowPrefsPath, assetWindowsHost.prefs());
+                    savedAssetWindowPrefs = assetWindowsHost.prefs();
+                }
             }
             if (inspectorChanged) {
                 if (!inspectorTransactionBefore)
@@ -8372,6 +8424,10 @@ int main() {
             rightSplitterWasActive = rightSplitterActive;
             stackSplitterWasActive = stackSplitterActive;
             dockSplitterWasActive = dockSplitterActive;
+            // These prompts live in the main window; bring it forward when a separate asset
+            // editor window raised them so the question is not hidden behind it.
+            if (openDocumentPrompt || openBlueprintPrompt)
+                window.focusWindow(fps::platform::mainWindowId);
             if (openDocumentPrompt) {
                 ImGui::OpenPopup("Unsaved Scene Changes");
                 openDocumentPrompt = false;
@@ -8568,6 +8624,10 @@ int main() {
                 }
             }
             {
+                const auto warpPointerTo = [&](float x, float y) {
+                    const ImVec2 desktop = viewportBackend.toDesktop({x, y});
+                    return window.warpPointer(desktop.x, desktop.y);
+                };
                 // A numeric drag field is being mouse-dragged: DragScalar is the only active
                 // editor widget that claims exactly the Left/Right nav directions without a text
                 // edit. Gizmos, camera navigation and captured play input never qualify.
@@ -8585,9 +8645,17 @@ int main() {
                         dragWrap.begin(io.MousePos.x, io.MousePos.y);
                         window.setCursorVisible(false);
                     }
+                    // The drag wraps at the edges of the window it started in, which may be a
+                    // secondary OS window (ADR 0060); the cursor is warped in desktop space.
+                    const ImGuiViewport *dragViewport =
+                        context.ActiveIdWindow && context.ActiveIdWindow->Viewport
+                            ? context.ActiveIdWindow->Viewport
+                            : ImGui::GetMainViewport();
                     const auto wrap = fps::editor::wrapDragPointer(
-                        io.MousePos.x, io.MousePos.y, 0, 0, io.DisplaySize.x, io.DisplaySize.y);
-                    if (wrap.warped && window.warpMouse(wrap.x, wrap.y)) {
+                        io.MousePos.x, io.MousePos.y, dragViewport->Pos.x, dragViewport->Pos.y,
+                        dragViewport->Pos.x + dragViewport->Size.x,
+                        dragViewport->Pos.y + dragViewport->Size.y);
+                    if (wrap.warped && warpPointerTo(wrap.x, wrap.y)) {
                         dragWrap.add(wrap);
                         pendingPointerWarp.x += wrap.offsetX;
                         pendingPointerWarp.y += wrap.offsetY;
@@ -8596,7 +8664,7 @@ int main() {
                     // Like Blender, the cursor reappears where the drag started.
                     const float currentX = io.MousePos.x + pendingPointerWarp.x;
                     const float currentY = io.MousePos.y + pendingPointerWarp.y;
-                    if (window.warpMouse(dragWrap.startX, dragWrap.startY)) {
+                    if (warpPointerTo(dragWrap.startX, dragWrap.startY)) {
                         pendingPointerWarp.x += dragWrap.startX - currentX;
                         pendingPointerWarp.y += dragWrap.startY - currentY;
                     }
@@ -8605,8 +8673,7 @@ int main() {
                 }
             }
             ImGui::Render();
-            convertDrawData(*ImGui::GetDrawData(), io.DisplaySize.x, io.DisplaySize.y, uiVertices,
-                            uiIndices);
+            fps::editor::convertDrawData(*ImGui::GetDrawData(), uiVertices, uiIndices);
             renderer.drawUi(uiVertices, uiIndices);
             profileLap(1);
 
@@ -8956,6 +9023,15 @@ int main() {
             }
             profileLap(2);
             const bool presented = running && renderer.render();
+            // Secondary OS windows (asset editors) draw after the main scene; they present even
+            // while the main window is minimized.
+            if (running) {
+                viewportBackend.renderPlatformWindows();
+                if (auto error = viewportBackend.takeError(); !error.empty()) {
+                    status = error;
+                    log.warning("subsystem=editor event=viewport-backend detail=" + error);
+                }
+            }
             profileLap(3);
             if (profileFrames) {
                 const auto stats = renderer.statistics();
@@ -9005,6 +9081,7 @@ int main() {
             }
         }
         renderer.finish();
+        viewportBackend.shutdown();
         ImGui::DestroyContext();
         return 0;
     } catch (const std::exception &error) {

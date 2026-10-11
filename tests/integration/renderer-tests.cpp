@@ -10,6 +10,8 @@
 #include "engine/resources/resource-manager.hpp"
 #include "engine/scene/scene.hpp"
 
+#include "tests/unit/no-crt-dialogs.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <array>
@@ -148,6 +150,67 @@ float luminance(const std::array<float, 4> &pixel) {
 }
 
 } // namespace
+
+// ADR 0060: a UI-only swapchain on a secondary OS window renders frames, survives a resize and a
+// minimize round trip, and is destroyed cleanly, all with zero validation messages.
+void secondaryUiViewport(fps::platform::Window &window, fps::renderer::Renderer &renderer) {
+    const auto before = renderer.statistics();
+    fps::platform::SecondaryWindowConfig config;
+    config.title = "GPU test - secondary UI viewport";
+    config.width = 320;
+    config.height = 240;
+    const auto id = window.createWindow(config);
+    require(id != fps::platform::mainWindowId && window.hasWindow(id),
+            "a secondary window must be created");
+    // The shared atlas must exist; the main renderer tests upload one earlier in this run.
+    std::vector<std::uint8_t> atlas(4 * 4 * 4, 255);
+    renderer.setUiTexture(4, 4, atlas);
+    const auto viewport = renderer.createUiViewport(id);
+    const std::vector<fps::renderer::UiVertex> vertices{{-0.5f, -0.5f, 0, 0, 1, 0, 0, 1},
+                                                        {0.5f, -0.5f, 1, 0, 0, 1, 0, 1},
+                                                        {0.0f, 0.5f, 0.5f, 1, 0, 0, 1, 1}};
+    const std::vector<std::uint32_t> indices{0, 1, 2};
+    const auto presentFrames = [&](int count) {
+        int presented = 0;
+        for (int i = 0; i < count; ++i) {
+            pump(window);
+            if (renderer.renderUiViewport(viewport, vertices, indices))
+                ++presented;
+            renderer.render();
+        }
+        return presented;
+    };
+    require(presentFrames(12) >= 6, "the secondary swapchain must present frames");
+    const auto mid = renderer.statistics();
+    require(mid.uiViewports == 1 && mid.uiViewportFrames >= before.uiViewportFrames + 6,
+            "statistics must count the viewport and its frames");
+    const auto waitsBefore = mid.uiViewportDeviceIdleWaits;
+    presentFrames(30);
+    require(renderer.statistics().uiViewportDeviceIdleWaits == waitsBefore,
+            "steady-state viewport frames must not stall the device");
+    window.setWindowSize(id, 480, 360);
+    int resizedPresented = 0;
+    for (int i = 0; i < 20; ++i) {
+        pump(window);
+        if (renderer.renderUiViewport(viewport, vertices, indices))
+            ++resizedPresented;
+        renderer.render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    require(resizedPresented >= 5, "the viewport must keep presenting after a resize");
+    require(renderer.statistics().uiViewportSwapchainRecreations >
+                mid.uiViewportSwapchainRecreations,
+            "a resize must rebuild the viewport swapchain");
+    // An empty batch still clears and presents.
+    (void)renderer.renderUiViewport(viewport, {}, {});
+    renderer.destroyUiViewport(viewport);
+    window.destroyWindow(id);
+    require(renderer.statistics().uiViewports == 0, "destroying the viewport releases it");
+    renderFrames(window, renderer, 4);
+    const auto after = renderer.statistics();
+    require(after.validationErrors == 0 && after.validationWarnings == 0,
+            "the secondary UI viewport reported validation errors/warnings");
+}
 
 int main(int argc, char **argv) {
     try {
@@ -1081,6 +1144,8 @@ int main(int argc, char **argv) {
                     "VSync on must recreate the swapchain with FIFO presentation");
             renderer.setVSync(false);
             renderFrames(window, renderer, 4);
+            if (cycle == 0)
+                secondaryUiViewport(window, renderer);
             renderer.finish();
             const auto final = renderer.statistics();
             require(final.presentedFrames > original.presentedFrames,

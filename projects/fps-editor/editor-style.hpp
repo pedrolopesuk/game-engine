@@ -593,8 +593,10 @@ inline void panelEdges(bool top, bool right, bool bottom, bool left) {
 }
 
 // Draws a fixed title strip across the top of the current window and leaves the cursor below it.
-inline void panelHeader(const char *title, const char *meta) {
-    const ImVec2 position = ImGui::GetWindowPos();
+// `topInset` leaves room for an ImGui title bar above the strip (separate asset editor windows).
+inline void panelHeader(const char *title, const char *meta, float topInset = 0) {
+    ImVec2 position = ImGui::GetWindowPos();
+    position.y += topInset;
     const float width = ImGui::GetWindowWidth();
     auto *draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(position, {position.x + width, position.y + metric::panelHeader}, false);

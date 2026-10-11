@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace fps::platform {
 
@@ -39,6 +40,11 @@ enum class DisplayMode {
     Fullscreen
 };
 
+// Identifies a window owned by a `Window`. 0 is always the main window; secondary windows created
+// with `createWindow` get a non-zero id that is never reused while the owner lives (ADR 0060).
+using WindowId = std::uint32_t;
+inline constexpr WindowId mainWindowId = 0;
+
 enum class WindowEventType {
     Quit,
     Resized,
@@ -48,7 +54,14 @@ enum class WindowEventType {
     Restored,
     CaptureChanged,
     CaptureUnavailable,
-    MouseWheel
+    MouseWheel,
+    // The user asked to close a secondary window (title bar X, Alt+F4). The window stays open
+    // until the owner calls destroyWindow. The main window reports Quit instead.
+    CloseRequested,
+    // The window moved; x/y in `width`/`height` are its new desktop position.
+    Moved,
+    // The window now sits on a display with a different content scale.
+    DisplayScaleChanged
 };
 
 struct WindowEvent {
@@ -57,6 +70,61 @@ struct WindowEvent {
     int height = 0;
     float wheelX = 0;
     float wheelY = 0;
+    // Which window the event belongs to; mainWindowId for every event of the main window.
+    WindowId window = mainWindowId;
+};
+
+// A secondary top-level OS window (editor asset editors, ImGui platform viewports). The window is
+// Vulkan-capable; the renderer attaches a UI-only swapchain to it.
+struct SecondaryWindowConfig {
+    std::string title;
+    int x = 0;
+    int y = 0;
+    int width = 800;
+    int height = 600;
+    // False lets the OS pick the position.
+    bool hasPosition = false;
+    // Title bar, border and system buttons (minimize/maximize/close).
+    bool decorated = true;
+    // False hides the window from the taskbar and Alt+Tab (tooltips, popups).
+    bool taskbarIcon = true;
+    bool alwaysOnTop = false;
+    // False shows the window without stealing keyboard focus.
+    bool focusOnShow = true;
+    // Owned by the main window (stays above it, minimizes with it). False makes a free-standing
+    // top-level window.
+    bool ownedByMain = false;
+    bool resizable = true;
+    // False creates the window hidden; call showWindow once position, size and title are set.
+    bool showOnCreate = true;
+};
+
+// One desktop display. Coordinates are desktop pixels; `contentScale` is the DPI scale (1 = 96).
+struct MonitorInfo {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int workX = 0;
+    int workY = 0;
+    int workWidth = 0;
+    int workHeight = 0;
+    float contentScale = 1;
+    bool primary = false;
+};
+
+// Pointer button bits in PointerState::buttons.
+inline constexpr std::uint32_t pointerLeft = 1;
+inline constexpr std::uint32_t pointerRight = 2;
+inline constexpr std::uint32_t pointerMiddle = 4;
+
+// Desktop-space pointer for editor tooling that spans several windows.
+struct PointerState {
+    float x = 0;
+    float y = 0;
+    std::uint32_t buttons = 0;
+    // The window of this application under the pointer, nullopt over other applications.
+    std::optional<WindowId> hovered;
 };
 
 // Single application window/event-queue owner. Construct, poll, and destroy on the main thread.
@@ -90,6 +158,38 @@ class Window {
     std::pair<int, int> pixelSize() const;
     std::optional<std::pair<float, float>> pointerPosition() const;
     void setTitle(std::string_view title);
+
+    // --- Secondary windows (ADR 0060). All calls use mainWindowId (0) for the main window; an
+    // unknown id is ignored (setters), returns false/zero (getters). Positions are desktop pixels
+    // of the window's client area top-left, sizes are logical client sizes.
+    WindowId createWindow(const SecondaryWindowConfig &config);
+    void destroyWindow(WindowId id);
+    bool hasWindow(WindowId id) const;
+    void setWindowTitle(WindowId id, std::string_view title);
+    void setWindowPosition(WindowId id, int x, int y);
+    std::pair<int, int> windowPosition(WindowId id) const;
+    void setWindowSize(WindowId id, int width, int height);
+    std::pair<int, int> windowSize(WindowId id) const;
+    std::pair<int, int> windowPixelSize(WindowId id) const;
+    void showWindow(WindowId id, bool focus);
+    void focusWindow(WindowId id);
+    void raiseWindow(WindowId id);
+    bool windowFocused(WindowId id) const;
+    bool windowMinimized(WindowId id) const;
+    void setWindowOpacity(WindowId id, float opacity);
+    // While true, mouse input passes through the window to whatever is underneath (a window being
+    // dragged by the editor UI while the pointer peeks behind it). Windows only; a no-op elsewhere.
+    void setWindowInputTransparent(WindowId id, bool transparent);
+    // DPI scale of the display the window is on (1 = 96 DPI).
+    float windowDisplayScale(WindowId id) const;
+    // The window that currently has keyboard focus, nullopt when another application has it.
+    std::optional<WindowId> focusedWindow() const;
+    PointerState pointerState() const;
+    // Keeps receiving pointer position/buttons while a button is held outside every window.
+    void capturePointer(bool captured);
+    // Moves the OS cursor to desktop coordinates (infinite-drag wrap in any window).
+    bool warpPointer(float x, float y);
+    std::vector<MonitorInfo> monitors() const;
     // Switches between windowed, borderless and fullscreen. Leaving windowed remembers the
     // window's position and size and returning restores them. Returns false and keeps the
     // current mode when the platform refuses. The swapchain follows through the Resized event.

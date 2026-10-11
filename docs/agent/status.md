@@ -2,6 +2,14 @@
 
 ## Roadmap status — 2026-10-10
 
+- **Multi-viewport asset editor windows (ADR 0060):** Blueprint editor, UI Designer and the gameplay
+  asset/data table/tag editors open as genuine OS windows by default (ImGui docking branch,
+  engine-owned platform and renderer viewport backends, UI-only secondary swapchains). Host modes
+  and per-asset window rectangles persist. Format, Debug/Release CTest, Release `--gpu-tests`
+  (secondary swapchain create/present/resize/destroy under validation) and `git diff --check`
+  pass. **Pending human verification:** move an editor window to another monitor, Alt+Tab to it,
+  minimize it, dock two editor tabs, close a dirty editor window.
+
 - **Issue #15 — genre-agnostic gameplay framework (ADR 0057, 2026-10-10):** steps 1–5 implemented.
   Generic systems stay in engine modules (ADR 0056); `CharacterMovement`, Pawn/Character components,
   Controller possession, GameMode spawning/respawn, GameState/PlayerState, PlayerStart, and four
