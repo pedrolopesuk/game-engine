@@ -1,4 +1,5 @@
 #include "projects/fps-editor/details-categories.hpp"
+#include "projects/fps-editor/outliner-visibility.hpp"
 #include "projects/fps-editor/studio-theme.hpp"
 #include "projects/fps-editor/workspace-layout.hpp"
 
@@ -15,6 +16,7 @@
     } while (0)
 
 using namespace fps::editor;
+namespace scene = fps::scene;
 
 int main() {
     constexpr auto d = studio::dark();
@@ -66,4 +68,21 @@ int main() {
     CHECK(sectionVisible(DetailAll, DetailPhysics));
     CHECK(sectionVisible(DetailPhysics, DetailPhysics) &&
           !sectionVisible(DetailPhysics, DetailObject));
+
+    // Outliner toggles: hidden/locked inherit from ancestors and gate render and picking.
+    std::vector<scene::Entity> entities(3);
+    entities[0].id = 1;
+    entities[1].id = 2;
+    entities[1].parent = 1;
+    entities[2].id = 3;
+    OutlinerVisibility vis;
+    CHECK(OutlinerVisibility::toggle(vis.hidden, 1));
+    CHECK(vis.isHidden(entities, 2) && !vis.isHidden(entities, 3));
+    auto render = entities;
+    vis.applyToRender(render);
+    CHECK(!render[0].mesh && !render[1].mesh && render[2].mesh);
+    CHECK(vis.pickable(entities).size() == 1);
+    CHECK(!OutlinerVisibility::toggle(vis.hidden, 1));
+    OutlinerVisibility::toggle(vis.locked, 3);
+    CHECK(vis.pickable(entities).size() == 2 && vis.isLocked(entities, 3));
 }

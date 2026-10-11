@@ -3115,6 +3115,7 @@ int main() {
         fps::editor::AssetBrowser assetBrowser(assets, &renderer.resourceManager());
         loadLinkedFolders(assetBrowser);
         fps::editor::EditorLayoutSettings layoutSettings;
+        fps::editor::OutlinerVisibility outlinerVisibility;
         const auto layoutPath = editorLayoutFile();
         loadEditorLayout(layoutPath, layoutSettings);
         const auto workspacePath = layoutPath.parent_path() / "editor-workspaces.txt";
@@ -3290,6 +3291,10 @@ int main() {
                         fps::scene::resolveGameObjectInstance(renderer.resourceManager(), entity)
                             .entity;
             return entities;
+        };
+        // Entities viewport picking may hit: Outliner-hidden and locked actors are excluded.
+        const auto pickableViewportEntities = [&] {
+            return outlinerVisibility.pickable(resolvedNavigationEntities());
         };
         // Authored entities with Blueprint render/collider/light/audio fields applied through the
         // per-instance cache (ADR 0049/0050). Failed instances keep no mesh so they stay
@@ -5596,32 +5601,26 @@ int main() {
             ui::searchField("##outliner-search", "Search actors", outlinerFilter);
             ImGui::Dummy({0, 2});
             ImGui::BeginDisabled(playing);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {2, 5});
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {2, 3});
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {4, 0});
-            constexpr auto outlinerTable = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
-                                           ImGuiTableFlags_BordersInnerV |
-                                           ImGuiTableFlags_NoPadOuterX;
-            if (ImGui::BeginTable("outliner-table", 2, outlinerTable)) {
-                ImGui::TableSetupScrollFreeze(0, 1);
+            constexpr auto outlinerTable =
+                ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoPadOuterX;
+            if (ImGui::BeginTable("outliner-table", 3, outlinerTable)) {
                 ImGui::TableSetupColumn("Item Label", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 96);
-                // Full-height header row: same height as item rows, labels centered vertically.
-                ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ui::color::background);
-                for (int column = 0; column < 2; ++column) {
-                    ImGui::TableSetColumnIndex(column);
-                    if (column == 0) // the table has no outer padding; inset the first label
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6);
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::vec(ui::color::textSecondary));
-                    ImGui::TextUnformatted(ImGui::TableGetColumnName(column));
-                    ImGui::PopStyleColor();
-                }
+                ImGui::TableSetupColumn("Visible", ImGuiTableColumnFlags_WidthFixed, 22);
+                ImGui::TableSetupColumn("Lock", ImGuiTableColumnFlags_WidthFixed, 22);
                 syncSelection();
                 fps::editor::OutlinerEvents outlinerEvents;
-                drawOutliner(scene, 0, selection, outlinerFilter, outlinerEvents);
+                drawOutliner(scene, 0, selection, outlinerFilter, outlinerEvents, -1,
+                             &outlinerVisibility);
                 ImGui::EndTable();
+                if (outlinerEvents.toggledEye != 0)
+                    fps::editor::OutlinerVisibility::toggle(outlinerVisibility.hidden,
+                                                            outlinerEvents.toggledEye);
+                if (outlinerEvents.toggledLock != 0)
+                    fps::editor::OutlinerVisibility::toggle(outlinerVisibility.locked,
+                                                            outlinerEvents.toggledLock);
                 fps::editor::applyOutlinerEvents(selection, outlinerEvents);
                 selected = selection.primary();
                 if (!playing && outlinerEvents.context != 0) {
@@ -6192,7 +6191,7 @@ int main() {
             options.icons = &viewportIcons;
             syncSelection();
             interactViewport(scene, selection, selected, camera, viewport, viewportDrag, history,
-                             sceneDirty, options, resolvedNavigationEntities);
+                             sceneDirty, options, pickableViewportEntities);
             // A quick right-click that did not fly the camera opens the actor (or empty-scene)
             // context menu; holding the right button still flies as before.
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
@@ -6206,7 +6205,7 @@ int main() {
                 rightPressCamera.position.x == camera.position.x &&
                 rightPressCamera.position.y == camera.position.y &&
                 rightPressCamera.position.z == camera.position.z) {
-                const auto hit = fps::editor::pick(resolvedNavigationEntities(), camera, viewport,
+                const auto hit = fps::editor::pick(pickableViewportEntities(), camera, viewport,
                                                    {io.MousePos.x, io.MousePos.y});
                 if (hit != 0) {
                     // Right-clicking a selected actor keeps the multi-selection.
@@ -8681,8 +8680,8 @@ int main() {
                         if (extension == ".bmp" || extension == ".png" || extension == ".jpg" ||
                             extension == ".jpeg") {
                             const auto actorId = fps::editor::pick(
-                                scene.worldEntities(), camera, viewport,
-                                {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
+                                outlinerVisibility.pickable(scene.worldEntities()), camera,
+                                viewport, {ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y});
                             auto *actor = scene.find(actorId);
                             if (!actor || !actor->mesh)
                                 throw std::runtime_error(
@@ -9398,7 +9397,9 @@ int main() {
                 // every frame cost ~15 ms on the starter level, so Blueprint-derived fields are
                 // cached. Failed instances keep no mesh so they stay selectable in the Outliner.
                 const auto authoredRenderEntities = cachedResolvedEntities();
-                renderer.setScenario(authoredRenderEntities);
+                auto viewportEntities = authoredRenderEntities;
+                outlinerVisibility.applyToRender(viewportEntities);
+                renderer.setScenario(viewportEntities);
                 reportLightingWarnings(authoredRenderEntities);
                 // Details-panel warnings for the light actors (next frame).
                 lightActorWarnings.clear();
