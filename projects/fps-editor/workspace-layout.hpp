@@ -32,6 +32,8 @@ struct WorkspaceSet {
                 l.expandedDockHeight = 260;
                 l.rightWidth = 360;
             }
+            if (i == 3 || i == 4) // Materials / AI: Details above the Outliner
+                l.detailsOnTop = true;
             if (i == 4) { // AI: Output Log visible
                 l.bottomTab = 1;
                 l.dockExpanded = true;
@@ -60,11 +62,11 @@ inline bool validSettings(const EditorLayoutSettings &s) {
 
 inline std::string serializeWorkspaces(const WorkspaceSet &set) {
     std::ostringstream out;
-    out << "fps-editor-workspaces 1 " << set.active << '\n';
+    out << "fps-editor-workspaces 2 " << set.active << '\n';
     for (const auto &l : set.layouts)
         out << l.rightWidth << ' ' << l.outlinerHeight << ' ' << l.expandedDockHeight << ' '
             << (l.dockExpanded ? 1 : 0) << ' ' << l.bottomTab << ' ' << (l.surfaceSnap ? 1 : 0)
-            << '\n';
+            << ' ' << (l.detailsOnTop ? 1 : 0) << '\n';
     return out.str();
 }
 
@@ -75,17 +77,19 @@ inline WorkspaceSet parseWorkspaces(std::string_view text) {
     int version = 0;
     std::size_t active = 0;
     if (!(in >> signature >> version >> active) || signature != "fps-editor-workspaces" ||
-        version != 1 || active >= workspaceCount)
+        (version != 1 && version != 2) || active >= workspaceCount)
         return WorkspaceSet::defaults();
     WorkspaceSet set;
     set.active = active;
     for (auto &l : set.layouts) {
         int expanded = 0;
         int snap = 0;
+        int detailsTop = 0;
         if (!(in >> l.rightWidth >> l.outlinerHeight >> l.expandedDockHeight >> expanded >>
               l.bottomTab >> snap) ||
-            !workspace_detail::validSettings(l))
+            (version >= 2 && !(in >> detailsTop)) || !workspace_detail::validSettings(l))
             return WorkspaceSet::defaults();
+        l.detailsOnTop = detailsTop == 1;
         l.dockExpanded = expanded != 0;
         l.surfaceSnap = snap == 1;
     }

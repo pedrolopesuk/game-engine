@@ -810,30 +810,72 @@ inline void panelEdges(bool top, bool right, bool bottom, bool left) {
     draw->PopClipRect();
 }
 
+// Editor-type switcher shown at the left of an area header (icon + chevron opening a menu).
+struct AreaTypeMenu {
+    Icon icon = Icon::Layout;
+    const char *const *items = nullptr;
+    int count = 0;
+    int current = 0;
+};
+
 // Draws a fixed title strip across the top of the current window and leaves the cursor below it.
 // `topInset` leaves room for an ImGui title bar above the strip (separate asset editor windows).
-inline void panelHeader(const char *title, const char *meta, float topInset = 0) {
+// With a `menu`, the strip starts with the area's editor-type dropdown; returns the chosen index
+// (or -1).
+inline int panelHeader(const char *title, const char *meta, float topInset = 0,
+                       const AreaTypeMenu *menu = nullptr) {
     ImVec2 position = ImGui::GetWindowPos();
     position.y += topInset;
     const float width = ImGui::GetWindowWidth();
     auto *draw = ImGui::GetWindowDrawList();
+    int chosen = -1;
+    float textLeft = 12;
     draw->PushClipRect(position, {position.x + width, position.y + metric::panelHeader}, false);
     draw->AddRectFilled(position, {position.x + width, position.y + metric::panelHeader},
                         color::toolbar); // one band with the viewport bar
     draw->AddRectFilled({position.x, position.y + metric::panelHeader - 1},
                         {position.x + width, position.y + metric::panelHeader}, color::border);
+    draw->PopClipRect();
+    if (menu) {
+        const ImVec2 size{40, metric::panelHeader - 6};
+        ImGui::SetCursorScreenPos({position.x + 4, position.y + 3});
+        ImGui::PushID(title);
+        const bool open = ImGui::InvisibleButton("##area-type", size);
+        const bool hovered = ImGui::IsItemHovered();
+        if (hovered)
+            draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), color::hover,
+                                metric::rounding);
+        drawIcon(draw, menu->icon, {position.x + 15, position.y + metric::panelHeader * .5f},
+                 color::textPrimary, 14);
+        drawIcon(draw, Icon::ChevronDown, {position.x + 31, position.y + metric::panelHeader * .5f},
+                 color::textSecondary, 10);
+        ImGui::SetItemTooltip("Editor type");
+        if (open)
+            ImGui::OpenPopup("##area-type-menu");
+        if (ImGui::BeginPopup("##area-type-menu")) {
+            for (int i = 0; i < menu->count; ++i)
+                if (ImGui::Selectable(menu->items[i], i == menu->current))
+                    chosen = i;
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+        textLeft = 48;
+    }
+    draw->PushClipRect(position, {position.x + width, position.y + metric::panelHeader}, false);
     const float textY = position.y + (metric::panelHeader - fonts().strong->FontSize) * .5f;
-    draw->AddText(fonts().strong, fonts().strong->FontSize, {position.x + 12, textY},
+    draw->AddText(fonts().strong, fonts().strong->FontSize, {position.x + textLeft, textY},
                   color::textPrimary, title);
     if (meta && *meta) {
         const float titleWidth =
             fonts().strong->CalcTextSizeA(fonts().strong->FontSize, 1e6f, 0, title).x;
         draw->AddText(fonts().caption, fonts().caption->FontSize,
-                      {position.x + 12 + titleWidth + 8, textY + 1.5f}, color::textTertiary, meta);
+                      {position.x + textLeft + titleWidth + 8, textY + 1.5f}, color::textTertiary,
+                      meta);
     }
     draw->PopClipRect();
     ImGui::SetCursorScreenPos(
         {position.x + ImGui::GetStyle().WindowPadding.x, position.y + metric::panelHeader + 8});
+    return chosen;
 }
 
 struct DetailFilter {

@@ -3124,9 +3124,17 @@ int main() {
             std::stringstream text;
             text << in.rdbuf();
             auto loaded = fps::editor::parseWorkspaces(text.str());
+            const bool detailsOnTop = loaded.layouts[loaded.active].detailsOnTop;
             loaded.layouts[loaded.active] = layoutSettings;
+            loaded.layouts[loaded.active].detailsOnTop = detailsOnTop;
+            layoutSettings.detailsOnTop = detailsOnTop;
             return loaded;
         }();
+        const auto saveWorkspaces = [&] {
+            workspaces.layouts[workspaces.active] = layoutSettings;
+            std::ofstream out(workspacePath, std::ios::trunc);
+            out << fps::editor::serializeWorkspaces(workspaces);
+        };
         const auto blueprintHostPath = blueprintHostFile();
         auto blueprintHost = loadBlueprintHost(blueprintHostPath);
         // Screen rectangle the Blueprint editor occupied last frame (floating window or pane);
@@ -3889,6 +3897,10 @@ int main() {
                                                                layoutSettings);
             // Split mode docks the Blueprint editor beside the level viewport: the level viewport
             // and its toolbar shrink, so rendering, picking and gizmos follow automatically.
+            const auto outlinerRect =
+                layoutSettings.detailsOnTop ? layout.inspector : layout.outliner;
+            const auto detailsRect =
+                layoutSettings.detailsOnTop ? layout.outliner : layout.inspector;
             const auto centralViewport = layout.viewport;
             const auto blueprintSplitLayout =
                 blueprintDocument.open &&
@@ -5305,8 +5317,7 @@ int main() {
                         i != workspaces.active) {
                         layoutSettings = workspaces.switchTo(i, layoutSettings);
                         saveEditorLayout(layoutPath, layoutSettings);
-                        std::ofstream out(workspacePath, std::ios::trunc);
-                        out << fps::editor::serializeWorkspaces(workspaces);
+                        saveWorkspaces();
                     }
                 }
             }
@@ -5391,6 +5402,31 @@ int main() {
                                 {4, (viewportButton - ImGui::GetFontSize()) * .5f});
             ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::vec(ui::color::toolbar));
             ImGui::Begin("Viewport Toolbar", nullptr, chromeBar);
+            {
+                // Area editor-type switcher (the viewport area only hosts the 3D viewport).
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                ImGui::PushID("viewport-type");
+                const bool open = ImGui::InvisibleButton("##type", {40, viewportButton});
+                if (ImGui::IsItemHovered())
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        origin, {origin.x + 40, origin.y + viewportButton}, ui::color::hover,
+                        ui::metric::rounding);
+                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::Cube,
+                             {origin.x + 14, origin.y + viewportButton * .5f},
+                             ui::color::textPrimary, 14);
+                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::ChevronDown,
+                             {origin.x + 30, origin.y + viewportButton * .5f},
+                             ui::color::textSecondary, 10);
+                ImGui::SetItemTooltip("Editor type");
+                if (open)
+                    ImGui::OpenPopup("##viewport-type-menu");
+                if (ImGui::BeginPopup("##viewport-type-menu")) {
+                    ImGui::Selectable("3D Viewport", true);
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+                ImGui::SameLine(0, 8);
+            }
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Perspective");
             ImGui::SameLine(0, 14);
@@ -5590,13 +5626,24 @@ int main() {
             }
 
             // Outliner: title strip, search, then a two-column hierarchy table.
-            ImGui::SetNextWindowPos({layout.rightColumn.x, layout.rightColumn.y}, ImGuiCond_Always);
-            ImGui::SetNextWindowSize({layout.outliner.width, layout.outliner.height},
-                                     ImGuiCond_Always);
+            ImGui::SetNextWindowPos({outlinerRect.x, outlinerRect.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({outlinerRect.width, outlinerRect.height}, ImGuiCond_Always);
             ImGui::Begin("World Outliner", nullptr, fixedPanel);
             {
                 const auto count = std::to_string(scene.entities().size()) + " actors";
-                ui::panelHeader("Outliner", count.c_str());
+                static constexpr const char *rightTypes[]{"Outliner", "Details"};
+                const ui::AreaTypeMenu menu{
+                    .icon = ui::Icon::List, .items = rightTypes, .count = 2, .current = 0};
+                const int chosen = ui::panelHeader("Outliner", count.c_str(), 0, &menu);
+                if (chosen == 1) {
+                    fps::editor::setRightAreaType(layoutSettings,
+                                                  layoutSettings.detailsOnTop
+                                                      ? fps::editor::RightAreaSlot::Bottom
+                                                      : fps::editor::RightAreaSlot::Top,
+                                                  fps::editor::RightAreaType::Details);
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    saveWorkspaces();
+                }
             }
             ui::searchField("##outliner-search", "Search actors", outlinerFilter);
             ImGui::Dummy({0, 2});
@@ -6221,18 +6268,30 @@ int main() {
                 }
             }
 
-            ImGui::SetNextWindowPos({layout.inspector.x, layout.inspector.y}, ImGuiCond_Always);
-            ImGui::SetNextWindowSize({layout.inspector.width, layout.inspector.height},
-                                     ImGuiCond_Always);
+            ImGui::SetNextWindowPos({detailsRect.x, detailsRect.y}, ImGuiCond_Always);
+            ImGui::SetNextWindowSize({detailsRect.width, detailsRect.height}, ImGuiCond_Always);
             ImGui::Begin("Inspector", nullptr, fixedPanel);
             syncSelection();
             const std::string detailContext =
                 selection.multiple() ? std::to_string(selection.size()) + " actors selected"
                 : selected           ? "Actor"
                                      : "No selection";
-            ui::panelHeader("Details", detailContext.c_str());
+            {
+                static constexpr const char *rightTypes[]{"Outliner", "Details"};
+                const ui::AreaTypeMenu menu{
+                    .icon = ui::Icon::Sliders, .items = rightTypes, .count = 2, .current = 1};
+                if (ui::panelHeader("Details", detailContext.c_str(), 0, &menu) == 0) {
+                    fps::editor::setRightAreaType(layoutSettings,
+                                                  layoutSettings.detailsOnTop
+                                                      ? fps::editor::RightAreaSlot::Bottom
+                                                      : fps::editor::RightAreaSlot::Top,
+                                                  fps::editor::RightAreaType::Outliner);
+                    saveEditorLayout(layoutPath, layoutSettings);
+                    saveWorkspaces();
+                }
+            }
             const ImVec2 inspectorPosition = ImGui::GetWindowPos();
-            ImGui::SetCursorScreenPos({inspectorPosition.x + 100, inspectorPosition.y + 1});
+            ImGui::SetCursorScreenPos({inspectorPosition.x + 190, inspectorPosition.y + 1});
             for (const auto &document : documentHost.documents()) {
                 const char *kindLabel =
                     document.kind == fps::editor::AssetEditorKind::Scene ? "Scene" : "Blueprint";
@@ -8363,8 +8422,47 @@ int main() {
                         {strip.x + layout.dock.width, strip.y + ui::metric::dockTab},
                         ui::color::border);
             }
-            ImGui::SetCursorPos({4, 0});
             constexpr const char *dockTabs[]{"Content", "Output Log", "Console", "Diagnostics"};
+            {
+                const ui::AreaTypeMenu dockMenu{
+                    .icon = layoutSettings.bottomTab == 0 ? ui::Icon::Folder : ui::Icon::Terminal,
+                    .items = dockTabs,
+                    .count = 4,
+                    .current = layoutSettings.bottomTab};
+                const ImVec2 origin = ImGui::GetWindowPos();
+                ImGui::SetCursorScreenPos({origin.x + 4, origin.y + 2});
+                ImGui::PushID("dock-type");
+                const bool open = ImGui::InvisibleButton("##type", {40, ui::metric::dockTab - 4});
+                if (ImGui::IsItemHovered())
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ui::color::hover,
+                        ui::metric::rounding);
+                ui::drawIcon(ImGui::GetWindowDrawList(), dockMenu.icon,
+                             {origin.x + 18, origin.y + ui::metric::dockTab * .5f},
+                             ui::color::textPrimary, 14);
+                ui::drawIcon(ImGui::GetWindowDrawList(), ui::Icon::ChevronDown,
+                             {origin.x + 34, origin.y + ui::metric::dockTab * .5f},
+                             ui::color::textSecondary, 10);
+                ImGui::SetItemTooltip("Editor type");
+                if (open)
+                    ImGui::OpenPopup("##dock-type-menu");
+                if (ImGui::BeginPopup("##dock-type-menu")) {
+                    for (int i = 0; i < dockMenu.count; ++i)
+                        if (ImGui::Selectable(dockMenu.items[i], i == dockMenu.current)) {
+                            layoutSettings.bottomTab = i;
+                            layoutSettings.dockExpanded = true;
+                            if (i == 0)
+                                assetBrowser.refresh();
+                            else
+                                assetValidationBatch.reset();
+                            saveEditorLayout(layoutPath, layoutSettings);
+                            saveWorkspaces();
+                        }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+            ImGui::SetCursorPos({48, 0});
             for (int tab = 0; tab < 4; ++tab) {
                 if (tab != 0)
                     ImGui::SameLine();

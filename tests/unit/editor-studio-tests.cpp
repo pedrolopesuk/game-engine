@@ -85,4 +85,21 @@ int main() {
     CHECK(!OutlinerVisibility::toggle(vis.hidden, 1));
     OutlinerVisibility::toggle(vis.locked, 3);
     CHECK(vis.pickable(entities).size() == 2 && vis.isLocked(entities, 3));
+
+    // Area types: swapping through the header switcher, persisted per workspace (format v2).
+    EditorLayoutSettings areas;
+    CHECK(rightAreaType(areas, RightAreaSlot::Top) == RightAreaType::Outliner);
+    setRightAreaType(areas, RightAreaSlot::Top, RightAreaType::Details);
+    CHECK(areas.detailsOnTop &&
+          rightAreaType(areas, RightAreaSlot::Bottom) == RightAreaType::Outliner);
+    setRightAreaType(areas, RightAreaSlot::Bottom, RightAreaType::Details);
+    CHECK(!areas.detailsOnTop);
+    auto withAreas = WorkspaceSet::defaults();
+    CHECK(withAreas.layouts[4].detailsOnTop && !withAreas.layouts[0].detailsOnTop);
+    CHECK(parseWorkspaces(serializeWorkspaces(withAreas)).layouts[4].detailsOnTop);
+    // Version 1 files (no area field) still load.
+    CHECK(parseWorkspaces("fps-editor-workspaces 1 2\n"
+                          "0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n0 0 0 0 0 0\n"
+                          "0 0 0 0 0 0\n")
+              .active == 2);
 }
