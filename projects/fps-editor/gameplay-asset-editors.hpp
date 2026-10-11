@@ -9,6 +9,7 @@
 // never touches the project.
 
 #include "engine/scene/gameplay-assets.hpp"
+#include "engine/scene/material-asset.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 
 #include <imgui.h>
@@ -398,7 +399,8 @@ enum class GameplayAssetKind : int {
     Character = 5,
     Weapon = 6,
     GameMode = 7,
-    MovementTuning = 8
+    MovementTuning = 8,
+    Material = 9 // render material / instance (ADR 0054)
 };
 
 inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem::path &path) {
@@ -421,27 +423,30 @@ inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem:
         return GameplayAssetKind::GameMode;
     if (extension == ".fpsmove")
         return GameplayAssetKind::MovementTuning;
+    if (extension == ".fpsmat")
+        return GameplayAssetKind::Material;
     return std::nullopt;
 }
 
 inline const char *gameplayAssetLabel(GameplayAssetKind kind) {
     constexpr const char *labels[]{
         "Physical Material", "Effect", "Sound Cue", "Destruction Preset", "Project Settings",
-        "Character",         "Weapon", "Game Mode", "Movement Tuning"};
+        "Character",         "Weapon", "Game Mode", "Movement Tuning",    "Material"};
     return labels[static_cast<int>(kind)];
 }
 
 inline const char *gameplayAssetExtension(GameplayAssetKind kind) {
-    constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",       ".fpscue",
-                                       ".fpsdestruct", ".fpssettings", ".fpschar",
-                                       ".fpsweapon",   ".fpsgamemode", ".fpsmove"};
+    constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",   ".fpscue",    ".fpsdestruct",
+                                       ".fpssettings", ".fpschar", ".fpsweapon", ".fpsgamemode",
+                                       ".fpsmove",     ".fpsmat"};
     return extensions[static_cast<int>(kind)];
 }
 
 using GameplayAssetValue =
     std::variant<scene::PhysicalMaterialAsset, scene::EffectAsset, scene::SoundCueAsset,
                  scene::DestructionPresetAsset, scene::ProjectSettingsAsset, scene::CharacterAsset,
-                 scene::WeaponPresentationAsset, scene::GameModeAsset, scene::MovementTuningAsset>;
+                 scene::WeaponPresentationAsset, scene::GameModeAsset, scene::MovementTuningAsset,
+                 scene::MaterialAsset>;
 
 inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string_view text) {
     switch (kind) {
@@ -463,6 +468,8 @@ inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string
         return scene::parseGameMode(text);
     case GameplayAssetKind::MovementTuning:
         return scene::parseMovementTuning(text);
+    case GameplayAssetKind::Material:
+        return scene::parseMaterialDocument(text).asset;
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -487,6 +494,8 @@ inline std::string serializeGameplayAsset(const GameplayAssetValue &value) {
                 return scene::serializeGameMode(asset);
             else if constexpr (std::is_same_v<T, scene::MovementTuningAsset>)
                 return scene::serializeMovementTuning(asset);
+            else if constexpr (std::is_same_v<T, scene::MaterialAsset>)
+                return scene::serializeMaterial(asset);
             else
                 return scene::serializeProjectSettings(asset);
         },
@@ -570,6 +579,12 @@ inline GameplayAssetValue defaultGameplayAsset(GameplayAssetKind kind, const std
         asset.name = name;
         return asset;
     }
+    case GameplayAssetKind::Material: {
+        scene::MaterialAsset asset; // the engine default surface on the world grid
+        asset.name = name;
+        asset.uvMode = scene::MaterialUvMode::WorldTriplanar;
+        return asset;
+    }
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -589,6 +604,7 @@ inline std::filesystem::path createGameplayAsset(const std::filesystem::path &as
                  : kind == GameplayAssetKind::Weapon         ? "weapons"
                  : kind == GameplayAssetKind::GameMode       ? "game-modes"
                  : kind == GameplayAssetKind::MovementTuning ? "movement"
+                 : kind == GameplayAssetKind::Material       ? "materials"
                                                              : "destruction";
     std::string stem = kind == GameplayAssetKind::ProjectSettings ? "project" : "new-";
     if (kind != GameplayAssetKind::ProjectSettings) {
@@ -621,13 +637,37 @@ struct GameplayAssetEditor {
     GameplayAssetValue value;
     GameplayAssetValue saved;
     std::string error;
+    std::filesystem::path root; // project assets folder
+    bool previewing = false;    // a Material editor is driving the renderer preview
+
+    // Materials resolve through their parent chain (ADR 0054): an instance shows its effective
+    // values and saves only the fields that differ from its parent.
+    [[nodiscard]] scene::MaterialAsset resolveMaterial(const std::string &material) const {
+        return scene::resolveMaterial(material, [&](const std::string &file) {
+            if (!scene::validAssetReference(file, ".fpsmat") || file.empty())
+                throw std::runtime_error("material reference must be a project-relative .fpsmat");
+            return scene::readTextAsset(root / file);
+        });
+    }
+    [[nodiscard]] std::string serialized() const {
+        if (const auto *material = std::get_if<scene::MaterialAsset>(&value);
+            material && !material->parent.empty())
+            return scene::serializeMaterialInstance(*material, resolveMaterial(material->parent));
+        return serializeGameplayAsset(value);
+    }
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         const auto detected = gameplayAssetKind(project);
         if (!detected)
             throw std::runtime_error("not a gameplay content asset");
         kind = *detected;
-        value = saved = parseGameplayAsset(kind, scene::readTextAsset(absolute));
+        root = absolute;
+        for (auto part = project.begin(); part != project.end(); ++part)
+            root = root.parent_path();
+        if (kind == GameplayAssetKind::Material)
+            value = saved = resolveMaterial(project.generic_string());
+        else
+            value = saved = parseGameplayAsset(kind, scene::readTextAsset(absolute));
         path = absolute;
         relative = project;
         error.clear();
@@ -762,7 +802,7 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
     ImGui::BeginDisabled(!problems.empty() || !editor.dirty());
     if (ImGui::Button("Save", {110, 28})) {
         try {
-            scene::saveTextAsset(editor.path, serializeGameplayAsset(editor.value));
+            scene::saveTextAsset(editor.path, editor.serialized());
             editor.saved = editor.value;
             editor.error.clear();
             status = std::string("Saved ") + gameplayAssetLabel(editor.kind) + " " +
@@ -784,7 +824,9 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
         ImGui::TextWrapped("%s", message.c_str());
         ImGui::PopStyleColor();
     } else {
-        ImGui::TextDisabled("Changes apply the next time Play starts.");
+        ImGui::TextDisabled(editor.kind == GameplayAssetKind::Material
+                                ? "Unsaved changes preview live in the viewport."
+                                : "Changes apply the next time Play starts.");
     }
     ImGui::End();
     return savedNow;

@@ -4,12 +4,14 @@
 #include "engine/renderer/post-process.hpp"
 #include "engine/renderer/scalability.hpp"
 #include "engine/resources/mesh.hpp"
+#include "engine/scene/material-asset.hpp"
 #include "engine/scene/scene.hpp"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -190,6 +192,10 @@ class Renderer {
     // Editor scene override: draw mesh entities from an editable scene instead of the built-in
     // arena. An empty span restores the built-in confirm-scene.
     void setScenario(std::span<const scene::Entity> entities);
+    // Live Material editor preview (ADR 0054): actors using the project `.fpsmat` at `path` render
+    // with `material` (fully resolved) instead of the file until it is cleared with nullopt.
+    void setMaterialPreview(const std::string &path,
+                            const std::optional<scene::MaterialAsset> &material);
     // CPU-skinned per-entity vertex replacement for the active frame. Empty data removes the
     // override and returns that entity to its immutable ResourceManager mesh snapshot.
     void setAnimatedMesh(std::uint64_t entity, const std::string &asset,

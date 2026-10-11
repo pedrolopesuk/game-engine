@@ -1802,7 +1802,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
               fps::editor::GameplayAssetKind::ProjectSettings,
               fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon,
               fps::editor::GameplayAssetKind::GameMode,
-              fps::editor::GameplayAssetKind::MovementTuning})
+              fps::editor::GameplayAssetKind::MovementTuning,
+              fps::editor::GameplayAssetKind::Material})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
@@ -5641,11 +5642,25 @@ int main() {
             if (fps::editor::drawGameplayTagEditor(gameplayTagEditor, status))
                 reloadEdited(gameplayTagEditor.relative);
             fps::editor::assetCatalog().setRoot(assetBrowser.sourcePath(0));
-            for (auto &editor : gameplayEditors)
+            for (auto &editor : gameplayEditors) {
                 if (fps::editor::drawGameplayAssetEditor(editor, status)) {
                     reloadEdited(editor.relative);
                     fps::editor::assetCatalog().invalidate();
                 }
+                // ADR 0054: unsaved Material edits preview live on every actor using it.
+                if (editor.kind != fps::editor::GameplayAssetKind::Material)
+                    continue;
+                const auto *material = std::get_if<fps::scene::MaterialAsset>(&editor.value);
+                const auto path = editor.relative.generic_string();
+                if (editor.open && editor.dirty() && material &&
+                    fps::scene::validate(*material).empty()) {
+                    renderer.setMaterialPreview(path, *material);
+                    editor.previewing = true;
+                } else if (editor.previewing) {
+                    renderer.setMaterialPreview(path, std::nullopt);
+                    editor.previewing = false;
+                }
+            }
             std::erase_if(gameplayEditors, [](const auto &editor) { return !editor.open; });
             if (!widgetDesigners.empty()) {
                 if (!designerMeasureFont) {

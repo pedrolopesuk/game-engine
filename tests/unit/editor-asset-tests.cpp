@@ -1,6 +1,7 @@
 #include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/material-import.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
+#include "projects/fps-editor/gameplay-asset-editors.hpp"
 #include "projects/fps-editor/project.hpp"
 
 #include <algorithm>
@@ -433,6 +434,39 @@ int main(int argc, char **argv) {
                     modelWithMaterial.hasBaseColorMaterial &&
                     modelWithMaterial.baseColor[0] == .5f && modelWithMaterial.baseColor[3] == 1,
                 "glTF external base-color texture and factor must become the scene material");
+        // ADR 0054 Material editor: Create writes a valid base material; an instance opens with
+        // its resolved values and saves only what differs from its parent.
+        {
+            const auto assets = project.path / "assets";
+            const auto created =
+                editor::createGameplayAsset(assets, {}, editor::GameplayAssetKind::Material);
+            require(created.generic_string() == "materials/new-material.fpsmat" &&
+                        scene::parseMaterialDocument(scene::readTextAsset(assets / created))
+                                .asset.name == "New Material",
+                    "Create > Material writes a valid .fpsmat");
+            scene::MaterialAsset parent;
+            parent.name = "Parent";
+            parent.roughness = .9f;
+            parent.normalStrength = 2;
+            scene::saveTextAsset(assets / "materials/parent.fpsmat",
+                                 scene::serializeMaterial(parent));
+            scene::saveTextAsset(assets / "materials/child.fpsmat",
+                                 "fps-material 1\nname \"Child\"\nparent "
+                                 "\"materials/parent.fpsmat\"\nmetallic 1\n");
+            editor::GameplayAssetEditor materialEditor;
+            materialEditor.openFile(assets / "materials/child.fpsmat", "materials/child.fpsmat");
+            auto &child = std::get<scene::MaterialAsset>(materialEditor.value);
+            require(materialEditor.kind == editor::GameplayAssetKind::Material &&
+                        child.metallic == 1 && child.roughness == .9f && child.normalStrength == 2,
+                    "an instance opens with its parent's values resolved");
+            child.roughness = .3f;
+            const auto saved = materialEditor.serialized();
+            const auto document = scene::parseMaterialDocument(saved);
+            require(document.overrides.size() == 4 && document.asset.roughness == .3f &&
+                        document.asset.metallic == 1 &&
+                        saved.find("normal-strength") == std::string::npos,
+                    "an instance saves name, parent and its overrides only");
+        }
         // ADR 0054: the whole metallic-roughness material imports and becomes a .fpsmat.
         write(modelSource.path / "triangle-pbr.gltf",
               "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"

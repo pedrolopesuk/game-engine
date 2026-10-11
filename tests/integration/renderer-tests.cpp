@@ -895,6 +895,32 @@ int main(int argc, char **argv) {
                     require(std::abs(fallback[0] - greyPixel[0]) < .005f &&
                                 std::abs(fallback[1] - greyPixel[1]) < .005f,
                             "World Settings ambient is the fallback without an active Sky Light");
+
+                    // ADR 0054 Material editor preview: an unsaved material drives the floor, and
+                    // a value-only change (emissive) rebuilds its material set.
+                    auto materialScene = lightScene;
+                    for (const auto &entity : materialScene.entities())
+                        if (entity.name == "floor")
+                            materialScene.find(entity.id)->materialAsset =
+                                "materials/editor-preview.fpsmat";
+                    fps::scene::MaterialAsset glowing;
+                    glowing.name = "Preview";
+                    glowing.uvMode = fps::scene::MaterialUvMode::WorldTriplanar;
+                    glowing.emissive = {2, 0, 0};
+                    renderer.setMaterialPreview("materials/editor-preview.fpsmat", glowing);
+                    renderer.setScenario(materialScene.entities());
+                    renderFrames(window, renderer, 2);
+                    const auto glowPixel = sample(centre);
+                    glowing.emissive = {0, 0, 0};
+                    renderer.setMaterialPreview("materials/editor-preview.fpsmat", glowing);
+                    renderFrames(window, renderer, 2);
+                    const auto plainPixel = sample(centre);
+                    require(glowPixel[0] > plainPixel[0] + .3f &&
+                                std::abs(glowPixel[1] - plainPixel[1]) < .02f,
+                            "a material preview's emissive change reaches the screen");
+                    renderer.setMaterialPreview("materials/editor-preview.fpsmat", std::nullopt);
+                    renderer.setScenario(lightScene.entities());
+                    renderFrames(window, renderer, 1);
                 }
                 require(renderer.statistics().validationErrors == 0 &&
                             renderer.statistics().validationWarnings == 0,

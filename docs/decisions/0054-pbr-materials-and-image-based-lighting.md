@@ -122,8 +122,14 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 
 ### 6. Editor
 
-- Material asset editor (schema form + texture pickers) with a live preview sphere lit by the
-  current sky; Details panel `Material` slot with "Create Instance". Content Browser "New Material".
+- Material asset editor (slice 6): `.fpsmat` is a Content Browser asset kind (Create > Material,
+  double-click opens), edited in the schema-driven Details form with texture/parent pickers. An
+  instance opens with its parent chain resolved and saves only the fields that differ from the
+  parent. Live preview is in the level viewport instead of a separate preview sphere: unsaved,
+  valid edits drive every actor using that material through `Renderer::setMaterialPreview` and
+  revert when the editor closes or saves. A dedicated preview viewport (sphere / mesh) and
+  "Create Instance" from Details are follow-ups.
+- Material sets rebuild on value-only changes (hot reload and preview), not only texture changes.
 - Debug view modes `r.ViewMode` (lit / unlit / normals / roughness / metallic / base colour) arrive in
   milestone 2 but the shader exposes the switch now.
 

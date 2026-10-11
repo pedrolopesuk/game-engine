@@ -38,8 +38,10 @@ Blueprint instances use the Blueprint's), sample materials. Slice 4 done: normal
 tangent frame, no vertex change), full glTF material import -> `imports/material-*.fpsmat`, Poly
 Haven props on full texture sets. Slice 5 done: CPU-prefiltered GGX sky
 reflection cube + BRDF table (`engine/renderer/ibl.cpp`), Sky Light-driven reflection source,
-`sg.ReflectionQuality` capture sizes 64/128/256. Next: slice 6 (material asset editor with live
-preview; docs). Known: the sandbox showcase screenshot shows smeared/ghosted shadow edges
+`sg.ReflectionQuality` capture sizes 64/128/256. Slice 6 done: Material editor (Create >
+Material, instance-aware save, live viewport preview). **Milestone 1 (PBR + IBL) complete.** Next:
+milestone 2, render graph & profiling (#24, #31) - write its ADR (0056+; 0055 is the UI
+framework) before code. Known: the sandbox showcase screenshot shows smeared/ghosted shadow edges
 and a wider framing already at 24d70c2 (before slice 4); not yet investigated. ADR 0055 belongs to
 the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 

@@ -61,6 +61,11 @@
   Create > Character / Weapon, Details-style forms with Alt+click reset to default, keyframe list,
   Project Settings pickers; edits apply on the next Play. Native visual check of Play and of the
   forms is pending.
+- **PBR materials + IBL, slice 6 - milestone 1 complete (ADR 0054, 2026-10-10):** Material asset
+  editor (Create > Material, Details-style form, instances resolved on open and saved as
+  overrides), live viewport preview of unsaved edits (`Renderer::setMaterialPreview`), material
+  sets rebuild on value-only changes. Tests: editor material create/instance round trip, GPU
+  preview emissive change.
 - **PBR materials + IBL, slice 5 (ADR 0054, 2026-10-10):** image-based reflections: the sky
   gradient (or the Sky Light's source) is GGX-prefiltered on the CPU into an RGBA16F cube and
   sampled by roughness, with a precomputed split-sum BRDF table replacing the analytic fit;

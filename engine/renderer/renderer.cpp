@@ -271,7 +271,17 @@ struct Renderer::Impl {
     // the engine default surface used by the built-in arena.
     static constexpr std::uint32_t maxMaterials = 256;
     static constexpr const char *defaultMaterialKey = "|engine-default";
+    // std140 mirror of scene.frag's Material block.
+    struct MaterialParameters {
+        std::array<float, 4> baseColor{};
+        std::array<float, 4> emissive{};
+        std::array<float, 4> surface{};
+        std::array<float, 4> options{};
+        std::array<float, 4> sides{};
+        bool operator==(const MaterialParameters &) const = default;
+    };
     struct GpuMaterial {
+        MaterialParameters parameters;
         VkDescriptorSet descriptor = VK_NULL_HANDLE;
         VkBuffer buffer = VK_NULL_HANDLE; // MaterialParameters uniform
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -281,6 +291,7 @@ struct Renderer::Impl {
     std::unordered_map<std::string, GpuMaterial> gpuMaterials;
     scene::MaterialAsset engineMaterial; // assets/default.fpsmat beside the executable
     std::unordered_map<std::string, scene::MaterialAsset> projectMaterials; // by .fpsmat path
+    std::unordered_map<std::string, scene::MaterialAsset> materialPreviews; // editor overrides
     VkDescriptorSet material = VK_NULL_HANDLE;
     struct GpuTexture {
         VkImage image = VK_NULL_HANDLE;
@@ -1698,6 +1709,9 @@ struct Renderer::Impl {
     // A project .fpsmat with its parent chain resolved; re-read when `reload` (the 250 ms
     // resource recheck) so edits on disk show up while the editor runs.
     const scene::MaterialAsset &projectMaterial(const std::string &path, bool reload) {
+        // An editor preview (unsaved Material editor values) wins over the file on disk.
+        if (const auto preview = materialPreviews.find(path); preview != materialPreviews.end())
+            return preview->second;
         const auto found = projectMaterials.find(path);
         if (found != projectMaterials.end() && !reload)
             return found->second;
@@ -1723,15 +1737,6 @@ struct Renderer::Impl {
         return shading;
     }
 
-    // std140 mirror of scene.frag's Material block.
-    struct MaterialParameters {
-        std::array<float, 4> baseColor;
-        std::array<float, 4> emissive;
-        std::array<float, 4> surface;
-        std::array<float, 4> options;
-        std::array<float, 4> sides;
-    };
-
     // Descriptor set for one resolved surface; rebuilt (the old one retired) when a texture view
     // or the Textures sampler level changes.
     VkDescriptorSet ensureMaterial(const std::string &key, const scene::MaterialAsset &shading) {
@@ -1746,9 +1751,17 @@ struct Renderer::Impl {
             slot(shading.opacityTexture, true, whiteData.view),
             slot(shading.normalTexture, true, flatNormal.view)};
         const auto sampler = textureSamplers[samplerLevel()];
+        const MaterialParameters parameters{
+            shading.baseColor,
+            {shading.emissive[0], shading.emissive[1], shading.emissive[2], 0},
+            {shading.roughness, shading.metallic, shading.occlusionStrength, shading.opacity},
+            {shading.alphaCutoff, static_cast<float>(shading.blendMode),
+             shading.uvMode == scene::MaterialUvMode::WorldTriplanar ? 1.f : 0.f, shading.uvTiling},
+            {shading.twoSided ? 1.f : 0.f, shading.normalStrength, 0, 0}};
+        // Value edits (hot reload, editor preview) rebuild the set like texture changes do.
         auto found = gpuMaterials.find(key);
         if (found != gpuMaterials.end() && found->second.views == slotViews &&
-            found->second.sampler == sampler)
+            found->second.sampler == sampler && found->second.parameters == parameters)
             return found->second.descriptor;
         if (found == gpuMaterials.end() && gpuMaterials.size() >= maxMaterials)
             throw std::runtime_error("renderer material limit is " + std::to_string(maxMaterials) +
@@ -1756,15 +1769,8 @@ struct Renderer::Impl {
         GpuMaterial gpu;
         gpu.views = slotViews;
         gpu.sampler = sampler;
+        gpu.parameters = parameters;
         try {
-            const MaterialParameters parameters{
-                shading.baseColor,
-                {shading.emissive[0], shading.emissive[1], shading.emissive[2], 0},
-                {shading.roughness, shading.metallic, shading.occlusionStrength, shading.opacity},
-                {shading.alphaCutoff, static_cast<float>(shading.blendMode),
-                 shading.uvMode == scene::MaterialUvMode::WorldTriplanar ? 1.f : 0.f,
-                 shading.uvTiling},
-                {shading.twoSided ? 1.f : 0.f, shading.normalStrength, 0, 0}};
             VkBufferCreateInfo buffer{};
             buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             buffer.size = sizeof(parameters);
@@ -5613,6 +5619,19 @@ void Renderer::drawGameUi(std::span<const UiVertex> vertices,
 void Renderer::drawUi(std::span<const UiVertex> vertices, std::span<const std::uint32_t> indices) {
     impl->uiVertices.assign(vertices.begin(), vertices.end());
     impl->uiIndices.assign(indices.begin(), indices.end());
+}
+
+void Renderer::setMaterialPreview(const std::string &path,
+                                  const std::optional<scene::MaterialAsset> &material) {
+    if (!material) {
+        impl->materialPreviews.erase(path);
+        impl->projectMaterials.erase(path); // re-read the file next frame
+        return;
+    }
+    const auto errors = scene::validate(*material);
+    if (!errors.empty())
+        throw std::invalid_argument("material preview is invalid: " + errors.front());
+    impl->materialPreviews.insert_or_assign(path, *material);
 }
 
 void Renderer::setScenario(std::span<const scene::Entity> entities) {

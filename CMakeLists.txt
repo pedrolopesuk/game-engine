@@ -647,7 +647,7 @@ if(BUILD_TESTING)
     set_tests_properties(gameplay.navigation PROPERTIES TIMEOUT 30)
     add_executable(fps_editor_asset_tests tests/unit/editor-asset-tests.cpp)
     target_link_libraries(fps_editor_asset_tests PRIVATE fps_ui fps_scene fps_player fps_resources
-        fps_navigation fps_animation fps_script fps_game_objects)
+        fps_navigation fps_animation fps_script fps_game_objects fps_imgui)
     add_dependencies(fps_editor_asset_tests fps_assets)
     fps_target_warnings(fps_editor_asset_tests)
     add_test(NAME editor.assets COMMAND fps_editor_asset_tests "${CMAKE_BINARY_DIR}/assets")
