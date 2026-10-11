@@ -384,6 +384,10 @@ target_link_libraries(fps_editor PRIVATE fps_core fps_scene fps_renderer fps_pla
 set_target_properties(fps_editor PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_definitions(fps_editor PRIVATE SDL_MAIN_HANDLED FPS_ENGINE_VERSION="${PROJECT_VERSION}")
 fps_target_warnings(fps_editor)
+# The editor translation unit exceeds the default COFF section limit.
+if(MSVC)
+    target_compile_options(fps_editor PRIVATE /bigobj)
+endif()
 
 # Target domains are also written to a small graph consumed by the build-graph checker. All
 # libraries are runtime-capable by default; editor toolkit and the editor executable are explicit.
