@@ -1,3 +1,5 @@
+#include "tests/unit/no-crt-dialogs.hpp"
+
 #include "engine/ai/behavior-tree.hpp"
 #include "engine/ai/blackboard.hpp"
 #include "projects/fps-editor/ai-editor.hpp"

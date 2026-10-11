@@ -396,19 +396,68 @@ script::Bindings makeGameplayBindings(const std::shared_ptr<GameplayScriptContex
         found->score = static_cast<int>(score);
         return boolValue(true);
     });
-    // AI (issue #78) script nodes.
-    add("SetBlackboardValue", {Type::String, Type::Vec3}, {Type::Boolean},
-        [context, boolValue](const auto &args) {
-            if (!context->aiBlackboard)
-                return boolValue(false);
-            return boolValue(context->aiBlackboard->setVector(std::get<std::string>(args[0]),
-                                                              std::get<core::Vec3>(args[1])));
+    // AI (issue #78) script nodes: typed blackboard access for every key kind (bool, int, float,
+    // vector, entity, name). Set nodes return whether the key existed and matched the value type.
+    const auto key = [](const auto &args) { return std::get<std::string>(args[0]); };
+    add("SetBlackboardBool", {Type::String, Type::Boolean}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(context->aiBlackboard &&
+                             context->aiBlackboard->setBool(key(args), std::get<bool>(args[1])));
         });
-    add("GetBlackboardValue", {Type::String}, {Type::Vec3}, [context](const auto &args) {
-        if (!context->aiBlackboard)
-            return std::vector<script::Value>{core::Vec3{}};
+    add("SetBlackboardInt", {Type::String, Type::Integer}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(
+                context->aiBlackboard &&
+                context->aiBlackboard->setInt(key(args), std::get<std::int64_t>(args[1])));
+        });
+    add("SetBlackboardFloat", {Type::String, Type::Float}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(context->aiBlackboard &&
+                             context->aiBlackboard->setFloat(
+                                 key(args), static_cast<float>(std::get<double>(args[1]))));
+        });
+    add("SetBlackboardVector", {Type::String, Type::Vec3}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(
+                context->aiBlackboard &&
+                context->aiBlackboard->setVector(key(args), std::get<core::Vec3>(args[1])));
+        });
+    add("SetBlackboardEntity", {Type::String, Type::EntityId}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(
+                context->aiBlackboard &&
+                context->aiBlackboard->setEntity(key(args), std::get<std::uint64_t>(args[1])));
+        });
+    add("SetBlackboardName", {Type::String, Type::String}, {Type::Boolean},
+        [context, boolValue, key](const auto &args) {
+            return boolValue(
+                context->aiBlackboard &&
+                context->aiBlackboard->setName(key(args), std::get<std::string>(args[1])));
+        });
+    add("GetBlackboardBool", {Type::String}, {Type::Boolean}, [context, key](const auto &args) {
         return std::vector<script::Value>{
-            context->aiBlackboard->getVector(std::get<std::string>(args[0]))};
+            context->aiBlackboard ? context->aiBlackboard->getBool(key(args)) : false};
+    });
+    add("GetBlackboardInt", {Type::String}, {Type::Integer}, [context, key](const auto &args) {
+        return std::vector<script::Value>{
+            context->aiBlackboard ? context->aiBlackboard->getInt(key(args)) : std::int64_t{0}};
+    });
+    add("GetBlackboardFloat", {Type::String}, {Type::Float}, [context, key](const auto &args) {
+        return std::vector<script::Value>{
+            context->aiBlackboard ? static_cast<double>(context->aiBlackboard->getFloat(key(args)))
+                                  : 0.0};
+    });
+    add("GetBlackboardVector", {Type::String}, {Type::Vec3}, [context, key](const auto &args) {
+        return std::vector<script::Value>{
+            context->aiBlackboard ? context->aiBlackboard->getVector(key(args)) : core::Vec3{}};
+    });
+    add("GetBlackboardEntity", {Type::String}, {Type::EntityId}, [context, key](const auto &args) {
+        return std::vector<script::Value>{
+            context->aiBlackboard ? context->aiBlackboard->getEntity(key(args)) : std::uint64_t{0}};
+    });
+    add("GetBlackboardName", {Type::String}, {Type::String}, [context, key](const auto &args) {
+        return std::vector<script::Value>{
+            context->aiBlackboard ? context->aiBlackboard->getName(key(args)) : std::string{}};
     });
     add("RunBehaviorTree", {Type::String}, {Type::Boolean}, [context, boolValue](const auto &args) {
         return boolValue(context->runBehaviorTree &&

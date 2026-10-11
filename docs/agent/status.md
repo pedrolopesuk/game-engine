@@ -22,24 +22,24 @@
   spawns at its PlayerStart, the mannequin animates and moves, the spring arm retracts against cover,
   and Stop preserves the authored level. No GUI/visual verification has been performed.
 
-- **Generic AI — behavior trees, blackboards and AI perception (ADR 0059, 2026-10-10, issue #78):**
-  a new `engine/ai/` module (`fps_ai`) owns the Blackboard (`.fpsbb` v1), the Behavior Tree
-  (`.fpsbt` v1) and AI Perception, all engine-boundary-clean. The deterministic `BehaviorTreeRunner`
-  executes Selector/Sequence/Simple Parallel composites, Blackboard Condition/Cooldown/Loop/Time
-  Limit/Is At Location/Force Success/Inverter decorators (with `none`/`self`/`lower-priority`/`both`
-  aborts), Update Target/Default Focus services, and Move To/Wait/Wait Blackboard Time/Rotate To
-  Face/Set Blackboard Value/Run Graph/Play Animation/Fire Weapon/Finish With Result tasks, driven by
-  a `BehaviorTreeContext` of host callbacks. `AIController` starts/ticks a tree; `.fpsgamemode` v2
-  adds `default-behavior-tree`/`default-blackboard` (v1 migrates in memory). Perception does sight
-  (radius, lose-sight radius, peripheral cone, LOS), hearing (`ReportNoise`), damage sense and
-  forget-time aging, writing through configurable blackboard keys. The FPS starter ships
-  `assets/ai/bot.fpsbb` + `assets/ai/bot-combat.fpsbt` reproducing the M4.7 bot structure, plus
-  script nodes Set/Get Blackboard Value, Run Behavior Tree and Report Noise. `gameplay.ai` covers
-  asset round-trip/rejection, execution semantics, decorators/services, perception, game-mode v2
-  migration and running the shipped bot assets. Debug CTest **51/51** pass. The M4.7 hard-coded
-  `Bot` remains the regression consumer. **Pending human verification:** the behavior-tree and
-  blackboard editors and live debug highlight are not yet wired into the editor UI; review ADR 0059
-  and the `.fpsbb`/`.fpsbt` formats. No GUI/visual check has been performed.
+- **Generic AI — behavior trees, blackboards and AI perception (ADR 0059, 2026-10-11, issue #78):**
+  the AI core (blackboards, behavior trees, perception, `AIController` runner, shipped
+  `assets/ai/bot.fpsbb` + `ai/bot-combat.fpsbt`) is complete. This slice finished the consumer and
+  tooling: `gameplay::Bot` now loads those assets, injects its `BotConfig` tuning, and runs them
+  through the `BehaviorTreeRunner` + `PerceptionComponent` every simulation tick (the M4.7 hard-coded
+  state machine is removed; only physics movement, navigation, hitscan `Combat` fire and aim error
+  remain FPS-specific). The editor gained Behavior Tree and Blackboard ImGui panels
+  (`projects/fps-editor/ai-editor-ui.hpp`, built on `ai-editor.hpp`) with a node tree,
+  add/remove/reorder, decorators/services, per-node Details, Content Drawer create/open, and a
+  Play-time live debugger that highlights the active branch and shows the selected AI's blackboard
+  values. Gameplay script nodes now expose typed blackboard access for every key kind
+  (`SetBlackboardBool`/`GetBlackboardBool` plus `Int`, `Float`, `Vector`, `Entity`, `Name`). The
+  existing M4.7 bot regression (line-of-sight, navigation route, walk-stop, reaction, aim error)
+  passes against the data-driven bot. Debug CTest **52/52**, Release CTest **52/52**, and Release
+  `--gpu-tests` **54/54** pass. **Pending human
+  verification:** open the Behavior Tree/Blackboard editors in `fps_editor`, author a small tree,
+  Play and confirm the live debugger highlights the active branch and shows the bot's blackboard
+  values; review ADR 0059 and the `.fpsbb`/`.fpsbt` formats. No GUI/visual check has been performed.
 
 > **New agent? Read `docs/agent/HANDOFF.md` first** — current state, gates, in-flight branch and
 > known issues for the showcase work (ADRs 0036–0047).

@@ -3,7 +3,7 @@ name "Bot Combat"
 node Selector "Root"
     node Sequence "Engage"
         service UpdateTarget "Perceive"
-            tick-interval 0.1
+            tick-interval 0.01
             key "Target"
             source-key "TargetLocation"
             result-key "HasTarget"
@@ -12,9 +12,6 @@ node Selector "Root"
             key "HasTarget"
             comparison equals
             bool-value 1
-        endnode
-        decorator Cooldown "Reaction delay"
-            cooldown 0.35
         endnode
         node MoveTo "Close in"
             key "TargetLocation"

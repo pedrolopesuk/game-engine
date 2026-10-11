@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/ai/behavior-tree-runtime.hpp"
+#include "engine/ai/behavior-tree.hpp"
+#include "engine/ai/blackboard.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/resources/data-table.hpp"
@@ -34,18 +37,24 @@ struct BotFrame {
     CombatEvents combat;
 };
 
-// Single-agent deterministic controller. Candidate targets are selected only after a world ray
-// confirms unobstructed perception; navigation follows a last-seen target position.
+// Data-driven single-agent host. The decision logic lives in the supplied behavior tree and
+// blackboard (issue #78); this class keeps only the FPS-specific mechanics: physics movement,
+// navigation path following, Combat/hitscan fire, and the perception scan that feeds the tree.
 class Bot {
   public:
     Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
-        core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon);
+        core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
+        ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard);
     ~Bot();
     Bot(const Bot &) = delete;
     Bot &operator=(const Bot &) = delete;
 
     BotFrame advance(float seconds);
     void reset();
+
+    // Live editor debugging (issue #78): the active blackboard and the runner's active path.
+    const ai::Blackboard *blackboard() const noexcept;
+    const ai::BehaviorTreeDebugState &debug() const noexcept;
 
   private:
     struct Impl;

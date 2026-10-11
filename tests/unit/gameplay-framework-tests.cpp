@@ -247,6 +247,49 @@ int main(int argc, char **argv) {
         require(scriptActor != 0 && scriptWorld.find(scriptActor),
                 "Spawn Actor should resolve a Blueprint and mutate the runtime world");
 
+        // Typed blackboard script nodes cover every key kind (issue #78).
+        fps::ai::BlackboardAsset boardAsset;
+        boardAsset.name = "ScriptBoard";
+        boardAsset.entries = {{"Flag", fps::ai::BlackboardKeyType::Bool},
+                              {"Count", fps::ai::BlackboardKeyType::Int},
+                              {"Speed", fps::ai::BlackboardKeyType::Float},
+                              {"Location", fps::ai::BlackboardKeyType::Vector},
+                              {"Target", fps::ai::BlackboardKeyType::Entity},
+                              {"Label", fps::ai::BlackboardKeyType::Name}};
+        fps::ai::Blackboard scriptBoard(boardAsset);
+        scriptContext->aiBlackboard = &scriptBoard;
+        require(std::get<bool>(invoke("SetBlackboardBool", {std::string("Flag"), true}).front()) &&
+                    std::get<bool>(invoke("GetBlackboardBool", {std::string("Flag")}).front()),
+                "bool blackboard nodes should round-trip");
+        require(std::get<bool>(
+                    invoke("SetBlackboardInt", {std::string("Count"), std::int64_t{7}}).front()) &&
+                    std::get<std::int64_t>(
+                        invoke("GetBlackboardInt", {std::string("Count")}).front()) == 7,
+                "int blackboard nodes should round-trip");
+        require(std::get<bool>(invoke("SetBlackboardFloat", {std::string("Speed"), 2.5}).front()) &&
+                    std::get<double>(invoke("GetBlackboardFloat", {std::string("Speed")}).front()) >
+                        2.49,
+                "float blackboard nodes should round-trip");
+        const fps::core::Vec3 location{1, 2, 3};
+        require(std::get<bool>(
+                    invoke("SetBlackboardVector", {std::string("Location"), location}).front()) &&
+                    std::get<fps::core::Vec3>(
+                        invoke("GetBlackboardVector", {std::string("Location")}).front())
+                            .x == 1,
+                "vector blackboard nodes should round-trip");
+        require(
+            std::get<bool>(invoke("SetBlackboardEntity", {std::string("Target"), std::uint64_t{42}})
+                               .front()) &&
+                std::get<std::uint64_t>(
+                    invoke("GetBlackboardEntity", {std::string("Target")}).front()) == 42,
+            "entity blackboard nodes should round-trip");
+        require(std::get<bool>(
+                    invoke("SetBlackboardName", {std::string("Label"), std::string("Patrol")})
+                        .front()) &&
+                    std::get<std::string>(
+                        invoke("GetBlackboardName", {std::string("Label")}).front()) == "Patrol",
+                "name blackboard nodes should round-trip");
+
         fps::gameplay::CameraManager cameraManager;
         fps::scene::CameraComponent cameraSettings;
         for (const auto cameraMode :

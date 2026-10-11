@@ -805,8 +805,21 @@ void runApplication(const ApplicationOptions &options) {
                         throw std::runtime_error(
                             "starter bot tuning table is missing row StarterBot");
                     const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
+                    const auto blackboardSource = renderer->resourceManager().loadText(
+                        resources::ResourceKind::Blackboard, "ai/bot.fpsbb");
+                    if (!blackboardSource)
+                        throw std::runtime_error("starter bot blackboard failed to load: " +
+                                                 blackboardSource.info.diagnostic.describe());
+                    const auto treeSource = renderer->resourceManager().loadText(
+                        resources::ResourceKind::BehaviorTree, "ai/bot-combat.fpsbt");
+                    if (!treeSource)
+                        throw std::runtime_error("starter bot behavior tree failed to load: " +
+                                                 treeSource.info.diagnostic.describe());
+                    auto botBlackboard = ai::parseBlackboard(blackboardSource.data->contents);
+                    auto botTree = ai::parseBehaviorTree(treeSource.data->contents);
                     bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
-                                                          botConfig, botWeapon);
+                                                          botConfig, botWeapon, std::move(botTree),
+                                                          std::move(botBlackboard));
                     gameplayScriptContext = std::make_shared<gameplay::GameplayScriptContext>();
                     gameplayScriptContext->world = runtimeWorld.get();
                     gameplayScriptContext->resources = &renderer->resourceManager();

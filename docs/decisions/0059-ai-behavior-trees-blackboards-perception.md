@@ -36,6 +36,17 @@ the FPS bot becomes the first consumer, not the owner, of the decision logic.
 - `.fpsgamemode` v2 adds `default-behavior-tree` (`.fpsbt`) and `default-blackboard` (`.fpsbb`); v1
   migrates in memory with empty values. The FPS starter ships `assets/ai/bot.fpsbb` and
   `assets/ai/bot-combat.fpsbt` reproducing the M4.7 bot's patrol/seek/engage/fire structure.
+- The FPS starter bot (`gameplay/fps/bot.*`) is the first consumer: it loads those assets, injects
+  its authored `BotConfig` tuning, and runs them through a `BehaviorTreeRunner` and
+  `PerceptionComponent` every simulation tick. It keeps only the FPS-specific mechanics (physics
+  movement, navigation path following, hitscan `Combat` fire, aim error) behind the generic
+  `BehaviorTreeContext` callbacks. The M4.7 hard-coded state machine is gone.
+- The editor exposes Behavior Tree and Blackboard panels (ImGui, built on `ai-editor.hpp`
+  operations) with a node tree, add/remove/reorder, decorators/services, per-node Details, Content
+  Drawer create/open, and a Play-time live debugger that highlights the active branch and shows the
+  selected AI's blackboard values. The runtime never depends on these panels.
+- Gameplay script nodes expose typed blackboard access for every key kind: `SetBlackboardBool` /
+  `GetBlackboardBool`, plus `Int`, `Float`, `Vector`, `Entity` and `Name` variants.
 
 ## Serialization and migration
 
@@ -49,9 +60,10 @@ the FPS bot becomes the first consumer, not the owner, of the decision logic.
 
 ## Consequences
 
-- The hard-coded bot remains the M4.7 regression consumer; the new generic path is real and tested,
-  and the shipped bot assets are the data-driven representation of the same behavior. The next slice
-  can swap the M4.7 `Bot` for a `BehaviorTreeRunner` host without changing the public bot API.
+- The FPS starter bot is now a data-driven host: the tree/blackboard decide, the bot executes. The
+  existing M4.7 regression tests (line-of-sight, navigation route, walk-stop) pass unchanged against
+  the data-driven bot because the shipped `bot-combat.fpsbt` reproduces that behavior and the host
+  injects the same authored tuning.
 - Perception is engine-owned but the host supplies line-of-sight and observables, so it has no
   physics dependency; affiliation is by integer team id.
 - The behavior-tree editor, blackboard editor and live debug highlight are editor-only additions
@@ -63,8 +75,12 @@ the FPS bot becomes the first consumer, not the owner, of the decision logic.
   selector/sequence/parallel, condition gating, cooldown, wait, move-to steering, blackboard
   set/condition, game-mode v2 migration, perception sight/LOS/forget/hearing/damage, and running the
   shipped bot assets through the runner.
-- Debug and Release CTest and Release `--gpu-tests` must stay green; formatting and `git diff
-  --check` must pass.
+- `editor.ai` covers the pure `ai-editor.hpp` document operations used by the ImGui panels.
+- `gameplay.framework` covers the typed Set/Get blackboard script nodes for every key kind.
+- `integration.starter-project` keeps the M4.7 bot regression (line-of-sight, navigation route,
+  walk-stop, reaction, aim error) passing against the data-driven `gameplay::Bot` host.
+- Debug CTest **52/52**, Release CTest **52/52**, and Release `--gpu-tests` **54/54** pass;
+  `clang-format` 20.1.8, `python scripts/check-format.py` and `git diff --check` pass.
 - **Pending human verification:** open the Behavior Tree and Blackboard editors in `fps_editor`,
-  author a small tree, Play and confirm the live debugger highlights the active branch; review ADR
-  0059 and the `.fpsbb`/`.fpsbt` formats.
+  author a small tree, Play and confirm the live debugger highlights the active branch and shows the
+  selected AI's blackboard values; review ADR 0059 and the `.fpsbb`/`.fpsbt` formats.

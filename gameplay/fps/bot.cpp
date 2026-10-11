@@ -1,5 +1,7 @@
 #include "gameplay/fps/bot.hpp"
 
+#include "engine/ai/behavior-tree-runtime.hpp"
+#include "engine/ai/perception.hpp"
 #include "engine/core/timing.hpp"
 
 #include <algorithm>
@@ -7,7 +9,9 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -24,6 +28,13 @@ bool finite(core::Vec3 value) {
 float distance(core::Vec3 a, core::Vec3 b) {
     const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
     return std::sqrt(x * x + y * y + z * z);
+}
+
+core::Vec3 normalized(core::Vec3 value) {
+    const float length = std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
+    if (length <= 1e-6f)
+        return {};
+    return {value.x / length, value.y / length, value.z / length};
 }
 
 std::string_view trim(std::string_view value) {
@@ -56,6 +67,28 @@ std::vector<TargetState> targetStates(std::span<const scene::Entity> entities) {
         if (entity.collider.target != 0)
             targets.push_back({entity.collider.target, 100, 100, true});
     return targets;
+}
+
+// The shipped bot tree is a template; the FPS host injects its authored tuning into the "Close in"
+// MoveTo node so the tree's engage range matches the bot configuration.
+void applyBotTuning(ai::BehaviorTreeNode &node, const BotConfig &config) {
+    if (node.type == ai::NodeType::MoveTo && node.name == "Close in")
+        node.numberA = config.engageDistance;
+    for (auto &decorator : node.decorators)
+        applyBotTuning(decorator, config);
+    for (auto &service : node.services)
+        applyBotTuning(service, config);
+    for (auto &child : node.children)
+        applyBotTuning(child, config);
+}
+
+ai::PerceptionSettings perceptionSettings(const BotConfig &config) {
+    ai::PerceptionSettings settings;
+    settings.sightRadius = config.perceptionRange;
+    settings.loseSightRadius = config.perceptionRange;
+    // The FPS starter bot sees in all directions, matching the M4.7 behavior.
+    settings.peripheralHalfAngleDegrees = 180;
+    return settings;
 }
 
 } // namespace
@@ -123,23 +156,33 @@ struct Bot::Impl {
     };
 
     BotConfig config;
+    ai::BlackboardAsset blackboardAsset;
+    ai::BehaviorTreeAsset treeAsset;
+    ai::PerceptionSettings perception;
     const navigation::NavigationSystem &navigation;
     physics::World world;
     Combat combat;
     std::vector<Candidate> candidates;
-    navigation::PathResult path;
-    navigation::PathFollowState follow;
-    BotState state = BotState::Idle;
-    std::uint32_t target = 0;
+    std::unique_ptr<ai::Blackboard> blackboard;
+    std::unique_ptr<ai::PerceptionComponent> perceptionComponent;
+    std::unique_ptr<ai::BehaviorTreeRunner> runner;
+    ai::BehaviorTreeDebugState emptyDebug;
+
+    std::uint32_t currentTarget = 0;
     core::Vec3 lastSeen{};
+    core::Vec3 facing{0, 0, -1};
+    core::Vec3 velocity{};
+    bool fireRequested = false;
     float reactionRemaining = 0;
     float accumulator = 0;
     std::uint32_t shotSequence = 0;
     CombatEvents events;
 
     Impl(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
-         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon)
-        : config(config), navigation(navigation),
+         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
+         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboardAsset)
+        : config(config), blackboardAsset(std::move(blackboardAsset)),
+          perception(perceptionSettings(config)), navigation(navigation),
           world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
           combat(weapon, targetStates(entities)) {
         validate(config);
@@ -152,6 +195,29 @@ struct Bot::Impl {
                                        entity.transform.position.z}});
         if (candidates.empty())
             throw std::invalid_argument("bot requires at least one damageable scene target");
+
+        applyBotTuning(tree.root, config);
+        treeAsset = tree;
+
+        blackboard = std::make_unique<ai::Blackboard>(this->blackboardAsset);
+        seedBlackboard();
+        perceptionComponent = std::make_unique<ai::PerceptionComponent>(perception);
+        perceptionComponent->setTeam(0);
+        runner =
+            std::make_unique<ai::BehaviorTreeRunner>(std::move(tree), *blackboard, makeContext());
+    }
+
+    void seedBlackboard() {
+        // Authored tuning keys exist in the shipped bot.fpsbb; sets fail silently if absent.
+        (void)blackboard->setFloat("MoveSpeed", config.speed);
+        (void)blackboard->setFloat("EngageDistance", config.engageDistance);
+        (void)blackboard->setFloat("ReactionSeconds", config.reactionSeconds);
+    }
+
+    bool isAliveTarget(std::uint32_t id) const {
+        const auto found = std::find_if(combat.targets().begin(), combat.targets().end(),
+                                        [id](const auto &target) { return target.id == id; });
+        return found != combat.targets().end() && found->alive;
     }
 
     bool canSee(core::Vec3 eye, const Candidate &candidate) const {
@@ -165,107 +231,160 @@ struct Bot::Impl {
         return hit && hit->target == candidate.id;
     }
 
-    void tick() {
-        if (state == BotState::Defeated)
-            return;
-        const auto feet = world.state().feet;
-        const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
-        auto visible = candidates.end();
-        float nearestVisible = std::numeric_limits<float>::max();
-        for (auto candidate = candidates.begin(); candidate != candidates.end(); ++candidate) {
-            const auto found =
-                std::find_if(combat.targets().begin(), combat.targets().end(),
-                             [&](const auto &item) { return item.id == candidate->id; });
-            const float candidateDistance = distance(eye, candidate->position);
-            if (found != combat.targets().end() && found->alive &&
-                candidateDistance < nearestVisible && canSee(eye, *candidate)) {
-                visible = candidate;
-                nearestVisible = candidateDistance;
-            }
-        }
-        if (visible != candidates.end()) {
-            if (target != visible->id) {
-                target = visible->id;
-                reactionRemaining = config.reactionSeconds;
-                path = {};
-                follow = {};
-            }
-            lastSeen = visible->position;
-        }
-
-        if (target == 0) {
-            state = BotState::Idle;
-            world.step({}, false);
-            return;
-        }
-        const float targetDistance = distance(feet, lastSeen);
-        if (!visibleStillTarget(eye)) {
-            state = BotState::Navigate;
-        } else if (targetDistance > config.engageDistance) {
-            state = BotState::Navigate;
-        } else {
-            state = BotState::Engage;
-        }
-
-        core::Vec3 velocity{};
-        if (state == BotState::Navigate) {
-            if (!path || path.points.empty() || follow.complete) {
-                path = navigation.findPath(feet, {lastSeen.x, feet.y, lastSeen.z});
-                follow = {};
-            }
-            // Path following supplies a desired position; Jolt remains the movement authority.
-            if (path) {
-                auto destination = navigation::NavigationSystem::followPath(
-                    path, follow, feet, config.speed, tickSeconds);
-                const float dx = destination.x - feet.x, dz = destination.z - feet.z;
-                const float length = std::sqrt(dx * dx + dz * dz);
-                if (length > .001f)
-                    velocity = {dx / length * config.speed, 0, dz / length * config.speed};
-            }
-        } else if (state == BotState::Engage) {
-            reactionRemaining = std::max(0.f, reactionRemaining - tickSeconds);
-        }
-        world.step(velocity, false);
-
-        if (state == BotState::Engage && reactionRemaining <= 0 && visibleStillTarget(eye)) {
-            const auto targetCandidate =
-                std::find_if(candidates.begin(), candidates.end(),
-                             [&](const auto &item) { return item.id == target; });
-            const auto now = world.state().feet;
-            const core::Vec3 origin{now.x, now.y + 1.6f, now.z};
-            const auto delta = core::Vec3{targetCandidate->position.x - origin.x,
-                                          targetCandidate->position.y - origin.y,
-                                          targetCandidate->position.z - origin.z};
-            const float length = distance(origin, targetCandidate->position);
-            const float radians = config.aimErrorDegrees * 0.017453292519943295f;
-            // A reproducible, bounded angular offset makes authored difficulty deterministic.
-            const float phase = static_cast<float>((shotSequence++ * 37u + target * 13u) % 360u) *
-                                0.017453292519943295f;
-            const core::Vec3 aim{delta.x / length + std::sin(phase) * std::sin(radians),
-                                 delta.y / length + std::cos(phase) * std::sin(radians),
-                                 delta.z / length};
-            const float aimLength = std::sqrt(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z);
-            events = combat.tick(world, origin,
-                                 {aim.x / aimLength, aim.y / aimLength, aim.z / aimLength}, true,
-                                 false, tickSeconds);
-        } else {
-            events = combat.tick(world, {feet.x, feet.y + 1.6f, feet.z}, {0, 0, -1}, false, false,
-                                 tickSeconds);
-        }
-        if (std::none_of(combat.targets().begin(), combat.targets().end(),
-                         [](const auto &item) { return item.alive; }))
-            state = BotState::Defeated;
+    bool lineOfSight(core::Vec3 from, core::Vec3 to) const {
+        const float range = distance(from, to);
+        if (range <= .001f)
+            return true;
+        const core::Vec3 direction{(to.x - from.x) / range, (to.y - from.y) / range,
+                                   (to.z - from.z) / range};
+        const auto hit = world.raycast(from, direction, range + .05f, physics::QueryFilter{});
+        // A clear path has no hit, or hits a damageable target rather than blocking geometry.
+        return !hit || hit->target != 0;
     }
 
     bool visibleStillTarget(core::Vec3 eye) const {
-        const auto candidate = std::find_if(candidates.begin(), candidates.end(),
-                                            [&](const auto &item) { return item.id == target; });
-        if (candidate == candidates.end())
+        const auto candidate =
+            std::find_if(candidates.begin(), candidates.end(),
+                         [&](const auto &item) { return item.id == currentTarget; });
+        if (candidate == candidates.end() || !isAliveTarget(currentTarget))
             return false;
-        const auto targetState = std::find_if(combat.targets().begin(), combat.targets().end(),
-                                              [&](const auto &item) { return item.id == target; });
-        return targetState != combat.targets().end() && targetState->alive &&
-               canSee(eye, *candidate);
+        return canSee(eye, *candidate);
+    }
+
+    ai::AcquiredTarget acquire() {
+        // Prefer the nearest still-alive stimulus; perception keeps stale (now-dead) stimuli for
+        // its forget window, so a dead target must not keep the bot engaged.
+        const auto position = world.state().feet;
+        const ai::Stimulus *best = nullptr;
+        float bestDistance = std::numeric_limits<float>::max();
+        for (const auto &stimulus : perceptionComponent->stimuli()) {
+            if (!isAliveTarget(static_cast<std::uint32_t>(stimulus.source)))
+                continue;
+            const float candidateDistance = distance(position, stimulus.location);
+            if (!best || candidateDistance < bestDistance) {
+                best = &stimulus;
+                bestDistance = candidateDistance;
+            }
+        }
+        if (best) {
+            const auto id = static_cast<std::uint32_t>(best->source);
+            if (id != currentTarget) {
+                currentTarget = id;
+                reactionRemaining = config.reactionSeconds;
+            }
+            lastSeen = best->location;
+            return {true, best->source, best->location};
+        }
+        // Keep reporting the last seen location so the "Seek" branch still navigates toward it.
+        if (currentTarget != 0)
+            return {true, currentTarget, lastSeen};
+        return {false, 0, {}};
+    }
+
+    CombatEvents fireAt(core::Vec3 origin) {
+        const auto candidate =
+            std::find_if(candidates.begin(), candidates.end(),
+                         [&](const auto &item) { return item.id == currentTarget; });
+        if (candidate == candidates.end())
+            return combat.tick(world, origin, {0, 0, -1}, false, false, tickSeconds);
+        const auto delta =
+            core::Vec3{candidate->position.x - origin.x, candidate->position.y - origin.y,
+                       candidate->position.z - origin.z};
+        const float length = distance(origin, candidate->position);
+        const float radians = config.aimErrorDegrees * 0.017453292519943295f;
+        // A reproducible, bounded angular offset makes authored difficulty deterministic.
+        const float phase =
+            static_cast<float>((shotSequence++ * 37u + currentTarget * 13u) % 360u) *
+            0.017453292519943295f;
+        const core::Vec3 aim{delta.x / length + std::sin(phase) * std::sin(radians),
+                             delta.y / length + std::cos(phase) * std::sin(radians),
+                             delta.z / length};
+        const float aimLength = std::sqrt(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z);
+        return combat.tick(world, origin, {aim.x / aimLength, aim.y / aimLength, aim.z / aimLength},
+                           true, false, tickSeconds);
+    }
+
+    ai::BehaviorTreeContext makeContext() {
+        ai::BehaviorTreeContext context;
+        context.position = [this] { return world.state().feet; };
+        context.forward = [this] { return facing; };
+        context.move = [this](core::Vec3 direction) {
+            if (currentTarget == 0) {
+                velocity = {};
+                return;
+            }
+            const float horizontal =
+                std::sqrt(direction.x * direction.x + direction.z * direction.z);
+            if (horizontal > .001f)
+                velocity = {direction.x / horizontal * config.speed, 0,
+                            direction.z / horizontal * config.speed};
+            else
+                velocity = {};
+        };
+        context.look = [this](core::Vec3 direction) { facing = normalized(direction); };
+        context.findPath = [this](core::Vec3 from,
+                                  core::Vec3 to) -> std::optional<std::vector<core::Vec3>> {
+            // Navigation is ground-projected; an elevated target still routes on the floor.
+            const auto route = navigation.findPath(from, {to.x, from.y, to.z});
+            if (!route)
+                return std::nullopt;
+            return route.points;
+        };
+        context.acquireTarget = [this] { return acquire(); };
+        context.fire = [this] {
+            if (currentTarget == 0 || reactionRemaining > 0) {
+                fireRequested = false;
+                return false;
+            }
+            fireRequested = true;
+            return true;
+        };
+        return context;
+    }
+
+    void tick() {
+        const auto feet = world.state().feet;
+        const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
+
+        if (currentTarget != 0 && !isAliveTarget(currentTarget))
+            currentTarget = 0;
+
+        std::vector<ai::Observable> observables;
+        for (const auto &candidate : candidates)
+            if (isAliveTarget(candidate.id))
+                observables.push_back({candidate.id, candidate.position, 1});
+        perceptionComponent->tick(
+            tickSeconds, observables,
+            [this](core::Vec3 from, core::Vec3 to) { return lineOfSight(from, to); }, eye, facing);
+
+        reactionRemaining = std::max(0.f, reactionRemaining - tickSeconds);
+        velocity = {};
+        fireRequested = false;
+
+        (void)runner->tick(tickSeconds);
+
+        world.step(velocity, false);
+
+        const auto movedFeet = world.state().feet;
+        const core::Vec3 movedEye{movedFeet.x, movedFeet.y + 1.6f, movedFeet.z};
+        if (fireRequested && currentTarget != 0 && isAliveTarget(currentTarget))
+            events = fireAt(movedEye);
+        else
+            events = combat.tick(world, movedEye, {0, 0, -1}, false, false, tickSeconds);
+    }
+
+    BotState deriveState(core::Vec3 eye) const {
+        if (std::none_of(combat.targets().begin(), combat.targets().end(),
+                         [](const auto &target) { return target.alive; }))
+            return BotState::Defeated;
+        if (currentTarget == 0)
+            return BotState::Idle;
+        const float targetDistance = distance(world.state().feet, lastSeen);
+        if (!visibleStillTarget(eye))
+            return BotState::Navigate;
+        if (targetDistance > config.engageDistance)
+            return BotState::Navigate;
+        return BotState::Engage;
     }
 
     BotFrame advance(float seconds) {
@@ -279,18 +398,30 @@ struct Bot::Impl {
             tick();
             accumulator -= tickSeconds;
         }
-        return {world.state().feet, state, target, reactionRemaining, combat.weapon(),
-                combat.targets(),   events};
+        const auto feet = world.state().feet;
+        const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
+        return {feet,
+                deriveState(eye),
+                currentTarget,
+                reactionRemaining,
+                combat.weapon(),
+                combat.targets(),
+                events};
     }
 
     void reset() {
         world.reset();
         combat.reset();
-        path = {};
-        follow = {};
-        state = BotState::Idle;
-        target = 0;
+        blackboard = std::make_unique<ai::Blackboard>(blackboardAsset);
+        seedBlackboard();
+        perceptionComponent = std::make_unique<ai::PerceptionComponent>(perception);
+        perceptionComponent->setTeam(0);
+        runner = std::make_unique<ai::BehaviorTreeRunner>(treeAsset, *blackboard, makeContext());
+        currentTarget = 0;
         lastSeen = {};
+        facing = {0, 0, -1};
+        velocity = {};
+        fireRequested = false;
         reactionRemaining = 0;
         accumulator = 0;
         shotSequence = 0;
@@ -299,8 +430,10 @@ struct Bot::Impl {
 };
 
 Bot::Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
-         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon) {
-    impl = std::make_unique<Impl>(entities, navigation, spawn, config, weapon);
+         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
+         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard) {
+    impl = std::make_unique<Impl>(entities, navigation, spawn, config, weapon, std::move(tree),
+                                  std::move(blackboard));
 }
 Bot::~Bot() = default;
 BotFrame Bot::advance(float seconds) {
@@ -308,6 +441,12 @@ BotFrame Bot::advance(float seconds) {
 }
 void Bot::reset() {
     impl->reset();
+}
+const ai::Blackboard *Bot::blackboard() const noexcept {
+    return impl->blackboard.get();
+}
+const ai::BehaviorTreeDebugState &Bot::debug() const noexcept {
+    return impl->runner ? impl->runner->debug() : impl->emptyDebug;
 }
 
 } // namespace fps::gameplay

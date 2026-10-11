@@ -12,7 +12,9 @@ is authored as `.fpsbt`/`.fpsbb` text assets and driven by `AIController`.
 | Behavior tree asset | `engine/ai/behavior-tree.*` | The `.fpsbt` node model and versioned text parse/serialize/validate. |
 | Behavior tree runtime | `engine/ai/behavior-tree-runtime.*` | Deterministic tick, per-instance memory, decorators/services/aborts and the debugger's active-branch path. |
 | Perception | `engine/ai/perception.*` | Sight (radius, lose-sight radius, peripheral cone, LOS trace), hearing (noise events), damage sense, stimulus age/forget, blackboard write-back. |
-| AI script nodes | `engine/gameplay/gameplay-framework.cpp` | `SetBlackboardValue`, `GetBlackboardValue`, `RunBehaviorTree`, `ReportNoise`. |
+| AI script nodes | `engine/gameplay/gameplay-framework.cpp` | Typed `SetBlackboardBool`/`GetBlackboardBool` plus `Int`, `Float`, `Vector`, `Entity` and `Name` variants, `RunBehaviorTree`, `ReportNoise`. |
+| Behavior Tree editor | `projects/fps-editor/ai-editor-ui.hpp` | ImGui panel: node tree, add/remove/reorder, decorators/services, per-node Details, Play-time live debug. |
+| Blackboard editor | `projects/fps-editor/ai-editor-ui.hpp` | ImGui panel: typed key add/remove/rename and save/revert. |
 
 ## Node reference
 
@@ -39,9 +41,14 @@ Tasks observe and act on the world through `ai::BehaviorTreeContext` callbacks; 
 3. Set `default-behavior-tree` and `default-blackboard` on the `.fpsgamemode` (or choose them per
    AI controller at spawn).
 4. Provide the host callbacks: a navigation `findPath`, a physics `acquireTarget` (perception scan),
-   and the FPS `fire` task. `AIController::startBehaviorTree`/`tickAi` drive it per simulation step.
+   and the FPS `fire` task. `AIController::startBehaviorTree`/`tickAi` drive it per simulation step,
+   or a host can run the `BehaviorTreeRunner` directly (as `gameplay::Bot` does).
 
-The shipped starter bot is `assets/ai/bot.fpsbb` + `assets/ai/bot-combat.fpsbt`.
+The shipped starter bot is `assets/ai/bot.fpsbb` + `assets/ai/bot-combat.fpsbt`. `gameplay::Bot`
+loads them, injects its `BotConfig` tuning, and runs them through the runner + perception each
+simulation tick; its `fire` task and the hitscan `Combat` are the only FPS-specific pieces. The
+editor's Behavior Tree and Blackboard panels (Create > AI, or double-click in the Content Drawer)
+edit these assets and, during Play, highlight the active branch and show the bot's live blackboard.
 
 ## Perception
 
