@@ -1,5 +1,6 @@
 #include "engine/core/camera.hpp"
 
+#include <array>
 #include <cmath>
 #include <exception>
 #include <iostream>
@@ -84,6 +85,51 @@ int main() {
         camera.farPlane = 2e30f;
         rejects([&] { cameraMatrix(camera, 1); });
         rejects([&] { modelMatrix({}, {0, 1, 1}); });
+        // Orthographic projection (ADR 0062): box volume, linear depth, no perspective divide.
+        {
+            Camera ortho;
+            ortho.position = {};
+            ortho.yaw = 0;
+            ortho.pitch = 0;
+            ortho.orthographic = true;
+            ortho.orthographicWidth = 20;
+            const float aspect = 2;
+            const auto matrix = cameraMatrix(ortho, aspect);
+            const auto project = [&](Vec3 point) {
+                std::array<float, 4> clip{};
+                for (int row = 0; row < 4; ++row)
+                    clip[row] = matrix.at(row, 0) * point.x + matrix.at(row, 1) * point.y +
+                                matrix.at(row, 2) * point.z + matrix.at(row, 3);
+                return clip;
+            };
+            require(std::abs(orthographicHeight(ortho, aspect) - 10) < 1e-5f,
+                    "orthographic height is width / aspect");
+            const auto edge = project({10, 5, -10});
+            require(std::abs(edge[3] - 1) < 1e-6f, "orthographic w must stay 1");
+            require(std::abs(edge[0] - 1) < 1e-5f && std::abs(edge[1] + 1) < 1e-5f,
+                    "half width/height map to +-1 with Vulkan Y flipped");
+            require(std::abs(project({0, 0, -ortho.nearPlane})[2]) < 1e-5f,
+                    "orthographic near maps to depth 0");
+            require(std::abs(project({0, 0, -ortho.farPlane})[2] - 1) < 1e-5f,
+                    "orthographic far maps to depth 1");
+            const float mid = (ortho.nearPlane + ortho.farPlane) * .5f;
+            require(std::abs(project({0, 0, -mid})[2] - .5f) < 1e-4f,
+                    "orthographic depth is linear");
+            // Size does not depend on distance.
+            const auto nearPoint = project({4, 0, -5});
+            const auto farPoint = project({4, 0, -50});
+            require(std::abs(nearPoint[0] - farPoint[0]) < 1e-6f,
+                    "orthographic x must not shrink with distance");
+            Camera invalid = ortho;
+            invalid.orthographicWidth = 0;
+            rejects([&] { cameraMatrix(invalid, 1); });
+            invalid.orthographicWidth = std::numeric_limits<float>::infinity();
+            rejects([&] { cameraMatrix(invalid, 1); });
+            // A perspective camera ignores the orthographic width.
+            Camera perspective;
+            perspective.orthographicWidth = -1;
+            (void)cameraMatrix(perspective, 1);
+        }
         std::cout << "Camera projection, transforms, input and timing checks passed\n";
         return 0;
     } catch (const std::exception &error) {

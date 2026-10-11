@@ -3628,7 +3628,10 @@ struct Renderer::Impl {
         const core::Vec3 right{std::cos(camera.yaw), 0, -std::sin(camera.yaw)};
         const core::Vec3 up{-right.z * forward.y, right.z * forward.x - right.x * forward.z,
                             right.x * forward.y};
-        data.cameraForward = {forward.x, forward.y, forward.z, 0};
+        // cameraForward.w = 1 for an orthographic view (parallel view rays; ADR 0062).
+        data.cameraForward = {forward.x, forward.y, forward.z, camera.orthographic ? 1.0f : 0.0f};
+        const float orthoHalfWidth = camera.orthographicWidth * 0.5f;
+        const float orthoHalfHeight = core::orthographicHeight(camera, aspect) * 0.5f;
         data.cameraRight = {right.x, right.y, right.z, 0};
         data.cameraUp = {up.x, up.y, up.z, 0};
         data.cameraParameters = {aspect, std::tan(camera.verticalFov * 0.5f),
@@ -3647,13 +3650,24 @@ struct Renderer::Impl {
                                   (bounds.maximum.z - bounds.minimum.z) * 0.5f};
             const float sceneRadius =
                 std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z);
-            const CascadeView cascadeView{
-                camera.position, forward, right, up, std::tan(camera.verticalFov * 0.5f), aspect};
+            const CascadeView cascadeView{camera.position,
+                                          forward,
+                                          right,
+                                          up,
+                                          std::tan(camera.verticalFov * 0.5f),
+                                          aspect,
+                                          camera.orthographic,
+                                          orthoHalfWidth,
+                                          orthoHalfHeight};
             // Cascades are fitted with slack and kept while the camera stays inside them, so a
             // far cascade keeps its matrix (and its cached depth) for many frames of movement.
             const CascadeSet previousCascades = cascadeSet;
+            // An orthographic view has no perspective foreshortening: split linearly.
+            auto cascadeSettings = sunCascadeSettings;
+            if (camera.orthographic)
+                cascadeSettings.exponent = minCascadeExponent;
             cascadeSet = buildCascades(cascadeView, camera.nearPlane, viewCamera.farPlane,
-                                       sunCascadeSettings, direction, appliedSunShadow.resolution,
+                                       cascadeSettings, direction, appliedSunShadow.resolution,
                                        std::ceil(std::min(sceneRadius, 1000.0f) / 8.0f) * 8.0f,
                                        &previousCascades, cascadeFitSlack);
             for (unsigned index = 0; index < cascadeSet.count; ++index) {
@@ -3732,6 +3746,9 @@ struct Renderer::Impl {
         clusterView.up = {viewUp[0], viewUp[1], viewUp[2]};
         clusterView.tanHalfY = std::tan(camera.verticalFov * 0.5f);
         clusterView.aspect = aspect;
+        clusterView.orthographic = camera.orthographic;
+        clusterView.orthoHalfWidth = orthoHalfWidth;
+        clusterView.orthoHalfHeight = orthoHalfHeight;
         clusterView.nearPlane = viewCamera.nearPlane;
         clusterView.farPlane = viewCamera.farPlane;
         assignLightsToClusters(locals, clusterView, clusterGrid);

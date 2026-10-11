@@ -81,7 +81,20 @@ struct SliceSphere {
     float radius;
 };
 
+SliceSphere orthoSliceSphere(const CascadeView &view, float splitNear, float splitFar) {
+    // The slice is a box; its bounding sphere is centred at mid-depth on the view axis.
+    const float centerDepth = 0.5f * (splitNear + splitFar);
+    const core::Vec3 center = add(view.position, scale(view.forward, centerDepth));
+    const float halfDepth = 0.5f * (splitFar - splitNear);
+    const float radius =
+        std::sqrt(view.orthoHalfWidth * view.orthoHalfWidth +
+                  view.orthoHalfHeight * view.orthoHalfHeight + halfDepth * halfDepth);
+    return {center, std::max(std::ceil(radius * 100.0f) * 0.01f, 0.01f)};
+}
+
 SliceSphere sliceSphere(const CascadeView &view, float splitNear, float splitFar) {
+    if (view.orthographic)
+        return orthoSliceSphere(view, splitNear, splitFar);
     const float tanX = view.tanHalfY * view.aspect;
     const float lateral = view.tanHalfY * view.tanHalfY + tanX * tanX;
     const float equidistant = 0.5f * (splitNear + splitFar) * (1.0f + lateral);
@@ -122,8 +135,10 @@ void validateFit(const CascadeView &view, float splitNear, float splitFar, core:
     if (resolution == 0)
         throw std::invalid_argument("cascade shadow map resolution must be non-zero");
     if (!(splitNear > 0) || !(splitFar > splitNear) || !std::isfinite(splitFar) ||
-        !std::isfinite(casterPadding) || casterPadding < 0 || !(view.tanHalfY > 0) ||
-        !(view.aspect > 0) || !std::isfinite(slack) || slack < 0 || slack > 1)
+        !std::isfinite(casterPadding) || casterPadding < 0 ||
+        (view.orthographic ? !(view.orthoHalfWidth > 0) || !(view.orthoHalfHeight > 0)
+                           : !(view.tanHalfY > 0) || !(view.aspect > 0)) ||
+        !std::isfinite(slack) || slack < 0 || slack > 1)
         throw std::invalid_argument(
             "cascade fit needs 0 < near < far, a valid view and 0..1 slack");
 }

@@ -253,8 +253,11 @@ std::optional<unsigned> clusterIndexForPoint(const ClusterView &view, core::Vec3
     const float depth = dot(offset, view.forward);
     if (!(depth > 0))
         return std::nullopt;
-    const float ndcX = dot(offset, view.right) / (depth * view.tanHalfY * view.aspect);
-    const float ndcY = dot(offset, view.up) / (depth * view.tanHalfY);
+    const float ndcX = view.orthographic
+                           ? dot(offset, view.right) / view.orthoHalfWidth
+                           : dot(offset, view.right) / (depth * view.tanHalfY * view.aspect);
+    const float ndcY = view.orthographic ? dot(offset, view.up) / view.orthoHalfHeight
+                                         : dot(offset, view.up) / (depth * view.tanHalfY);
     if (std::abs(ndcX) > 1.0f || std::abs(ndcY) > 1.0f)
         return std::nullopt;
     const auto tile = [](float ndc, unsigned count, bool flip) {
@@ -270,8 +273,9 @@ std::optional<unsigned> clusterIndexForPoint(const ClusterView &view, core::Vec3
 
 void assignLightsToClusters(std::span<const LocalLight> lights, const ClusterView &view,
                             ClusterGrid &grid) {
-    if (!(view.nearPlane > 0) || !(view.farPlane > view.nearPlane) || !(view.tanHalfY > 0) ||
-        !(view.aspect > 0))
+    if (!(view.nearPlane > 0) || !(view.farPlane > view.nearPlane) ||
+        (view.orthographic ? !(view.orthoHalfWidth > 0) || !(view.orthoHalfHeight > 0)
+                           : !(view.tanHalfY > 0) || !(view.aspect > 0)))
         throw std::invalid_argument("cluster view needs positive, ordered near/far/fov/aspect");
     grid.ranges.assign(static_cast<std::size_t>(clusterCount) * 2, 0);
     grid.indices.clear();
@@ -282,8 +286,8 @@ void assignLightsToClusters(std::span<const LocalLight> lights, const ClusterVie
     grid.overflow = 0;
     // `ranges` holds the uncapped count per cluster (slot 1) until the offsets are known.
     constexpr float epsilon = 1e-3f;
-    const float inverseX = 1.0f / (view.tanHalfY * view.aspect);
-    const float inverseY = 1.0f / view.tanHalfY;
+    const float inverseX = view.orthographic ? 1.0f : 1.0f / (view.tanHalfY * view.aspect);
+    const float inverseY = view.orthographic ? 1.0f : 1.0f / view.tanHalfY;
     for (std::size_t index = 0; index < lights.size(); ++index) {
         const auto &light = lights[index];
         const auto offset = subtract(light.position, view.position);
@@ -304,9 +308,19 @@ void assignLightsToClusters(std::span<const LocalLight> lights, const ClusterVie
             low = std::min((centre - radius) / zMin, (centre - radius) / zMax) * scaleFactor;
             high = std::max((centre + radius) / zMin, (centre + radius) / zMax) * scaleFactor;
         };
+        // Orthographic: no perspective divide, the extent is the plain lateral range.
+        const auto orthoExtent = [&](float centre, float halfSize, float &low, float &high) {
+            low = (centre - radius) / halfSize;
+            high = (centre + radius) / halfSize;
+        };
         float ndcXLow, ndcXHigh, ndcYLow, ndcYHigh;
-        extent(cx, inverseX, ndcXLow, ndcXHigh);
-        extent(cy, inverseY, ndcYLow, ndcYHigh);
+        if (view.orthographic) {
+            orthoExtent(cx, view.orthoHalfWidth, ndcXLow, ndcXHigh);
+            orthoExtent(cy, view.orthoHalfHeight, ndcYLow, ndcYHigh);
+        } else {
+            extent(cx, inverseX, ndcXLow, ndcXHigh);
+            extent(cy, inverseY, ndcYLow, ndcYHigh);
+        }
         if (ndcXHigh < -1.0f - epsilon || ndcXLow > 1.0f + epsilon || ndcYHigh < -1.0f - epsilon ||
             ndcYLow > 1.0f + epsilon)
             continue; // entirely outside the view frustum laterally

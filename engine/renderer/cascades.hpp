@@ -51,6 +51,11 @@ struct CascadeView {
     core::Vec3 up{0, 1, 0};
     float tanHalfY = 0.5773f; // tan(vertical fov / 2)
     float aspect = 1;         // viewport width / height
+    // Orthographic view (ADR 0062): the frustum is a box of 2 * orthoHalfWidth by
+    // 2 * orthoHalfHeight metres; tanHalfY/aspect are ignored.
+    bool orthographic = false;
+    float orthoHalfWidth = 10;
+    float orthoHalfHeight = 5;
 };
 
 // One fitted cascade: the light's orthographic view-projection (Vulkan depth 0..1) and the

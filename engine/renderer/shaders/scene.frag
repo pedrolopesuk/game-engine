@@ -358,7 +358,10 @@ void main() {
     vec3 base = albedo.rgb;
     vec3 f0 = mix(vec3(0.04), base, metallic);
     vec3 diffuseColor = base * (1.0 - metallic);
-    vec3 toEye = normalize(lighting.cameraPosition.xyz - worldPosition);
+    // cameraForward.w = 1: orthographic view, every view ray is parallel to the forward axis.
+    vec3 toEye = lighting.cameraForward.w > 0.5
+                     ? -lighting.cameraForward.xyz
+                     : normalize(lighting.cameraPosition.xyz - worldPosition);
     float noV = max(dot(normal, toEye), 1e-4);
 
     vec3 lightDirection = normalize(lighting.sunDirectionIntensity.xyz);

@@ -336,6 +336,61 @@ int main(int argc, char **argv) {
                     "a static scene seen from a still camera reuses every cached sun cascade");
             require(luminance(shadowPixel) + .02f < luminance(litPixel),
                     "pixel under the cube's sun shadow must be darker than lit floor");
+            // Orthographic projection (ADR 0062): the same scene seen along parallel rays must
+            // still shadow the floor (cascades fitted to the box), and a red box in front of a
+            // green wall must occlude it at its true position with no perspective shrink.
+            {
+                fps::core::Camera orthoCamera;
+                orthoCamera.position = {0, 24, 0};
+                orthoCamera.pitch = -1.5707963f;
+                orthoCamera.orthographic = true;
+                orthoCamera.orthographicWidth = 12;
+                renderer.setCamera(orthoCamera);
+                renderFrames(window, renderer, 4);
+                const auto orthoCapture = [&](const fps::core::Camera &view,
+                                              fps::core::Vec3 point) {
+                    const auto uv = projectToNormalizedScreen(view, point, 1280.0f / 720.0f);
+                    require(uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1,
+                            "orthographic sample point must be on screen");
+                    renderer.requestScenePixelReadback(uv[0], uv[1]);
+                    renderFrames(window, renderer, 1);
+                    return renderer.readScenePixel();
+                };
+                const auto orthoShadow = orthoCapture(orthoCamera, {-.5f, .051f, 0});
+                const auto orthoLit = orthoCapture(orthoCamera, {2.5f, .051f, 0});
+                require(luminance(orthoShadow) + .02f < luminance(orthoLit),
+                        "orthographic top view must show the cube's sun shadow on the floor");
+                fps::scene::Scene depthScene;
+                depthScene.create("green-wall", {{0, 0, -5}, {10, 6, .2f}}, true, {.1f, 1, .1f, 1},
+                                  1, 0);
+                depthScene.create("red-box", {{0, 0, 5}, {2, 2, 2}}, true, {1, .1f, .1f, 1}, 1, 0);
+                renderer.setScenario(depthScene.entities());
+                fps::core::Camera sideCamera;
+                sideCamera.position = {0, 0, 30};
+                sideCamera.yaw = 0;
+                sideCamera.pitch = 0;
+                sideCamera.orthographic = true;
+                sideCamera.orthographicWidth = 12;
+                sideCamera.farPlane = 100;
+                renderer.setCamera(sideCamera);
+                renderFrames(window, renderer, 4);
+                const auto boxPixel = orthoCapture(sideCamera, {0, 0, 5});
+                const auto wallPixel = orthoCapture(sideCamera, {3.5f, 0, -5});
+                require(boxPixel[0] > boxPixel[1] * 2 && wallPixel[1] > wallPixel[0] * 2,
+                        "orthographic depth test: the red box occludes the green wall only where "
+                        "it overlaps it");
+                // The box is 2 m wide: a point 1.5 m to the side shows the wall, 0.5 m shows red,
+                // at the box's true (undistorted) size even though it is 25 m nearer.
+                const auto insideBox = orthoCapture(sideCamera, {.9f, 0, 5});
+                const auto outsideBox = orthoCapture(sideCamera, {1.5f, 0, 5});
+                require(insideBox[0] > insideBox[1] * 2 && outsideBox[1] > outsideBox[0] * 2,
+                        "orthographic size must not depend on distance");
+                require(renderer.statistics().validationErrors == 0,
+                        "orthographic frames must stay validation-clean");
+                renderer.setScenario(shadowScene.entities());
+                renderer.setCamera(shadowCamera);
+                renderFrames(window, renderer, 4);
+            }
             // ADR 0053 cascaded sun shadows, scalability and video settings. A large plane with a
             // caster near the camera and another ~53 m away: both shadows must resolve (by
             // different cascades), the per-light cascade fields and the Shadows level must bound

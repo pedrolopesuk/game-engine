@@ -23,6 +23,9 @@ void main() {
                          lighting.cameraRight.xyz * ndc.x * lighting.cameraParameters.x *
                              lighting.cameraParameters.y +
                          lighting.cameraUp.xyz * ndc.y * lighting.cameraParameters.y);
+    // Orthographic view: every view ray is the forward axis, so the sky is one flat colour.
+    if (lighting.cameraForward.w > 0.5)
+        ray = normalize(lighting.cameraForward.xyz);
     float elevation = ray.y;
     if (elevation < 0.0) {
         float horizon = smoothstep(-0.28, 0.0, elevation);

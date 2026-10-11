@@ -20,7 +20,9 @@ void validate(const Camera &camera) {
         !std::isfinite(camera.verticalFov) || camera.verticalFov <= 0 ||
         camera.verticalFov >= 3.14f || !std::isfinite(camera.nearPlane) ||
         !std::isfinite(camera.farPlane) || camera.nearPlane <= 0 ||
-        camera.farPlane <= camera.nearPlane) {
+        camera.farPlane <= camera.nearPlane ||
+        (camera.orthographic &&
+         (!std::isfinite(camera.orthographicWidth) || camera.orthographicWidth <= 0))) {
         throw std::invalid_argument("camera position/angles/FOV/clip planes are invalid");
     }
 }
@@ -97,6 +99,10 @@ Mat4 modelMatrix(Vec3 translation, Vec3 scale, Vec3 rotation) {
     return model;
 }
 
+float orthographicHeight(const Camera &camera, float aspect) {
+    return camera.orthographicWidth / aspect;
+}
+
 Mat4 cameraMatrix(const Camera &camera, float aspect) {
     validate(camera);
     if (!std::isfinite(aspect) || aspect <= 0) {
@@ -121,12 +127,21 @@ Mat4 cameraMatrix(const Camera &camera, float aspect) {
     view.at(1, 3) = -dot(up, camera.position);
     view.at(2, 3) = dot(forward, camera.position);
     Mat4 projection;
-    const float focal = 1 / std::tan(camera.verticalFov / 2);
-    projection.at(0, 0) = focal / aspect;
-    projection.at(1, 1) = -focal;
-    projection.at(2, 2) = camera.farPlane / (camera.nearPlane - camera.farPlane);
-    projection.at(2, 3) = camera.farPlane * camera.nearPlane / (camera.nearPlane - camera.farPlane);
-    projection.at(3, 2) = -1;
+    if (camera.orthographic) {
+        projection.at(0, 0) = 2 / camera.orthographicWidth;
+        projection.at(1, 1) = -2 / orthographicHeight(camera, aspect);
+        projection.at(2, 2) = -1 / (camera.farPlane - camera.nearPlane);
+        projection.at(2, 3) = -camera.nearPlane / (camera.farPlane - camera.nearPlane);
+        projection.at(3, 3) = 1;
+    } else {
+        const float focal = 1 / std::tan(camera.verticalFov / 2);
+        projection.at(0, 0) = focal / aspect;
+        projection.at(1, 1) = -focal;
+        projection.at(2, 2) = camera.farPlane / (camera.nearPlane - camera.farPlane);
+        projection.at(2, 3) =
+            camera.farPlane * camera.nearPlane / (camera.nearPlane - camera.farPlane);
+        projection.at(3, 2) = -1;
+    }
     const auto result = multiply(projection, view);
     for (const auto value : result.values) {
         if (!std::isfinite(value)) {

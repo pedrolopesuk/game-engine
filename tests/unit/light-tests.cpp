@@ -1223,9 +1223,52 @@ void cascadeFields(const TemporaryRoot &root) {
 
 } // namespace
 
+// Orthographic clustering (ADR 0062): tiles span metres, not angles, so a light's footprint does
+// not shrink with distance and index lookup matches the assignment.
+void orthographicClusters() {
+    renderer::ClusterView view;
+    view.position = {0, 0, 40};
+    view.orthographic = true;
+    view.orthoHalfWidth = 8;
+    view.orthoHalfHeight = 4.5f;
+    view.nearPlane = 0.05f;
+    view.farPlane = 100;
+    renderer::LocalLight light;
+    light.position = {4, 0, 5}; // 35 m in front of the camera, right half of the view
+    light.radius = 1;
+    light.intensity = 10;
+    renderer::ClusterGrid grid;
+    renderer::assignLightsToClusters(std::span<const renderer::LocalLight>(&light, 1), view, grid);
+    require(grid.occupied > 0, "an orthographic light inside the box occupies clusters");
+    const auto inside = renderer::clusterIndexForPoint(view, {4, 0, 5});
+    require(inside && grid.ranges[*inside * 2 + 1] == 1,
+            "the cluster under an orthographic light lists it");
+    const auto left = renderer::clusterIndexForPoint(view, {-4, 0, 5});
+    require(left && grid.ranges[*left * 2 + 1] == 0, "the mirrored cluster does not");
+    require(!renderer::clusterIndexForPoint(view, {9, 0, 5}),
+            "a point beyond the box width is outside the orthographic view");
+    // The same light at twice the distance covers the same tiles (no perspective shrink).
+    auto farLight = light;
+    farLight.position.z = -30;
+    renderer::ClusterGrid farGrid;
+    renderer::assignLightsToClusters(std::span<const renderer::LocalLight>(&farLight, 1), view,
+                                     farGrid);
+    require(farGrid.boxes[0][1] == grid.boxes[0][1] && farGrid.boxes[0][2] == grid.boxes[0][2] &&
+                farGrid.boxes[0][3] == grid.boxes[0][3] && farGrid.boxes[0][4] == grid.boxes[0][4],
+            "an orthographic light covers the same screen tiles at any distance");
+    // A light outside the box laterally is culled.
+    auto outside = light;
+    outside.position.x = 20;
+    renderer::ClusterGrid outsideGrid;
+    renderer::assignLightsToClusters(std::span<const renderer::LocalLight>(&outside, 1), view,
+                                     outsideGrid);
+    require(outsideGrid.occupied == 0, "a light beyond the orthographic box is culled");
+}
+
 int main(int argc, char **argv) {
     try {
         require(argc == 2, "Usage: fps_light_tests <sandbox-assets>");
+        orthographicClusters();
         TemporaryRoot root;
         sceneFormat(root);
         blueprintFormat(root);

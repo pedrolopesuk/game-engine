@@ -32,7 +32,15 @@ struct Camera {
     float verticalFov = 1.04719755f;
     float nearPlane = 0.05f;
     float farPlane = 100;
+    // Orthographic projection (ADR 0062): the view volume is `orthographicWidth` metres wide
+    // (height = width / aspect) and runs from nearPlane to farPlane along the view direction;
+    // `verticalFov` is ignored. Depth stays linear 0..1.
+    bool orthographic = false;
+    float orthographicWidth = 20;
 };
+
+// World-space height of an orthographic view for the given aspect (width / aspect).
+float orthographicHeight(const Camera &camera, float aspect);
 
 struct CameraControls {
     float speed = 4;
@@ -41,6 +49,7 @@ struct CameraControls {
 };
 
 // Vulkan projection uses depth 0..1 and flips projection Y for a positive-height viewport.
+// Orthographic cameras (Camera::orthographic) use a box projection with the same depth range.
 // Invalid camera/aspect/clip data throws invalid_argument, rather than submitting NaN matrices.
 Mat4 cameraMatrix(const Camera &camera, float aspect);
 // Preview camera only: yaw-relative horizontal motion and mouse look; no player/physics state.

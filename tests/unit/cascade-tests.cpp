@@ -336,6 +336,49 @@ int main() {
         selection = renderer::selectCascade(blend, 9.99f);
         require(selection.index == 0 && selection.blend == 0, "zero transition never blends");
 
+        // ---- Orthographic views (ADR 0062) ----------------------------------------------------
+        {
+            renderer::CascadeView ortho;
+            ortho.position = {0, 30, 0};
+            ortho.forward = {0, -1, 0};
+            ortho.right = {1, 0, 0};
+            ortho.up = {0, 0, -1};
+            ortho.orthographic = true;
+            ortho.orthoHalfWidth = 8;
+            ortho.orthoHalfHeight = 4.5f;
+            const core::Vec3 orthoLight = normalized({0.4f, 1, 0.2f});
+            const auto fitted = renderer::fitCascade(ortho, 0.05f, 60.0f, orthoLight, 2048, 20.0f);
+            // The box's eight corners all land inside the fitted light-space square.
+            for (const float sx : {-1.0f, 1.0f})
+                for (const float sy : {-1.0f, 1.0f})
+                    for (const float depth : {0.05f, 60.0f}) {
+                        const core::Vec3 corner{ortho.position.x + sx * ortho.orthoHalfWidth,
+                                                ortho.position.y - depth,
+                                                ortho.position.z - sy * ortho.orthoHalfHeight};
+                        const auto &m = fitted.viewProjection;
+                        const float x = m.at(0, 0) * corner.x + m.at(0, 1) * corner.y +
+                                        m.at(0, 2) * corner.z + m.at(0, 3);
+                        const float y = m.at(1, 0) * corner.x + m.at(1, 1) * corner.y +
+                                        m.at(1, 2) * corner.z + m.at(1, 3);
+                        require(std::abs(x) <= 1.0f + 1e-3f && std::abs(y) <= 1.0f + 1e-3f,
+                                "an orthographic slice corner must fall inside its cascade");
+                    }
+            // The radius depends only on the box and split depths, so a camera move reuses the fit
+            // size and
+            auto orthoMoved = ortho;
+            orthoMoved.position.x += 0.0371f;
+            const auto refit =
+                renderer::fitCascade(orthoMoved, 0.05f, 60.0f, orthoLight, 2048, 20.0f);
+            require(near(refit.radius, fitted.radius, 1e-6f),
+                    "orthographic cascade size is independent of the camera position");
+            auto bad = ortho;
+            bad.orthoHalfWidth = 0;
+            require(rejects([&] {
+                        (void)renderer::fitCascade(bad, 0.05f, 60.0f, orthoLight, 2048, 20.0f);
+                    }),
+                    "an orthographic cascade view needs a positive size");
+        }
+
         std::cout << "Cascade splits, fitting, texel snapping and blending passed\n";
         return 0;
     } catch (const std::exception &error) {

@@ -135,6 +135,10 @@ struct ClusterView {
     float aspect = 1;         // viewport width / height
     float nearPlane = 0.05f;
     float farPlane = 100;
+    // Orthographic view (ADR 0062): tiles span +-orthoHalfWidth/Height metres, not an angle.
+    bool orthographic = false;
+    float orthoHalfWidth = 10;
+    float orthoHalfHeight = 5;
 };
 
 struct ClusterGrid {
