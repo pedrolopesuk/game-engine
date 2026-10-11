@@ -98,7 +98,10 @@ before distribution. Original scope documents remain owner-authored content.
 - **Capability:** immediate-mode editor UI (hierarchy, inspector, transform editing, content drawer)
   for the M3 developer/editor application only.
 - **Source/pin:** https://github.com/ocornut/imgui, immutable commit
-  `f5befd2d29e66809cd1110a152e375a7f1981f06` (`v1.91.9b`).
+  `4806a1924ff6181180bf5e4b8b79ab4394118875` (`v1.91.9b-docking`, the official docking branch at
+  the same version; previously `f5befd2d29e66809cd1110a152e375a7f1981f06`). Reviewed for ADR 0060:
+  same MIT license and core sources; adds docking and multi-viewport support. The platform and
+  renderer viewport backends are engine-owned (`projects/fps-editor/viewport-backend.cpp`).
 - **License:** MIT, copyright 2014-2025 Omar Cornut. Retain the upstream `LICENSE.txt` notice with
   source/binary distributions. Only core ImGui sources are compiled; official platform/renderer
   backends are not built or linked.

@@ -2,6 +2,14 @@
 
 ## Roadmap status — 2026-10-10
 
+- **Multi-viewport asset editor windows (ADR 0060):** Blueprint editor, UI Designer and the gameplay
+  asset/data table/tag editors open as genuine OS windows by default (ImGui docking branch,
+  engine-owned platform and renderer viewport backends, UI-only secondary swapchains). Host modes
+  and per-asset window rectangles persist. Format, Debug/Release CTest, Release `--gpu-tests`
+  (secondary swapchain create/present/resize/destroy under validation) and `git diff --check`
+  pass. **Pending human verification:** move an editor window to another monitor, Alt+Tab to it,
+  minimize it, dock two editor tabs, close a dirty editor window.
+
 - **Issue #15 — genre-agnostic gameplay framework (ADR 0057, 2026-10-10):** steps 1–5 implemented.
   Generic systems stay in engine modules (ADR 0056); `CharacterMovement`, Pawn/Character components,
   Controller possession, GameMode spawning/respawn, GameState/PlayerState, PlayerStart, and four
@@ -169,7 +177,7 @@
   `OnBegin`, fixed 60 Hz `OnTick(delta)`, and Combat-targeted `OnHit(damage)`. Graph diagnostics and logs
   reach engine logs/editor status. The training target Blueprint now assigns the former log graph.
   Blueprint Inspector adds/removes ScriptComponent and provides a project graph picker with compile
-  errors inline; Content Drawer recognizes graph types and validates compilation. Focused tests cover
+  errors inline; Content recognizes graph types and validates compilation. Focused tests cover
   component round-trip, legacy load, invalid/missing graph diagnostics, lifecycle dispatch, entity hit
   routing and starter target behavior. Debug `scripts\build.cmd windows-debug` and Release
   `scripts\build.cmd windows-release` passed with CTest **31/31** each. clang-format **20.1.8**,
@@ -190,7 +198,7 @@
   design-only and audible verification is pending.
 - **Roadmap issue #17 — Gameplay tags and data tables:** first vertical slice implemented below;
   ADR 0025 is Proposed - needs human review. The typed BotTuning table is consumed by StarterBot;
-  native Content Drawer visual verification remains pending.
+  native Content visual verification remains pending.
 - **R2 issue #11 — Production Content Browser (first vertical slice):** search/filtering, versioned
   user collections/tags, transactional asset move/reference fix-up, registry reference display and
   command-palette actions are implemented below; ADR 0029 is Proposed - needs human review. Native
@@ -341,7 +349,7 @@ the graph path is empty. ResourceManager provides `.fpanim` identity/source snap
 dependency tracking. Graph assignment is resolved against the same skeletal Mesh, then `AnimationSystem`
 owns GraphPlayer or clip playback and feeds graph poses into CPU deformation. Editor Play and sandbox
 both select that runtime path. Blueprint Inspector lists available `.fpanim` files and reports
-mesh-specific validation inline; inherited instance view is read-only. Content Drawer recognizes and
+mesh-specific validation inline; inherited instance view is read-only. Content recognizes and
 validates graph resources. Existing `.fps`, `.fpsobj`, `.fpsmesh`, `.fpsproj` and clip-only assets remain
 compatible. No dependency or license changes.
 
@@ -431,13 +439,13 @@ is no in-editor mixer control to audition per-bus gain changes yet.
 ADR 0025 is **Proposed - needs human review**. `GameplayTagRegistry` loads version-1 project tag data
 with deterministic nonzero 64-bit FNV-1a IDs, explicit parent validation, collision/duplicate checks,
 and hierarchical matching. The starter project loads and validates its bot tag hierarchy at startup.
-The Content Drawer validates selected `.fptags` files and reports tag count.
+The Content validates selected `.fptags` files and reports tag count.
 
 `ResourceKind::DataTable` adds stable `table://` identity, manager-backed load/reload/cache state and
 diagnostics for bounded, versioned `.fpstable` sources. The first closed typed schema is `BotTuning`;
 the starter `StarterBot` row supplies all existing `BotConfig` tuning values to the runtime Bot. The
 old `bot.cfg` reader remains available for compatibility, while the starter runtime no longer reads
-it. The Content Drawer displays table row values read-only. `.fps`, `.fpsobj`, `.fpsmesh`, and
+it. The Content displays table row values read-only. `.fps`, `.fpsobj`, `.fpsmesh`, and
 `.fpsproj` formats remain unchanged; no dependency or license changes.
 
 Focused `gameplay.tags-and-data-tables` coverage exercises deterministic IDs, parent matching,
@@ -459,11 +467,11 @@ tuning. Review ADR 0025's stable hash/collision, explicit-parent, file-format an
 
 ## R2 issue #11 — Production Content Browser (first vertical slice)
 
-ADR 0029 is **Proposed - needs human review**. The Content Drawer search matches asset filename,
+ADR 0029 is **Proposed - needs human review**. The Content search matches asset filename,
 relative path, kind, current validation state and editor-owned tags; kind and validation state are
 selectable filters. Named collections and asset tags persist in version-1 `.fps-editor-content` at the
 project root, outside runtime assets. Unknown versions fail without replacing the current in-memory
-metadata. Collections can be created, assets added, and tags entered from Content Drawer Details.
+metadata. Collections can be created, assets added, and tags entered from Content Details.
 
 `AssetRegistry::renameMove` refuses path escape, extension changes and overwrite, scans authored
 `.fpsobj`, `.fps`, and `.fpstable` files for exact quoted project-asset paths, structurally validates
@@ -513,7 +521,7 @@ first-slice tool rather than a packaged runtime registry. **Pending human verifi
 `scripts\\validate-assets.cmd projects\\fps-sandbox\\assets` and confirm success; add a deliberately
 broken `.fpsobj` under a temporary project assets folder and confirm an `ERROR` line and exit code 1;
 open the starter project in `fps_editor`, validate a game-object asset with dependencies, and confirm
-both reference directions display in Content Drawer Details. Review ADR 0024's path-ID rename policy.
+both reference directions display in Content Details. Review ADR 0024's path-ID rename policy.
 
 Debug and Release builds + CTest passed **24/24** in both configurations. clang-format **20.1.8**,
 `python scripts/check-format.py`, and `git diff --check` pass. `scripts/validate-assets.cmd
@@ -533,7 +541,7 @@ through the same existing menu-action switch. Focused `editor.architecture` chec
 metadata, duplicate-id rejection, two-document activation, close/fallback and unknown-id failures.
 
 The extraction is deliberately incremental, not the full issue: Inspector/property widgets, Blueprint
-document widgets, Content Drawer, viewport interactions, and Play lifecycle remain in `main.cpp`; the
+document widgets, Content, viewport interactions, and Play lifecycle remain in `main.cpp`; the
 host currently permits only one open Blueprint asset; generic asset-editor implementations, docking,
 workspace layouts/settings and broader command callback/plugin APIs remain future issue #9 work. No
 `.fps`, `.fpsobj`, `.fpsmesh`, or `.fpsproj` format changed.
@@ -747,7 +755,7 @@ property migrations, custom user types and other format conversions are not desc
 The editor resolves world transforms and GameObjectBlueprint colliders, bakes supported static
 collision-enabled box colliders, and saves a versioned `.fpsnav` through `ResourceManager` as a stable
 `nav://` resource. Data includes generator version, bake settings, Detour tile, debug triangles and a
-source signature; changed scene geometry/settings show as Stale in Content Drawer. Saving/rebuilding
+source signature; changed scene geometry/settings show as Stale in Content. Saving/rebuilding
 does not save or mutate the `.fps` scene.
 
 Runtime queries return Detour straight paths with explicit invalid-start, invalid-goal, unreachable
@@ -854,7 +862,7 @@ master/per-voice gain, and deterministic inverse-distance attenuation/equal-powe
 static miniaudio 0.11.22 backend uses a try-lock fixed-array callback; unavailable/disabled devices
 remain safe. `AudioEmitterComponent` is Blueprint-authored and has no serialized playback state. The
 starter arena includes a firing shot WAV and a looping positional emitter; sandbox/editor Play controls
-runtime playback. The Content Drawer reports audio metadata/diagnostics and Blueprint Inspector edits
+runtime playback. The Content reports audio metadata/diagnostics and Blueprint Inspector edits
 emitter properties. Architecture/dependency details: `docs/architecture/audio.md`, ADR 0015 and
 `LICENSES.md`.
 
@@ -888,7 +896,7 @@ zero and F explicitly resets player/weapon/target state. No other player damage 
 The startup view shows the authored arena. Space starts; P pauses/resumes; F restarts; Q returns to
 the start state. The existing renderer HUD reports crosshair, player/target health, ammo and hit/reload
 feedback. The M3 editor opens the project through **File > Open Project...**; its existing Outliner,
-Inspector, Content Drawer, Scene save, Play/Pause/Stop and runtime-copy workflow remain in use. No
+Inspector, Content, Scene save, Play/Pause/Stop and runtime-copy workflow remain in use. No
 editor-specific starter mode or serialized player/controller subsystem was added.
 
 `integration.starter-project` covers project/scene load, all-instance Blueprint resolution, two
@@ -980,7 +988,7 @@ ADR 0013.
 
 ## M4.3 Prefabs / Reusable Game Objects — editor vertical slice
 
-The existing `.fpsobj` `GameObjectBlueprint` is now authored through the M3 editor. Content Drawer
+The existing `.fpsobj` `GameObjectBlueprint` is now authored through the M3 editor. Content
 offers **New Blueprint**, **Open Blueprint**, **Instantiate in Scene**, and ResourceManager reload for
 game-object assets. The Blueprint Inspector edits the typed Mesh, Collider and Weapon alternatives,
 validates component uniqueness/ranges, and saves/reloads the same manager-backed project resource.
@@ -1000,13 +1008,13 @@ ResourceManager, property/component undo/redo, duplicate rejection, scene instan
 Blueprint default propagation, explicit override preservation, invalid edits and missing dependency
 failure. `editor.assets` exercises `.fpsobj` identity/validation/reload alongside the existing browser.
 The native `editor-visual-test.ps1 -ExerciseBlueprintWorkflow` path opens a real `.fpsobj`, edits a
-weapon field through the Inspector, saves it, selects it in Content Drawer, instantiates it, saves the
+weapon field through the Inspector, saves it, selects it in Content, instantiates it, saves the
 Scene while the Blueprint document is still open, closes the Blueprint, inspects inherited instance
 values, checks dirty Blueprint close Cancel/Save, and verifies Play/Stop authored-file preservation.
 
 Verification: `scripts\build.cmd windows-debug` and `scripts\build.cmd windows-release` passed;
 CTest **13/13** in each configuration. The native GUI path passed in Debug and Release, including a
-real Inspector edit/save, Content Drawer instance creation, Scene save with the Blueprint still open,
+real Inspector edit/save, Content instance creation, Scene save with the Blueprint still open,
 inherited instance display and Play/Stop file preservation. `python scripts/check-format.py` and
 `git diff --check` passed. The native screenshots (`m43-blueprint*.png`) were visually inspected.
 Strict renderer `--gpu-tests` were not run because this slice did not change renderer code; native
@@ -1031,7 +1039,7 @@ dependencies, and active scene mesh/image pairs rebuild dependencies after proje
 
 The renderer consumes manager snapshots and refreshes bounded GPU caches by resource revision before
 recording frame commands. Resource failures log actionable errors and omit only the failed actor.
-Content Drawer validation/details show stable IDs, origin/provenance, state and errors; Reload invokes
+Content validation/details show stable IDs, origin/provenance, state and errors; Reload invokes
 the same engine manager. Detailed design, ADR 0012 and checks are recorded in
 `docs/architecture/resources.md`, `docs/decisions/0012-resource-identity-and-lifecycle.md`, and
 `docs/agent/validation-resource-foundation.md`.
@@ -1091,7 +1099,7 @@ See `validation-editor-m3.md` and ADR 0009 for checks and transform/serializatio
 
 The professional editor workspace and its final visual verification are summarized in
 `docs/agent/validation-editor-ui-visual.md`. The native Win32 menu, shared style/icon system,
-responsive Outliner/Inspector/Content Drawer, panel persistence, viewport tools, and bottom dock are
+responsive Outliner/Inspector/Content, panel persistence, viewport tools, and bottom dock are
 implemented. Viewport and Outliner selection remain synchronized with the Inspector; edits preserve
 M3 transaction history and authored-scene behavior. The validation report records remaining editor
 limitations; the next milestone does not include another visual redesign.
@@ -1304,7 +1312,7 @@ input (entity rename) are all working.
 ## M3 local status and next
 
 M3 now includes hierarchy, selection/transforms, entity/collider editing, transactional Inspector
-Undo/Redo, scene/project Save/Open, linked-source Content Drawer, static GLB/glTF and BMP/PNG/JPEG
+Undo/Redo, scene/project Save/Open, linked-source Content, static GLB/glTF and BMP/PNG/JPEG
 image/material import, cached image/model thumbnails, isolated Play, and Save/Discard/Cancel
 protection. M3 acceptance in `SPECIFICATION.md` §11.3 and relevant §6.4/§6.5/§8.1–§8.3 criteria passed
 in local unit/integration/native runs. Unsupported animation/advanced materials/multi-select remain
@@ -1314,7 +1322,7 @@ documented scope limits. The editor remains a developer tool; Dear ImGui is edit
 
 Editor-only visual redesign and stabilization: shared style system (`editor-style.hpp`), native Win32
 menu (`native-menu.hpp`), Fluent system icons, whole-pixel layout, redesigned Outliner/Inspector/
-Content Drawer. Final verification: Debug and Release builds, CTest 10/10 each, native GUI harness
+Content. Final verification: Debug and Release builds, CTest 10/10 each, native GUI harness
 9/9 modes on Debug and 9/9 on Release, clang-format and `git diff --check` pass. Renderer, physics
 and gameplay are unchanged. Details and intentional limits: `docs/agent/validation-editor-ui-visual.md`.
 

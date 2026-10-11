@@ -1,8 +1,9 @@
 #pragma once
 
-// Where the Game Object Blueprint editor is shown: a floating in-app window above the main layout
-// or a pane docked beside the level viewport. Pure state/geometry with no UI dependency, so the
-// editor loop, the persisted preference and tests share one implementation (ADR 0037).
+// Where the Game Object Blueprint editor is shown: its own OS window (default), a floating panel
+// inside the main editor window, or a pane docked beside the level viewport. Pure state/geometry
+// with no UI dependency, so the editor loop, the persisted preference and tests share one
+// implementation (ADR 0037, amended by ADR 0060).
 
 #include "projects/fps-editor/editor-layout.hpp"
 
@@ -14,11 +15,14 @@
 
 namespace fps::editor {
 
-enum class BlueprintHostMode { Window, Split };
+// Window = floating panel docked inside the main window ("Docked in main window"),
+// Split = pane beside the level viewport, Separate = a genuine top-level OS window.
+enum class BlueprintHostMode { Window, Split, Separate };
 
 struct BlueprintHostSettings {
-    // First run opens in a window; afterwards the last mode the user chose is the default.
-    BlueprintHostMode mode = BlueprintHostMode::Window;
+    // First run opens in a separate OS window; afterwards the last mode the user chose is the
+    // default.
+    BlueprintHostMode mode = BlueprintHostMode::Separate;
     // Blueprint pane share of the central area in Split mode.
     float splitRatio = .45f;
     // Floating window rectangle; width/height 0 means "not placed yet, use the default".
@@ -31,18 +35,54 @@ struct BlueprintHostSettings {
     }
 };
 
-inline BlueprintHostMode otherBlueprintHostMode(BlueprintHostMode mode) {
-    return mode == BlueprintHostMode::Window ? BlueprintHostMode::Split : BlueprintHostMode::Window;
+// Separate -> Window -> Split -> Separate; the command-palette toggle walks the three states.
+inline BlueprintHostMode nextBlueprintHostMode(BlueprintHostMode mode) {
+    switch (mode) {
+    case BlueprintHostMode::Separate:
+        return BlueprintHostMode::Window;
+    case BlueprintHostMode::Window:
+        return BlueprintHostMode::Split;
+    case BlueprintHostMode::Split:
+        return BlueprintHostMode::Separate;
+    }
+    return BlueprintHostMode::Separate;
 }
 
-inline const char *blueprintHostToggleLabel(BlueprintHostMode current) {
-    return current == BlueprintHostMode::Window ? "Dock beside viewport" : "Open in window";
+inline const char *blueprintHostModeLabel(BlueprintHostMode mode) {
+    switch (mode) {
+    case BlueprintHostMode::Separate:
+        return "Separate Window";
+    case BlueprintHostMode::Window:
+        return "Docked in Main Window";
+    case BlueprintHostMode::Split:
+        return "Beside Viewport";
+    }
+    return "Separate Window";
 }
 
-inline const char *blueprintHostToggleTooltip(BlueprintHostMode current) {
-    return current == BlueprintHostMode::Window
-               ? "Show the Blueprint editor beside the level viewport with a draggable splitter"
-               : "Show the Blueprint editor in its own movable, resizable window";
+inline const char *blueprintHostModeTooltip(BlueprintHostMode mode) {
+    switch (mode) {
+    case BlueprintHostMode::Separate:
+        return "Open the Blueprint editor as its own OS window you can move to another monitor, "
+               "minimize or Alt+Tab to";
+    case BlueprintHostMode::Window:
+        return "Show the Blueprint editor as a floating panel inside the main editor window";
+    case BlueprintHostMode::Split:
+        return "Show the Blueprint editor beside the level viewport with a draggable splitter";
+    }
+    return "";
+}
+
+inline const char *blueprintHostModeToken(BlueprintHostMode mode) {
+    switch (mode) {
+    case BlueprintHostMode::Separate:
+        return "separate";
+    case BlueprintHostMode::Window:
+        return "window";
+    case BlueprintHostMode::Split:
+        return "split";
+    }
+    return "separate";
 }
 
 constexpr float blueprintSplitMinimumRatio = .2f;
@@ -60,9 +100,9 @@ inline float clampBlueprintSplitRatio(float ratio) {
 inline std::string serializeBlueprintHost(const BlueprintHostSettings &settings) {
     std::ostringstream out;
     out << "fps-blueprint-host 1\n"
-        << (settings.mode == BlueprintHostMode::Split ? "split" : "window") << ' '
-        << settings.splitRatio << ' ' << settings.window.x << ' ' << settings.window.y << ' '
-        << settings.window.width << ' ' << settings.window.height << '\n';
+        << blueprintHostModeToken(settings.mode) << ' ' << settings.splitRatio << ' '
+        << settings.window.x << ' ' << settings.window.y << ' ' << settings.window.width << ' '
+        << settings.window.height << '\n';
     return out.str();
 }
 
@@ -74,9 +114,11 @@ inline BlueprintHostSettings parseBlueprintHost(std::string_view text) {
     std::string mode;
     BlueprintHostSettings parsed;
     if (!(in >> signature >> version >> mode) || signature != "fps-blueprint-host" ||
-        version != 1 || (mode != "window" && mode != "split"))
+        version != 1 || (mode != "window" && mode != "split" && mode != "separate"))
         return {};
-    parsed.mode = mode == "split" ? BlueprintHostMode::Split : BlueprintHostMode::Window;
+    parsed.mode = mode == "split"    ? BlueprintHostMode::Split
+                  : mode == "window" ? BlueprintHostMode::Window
+                                     : BlueprintHostMode::Separate;
     float ratio = 0;
     EditorRect window;
     if (in >> ratio >> window.x >> window.y >> window.width >> window.height) {
@@ -161,6 +203,23 @@ inline EditorPointerPane routeEditorPointer(bool blueprintOpen, EditorRect level
     if (rectContains(levelViewport, x, y))
         return EditorPointerPane::Level;
     return EditorPointerPane::Other;
+}
+
+// What is under the pointer besides the level viewport rectangle (ADR 0060). The viewport takes
+// wheel and clicks only when the pointer is over the main window itself (not a secondary OS
+// window whose desktop-relative coordinates may fall inside the viewport rectangle), no editor UI
+// window (Content, Details, a floating editor, a popup) is hovered, and no UI widget is being
+// dragged. The transparent drop-target overlay the editor lays over the viewport does not count
+// as UI.
+struct PointerContext {
+    bool overMainWindow = true;
+    bool uiWindowHovered = false;
+    bool uiItemActive = false;
+};
+
+inline bool viewportTakesPointer(EditorPointerPane pane, const PointerContext &context) {
+    return pane == EditorPointerPane::Level && context.overMainWindow && !context.uiWindowHovered &&
+           !context.uiItemActive;
 }
 
 // Esc closes the Blueprint editor only when it has focus and nothing else wants the key.

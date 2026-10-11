@@ -14,7 +14,7 @@ document entries, but the editor still opens one Blueprint at a time.
 
 The palette opens with **Ctrl+Shift+P** and searches the same stable command ids dispatched by the
 existing action switch. Current module extraction is intentionally incremental: Inspector editing,
-Blueprint property widgets, Content Drawer rendering, viewport interaction and Play lifecycle remain
+Blueprint property widgets, Content rendering, viewport interaction and Play lifecycle remain
 in `main.cpp` pending subsequent focused extractions. This is not yet a general asset-editor plugin
 API.
 
@@ -26,7 +26,7 @@ this slice does not update the dependency or change the manually composed M3 wor
 
 `EditorLayout` derives rectangles from the current client size. The left rail and chrome rows stay compact; right-column width, Outliner height, and expanded bottom-dock height are preferred proportions clamped by viewport/panel minimums. Three draggable splitters adjust those dimensions. The dock can collapse to its tab strip, leaving the viewport dominant. Layout preferences are versioned and stored beside editor source-folder preferences; invalid or stale values fall back to defaults.
 
-At 1280×720 the preferred proportions are: 44 px tool rail, 26% right column, 34% Outliner within the right column, and a collapsed 32 px dock tab strip. The menu is part of the native window frame, so the client body starts below the 40 px toolbar. Expanding the dock defaults to 30% of the window height, enough for one full row of Content Drawer cards. All rectangles recompute on resize and clamp to keep the viewport usable.
+At 1280×720 the preferred proportions are: 44 px tool rail, 26% right column, 34% Outliner within the right column, and a collapsed 32 px dock tab strip. The menu is part of the native window frame, so the client body starts below the 40 px toolbar. Expanding the dock defaults to 30% of the window height, enough for one full row of Content cards. All rectangles recompute on resize and clamp to keep the viewport usable.
 
 ## Visual system
 
@@ -58,10 +58,44 @@ Chrome treatment: a native Win32 window menu (`native-menu.hpp`: real HMENUs wit
 - Play (toolbar, Play menu or Alt+P) creates the runtime copy, including transient per-entity Blueprint
   animation playback; Pause gates simulation/input and freezes animation clocks without discarding the
   copy; Stop destroys it and restores the authored scene.
-- Content Drawer, Output Log, Console, and Diagnostics are explicit bottom tabs. Content uses the existing `AssetBrowser` and drag/drop path. Console commands call implemented editor actions only. Diagnostics display live scene/session/frame values.
+- Content, Output Log, Console, and Diagnostics are explicit bottom tabs. Content uses the existing `AssetBrowser` and drag/drop path. Console commands call implemented editor actions only. Diagnostics display live scene/session/frame values.
 - The status bar reports active project/scene, dirty state, editor/play state, and frame time. No source-control or build status is fabricated.
 - Save/Load, Save As, project switching, and unsaved-change decisions remain routed through existing document operations.
 
 ## Persistence and verification
 
 Panel dimensions, dock expansion, and selected tab are persisted as editor preferences. The native integration harness continues to exercise project, scene, asset, transform, hierarchy, and play behavior after topology changes; pure layout tests cover minimum, reference, and wide desktop sizes. Visual verification requires launching the editor and inspecting the captured workspace.
+
+## Asset editor windows (ADR 0060)
+
+Asset editors (Game Object Blueprint, UI Designer, gameplay asset, data table and tag editors) are
+genuine top-level OS windows by default, created through Dear ImGui multi-viewports on engine-owned
+backends: `platform::Window` secondary windows, `renderer` UI-only swapchains, and
+`projects/fps-editor/viewport-backend.*` mapping the two. ImGui coordinates are desktop minus the main
+window's client origin, so the main layout is unchanged and secondary windows stay put when the main
+window moves. Windows are titled `<asset name> - <type>`; their tabs dock into each other. Host modes:
+Blueprint editor Separate Window (default) / Docked in Main Window / Beside Viewport; other editors
+Separate Window (default) / Docked in Main Window (command palette: Toggle Asset Editors). The last
+choice (`blueprint-host.cfg`, `asset-windows.cfg`) and each asset's desktop rectangle are remembered
+and recovered onto the primary monitor when a monitor disappears. Closing an editor window closes the
+editor, asking Save / Discard / Cancel inside that window when it is dirty; closing the main window
+closes all. Editor-wide shortcuts work from any editor window, level shortcuts only from the main
+window; drag-wrap numeric fields wrap at the edges of the window they started in.
+
+## Content panel folders and viewport input routing (ADR 0060 follow-up)
+
+The bottom panel formerly called "Content Drawer" is **Content** (Ctrl+Space unchanged). Its folder tree
+shows real folders, empty ones included; folders collapse and expand with arrows (state persisted in
+`content-folders.cfg`). New Folder (toolbar button or folder context menu), Rename and Delete work on
+empty folders; assets move between folders by drag and drop through the transactional
+`AssetRegistry::renameMove`, which rewrites every reference or rolls back (`content-folders.hpp`).
+The header row lays out from the right edge: item count, search and filters shrink and hide in that
+order instead of overlapping the breadcrumb.
+
+The 3D viewport takes mouse wheel and clicks only when the pointer is over the main window, no editor UI
+window (panel, popup, docked or floating editor) is hovered and no UI widget is being dragged
+(`viewportTakesPointer`); secondary OS windows never leak input to the viewport. Every asset editor
+(Blueprint, UI Designer, gameplay assets such as Sound Cue/Effect/Physical Material/Destruction
+Preset/Character/Weapon/Game Mode/Movement, Data Table, Tags, Video Settings) uses the same OS-window
+host and Save/Discard/Cancel prompt (`assetEditorForExtension`). Input actions, script graphs and
+animation graphs have no editor window yet; Behavior Tree/Blackboard editors do not exist.

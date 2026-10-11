@@ -42,7 +42,7 @@ The Viewport toolbar's **Bake Nav** action rebuilds `navigation/<scene-relative-
 current in-memory resolved scene (for example `navigation/scenes/starter_arena.fpsnav`); it does not
 save or modify the `.fps` authored scene. **Nav** draws the
 resource's polygon triangles; **Route** queries and draws a cross-cover route in the starter arena.
-When collider geometry or settings no longer match the baked signature, the Content Drawer marks the
+When collider geometry or settings no longer match the baked signature, the Content marks the
 `.fpsnav` asset Stale and directs the user to rebake. Validate/Reload use the same ResourceManager and
 runtime loader.
 

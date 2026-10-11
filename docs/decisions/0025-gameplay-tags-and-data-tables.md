@@ -7,7 +7,7 @@
 ## Context
 
 Gameplay currently reads bot tuning from an ad-hoc `bot.cfg`; `ResourceManager` provides typed
-project-scoped resource lifecycle and the Content Drawer lists known file formats. Gameplay needs
+project-scoped resource lifecycle and the Content lists known file formats. Gameplay needs
 hierarchical labels and a validated tabular source that a real consumer can load without recompiling.
 Existing `.fps`, `.fpsobj`, `.fpsmesh`, and `.fpsproj` files must continue to load unchanged.
 
@@ -28,7 +28,7 @@ engine-owned resource implementation. The sandbox loads the StarterBot row for t
 The version-1 `bot.cfg` remains as a compatibility adapter for callers and existing projects, but the
 canonical starter project runtime reads the data table.
 
-The Content Drawer recognizes and validates `.fpstable`, then displays the selected table's schema,
+The Content recognizes and validates `.fpstable`, then displays the selected table's schema,
 row names and typed values read-only. Tag manager UI, table editing, generic/reflection-driven row
 schemas, data-asset inheritance, localization, cooked/binary forms, and migration beyond version 1
 are deferred.
@@ -44,7 +44,7 @@ are deferred.
   requires another reviewed schema/version decision and tests.
 - Existing asset formats and project/scene serialization are unchanged. `bot.cfg` remains readable;
   no automatic rewrite or migration is performed.
-- The read-only Content Drawer makes the resource inspectable, but not authorable through UI. Tag
+- The read-only Content makes the resource inspectable, but not authorable through UI. Tag
   authoring UI and table editing remain future work.
 - Human review is required for FNV-1a identity/collision policy, strict explicit-parent semantics,
   source format, and the initial closed table schema.

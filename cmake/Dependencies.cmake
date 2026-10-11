@@ -64,10 +64,11 @@ FetchContent_Declare(JoltPhysics
 FetchContent_MakeAvailable(JoltPhysics)
 set_property(TARGET Jolt PROPERTY SYSTEM TRUE)
 
-# Dear ImGui 1.91.9b, MIT. No upstream CMake; editor-only, never linked into gameplay/runtime.
+# Dear ImGui 1.91.9b docking branch (tag v1.91.9b-docking), MIT. Docking + multi-viewport (ADR 0060).
+# No upstream CMake; editor-only, never linked into gameplay/runtime.
 FetchContent_Declare(ImGui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG f5befd2d29e66809cd1110a152e375a7f1981f06
+    GIT_TAG 4806a1924ff6181180bf5e4b8b79ab4394118875
     GIT_PROGRESS TRUE
 )
 FetchContent_MakeAvailable(ImGui)

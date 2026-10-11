@@ -38,7 +38,7 @@ Repository facts that shape the plan: `engine/` has animation, audio, core, navi
 | Blueprint (M4.2/4.3) | Typed reusable object resource + Inspector + overrides | Graph editor, VM, events, functions, variables, debugger, interfaces, inheritance |
 | Animation (M4.4) | Clip playback, CPU skinning, clip Inspector | Graphs, state machines, blending, editor/timeline, IK, retargeting, compression, GPU skinning |
 | Audio (M4.5) | PCM16 mono WAV, 32 voices, attenuation/pan, emitter component | Mixer, streaming, compressed formats, spatializer/HRTF, occlusion, editor, graph audio |
-| Editor (M3) | Outliner, Inspector, Content Drawer, play/stop, one-document Blueprint editing | Docking, multi-asset editors, content browser, transactions across assets, plugins |
+| Editor (M3) | Outliner, Inspector, Content, play/stop, one-document Blueprint editing | Docking, multi-asset editors, content browser, transactions across assets, plugins |
 | Resources (M4.1) | Stable IDs, lifecycle, reload, deps for loaded assets | Asset Registry, cooking, DDC, redirectors, validation, thumbnails |
 | Renderer (M1) | Vulkan forward renderer foundation | Render graph, PBR/material graph, shadows, GI, post, virtual geometry, profiling |
 
@@ -123,7 +123,7 @@ Columns: Unreal capability -> our equivalent | status | current implementation |
 | Actor/Component model | Scene entities + typed components | PARTIAL | closed set (Mesh/Collider/Weapon/Animation/Audio) | open registration, lifecycle, tick | P0 | reflection | R3 | Y/Y/N |
 | GameMode/State/Controller/Pawn/Character | Gameplay framework | MISSING | `Player`, `Combat` classes | all framework, possession, spawning, timers | P0 | reflection | R3 | Y/Y/N |
 | Enhanced Input | Input framework | FOUNDATION ONLY | SDL3 raw input, fixed timing | contexts, rebind, gamepad, hotplug | P1 | - | R3 | Y/Y/N |
-| Gameplay Tags / Data Assets / Tables | Tags & data | FOUNDATION ONLY | Issue #17 first slice: deterministic hierarchical tag registry, ResourceManager-backed typed BotTuning table, StarterBot consumer, read-only Content Drawer | tag manager/editor, table editing, generic schemas/data assets, migrations | P1 | reflection, registry | R3 | Y/Y/N |
+| Gameplay Tags / Data Assets / Tables | Tags & data | FOUNDATION ONLY | Issue #17 first slice: deterministic hierarchical tag registry, ResourceManager-backed typed BotTuning table, StarterBot consumer, read-only Content | tag manager/editor, table editing, generic schemas/data assets, migrations | P1 | reflection, registry | R3 | Y/Y/N |
 | **Blueprint** | **GameObjectBlueprint -> Visual scripting** | **FOUNDATION ONLY** | typed composition + Inspector; bounded VM with ResourceManager-backed `.fpsgraph` ScriptComponent and shared editor Play/sandbox lifecycle + hit events | graph authoring/debugger, broader node language, macros, interfaces, inheritance, active hot reload | P1 | reflection, framework | R3 | Y/Y/N |
 | Blueprint Editor / Debugger | Blueprint graph editor | MISSING | Inspector | graph, nodes, search, breakpoints, watches | P1 | BP runtime, shell | R3 | Y/N/N |
 | GAS | Ability system | MISSING | - | attributes/effects/abilities | P2 | tags, BP | R3 | Y/Y/N |

@@ -19,9 +19,10 @@ bool near(float a, float b) {
     return std::abs(a - b) < 1e-3f;
 }
 
-void firstRunDefaultsToWindow() {
+void firstRunDefaultsToSeparateWindow() {
     const BlueprintHostSettings settings;
-    require(settings.mode == BlueprintHostMode::Window, "first run opens in a window");
+    require(settings.mode == BlueprintHostMode::Separate,
+            "first run opens in a separate OS window");
     require(parseBlueprintHost("") == BlueprintHostSettings{}, "missing file keeps defaults");
     require(parseBlueprintHost("garbage 1 split") == BlueprintHostSettings{},
             "foreign signature keeps defaults");
@@ -40,9 +41,16 @@ void lastUsedModeRoundTrips() {
     require(parsed.mode == BlueprintHostMode::Split, "split mode persists");
     require(near(parsed.splitRatio, .6f), "split ratio persists");
     require(near(parsed.window.x, 40) && near(parsed.window.width, 700), "window rect persists");
-    settings.mode = otherBlueprintHostMode(settings.mode);
+    settings.mode = nextBlueprintHostMode(settings.mode);
+    require(parseBlueprintHost(serializeBlueprintHost(settings)).mode ==
+                BlueprintHostMode::Separate,
+            "cycling to the separate window persists");
+    settings.mode = BlueprintHostMode::Window;
     require(parseBlueprintHost(serializeBlueprintHost(settings)).mode == BlueprintHostMode::Window,
-            "toggling back to window persists");
+            "docked-in-main mode persists");
+    require(parseBlueprintHost("fps-blueprint-host 1 separate 0.45 1 2 3 4").mode ==
+                BlueprintHostMode::Separate,
+            "the separate token parses");
     const auto modeOnly = parseBlueprintHost("fps-blueprint-host 1 split");
     require(modeOnly.mode == BlueprintHostMode::Split, "truncated file keeps the mode");
     require(modeOnly.window.width == 0, "truncated file keeps the default window");
@@ -51,16 +59,39 @@ void lastUsedModeRoundTrips() {
     require(clamped.window.width == 0, "negative window size is rejected");
 }
 
-void toggleLabels() {
-    require(otherBlueprintHostMode(BlueprintHostMode::Window) == BlueprintHostMode::Split,
-            "window toggles to split");
-    require(otherBlueprintHostMode(BlueprintHostMode::Split) == BlueprintHostMode::Window,
-            "split toggles to window");
-    require(std::string(blueprintHostToggleLabel(BlueprintHostMode::Window)) ==
-                "Dock beside viewport",
-            "window mode offers docking");
-    require(std::string(blueprintHostToggleLabel(BlueprintHostMode::Split)) == "Open in window",
-            "split mode offers a window");
+void modeCycleAndLabels() {
+    require(nextBlueprintHostMode(BlueprintHostMode::Separate) == BlueprintHostMode::Window,
+            "separate cycles to docked in main");
+    require(nextBlueprintHostMode(BlueprintHostMode::Window) == BlueprintHostMode::Split,
+            "docked in main cycles to beside viewport");
+    require(nextBlueprintHostMode(BlueprintHostMode::Split) == BlueprintHostMode::Separate,
+            "beside viewport cycles back to separate");
+    require(std::string(blueprintHostModeLabel(BlueprintHostMode::Separate)) == "Separate Window",
+            "separate label");
+    require(std::string(blueprintHostModeLabel(BlueprintHostMode::Window)) ==
+                "Docked in Main Window",
+            "window label");
+    require(std::string(blueprintHostModeLabel(BlueprintHostMode::Split)) == "Beside Viewport",
+            "split label");
+}
+
+void viewportOnlyTakesPointerWhenNothingElseDoes() {
+    const EditorRect viewport{44, 74, 1000, 600};
+    const auto level = routeEditorPointer(false, viewport, {}, 300, 300);
+    require(level == EditorPointerPane::Level, "pointer inside the viewport rect routes to Level");
+    require(viewportTakesPointer(level, {}),
+            "a free pointer over the main window drives the viewport");
+    require(!viewportTakesPointer(level, {.overMainWindow = false}),
+            "a pointer over a secondary OS window never drives the viewport");
+    require(!viewportTakesPointer(level, {.uiWindowHovered = true}),
+            "wheel/clicks inside a panel, popup or docked editor never reach the viewport");
+    require(!viewportTakesPointer(level, {.uiItemActive = true}),
+            "dragging a UI widget across the viewport does not navigate it");
+    const auto outside = routeEditorPointer(false, viewport, {}, 10, 10);
+    require(!viewportTakesPointer(outside, {}), "a pointer outside the viewport rect is not Level");
+    const auto blueprint = routeEditorPointer(true, viewport, {200, 200, 400, 300}, 300, 300);
+    require(!viewportTakesPointer(blueprint, {}),
+            "a floating Blueprint panel above the viewport owns the pointer");
 }
 
 void splitGeometry() {
@@ -122,9 +153,10 @@ void pointerRouting() {
 
 int main() {
     try {
-        firstRunDefaultsToWindow();
+        firstRunDefaultsToSeparateWindow();
         lastUsedModeRoundTrips();
-        toggleLabels();
+        modeCycleAndLabels();
+        viewportOnlyTakesPointerWhenNothingElseDoes();
         splitGeometry();
         windowPlacement();
         pointerRouting();

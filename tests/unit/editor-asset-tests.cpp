@@ -658,33 +658,33 @@ int main(int argc, char **argv) {
         require(browser.entries()[navigationIndex].status == editor::AssetStatus::Ready &&
                     browser.entries()[navigationIndex].resourceId ==
                         "nav://navigation/arena.fpsnav",
-                "Content Drawer must validate baked navigation as a stable project resource");
+                "Content must validate baked navigation as a stable project resource");
         browser.updateNavigationStaleness(navData.sourceSignature + 1);
         require(browser.entries()[navigationIndex].status == editor::AssetStatus::Stale &&
                     browser.entries()[navigationIndex].detail.find("Stale:") != std::string::npos,
-                "Content Drawer must diagnose navigation data baked from stale scene geometry");
+                "Content must diagnose navigation data baked from stale scene geometry");
         browser.updateNavigationStaleness(navData.sourceSignature);
         require(browser.entries()[navigationIndex].status == editor::AssetStatus::Ready,
-                "Content Drawer must clear stale status when the active source matches");
+                "Content must clear stale status when the active source matches");
         const auto graphIndex = indexOf(browser, "graphs/valid.fpsgraph");
         browser.validate(graphIndex);
         require(browser.entries()[graphIndex].type == "Visual Script Graph" &&
                     browser.entries()[graphIndex].status == editor::AssetStatus::Ready &&
                     browser.entries()[graphIndex].resourceId == "script://graphs/valid.fpsgraph",
-                "Content Drawer must discover, identify and compile visual script graph assets");
+                "Content must discover, identify and compile visual script graph assets");
         const auto invalidGraph = indexOf(browser, "graphs/invalid.fpsgraph");
         browser.validate(invalidGraph);
         require(browser.entries()[invalidGraph].status == editor::AssetStatus::Failed &&
                     browser.entries()[invalidGraph].detail.find("missing-native") !=
                         std::string::npos,
-                "Content Drawer must surface graph compilation failures inline");
+                "Content must surface graph compilation failures inline");
         const auto animationGraph = indexOf(browser, "graphs/valid.fpanim");
         browser.validate(animationGraph);
         require(browser.entries()[animationGraph].type == "Animation Graph" &&
                     browser.entries()[animationGraph].status == editor::AssetStatus::Ready &&
                     browser.entries()[animationGraph].resourceId ==
                         "animgraph://graphs/valid.fpanim",
-                "Content Drawer must discover and parse animation graph resources");
+                "Content must discover and parse animation graph resources");
         for (const auto *path : {"broken.bmp", "broken.fps"}) {
             const auto index = indexOf(browser, path);
             browser.validate(index);
@@ -694,39 +694,38 @@ int main(int argc, char **argv) {
         }
         const auto tone = indexOf(browser, "tone.wav");
         browser.validate(tone);
-        require(
-            browser.entries()[tone].type == "Audio" &&
-                browser.entries()[tone].status == editor::AssetStatus::Ready &&
-                browser.entries()[tone].resourceId == "audio://tone.wav" &&
-                browser.entries()[tone].detail.find("8000 Hz") != std::string::npos,
-            "Content Drawer audio validation must expose stable identity and useful WAV metadata");
+        require(browser.entries()[tone].type == "Audio" &&
+                    browser.entries()[tone].status == editor::AssetStatus::Ready &&
+                    browser.entries()[tone].resourceId == "audio://tone.wav" &&
+                    browser.entries()[tone].detail.find("8000 Hz") != std::string::npos,
+                "Content audio validation must expose stable identity and useful WAV metadata");
         const auto tuningTable = indexOf(browser, "bot-tuning.fpstable");
         browser.validate(tuningTable);
         require(browser.entries()[tuningTable].status == editor::AssetStatus::Ready &&
                     browser.entries()[tuningTable].resourceId == "table://bot-tuning.fpstable" &&
                     browser.entries()[tuningTable].detail.find("StarterBot | speed") !=
                         std::string::npos,
-                "Content Drawer must display validated typed table rows read-only");
+                "Content must display validated typed table rows read-only");
         const auto tagRegistry = indexOf(browser, "gameplay-tags.fptags");
         browser.validate(tagRegistry);
         require(browser.entries()[tagRegistry].type == "Gameplay Tags" &&
                     browser.entries()[tagRegistry].status == editor::AssetStatus::Ready &&
                     browser.entries()[tagRegistry].detail.find("3 canonical gameplay tags") !=
                         std::string::npos,
-                "Content Drawer must validate and summarize the hierarchical tag registry");
+                "Content must validate and summarize the hierarchical tag registry");
         const auto badTone = indexOf(browser, "bad.wav");
         browser.validate(badTone);
         require(browser.entries()[badTone].status == editor::AssetStatus::Failed &&
                     browser.entries()[badTone].detail.find("audio load failed") !=
                         std::string::npos,
-                "Content Drawer must show actionable audio resource diagnostics");
+                "Content must show actionable audio resource diagnostics");
         std::filesystem::copy_file(source / "checker.bmp", fixture.path / "loose.bmp");
         browser.refresh();
         const auto loose = indexOf(browser, "loose.bmp");
         browser.validate(loose);
         require(browser.entries()[loose].status == editor::AssetStatus::Ready &&
                     browser.entries()[loose].resourceId == "image://loose.bmp",
-                "Content Drawer validation must expose the manager identity and Ready state");
+                "Content validation must expose the manager identity and Ready state");
         std::filesystem::remove(fixture.path / "loose.bmp");
         browser.refresh();
         const auto missingLoose = indexOf(browser, "loose.bmp");

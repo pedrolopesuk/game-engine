@@ -8,6 +8,7 @@
 
 #include "engine/ui/ui-runtime.hpp"
 #include "engine/ui/ui-script.hpp"
+#include "projects/fps-editor/asset-window-host.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 #include "projects/fps-editor/editor-transactions.hpp"
 #include "projects/fps-editor/gameplay-asset-editors.hpp"
@@ -125,6 +126,8 @@ class WidgetDesigner {
     bool snapToGrid = false;
     bool fontSet = false;
     int focusFrames = 4; // keep the new window in front while the editor panels settle
+    // Closed with unsaved changes: ask to save in the designer's own window (ADR 0060).
+    bool closePrompt = false;
     float gridStep = 8;
 
     // Hierarchy.
@@ -1132,38 +1135,48 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
 // ---- Window ----------------------------------------------------------------------------------
 
 // Draws one designer window; returns true after a successful save so the caller can refresh the
-// Content Drawer. `open` turns false when the window is closed.
+// Content. `open` turns false when the window is closed.
 inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &services) {
     auto &document = designer.document;
     bool saved = false;
-    const auto title = std::string("Widget Blueprint - ") + document.id +
-                       (document.dirty() ? " *" : "") + "###widget-designer-" + document.id;
-    const ImVec2 display = ImGui::GetMainViewport()->Size;
-    ImGui::SetNextWindowSize({std::min(1380.f, display.x - 80), std::min(820.f, display.y - 110)},
-                             ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos({40, 56}, ImGuiCond_FirstUseEver);
+    const auto title =
+        assetWindowTitle(std::filesystem::path(document.id).filename().string(), "UI Designer") +
+        (document.dirty() ? " *" : "") + "###widget-designer-" + document.id;
+    const auto windowKey = "designer:" + document.id;
+    assetWindows().prepare(windowKey, {1380, 820}, {40, 56});
     if (designer.focusFrames > 0) {
         ImGui::SetNextWindowFocus();
         --designer.focusFrames;
     }
-    if (!ImGui::Begin(title.c_str(), &document.open, ImGuiWindowFlags_NoCollapse)) {
+    const bool visible = ImGui::Begin(title.c_str(), &document.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    // Closing with unsaved changes asks first instead of dropping the edits.
+    if (!document.open && document.dirty()) {
+        document.open = true;
+        designer.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
     const auto problems = fps::ui::validate(document.asset);
     // ---- Toolbar ----
-    ImGui::BeginDisabled(!document.dirty() || !problems.empty());
-    if (ImGui::Button("Save", {80, 26})) {
+    const auto save = [&] {
         try {
             document.save(services.assetRoot);
             if (services.status)
                 *services.status = "Saved " + document.id;
             saved = true;
+            return true;
         } catch (const std::exception &error) {
             if (services.status)
                 *services.status = std::string("Save failed: ") + error.what();
+            return false;
         }
-    }
+    };
+    ImGui::BeginDisabled(!document.dirty() || !problems.empty());
+    if (ImGui::Button("Save", {80, 26}))
+        (void)save();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!document.dirty());
@@ -1253,6 +1266,20 @@ inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &servi
     } else {
         ImGui::TextDisabled("Drag widgets from the Palette into the Hierarchy or onto the canvas. "
                             "Alt+click resets a field. Ctrl+Z / Ctrl+Y undo and redo.");
+    }
+    switch (drawCloseChangesPrompt(designer.closePrompt,
+                                   std::filesystem::path(document.id).filename().string(),
+                                   problems.empty())) {
+    case CloseChoice::Save:
+        if (save())
+            document.open = false;
+        break;
+    case CloseChoice::Discard:
+        document.asset = document.saved;
+        document.open = false;
+        break;
+    default:
+        break;
     }
     ImGui::End();
     return saved;

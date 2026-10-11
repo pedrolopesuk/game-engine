@@ -213,7 +213,7 @@ Cancel retains the document. Runtime Play/Stop never dirties or overwrites autho
 
 ## M3 asset pipeline and M4.1 resource lifecycle
 
-The Content Drawer model is editor-only (`projects/fps-editor/asset-browser.hpp`). It browses project
+The Content model is editor-only (`projects/fps-editor/asset-browser.hpp`). It browses project
 assets and explicitly linked import-source folders; canonical-path checks reject external file
 symlinks, directory symlinks are not followed and scans are bounded. Linked folders persist in editor
 preferences, never in project/scene resource identity. BMP/PNG/JPEG, scene, player/weapon

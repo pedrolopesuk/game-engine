@@ -118,7 +118,7 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
 | File | Purpose | Unreal equivalent |
 |---|---|---|
 | `.fps-resource-index` | Stable resource ids for project assets | Asset Registry cache (`AssetRegistry.bin`) |
-| `.fps-editor-content` | Content Drawer collections and tags | Collections (`Saved/Collections`) |
+| `.fps-editor-content` | Content collections and tags | Collections (`Saved/Collections`) |
 
 ## Imported source files (industry standard, same as Unreal)
 

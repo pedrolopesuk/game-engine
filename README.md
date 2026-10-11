@@ -19,7 +19,7 @@ health, ammo and reload/hit feedback. Starter audio adds a real one-shot firing 
 looping positional signal; both use the project ResourceManager and follow Play/Pause/Stop.
 
 The editor remains a separate tool with project/scene operations, Outliner/Inspector, transform tools,
-Content Drawer, Blueprint authoring and isolated Play/Pause/Stop. Open
+Content, Blueprint authoring and isolated Play/Pause/Stop. Open
 `projects/fps-sandbox/starter.fpsproj` through **File > Open Project...** to edit the starter content;
 save and play the same authored scene through the existing workflow. The sandbox project is copied
 beside build executables for local running; this is not M4.8 packaging. Milestone evidence and known
@@ -210,7 +210,7 @@ triplanar UVs. Kenney prototype grid tiles span eight world meters so their eigh
 about one meter on floors, walls and differently scaled boxes. Resize preserves the texture/material.
 
 This is the working M1 material/texture path, not a PBR renderer. It uses nearest sampling, one mip
-level and opaque materials. The M3 Content Drawer imports bounded BMP/PNG/JPEG to project-owned
+level and opaque materials. The M3 Content imports bounded BMP/PNG/JPEG to project-owned
 content-addressed files and assigns them to actors through the same renderer material/texture path.
 Static triangle GLB/glTF geometry is imported by the editor's M3 model workflow below.
 
@@ -263,7 +263,7 @@ compiler versions. No production performance guarantee is made by this bootstrap
 
 Layout: a professional native dark workspace with File/Edit/View/Play/Tools/Help menus, compact
 toolbars, a narrow tool rail, a dominant 3D viewport, Outliner and Inspector stacked on the right,
-and a resizable Content Drawer/Output Log/Console/Diagnostics dock above the status bar. Click an actor
+and a resizable Content/Output Log/Console/Diagnostics dock above the status bar. Click an actor
 in the Outliner or directly in the viewport to select (outlined). In Edit mode, `W`/`E`/`R` switch
 the Move / Rotate / Scale gizmo: drag the axis arrows, rotation rings or scale boxes; release to
 commit or Esc to cancel. Navigate with RMB+WASD (fly), MMB (pan), wheel (zoom), Alt+LMB (orbit) and
@@ -295,7 +295,7 @@ not the sandbox runtime definition.
 and **Save Scene As...** (shortcuts Ctrl+O, Ctrl+Shift+O, Ctrl+Shift+S; Ctrl+Shift+N creates a project).
 Versioned `.fpsproj` files
 store project-relative asset-root/startup-scene paths. Scene Open, project switch and exit preserve
-Save/Discard/Cancel protection. **Content Drawer** (toolbar/footer or **Ctrl+Space**) opens an
+Save/Discard/Cancel protection. **Content** (toolbar/footer or **Ctrl+Space**) opens an
 Unreal-style bottom panel over the active project's asset root: folders left, asset tiles center, details right.
 The viewport resizes above it. Search paths, Refresh the list, and Validate one file or Validate All.
 BMP/PNG/JPEG images, player/weapon compatibility tuning, `.fpsobj` game objects and `.fps` scenes use
@@ -321,7 +321,7 @@ unsupported and fail explicitly. GIF/TIFF/WebP remain unsupported.
 ### Animation foundation (M4.4)
 
 `ResourceKind::Mesh` carries the skeleton, skin binding and named clips as typed data. Cooked
-`.fpsmesh` v2 stores this bounded metadata; v1 static meshes remain readable. The Content Drawer uses
+`.fpsmesh` v2 stores this bounded metadata; v1 static meshes remain readable. The Content uses
 the existing cgltf path to import skeletal GLB/glTF into project-owned assets. One closed typed
 `AnimationComponent` on a GameObjectBlueprint selects a clip, speed and loop policy. The editor
 Blueprint Inspector shows joint/clip metadata and lets you select a clip; the instance Inspector shows
@@ -353,7 +353,7 @@ tests do not open a device. Dependency admission and engine boundaries are docum
 
 The original project-generated `audio/rifle-shot.wav` is requested from actual combat shot events.
 `gameobjects/signal-emitter.fpsobj` authors the 1–18 m looping positional signal at scene position
-`(5,0,0)`. Content Drawer audio validation shows sample rate, frame count and duration; the Blueprint
+`(5,0,0)`. Content audio validation shows sample rate, frame count and duration; the Blueprint
 Inspector exposes Audio Resource, Gain, Loop and spatial min/max distance. Generate the original
 assets deterministically with `python scripts/build-audio-assets.py`.
 
@@ -365,13 +365,13 @@ Space, click LMB and confirm the short firing sound; move toward and away from t
 source at `(5,0,0)` and compare its looping level; press P to pause/resume and Q to return to the start
 screen, which stops playback.
 
-M4.1 Content Drawer details also show project-scoped resource IDs, source/imported origin, explicit
+M4.1 Content details also show project-scoped resource IDs, source/imported origin, explicit
 state, provenance/dependencies, and importer diagnostics. **Reload Resource** forces a synchronous
 reload through the same manager used by renderer uploads. See `docs/architecture/resources.md`.
 
 M4.2 adds versioned `.fpsobj` Game Object resources composed from typed mesh, collider and weapon
 components. Scene entities retain their own Transform and identity; Blueprint defaults and sparse typed
-instance overrides resolve at runtime. In the Content Drawer, choose **New Blueprint** to create a
+instance overrides resolve at runtime. In the Content, choose **New Blueprint** to create a
 project-asset-root `.fpsobj`, or select an existing Game Object and choose **Open Blueprint**. Edit its
 name and supported typed components in Details; resource references are project-relative. **Save Blueprint**
 validates and reloads it through ResourceManager. Choose **Instantiate in Scene** to add a normal scene

@@ -41,6 +41,7 @@ enum MenuCommand : int {
     MenuNavigationOverlay,
     MenuPreviewRoute,
     MenuToggleBlueprintHost,
+    MenuToggleAssetWindows,
     // Create > Shape (ADR 0040), in scene::BuiltinShape order.
     MenuCreateCube,
     MenuCreateSphere,

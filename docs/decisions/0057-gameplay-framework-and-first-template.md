@@ -37,7 +37,7 @@ combat or first-person camera assumptions.
   Get Score and Set Score. They operate on the active runtime Scene/Controller/GameState and do not
   depend on editor code.
 - World Settings owns an optional `.fpsgamemode` override; `project.fpssettings` owns the default
-  GameMode. The editor creates/opens GameMode and movement assets from the Content Drawer, exposes
+  GameMode. The editor creates/opens GameMode and movement assets from the Content, exposes
   World Settings selection, authors Pawn components in the existing schema-driven Blueprint editor,
   and creates a selectable PlayerStart actor with a viewport icon.
 - FPS is the starter template (`fps.fpsgamemode`, FPS Pawn Blueprint, `.fpsmove` tuning and its

@@ -70,7 +70,7 @@ Unreal-level data-driven design and Battlefield-style destruction settings.
 - **Editor.** Physical Material picker in Collision (and instance override section), Destruction
   preset + overrides, Explosive section (single and multi-select edit), Blueprint components and
   weapon effect/cue pickers; schema-generated asset editors for all five types (emitter list
-  editing), opened by double-click/context menu in the Content Drawer and created from its
+  editing), opened by double-click/context menu in the Content and created from its
   Create menu.
 - **Content.** Sandbox ships 8 materials, 22 effects, 18 cues (all CC0 clips from
   `third-party/weapon-audio`), 7 presets and project settings; every arena collider has a

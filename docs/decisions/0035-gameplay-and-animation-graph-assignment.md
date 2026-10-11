@@ -39,7 +39,7 @@ observable and validated without introducing graph editors.
   fields, while no graph leaves them unchanged.
 - Blueprint Inspector adds/removes ScriptComponent and provides extension-filtered validated graph
   pickers. Animation exposes a `.fpanim` picker and validation. Inherited component views stay
-  read-only. Content Drawer recognizes both graph extensions and provides validation/open-in-explorer
+  read-only. Content recognizes both graph extensions and provides validation/open-in-explorer
   actions; no node editing, debugger, hot reload, montages, or graph authoring is included.
 
 ## Alternatives considered

@@ -64,6 +64,6 @@ material graph, external service, database, asynchronous streamer, or asset-cook
 Missing/Loading/Ready/Failed transitions, cache reuse, immutable snapshots, modification/reload,
 failed-import repair, unload, content-addressed reimport, external glTF buffer invalidation, material
 dependency invalidation/recovery, persisted provenance/dependencies, and Scene reference
-reconstruction. `editor.assets` exercises the existing M3 importer and Content Drawer path through
+reconstruction. `editor.assets` exercises the existing M3 importer and Content path through
 the shared manager. `integration.renderer` modifies an imported image in place and verifies GPU image
 reupload at the new revision under Vulkan validation.

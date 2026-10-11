@@ -73,6 +73,7 @@ the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved
 | Built-in shapes, placement (Solid in Editor, drop to surface, surface snap) | done | 0040, 0041 |
 | Multi-select with shared Details, Alt+click reset, Blender-style wrap drag | done | 0042 |
 | Blueprint editor as window or split | done | 0037 |
+| Asset editors (Blueprint, UI Designer, gameplay/data/tag editors) as genuine OS windows: ImGui docking + multi-viewports, platform secondary windows, UI-only secondary swapchains, host modes Separate/Docked/Beside Viewport with persisted per-asset rects | done; needs human check of multi-monitor/DPI | 0060 |
 | Sun shadows, sky gradient, hemispheric ambient, FXAA | done | 0043 |
 | Starter arena level, Poly Haven CC0 props, world-space grid UVs | done | 0044 |
 | First-person mannequin + M4 rifle, two-hand IK, procedural sway/recoil/reload | done | 0045 |

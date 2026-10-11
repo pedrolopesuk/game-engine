@@ -9,7 +9,7 @@
   resolving to their prior imported resource.
 - The versioned `.fps-resource-index` persists one or more `project://`/linked-alias `source://`
   provenance references and imported resource dependencies without storing absolute paths. The
-  Content Drawer hides this internal file. Linked-source paths remain in editor preferences.
+  Content hides this internal file. Linked-source paths remain in editor preferences.
 - `ResourceManager` reports Missing/Loading/Ready/Failed states, transitions, revisions and
   operation-specific diagnostics. Image/mesh CPU snapshots are immutable shared ownership; the
   project-local cache is bounded to 256 MiB and 512 resident entries, with explicit Unload/Reload.
@@ -18,7 +18,7 @@
 - The renderer uses manager snapshots and revisioned GPU caches. It reloads GPU resources before frame
   command recording, waits for in-flight use before replacing them, and skips/logs only an actor with
   missing/failed resources. Project-root switches clear the prior GPU cache.
-- Content Drawer project image/mesh details surface stable ID, origin/provenance, state and diagnostic;
+- Content project image/mesh details surface stable ID, origin/provenance, state and diagnostic;
   Reload Resource uses the same manager. Existing config/scene validation and linked-folder import stay
   on their existing M3 loader paths.
 
@@ -41,7 +41,7 @@ GPU texture at the new revision and a missing scene texture omits its actor with
 | `scripts\build.cmd windows-release --gpu-tests` | Pass; CTest 13/13 |
 | Native editor GUI, Debug | 9/9: Viewport, EditorTools, PlayTuning, Hierarchy, AssetBrowser, UnsavedChanges, InspectorHistory, ProjectWorkflow, Layout |
 | Native editor GUI, Release | 9/9 (same modes) |
-| Content Drawer Reload Resource | Debug/Release native AssetBrowser mode passed; stable ID returned Ready at revised CPU revision |
+| Content Reload Resource | Debug/Release native AssetBrowser mode passed; stable ID returned Ready at revised CPU revision |
 | Resource identity/state visual inspection | Captured project asset details show `image://checker.bmp`, Image, and Ready |
 | `python scripts/check-format.py` (clang-format 20.1.8) | Pass |
 | `git diff --check` | Pass |

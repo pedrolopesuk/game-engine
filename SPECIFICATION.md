@@ -430,7 +430,7 @@ Requirements:
 - no dangling pointers when resources reload;
 - clear distinction between missing, loading, ready, and failed resources.
 
-The current M3 Content Drawer and importers are the base for **M4.1 Resource / Content
+The current M3 Content and importers are the base for **M4.1 Resource / Content
 Foundation**; they do not by themselves satisfy the stable engine-owned resource model. M4.1
 establishes stable resource IDs and references, source-versus-imported identity, dependency
 tracking, state transitions, cache invalidation, and reload semantics behind engine-owned APIs.

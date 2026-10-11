@@ -10,6 +10,7 @@
 
 #include "engine/scene/gameplay-assets.hpp"
 #include "engine/scene/material-asset.hpp"
+#include "projects/fps-editor/asset-window-host.hpp"
 #include "projects/fps-editor/editor-style.hpp"
 
 #include <imgui.h>
@@ -127,7 +128,7 @@ inline bool assetPicker(const char *id, std::string &value, const char *extensio
     }
     if (ImGui::BeginDragDropTarget()) {
         if (const auto *payload = ImGui::AcceptDragDropPayload("FPS_ASSET_REF")) {
-            // Content Drawer payloads are "<source>:<relative path>"; only project assets apply.
+            // Content payloads are "<source>:<relative path>"; only project assets apply.
             std::string text(static_cast<const char *>(payload->Data));
             if (text.rfind("0:", 0) == 0 && validAssetReference(text.substr(2), extension)) {
                 value = text.substr(2);
@@ -655,6 +656,9 @@ struct GameplayAssetEditor {
             return scene::serializeMaterialInstance(*material, resolveMaterial(material->parent));
         return serializeGameplayAsset(value);
     }
+    // Set when the window was closed with unsaved changes; a prompt in the editor's own window
+    // asks to save, discard or keep editing (ADR 0060).
+    bool closePrompt = false;
 
     void openFile(const std::filesystem::path &absolute, const std::filesystem::path &project) {
         const auto detected = gameplayAssetKind(project);
@@ -773,11 +777,19 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
     if (!editor.open)
         return false;
     bool savedNow = false;
-    const auto title = std::string(gameplayAssetLabel(editor.kind)) + " - " +
-                       editor.relative.generic_string() + (editor.dirty() ? " *" : "") +
-                       "###gameplay-asset-" + editor.relative.generic_string();
-    ImGui::SetNextWindowSize({460, 620}, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse)) {
+    const auto title =
+        assetWindowTitle(editor.relative.filename().string(), gameplayAssetLabel(editor.kind)) +
+        (editor.dirty() ? " *" : "") + "###gameplay-asset-" + editor.relative.generic_string();
+    const auto windowKey = "gameplay:" + editor.relative.generic_string();
+    assetWindows().prepare(windowKey, {460, 620}, {120, 90});
+    const bool visible = ImGui::Begin(title.c_str(), &editor.open, ImGuiWindowFlags_NoCollapse);
+    assetWindows().record(windowKey);
+    // Closing with unsaved changes asks first instead of dropping the edits.
+    if (!editor.open && editor.dirty()) {
+        editor.open = true;
+        editor.closePrompt = true;
+    }
+    if (!visible) {
         ImGui::End();
         return false;
     }
@@ -799,8 +811,7 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
         editor.value);
     ImGui::EndChild();
     const auto problems = validateGameplayAsset(editor.value);
-    ImGui::BeginDisabled(!problems.empty() || !editor.dirty());
-    if (ImGui::Button("Save", {110, 28})) {
+    const auto save = [&] {
         try {
             scene::saveTextAsset(editor.path, editor.serialized());
             editor.saved = editor.value;
@@ -811,7 +822,10 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
         } catch (const std::exception &failure) {
             editor.error = failure.what();
         }
-    }
+    };
+    ImGui::BeginDisabled(!problems.empty() || !editor.dirty());
+    if (ImGui::Button("Save", {110, 28}))
+        save();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!editor.dirty());
@@ -827,6 +841,20 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
         ImGui::TextDisabled(editor.kind == GameplayAssetKind::Material
                                 ? "Unsaved changes preview live in the viewport."
                                 : "Changes apply the next time Play starts.");
+    }
+    switch (drawCloseChangesPrompt(editor.closePrompt, editor.relative.filename().string(),
+                                   problems.empty())) {
+    case CloseChoice::Save:
+        save();
+        if (editor.error.empty())
+            editor.open = false;
+        break;
+    case CloseChoice::Discard:
+        editor.value = editor.saved;
+        editor.open = false;
+        break;
+    default:
+        break;
     }
     ImGui::End();
     return savedNow;

@@ -58,7 +58,7 @@ runtime), restrained 1 px seams, predictable alignment and no decorative gradien
   stripes that follow field rounding, a scroll region clipped under a fixed seam. Combo boxes use a
   quiet chevron inside the field instead of ImGui's filled arrow block (`ui::beginCombo`/`ui::combo`).
 - Bottom dock: flat tabs that no longer cover the separator; Diagnostics as a table.
-- Content Drawer redesigned like Unreal's Content Browser: toolbar strip (link folder, refresh,
+- Content redesigned like Unreal's Content Browser: toolbar strip (link folder, refresh,
   Validate All, clickable breadcrumb, search, count), Sources pane, card grid of 104 x 128 cards
   (thumbnail band, type stripe, name, type, status dot), Details pane with property rows. The
   expanded dock defaults to 30% of the window height so a full card row fits.
@@ -74,7 +74,7 @@ runtime), restrained 1 px seams, predictable alignment and no decorative gradien
 - Chrome rows could scroll by a pixel; toolbars/rail/status now never scroll.
 - Inspector section headers painted outside their scroll region and over the Outliner when scrolled.
 - Icons were offset 1 px right and down by a centring half-pixel.
-- Content Drawer restored as open on startup showed 0 assets until the tab was clicked.
+- Content restored as open on startup showed 0 assets until the tab was clicked.
 - Rescanning (opening the drawer or Refresh) discarded every validation result; unchanged files
   (same source, path and write time) now keep their result. Covered by `editor-asset-tests`.
 - At the old 24% default dock height the asset cards were clipped and names were invisible.
@@ -89,13 +89,13 @@ runtime), restrained 1 px seams, predictable alignment and no decorative gradien
 | Native GUI harness, Debug | 9/9: Viewport, EditorTools, PlayTuning, Hierarchy, AssetBrowser, UnsavedChanges, InspectorHistory, ProjectWorkflow, Layout |
 | Native GUI harness, Release | 9/9 (same modes) |
 | Native menu (scripted keyboard: Alt+E > Add Actor, Alt+V > Collision Overlay) | Pass (log `actor-created`; overlay button active) |
-| Content Drawer flow (open, Refresh, Validate All, select card, Details, search, collapse, reopen) | Pass; results persist across reopen |
+| Content flow (open, Refresh, Validate All, select card, Details, search, collapse, reopen) | Pass; results persist across reopen |
 | Seam scan (pixel measurement, default layout) | Single 1 px seams at toolbar 39, viewport bar/Outliner header 73, rail 43, right column 941 (continuous), Outliner/Inspector 251, dock 662, status 694 |
 | `check-format.py` (clang-format 20.1.8) | Pass |
 | `git diff --check` (staged and unstaged) | Pass |
 
 Harness changes: coordinates re-measured for the native menu, larger chrome and the redesigned
-Content Drawer; every fixture mode now runs with an isolated, empty preferences directory so a
+Content; every fixture mode now runs with an isolated, empty preferences directory so a
 developer's saved panel sizes cannot shift click targets. No assertion was removed or weakened.
 
 ## Intentional limitations

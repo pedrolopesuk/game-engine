@@ -31,7 +31,7 @@ M4.7 bots depend on this path. Jolt supplies collision, not navigation represent
 Bake one Recast tile from resolved static collision-enabled box colliders. Persist a
 versioned Detour tile plus generator version, bounded agent settings, source signature and debug
 triangle soup in the ResourceManager-backed `.fpsnav` resource. Resource source signatures include
-the supported static collider transforms and all bake settings; editor Content Drawer reports stale
+the supported static collider transforms and all bake settings; editor Content reports stale
 data and offers a clear rebake workflow. No scene save is coupled to baking.
 
 Detour APIs return engine-owned path values and explicit failure states. A fixed-step caller can use

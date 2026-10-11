@@ -222,6 +222,11 @@ endcomponent
         $null = New-Item -ItemType Directory -Path $prefs
         $env:FPS_ENGINE_TEST_PREFS = $prefs
     }
+    # ADR 0060: asset editors default to genuine OS windows, which these scripted clicks inside
+    # the main window cannot reach. Pin the in-window host modes so the workflows keep driving
+    # the main window; the separate-window path is covered by the GPU test and manual checks.
+    Set-Content "$($env:FPS_ENGINE_TEST_PREFS)/blueprint-host.cfg" "fps-blueprint-host 1`nwindow 0.45 0 0 0 0`n" -Encoding ASCII
+    Set-Content "$($env:FPS_ENGINE_TEST_PREFS)/asset-windows.cfg" "fps-asset-windows 1`nmode docked`n" -Encoding ASCII
 }
 
 $process = Start-Process -FilePath ([IO.Path]::GetFullPath($Executable)) -PassThru `
@@ -690,7 +695,7 @@ try {
         Start-Sleep -Milliseconds 300
         Click-At 495 397 # Save before Blueprint close
         Start-Sleep -Milliseconds 350
-        Click-At 795 60 # Content Drawer
+        Click-At 795 60 # Content
         Start-Sleep -Milliseconds 500
         Click-At 370 610 # editor-workflow.fpsobj tile
         Start-Sleep -Milliseconds 300
@@ -707,7 +712,7 @@ try {
         Start-Sleep -Milliseconds 350
         if ((Get-Content "$image.stdout.log" -Raw) -notmatch
             'event=blueprint-instantiated path=editor-workflow\.fpsobj entity=14') {
-            throw 'Content Drawer did not instantiate a Blueprint-backed Scene entity.'
+            throw 'Content did not instantiate a Blueprint-backed Scene entity.'
         }
         Activate-Editor
         [EditorWindow]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
@@ -782,7 +787,7 @@ try {
         Start-Sleep -Milliseconds 150
         Move-Pointer ($width - 20) ($bodyTop + $outlinerHeight + 32)
         [EditorWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-        Click-At 50 ($height - $statusHeight - 14) # Expand Content Drawer
+        Click-At 50 ($height - $statusHeight - 14) # Expand Content
         Start-Sleep -Milliseconds 250
         $expandedDockDefault = [Math]::Max(150, [Math]::Min($height * .30,
                                              [Math]::Max(160, [Math]::Min(340, $height * .42))))
@@ -1095,7 +1100,7 @@ endcomponent
 
     if ($runAssetBrowser) {
         Activate-Editor
-        Click-At 795 60 # Content Drawer
+        Click-At 795 60 # Content
         Start-Sleep -Milliseconds 400
         Click-At 415 415 # Validate All
         Start-Sleep -Seconds 2
@@ -1121,7 +1126,7 @@ endcomponent
         Click-At 1120 622 # Details > Reload Resource
         if ((Get-Content "$image.stdout.log" -Raw) -notmatch
             'event=resource-reloaded id=image://checker\.bmp state=Ready revision=[0-9]+') {
-            throw 'Content Drawer Reload Resource did not reload the stable checker identity.'
+            throw 'Content Reload Resource did not reload the stable checker identity.'
         }
         $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, $bitmap.Size)
         $bitmap.Save("$image.asset-thumbnails.png", [Drawing.Imaging.ImageFormat]::Png)
