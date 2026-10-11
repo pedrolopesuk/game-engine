@@ -132,7 +132,7 @@ fps_target_warnings(fps_resources)
 add_library(fps_asset_registry STATIC engine/resources/asset-registry.cpp)
 target_include_directories(fps_asset_registry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_asset_registry PUBLIC cxx_std_20)
-target_link_libraries(fps_asset_registry PUBLIC fps_game_objects fps_ui)
+target_link_libraries(fps_asset_registry PUBLIC fps_game_objects fps_ui fps_ai)
 set_target_properties(fps_asset_registry PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_asset_registry)
 
@@ -302,13 +302,21 @@ target_link_libraries(fps_physics PUBLIC fps_core fps_scene PRIVATE Jolt)
 set_target_properties(fps_physics PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_physics)
 
+add_library(fps_ai STATIC engine/ai/blackboard.cpp engine/ai/behavior-tree.cpp
+    engine/ai/behavior-tree-runtime.cpp engine/ai/perception.cpp)
+target_include_directories(fps_ai PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(fps_ai PUBLIC cxx_std_20)
+target_link_libraries(fps_ai PUBLIC fps_scene)
+set_target_properties(fps_ai PROPERTIES CXX_EXTENSIONS OFF)
+fps_target_warnings(fps_ai)
+
 add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
     engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
     engine/gameplay/gameplay-framework.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)
 target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene fps_game_objects
-    fps_script)
+    fps_script fps_ai)
 set_target_properties(fps_gameplay PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_gameplay)
 
@@ -643,6 +651,18 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.framework COMMAND fps_gameplay_framework_tests
         "${CMAKE_BINARY_DIR}/starter-project/assets")
     set_tests_properties(gameplay.framework PROPERTIES TIMEOUT 30)
+    add_executable(fps_ai_tests tests/unit/ai-tests.cpp)
+    target_link_libraries(fps_ai_tests PRIVATE fps_ai)
+    add_dependencies(fps_ai_tests fps_starter_project)
+    fps_target_warnings(fps_ai_tests)
+    add_test(NAME gameplay.ai COMMAND fps_ai_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.ai PROPERTIES TIMEOUT 30)
+    add_executable(fps_editor_ai_tests tests/unit/editor-ai-tests.cpp)
+    target_link_libraries(fps_editor_ai_tests PRIVATE fps_ai)
+    fps_target_warnings(fps_editor_ai_tests)
+    add_test(NAME editor.ai COMMAND fps_editor_ai_tests)
+    set_tests_properties(editor.ai PROPERTIES TIMEOUT 30)
     add_executable(fps_animation_tests tests/unit/animation-tests.cpp)
     target_link_libraries(fps_animation_tests PRIVATE fps_animation)
     fps_target_warnings(fps_animation_tests)

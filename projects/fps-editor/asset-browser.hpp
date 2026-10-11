@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/ai/behavior-tree.hpp"
+#include "engine/ai/blackboard.hpp"
 #include "engine/animation/animation-system.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
 #include "engine/navigation/navigation-system.hpp"
@@ -154,7 +156,8 @@ class AssetBrowser {
         if (!resourceManager || entry.source != 0 ||
             (entry.type != "Image" && entry.type != "3D Model" && entry.type != "Game Object" &&
              entry.type != "Audio" && entry.type != "Navigation" && entry.type != "Data Table" &&
-             entry.type != "Visual Script Graph" && entry.type != "Animation Graph"))
+             entry.type != "Visual Script Graph" && entry.type != "Animation Graph" &&
+             entry.type != "Blackboard" && entry.type != "Behavior Tree"))
             return {};
         return resourceManager->inspect(resourceIdFor(entry));
     }
@@ -307,7 +310,8 @@ class AssetBrowser {
                              asset.type == "Game Object" || asset.type == "Audio" ||
                              asset.type == "Navigation" || asset.type == "Data Table" ||
                              asset.type == "Visual Script Graph" ||
-                             asset.type == "Animation Graph")) {
+                             asset.type == "Animation Graph" || asset.type == "Blackboard" ||
+                             asset.type == "Behavior Tree")) {
                             const auto info = resourceManager->inspect(resourceIdFor(asset));
                             if (info.diagnostic.code != resources::ResourceError::NotResident) {
                                 asset.status = statusFor(info.state);
@@ -397,6 +401,10 @@ class AssetBrowser {
             return resources::ResourceKind::Weapon;
         if (type == "Widget Blueprint")
             return resources::ResourceKind::Widget;
+        if (type == "Blackboard")
+            return resources::ResourceKind::Blackboard;
+        if (type == "Behavior Tree")
+            return resources::ResourceKind::BehaviorTree;
         return std::nullopt;
     }
 
@@ -452,6 +460,13 @@ class AssetBrowser {
                         const auto widget = fps::ui::parseUi(text);
                         summary = std::to_string(fps::ui::countWidgets(widget.root)) + " widgets" +
                                   (widget.graph.empty() ? "; no graph" : "; graph " + widget.graph);
+                    } else if (*kind == resources::ResourceKind::Blackboard) {
+                        const auto blackboard = ai::parseBlackboard(text);
+                        summary = blackboard.name + "; " +
+                                  std::to_string(blackboard.entries.size()) + " keys";
+                    } else if (*kind == resources::ResourceKind::BehaviorTree) {
+                        const auto tree = ai::parseBehaviorTree(text);
+                        summary = tree.name;
                     } else {
                         const auto settings = scene::parseProjectSettings(text);
                         summary = "default material '" + settings.defaultPhysicalMaterial +
@@ -974,6 +989,10 @@ class AssetBrowser {
             return "Weapon";
         if (extension == ".fpsui")
             return "Widget Blueprint";
+        if (extension == ".fpsbb")
+            return "Blackboard";
+        if (extension == ".fpsbt")
+            return "Behavior Tree";
         if (name == "player.cfg")
             return "Player tuning";
         if (name == "weapon.cfg")

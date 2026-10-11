@@ -1,0 +1,8 @@
+fps-blackboard 1
+name "Starter Bot"
+key bool "HasTarget"
+key entity "Target"
+key vector "TargetLocation"
+key float "MoveSpeed"
+key float "EngageDistance"
+key float "ReactionSeconds"

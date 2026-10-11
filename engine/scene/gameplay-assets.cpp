@@ -286,7 +286,22 @@ std::string serializeMovementTuning(const MovementTuningAsset &asset) {
     return serializeFlat(asset, "fps-movement", movementTuningFormatVersion);
 }
 GameModeAsset parseGameMode(std::string_view text) {
-    return parseFlat<GameModeAsset>(text, "fps-game-mode", gameModeFormatVersion);
+    GameModeAsset asset;
+    std::vector<std::string> seen;
+    // v2 adds the AI fields default-behavior-tree / default-blackboard; v1 migrates unchanged
+    // (omitted fields keep their empty defaults).
+    static const std::vector<DocumentMigration> migrations{
+        {1, [](std::string_view body) { return std::string(body); }}};
+    readDocument(
+        text, "fps-game-mode", gameModeFormatVersion,
+        [&](const std::string &key, std::istringstream &rest) {
+            return schema::readRecord(asset, key, rest, seen);
+        },
+        migrations);
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-game-mode invalid: " + errors.front());
+    return asset;
 }
 std::string serializeGameMode(const GameModeAsset &asset) {
     return serializeFlat(asset, "fps-game-mode", gameModeFormatVersion);

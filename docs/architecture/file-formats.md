@@ -23,6 +23,8 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
 | `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
 | `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
+| `.fpsbb` | AI Blackboard: typed keys (bool, int, float, vector, entity, name) | Blackboard Data Asset | ADR 0059 (v1) |
+| `.fpsbt` | AI Behavior Tree: composites, decorators, services and tasks | Behavior Tree `.uasset` | ADR 0059 (v1) |
 | `.fpsmesh` | Cooked mesh | Static/Skeletal Mesh `.uasset` | `resources.md` |
 | `.fpstable` | Data table | Data Table `.uasset` | `gameplay-data.md`, ADR 0025 |
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
@@ -112,6 +114,21 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   override may be empty to use the project default.
 - `project.fpssettings` **v2** adds `default-game-mode`; v1 migrates with an empty default to retain
   legacy behavior.
+
+### AI blackboard and behavior tree (ADR 0059)
+
+- `.fpsbb` (`fps-blackboard 1`) declares a `name` and repeated `key <type> "<name>"` records with
+  types `bool`, `int`, `float`, `vector`, `entity` and `name`. Duplicate keys, empty names, unknown
+  types and unknown versions are rejected.
+- `.fpsbt` (`fps-behavior-tree 1`) declares a `name` and one `node <Type> "<name>"` root. Child
+  nodes are `node`, attached decorators are `decorator`, attached services are `service`; every block
+  closes with `endnode`. Properties are `key value` lines (`key`, `source-key`, `result-key`,
+  `comparison`, `bool-value`, `int-value`, `float-value`, `vector-value`, `name-value`,
+  `entity-value`, `cooldown`, `time-limit`, `tick-interval`, `acceptance-radius`, `wait-seconds`,
+  `loop-count`, `abort`, `finish-mode`, `result`, `graph`, `animation`). Unknown types/properties,
+  malformed nesting and out-of-range values are rejected with a line number.
+- `.fpsgamemode` **v2** adds `default-behavior-tree` (`.fpsbt`) and `default-blackboard` (`.fpsbb`);
+  v1 migrates in memory with empty values (an AI controller without a tree does nothing).
 
 ## Generated / editor-state files (do not hand-edit)
 

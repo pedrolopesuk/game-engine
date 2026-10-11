@@ -1036,7 +1036,7 @@ struct MovementTuningAsset {
 
 enum class ControllerClass : std::uint8_t { Player = 0, AI = 1 };
 inline constexpr EnumName controllerClassNames[]{{"player", 0}, {"ai", 1}};
-inline constexpr std::uint32_t gameModeFormatVersion = 1;
+inline constexpr std::uint32_t gameModeFormatVersion = 2;
 struct GameModeAsset {
     std::string name = "Game Mode";
     std::string defaultPawn; // required .fpsobj
@@ -1046,6 +1046,10 @@ struct GameModeAsset {
     bool respawnEnabled = false;
     float respawnDelay = 3;
     int maximumRespawns = 0; // -1 = unlimited when respawn is enabled
+    // AI (issue #78): the behavior tree / blackboard the AI controller runs when this game mode
+    // uses an AI default controller. Empty = no authored tree (the AI does nothing).
+    std::string defaultBehaviorTree; // optional .fpsbt
+    std::string defaultBlackboard;   // optional .fpsbb
 
     template <typename V> void visit(V &v) {
         v.field("name", name, {.label = "Name", .category = "General"});
@@ -1067,6 +1071,16 @@ struct GameModeAsset {
         v.field(
             "maximum-respawns", maximumRespawns,
             {.label = "Maximum Respawns", .minimum = -1, .maximum = 100000, .category = "Respawn"});
+        v.field("default-behavior-tree", defaultBehaviorTree,
+                {.label = "Default Behavior Tree",
+                 .tooltip = "Behavior tree (.fpsbt) the AI controller runs.",
+                 .extension = ".fpsbt",
+                 .category = "AI"});
+        v.field("default-blackboard", defaultBlackboard,
+                {.label = "Default Blackboard",
+                 .tooltip = "Blackboard (.fpsbb) the AI controller instantiates.",
+                 .extension = ".fpsbb",
+                 .category = "AI"});
     }
     bool operator==(const GameModeAsset &) const = default;
 };

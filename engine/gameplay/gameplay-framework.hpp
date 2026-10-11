@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/ai/behavior-tree-runtime.hpp"
+#include "engine/ai/blackboard.hpp"
+#include "engine/ai/perception.hpp"
 #include "engine/core/camera.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/resources/resource-manager.hpp"
@@ -8,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -76,6 +80,27 @@ class AIController final : public Controller {
     scene::ControllerClass controllerClass() const noexcept override {
         return scene::ControllerClass::AI;
     }
+
+    // Starts the authored tree over a fresh blackboard. Returns false when construction fails.
+    bool startBehaviorTree(const ai::BehaviorTreeAsset &tree, const ai::BlackboardAsset &blackboard,
+                           ai::BehaviorTreeContext context);
+    ai::TaskStatus tickAi(float deltaSeconds);
+    void resetAi() noexcept;
+    bool hasBehaviorTree() const noexcept {
+        return runner_ != nullptr;
+    }
+    ai::Blackboard *blackboard() noexcept {
+        return blackboard_.get();
+    }
+    const ai::Blackboard *blackboard() const noexcept {
+        return blackboard_.get();
+    }
+    const ai::BehaviorTreeDebugState &aiDebug() const noexcept;
+
+  private:
+    std::unique_ptr<ai::Blackboard> blackboard_;
+    std::unique_ptr<ai::BehaviorTreeRunner> runner_;
+    ai::BehaviorTreeDebugState emptyDebug_;
 };
 
 struct Pawn {
@@ -156,6 +181,11 @@ struct GameplayScriptContext {
     std::function<void()> worldChanged;
     std::function<void(std::uint64_t)> actorSpawned;
     std::function<bool()> respawn;
+    // AI (issue #78): the blackboard the owning controller is running, plus report-noise and
+    // run-behavior-tree hooks so script graphs can drive AI.
+    ai::Blackboard *aiBlackboard = nullptr;
+    std::function<void(const ai::NoiseEvent &)> reportNoise;
+    std::function<bool(std::string_view)> runBehaviorTree;
 };
 
 script::Bindings makeGameplayBindings(const std::shared_ptr<GameplayScriptContext> &context);

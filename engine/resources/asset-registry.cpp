@@ -1,5 +1,7 @@
 #include "engine/resources/asset-registry.hpp"
 
+#include "engine/ai/behavior-tree.hpp"
+#include "engine/ai/blackboard.hpp"
 #include "engine/resources/data-table.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
@@ -82,6 +84,10 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::GameMode;
     if (extension == ".fpsmove")
         return ResourceKind::MovementTuning;
+    if (extension == ".fpsbb")
+        return ResourceKind::Blackboard;
+    if (extension == ".fpsbt")
+        return ResourceKind::BehaviorTree;
     if (extension == ".fpanim")
         return ResourceKind::AnimationGraph;
     return std::nullopt;
@@ -228,6 +234,8 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::Widget:
         case ResourceKind::GameMode:
         case ResourceKind::MovementTuning:
+        case ResourceKind::Blackboard:
+        case ResourceKind::BehaviorTree:
         case ResourceKind::ProjectSettings: {
             // ADR 0048 content: parse + range-validate the document, then check that every
             // asset it references exists in the inventory.
@@ -256,6 +264,10 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseGameMode(contents));
                 else if (asset.kind == ResourceKind::MovementTuning)
                     referenced = scene::references(scene::parseMovementTuning(contents));
+                else if (asset.kind == ResourceKind::Blackboard)
+                    (void)ai::parseBlackboard(contents);
+                else if (asset.kind == ResourceKind::BehaviorTree)
+                    referenced = ai::behaviorTreeReferences(ai::parseBehaviorTree(contents));
                 else
                     referenced = scene::references(scene::parseProjectSettings(contents));
                 for (const auto &[path, extension] : referenced) {
@@ -356,7 +368,8 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 extension != ".fpsphysmat" && extension != ".fpsfx" && extension != ".fpscue" &&
                 extension != ".fpsdestruct" && extension != ".fpssettings" &&
                 extension != ".fpschar" && extension != ".fpsweapon" && extension != ".fpsui" &&
-                extension != ".fpsgamemode" && extension != ".fpsmove")
+                extension != ".fpsgamemode" && extension != ".fpsmove" && extension != ".fpsbb" &&
+                extension != ".fpsbt")
                 continue;
             if (it->path() == source)
                 continue;
@@ -417,6 +430,10 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 (void)scene::parseGameMode(readText(edit.staged));
             else if (extension == ".fpsmove")
                 (void)scene::parseMovementTuning(readText(edit.staged));
+            else if (extension == ".fpsbb")
+                (void)ai::parseBlackboard(readText(edit.staged));
+            else if (extension == ".fpsbt")
+                (void)ai::parseBehaviorTree(readText(edit.staged));
         }
 
         std::filesystem::create_directories(destination.parent_path());

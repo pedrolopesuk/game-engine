@@ -25,6 +25,7 @@
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/graph-runtime.hpp"
+#include "projects/fps-editor/ai-editor-ui.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
 #include "projects/fps-editor/asset-editor-host.hpp"
 #include "projects/fps-editor/blueprint-document.hpp"
@@ -1911,6 +1912,33 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             }
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("AI")) {
+            if (ImGui::MenuItem("Behavior Tree")) {
+                try {
+                    fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
+                    const auto created =
+                        fps::editor::createBehaviorTreeAsset(browser.sourcePath(0), selectedFolder);
+                    browser.refresh();
+                    editDataPath = created;
+                    status = "Created " + created.generic_string();
+                } catch (const std::exception &error) {
+                    status = std::string("Create failed: ") + error.what();
+                }
+            }
+            if (ImGui::MenuItem("Blackboard")) {
+                try {
+                    fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
+                    const auto created =
+                        fps::editor::createBlackboardAsset(browser.sourcePath(0), selectedFolder);
+                    browser.refresh();
+                    editDataPath = created;
+                    status = "Created " + created.generic_string();
+                } catch (const std::exception &error) {
+                    status = std::string("Create failed: ") + error.what();
+                }
+            }
+            ImGui::EndMenu();
+        }
         ImGui::EndPopup();
     }
     ImGui::SameLine();
@@ -2352,7 +2380,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             if (asset.type == "Game Object")
                 openBlueprintPath = asset.relativePath;
             else if (asset.type == "Data Table" || asset.type == "Gameplay Tags" ||
-                     asset.type == "Widget Blueprint" ||
+                     asset.type == "Widget Blueprint" || asset.type == "Blackboard" ||
+                     asset.type == "Behavior Tree" ||
                      fps::editor::gameplayAssetKind(asset.relativePath))
                 editDataPath = asset.relativePath;
         }
@@ -2375,6 +2404,10 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             }
             if (asset.type == "Widget Blueprint" && projectAsset &&
                 ImGui::MenuItem("Open in UI Designer"))
+                editDataPath = asset.relativePath;
+            if ((asset.type == "Blackboard" || asset.type == "Behavior Tree") && projectAsset &&
+                ImGui::MenuItem(asset.type == "Blackboard" ? "Edit Blackboard"
+                                                           : "Edit Behavior Tree"))
                 editDataPath = asset.relativePath;
             if ((asset.type == "Data Table" || asset.type == "Gameplay Tags") && projectAsset &&
                 ImGui::MenuItem(asset.type == "Data Table" ? "Edit Data Table"
@@ -3141,6 +3174,8 @@ int main() {
         widgetHistoryHost.designers = &widgetDesigners;
         fps::editor::DataTableEditor dataTableEditor;
         fps::editor::GameplayTagEditor gameplayTagEditor;
+        std::vector<fps::editor::BlackboardEditor> blackboardEditors;
+        std::vector<fps::editor::BehaviorTreeEditor> behaviorTreeEditors;
         std::uint64_t contextEntity = 0;
         bool actorContextRequested = false;
         bool sceneContextRequested = false;
@@ -4447,8 +4482,22 @@ int main() {
                             throw std::runtime_error(
                                 "bot-tuning.fpstable is missing row StarterBot");
                         const auto botConfig = fps::gameplay::botConfigFromTableRow(*botRow);
+                        const auto blackboardSource = renderer.resourceManager().loadText(
+                            fps::resources::ResourceKind::Blackboard, "ai/bot.fpsbb");
+                        if (!blackboardSource)
+                            throw std::runtime_error("starter bot blackboard failed to load: " +
+                                                     blackboardSource.info.diagnostic.describe());
+                        const auto treeSource = renderer.resourceManager().loadText(
+                            fps::resources::ResourceKind::BehaviorTree, "ai/bot-combat.fpsbt");
+                        if (!treeSource)
+                            throw std::runtime_error("starter bot behavior tree failed to load: " +
+                                                     treeSource.info.diagnostic.describe());
+                        auto botBlackboard =
+                            fps::ai::parseBlackboard(blackboardSource.data->contents);
+                        auto botTree = fps::ai::parseBehaviorTree(treeSource.data->contents);
                         candidateBot = std::make_unique<fps::gameplay::Bot>(
-                            botEntities, *candidateNavigation, spawn, botConfig, botWeapon);
+                            botEntities, *candidateNavigation, spawn, botConfig, botWeapon,
+                            std::move(botTree), std::move(botBlackboard));
                     }
                     auto initialFrame =
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
@@ -5864,6 +5913,34 @@ int main() {
                                 ("Widget Blueprint - " + relative.generic_string() +
                                  "###widget-designer-" + relative.generic_string())
                                     .c_str());
+                    } else if (relative.extension() == ".fpsbb") {
+                        auto existing = std::find_if(
+                            blackboardEditors.begin(), blackboardEditors.end(),
+                            [&](const auto &editor) { return editor.relative == relative; });
+                        if (existing == blackboardEditors.end()) {
+                            fps::editor::BlackboardEditor editor;
+                            editor.openFile(absolute, relative);
+                            blackboardEditors.push_back(std::move(editor));
+                        } else {
+                            existing->open = true;
+                            ImGui::SetWindowFocus(("Blackboard - " + relative.generic_string() +
+                                                   "###blackboard-editor")
+                                                      .c_str());
+                        }
+                    } else if (relative.extension() == ".fpsbt") {
+                        auto existing = std::find_if(
+                            behaviorTreeEditors.begin(), behaviorTreeEditors.end(),
+                            [&](const auto &editor) { return editor.relative == relative; });
+                        if (existing == behaviorTreeEditors.end()) {
+                            fps::editor::BehaviorTreeEditor editor;
+                            editor.openFile(absolute, relative);
+                            behaviorTreeEditors.push_back(std::move(editor));
+                        } else {
+                            existing->open = true;
+                            ImGui::SetWindowFocus(("Behavior Tree - " + relative.generic_string() +
+                                                   "###behavior-tree-editor")
+                                                      .c_str());
+                        }
                     } else if (relative.extension() == ".fpstable")
                         dataTableEditor.openFile(absolute, relative);
                     else
@@ -5905,6 +5982,16 @@ int main() {
                 }
             }
             std::erase_if(gameplayEditors, [](const auto &editor) { return !editor.open; });
+            for (auto &editor : blackboardEditors)
+                if (fps::editor::drawBlackboardEditor(editor, status))
+                    reloadEdited(editor.relative);
+            std::erase_if(blackboardEditors, [](const auto &editor) { return !editor.open; });
+            const fps::ai::Blackboard *liveBlackboard = bot ? bot->blackboard() : nullptr;
+            const fps::ai::BehaviorTreeDebugState *liveDebug = bot ? &bot->debug() : nullptr;
+            for (auto &editor : behaviorTreeEditors)
+                if (fps::editor::drawBehaviorTreeEditor(editor, status, liveBlackboard, liveDebug))
+                    reloadEdited(editor.relative);
+            std::erase_if(behaviorTreeEditors, [](const auto &editor) { return !editor.open; });
             if (!widgetDesigners.empty()) {
                 if (!designerMeasureFont) {
                     const auto interPath = assetBrowser.sourcePath(0) / "fonts" / "Inter.ttf";

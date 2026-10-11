@@ -461,8 +461,17 @@ int main(int argc, char **argv) {
         const auto botSettings = gameplay::botConfigFromTableRow(*starterBotRow);
         require(botSettings.reactionSeconds == .35f && botSettings.aimErrorDegrees == 3,
                 "bot reaction and aim tuning must load from project data");
+        const auto botBlackboardSource =
+            resources.loadText(resources::ResourceKind::Blackboard, "ai/bot.fpsbb");
+        const auto botTreeSource =
+            resources.loadText(resources::ResourceKind::BehaviorTree, "ai/bot-combat.fpsbt");
+        require(static_cast<bool>(botBlackboardSource) && static_cast<bool>(botTreeSource),
+                "starter bot blackboard and behavior tree must load through ResourceManager");
+        const auto botBlackboard = ai::parseBlackboard(botBlackboardSource.data->contents);
+        const auto botTree = ai::parseBehaviorTree(botTreeSource.data->contents);
         gameplay::Bot starterBot(botEntities, starterNavigation, botSpawn, botSettings,
-                                 std::get<scene::WeaponComponent>(*botWeaponComponent));
+                                 std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+                                 botBlackboard);
         gameplay::BotFrame botState;
         for (int tick = 0; tick < 300; ++tick)
             botState = starterBot.advance(1.f / 60.f);
@@ -493,7 +502,8 @@ int main(int argc, char **argv) {
                          [](const auto &entity) { return entity.collider.target == 2; });
         centerTarget->transform.position = {-3, .6f, -9.2f};
         gameplay::Bot occludedBot(centerTargetOnly, starterNavigation, {0, 0, -1}, occludedConfig,
-                                  std::get<scene::WeaponComponent>(*botWeaponComponent));
+                                  std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+                                  botBlackboard);
         const auto occludedFrame = occludedBot.advance(1.f / 60.f);
         require(occludedFrame.state == gameplay::BotState::Idle && occludedFrame.target == 0,
                 "bot must not acquire a target through center cover");
@@ -507,7 +517,8 @@ int main(int argc, char **argv) {
             return entity.collider.target != 0 && entity.collider.target != 1;
         });
         gameplay::Bot delayedBot(westTargetOnly, starterNavigation, {-4, 0, -5}, controlledConfig,
-                                 std::get<scene::WeaponComponent>(*botWeaponComponent));
+                                 std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+                                 botBlackboard);
         auto delayedFrame = delayedBot.advance(.25f);
         delayedFrame = delayedBot.advance(.25f);
         require(delayedFrame.target == 1 && delayedFrame.weapon.magazine == 12 &&
@@ -521,9 +532,9 @@ int main(int argc, char **argv) {
 
         controlledConfig.reactionSeconds = 0;
         controlledConfig.aimErrorDegrees = 45;
-        gameplay::Bot inaccurateBot(westTargetOnly, starterNavigation, {-4, 0, -5},
-                                    controlledConfig,
-                                    std::get<scene::WeaponComponent>(*botWeaponComponent));
+        gameplay::Bot inaccurateBot(
+            westTargetOnly, starterNavigation, {-4, 0, -5}, controlledConfig,
+            std::get<scene::WeaponComponent>(*botWeaponComponent), botTree, botBlackboard);
         gameplay::BotFrame inaccurateFrame;
         for (int tick = 0; tick < 12; ++tick)
             inaccurateFrame = inaccurateBot.advance(1.f / 60.f);
@@ -552,7 +563,8 @@ int main(int argc, char **argv) {
         obstacleConfig.aimErrorDegrees = 0;
         obstacleConfig.engageDistance = 2;
         gameplay::Bot obstacleBot(obstacleEntities, obstacleNavigation, {-5, 0, -4}, obstacleConfig,
-                                  std::get<scene::WeaponComponent>(*botWeaponComponent));
+                                  std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+                                  botBlackboard);
         const auto obstacleMovement = obstacleBot.advance(2.f / 60.f);
         require(obstacleMovement.target == 4 &&
                     obstacleMovement.state == gameplay::BotState::Navigate,
