@@ -272,6 +272,36 @@ scene::MovementTuningAsset loadMovementTuning(resources::ResourceManager &resour
     }
 }
 
+bool AIController::startBehaviorTree(const ai::BehaviorTreeAsset &tree,
+                                     const ai::BlackboardAsset &blackboard,
+                                     ai::BehaviorTreeContext context) {
+    try {
+        blackboard_ = std::make_unique<ai::Blackboard>(blackboard);
+        runner_ = std::make_unique<ai::BehaviorTreeRunner>(tree, *blackboard_, std::move(context));
+        emptyDebug_ = {};
+        return true;
+    } catch (const std::exception &) {
+        blackboard_.reset();
+        runner_.reset();
+        return false;
+    }
+}
+
+ai::TaskStatus AIController::tickAi(float deltaSeconds) {
+    if (!runner_)
+        return ai::TaskStatus::Failure;
+    return runner_->tick(deltaSeconds);
+}
+
+void AIController::resetAi() noexcept {
+    if (runner_)
+        runner_->reset();
+}
+
+const ai::BehaviorTreeDebugState &AIController::aiDebug() const noexcept {
+    return runner_ ? runner_->debug() : emptyDebug_;
+}
+
 script::Bindings makeGameplayBindings(const std::shared_ptr<GameplayScriptContext> &context) {
     if (!context)
         throw std::invalid_argument("gameplay script bindings require a context");
@@ -366,6 +396,34 @@ script::Bindings makeGameplayBindings(const std::shared_ptr<GameplayScriptContex
         found->score = static_cast<int>(score);
         return boolValue(true);
     });
+    // AI (issue #78) script nodes.
+    add("SetBlackboardValue", {Type::String, Type::Vec3}, {Type::Boolean},
+        [context, boolValue](const auto &args) {
+            if (!context->aiBlackboard)
+                return boolValue(false);
+            return boolValue(context->aiBlackboard->setVector(std::get<std::string>(args[0]),
+                                                              std::get<core::Vec3>(args[1])));
+        });
+    add("GetBlackboardValue", {Type::String}, {Type::Vec3}, [context](const auto &args) {
+        if (!context->aiBlackboard)
+            return std::vector<script::Value>{core::Vec3{}};
+        return std::vector<script::Value>{
+            context->aiBlackboard->getVector(std::get<std::string>(args[0]))};
+    });
+    add("RunBehaviorTree", {Type::String}, {Type::Boolean}, [context, boolValue](const auto &args) {
+        return boolValue(context->runBehaviorTree &&
+                         context->runBehaviorTree(std::get<std::string>(args[0])));
+    });
+    add("ReportNoise", {Type::Vec3, Type::Float}, {Type::Boolean},
+        [context, boolValue](const auto &args) {
+            if (!context->reportNoise)
+                return boolValue(false);
+            ai::NoiseEvent event;
+            event.location = std::get<core::Vec3>(args[0]);
+            event.loudness = static_cast<float>(std::get<double>(args[1]));
+            context->reportNoise(event);
+            return boolValue(true);
+        });
     return bindings;
 }
 

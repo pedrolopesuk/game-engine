@@ -179,6 +179,10 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Game Mode";
     case ResourceKind::MovementTuning:
         return "Movement Tuning";
+    case ResourceKind::Blackboard:
+        return "Blackboard";
+    case ResourceKind::BehaviorTree:
+        return "Behavior Tree";
     }
     return "Unknown";
 }
@@ -596,6 +600,8 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::Widget            ? extension == ".fpsui"
             : kind == ResourceKind::GameMode          ? extension == ".fpsgamemode"
             : kind == ResourceKind::MovementTuning    ? extension == ".fpsmove"
+            : kind == ResourceKind::Blackboard        ? extension == ".fpsbb"
+            : kind == ResourceKind::BehaviorTree      ? extension == ".fpsbt"
                                                       : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,

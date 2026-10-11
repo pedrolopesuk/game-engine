@@ -1,0 +1,35 @@
+fps-behavior-tree 1
+name "Bot Combat"
+node Selector "Root"
+    node Sequence "Engage"
+        service UpdateTarget "Perceive"
+            tick-interval 0.1
+            key "Target"
+            source-key "TargetLocation"
+            result-key "HasTarget"
+        endnode
+        decorator BlackboardCondition "Has target"
+            key "HasTarget"
+            comparison equals
+            bool-value 1
+        endnode
+        decorator Cooldown "Reaction delay"
+            cooldown 0.35
+        endnode
+        node MoveTo "Close in"
+            key "TargetLocation"
+            acceptance-radius 7
+        endnode
+        node RotateToFace "Aim"
+            key "TargetLocation"
+        endnode
+        node FireWeapon "Fire"
+        endnode
+    endnode
+    node Sequence "Seek"
+        node MoveTo "Approach last seen"
+            key "TargetLocation"
+            acceptance-radius 0.5
+        endnode
+    endnode
+endnode

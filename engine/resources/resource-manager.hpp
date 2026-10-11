@@ -38,7 +38,10 @@ enum class ResourceKind : std::uint8_t {
     Widget,
     // Issue #15: data-driven game modes and character movement tuning.
     GameMode,
-    MovementTuning
+    MovementTuning,
+    // Issue #78: AI behavior trees and blackboards.
+    Blackboard,
+    BehaviorTree
 };
 
 // True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
@@ -48,7 +51,8 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::SoundCue || kind == ResourceKind::DestructionPreset ||
            kind == ResourceKind::ProjectSettings || kind == ResourceKind::Character ||
            kind == ResourceKind::Weapon || kind == ResourceKind::Widget ||
-           kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning;
+           kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning ||
+           kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
