@@ -93,14 +93,20 @@ Material Instance assets, the default lit GGX shading model and Sky Light captur
 
 ### 4. Image-based lighting (Sky Light)
 
-- The sky shader is rendered into a 128² RGBA16F cubemap when the sky/sun settings change (not every
-  frame), then convolved into a 32² irradiance cubemap (or SH9, chosen by test) and a prefiltered
-  specular cubemap (GGX importance sampling, 6 mips mapped to roughness). A 256² split-sum BRDF LUT is
-  generated once at startup.
-- Sky Light data (intensity, recapture on change) is a World Settings field; scene v19.
-- `sg.ReflectionQuality`: Low = irradiance only + flat specular; Medium = 64² prefiltered map;
-  High/Epic = 128² / 256². `r.SkyLight.RealTimeCapture` and `r.ReflectionQuality`-style cvars mirror it.
-- Ground/sky hemispheric ambient stays as the `sg.GlobalIlluminationQuality` Low fallback.
+- Decided in slice 5: the sky is the analytic ADR 0043 gradient, so `engine/renderer/ibl.cpp`
+  prefilters it on the CPU (pure, unit tested) instead of rendering it into a cubemap: a GGX
+  importance-sampled RGBA16F cube whose mips (down to 4 texels) map linearly to roughness, plus a
+  64² RG16F split-sum BRDF table (height-correlated Smith, matching the shader) built once. The
+  cube is rebuilt when the reflected sky or the capture size changes (logged as
+  `sky-reflection-captured`; ~16 ms at 64², ~210 ms at 256² in Release, with a GPU idle wait).
+- The reflected sky follows the Sky Light's source, like its ambient (`scene::reflectionSky`):
+  the World Settings gradient without a Sky Light, tinted by colour x intensity for "captured
+  scene", the light colour above and its lower colour below for "specified colour". No new
+  scene data was needed (scene stays v19).
+- `sg.ReflectionQuality` (`ResolvedQuality::reflectionCaptureSize`): Low/Medium reflections are
+  off (ambient through the BRDF table), High 64², Epic 128², Cinematic 256².
+- Diffuse ambient stays the authored hemispheric Sky Light / World Settings term; diffuse
+  irradiance from captures arrives with the GI milestone (Lumen-class).
 
 ### 5. Import
 

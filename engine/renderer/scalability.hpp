@@ -85,6 +85,9 @@ struct ResolvedQuality {
     float localShadowLightScale = 1;
     float localShadowResolutionScale = 1;
     ReflectionMode reflections = ReflectionMode::SkyOnly;
+    // Reflections: texels per side of the prefiltered sky reflection cube (ADR 0054); a power of
+    // two in 4..1024.
+    unsigned reflectionCaptureSize = 64;
     // Effects: scale of the project's FX pools (tracers, particles, decals, effect lights).
     float effectPoolScale = 1;
     // Textures: imported bitmaps larger than this (per side) upload at a reduced size.

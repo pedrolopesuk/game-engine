@@ -106,6 +106,7 @@ int main() {
                         ladder[i].effectPoolScale >= ladder[i - 1].effectPoolScale &&
                         ladder[i].maxTextureSize >= ladder[i - 1].maxTextureSize &&
                         ladder[i].maxAnisotropy >= ladder[i - 1].maxAnisotropy &&
+                        ladder[i].reflectionCaptureSize >= ladder[i - 1].reflectionCaptureSize &&
                         ladder[i].pcfRadius >= ladder[i - 1].pcfRadius,
                     "quality never decreases from Low to Cinematic");
         }
@@ -134,6 +135,8 @@ int main() {
                             "effect-pool-scale" &&
                         broken([](auto &q) { q.maxTextureSize = 0; }) == "max-texture-size" &&
                         broken([](auto &q) { q.maxAnisotropy = 0; }) == "max-anisotropy" &&
+                        broken([](auto &q) { q.reflectionCaptureSize = 48; }) ==
+                            "reflection-capture-size" &&
                         broken([](auto &q) { q.maxAnisotropy = 6; }) == "max-anisotropy" &&
                         broken([](auto &q) { q.maxAnisotropy = 32; }) == "max-anisotropy" &&
                         broken([](auto &q) { q.reflections = static_cast<ReflectionMode>(9); }) ==

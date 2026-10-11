@@ -36,8 +36,10 @@ linear data slots, white fallbacks) built from `assets/default.fpsmat` plus the 
 Slice 3b done: scene v19 / `.fpsobj` v7 `material` slot, Details > Material picker (plain actors;
 Blueprint instances use the Blueprint's), sample materials. Slice 4 done: normal maps (derivative
 tangent frame, no vertex change), full glTF material import -> `imports/material-*.fpsmat`, Poly
-Haven props on full texture sets. Next: slice 5 (sky capture IBL, BRDF LUT,
-`sg.ReflectionQuality`). Known: the sandbox showcase screenshot shows smeared/ghosted shadow edges
+Haven props on full texture sets. Slice 5 done: CPU-prefiltered GGX sky
+reflection cube + BRDF table (`engine/renderer/ibl.cpp`), Sky Light-driven reflection source,
+`sg.ReflectionQuality` capture sizes 64/128/256. Next: slice 6 (material asset editor with live
+preview; docs). Known: the sandbox showcase screenshot shows smeared/ghosted shadow edges
 and a wider framing already at 24d70c2 (before slice 4); not yet investigated. ADR 0055 belongs to
 the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
 
