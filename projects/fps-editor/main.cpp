@@ -50,6 +50,7 @@
 #include "projects/fps-editor/viewport-icons.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
 #include "projects/fps-editor/widget-designer-ui.hpp"
+#include "projects/fps-editor/workspace-layout.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -3112,6 +3113,15 @@ int main() {
         fps::editor::EditorLayoutSettings layoutSettings;
         const auto layoutPath = editorLayoutFile();
         loadEditorLayout(layoutPath, layoutSettings);
+        const auto workspacePath = layoutPath.parent_path() / "editor-workspaces.txt";
+        fps::editor::WorkspaceSet workspaces = [&] {
+            std::ifstream in(workspacePath);
+            std::stringstream text;
+            text << in.rdbuf();
+            auto loaded = fps::editor::parseWorkspaces(text.str());
+            loaded.layouts[loaded.active] = layoutSettings;
+            return loaded;
+        }();
         const auto blueprintHostPath = blueprintHostFile();
         auto blueprintHost = loadBlueprintHost(blueprintHostPath);
         // Screen rectangle the Blueprint editor occupied last frame (floating window or pane);
@@ -5270,6 +5280,26 @@ int main() {
                 ImGui::TextUnformatted(paused ? "PAUSED" : "PLAYING");
                 ImGui::PopStyleColor();
                 ImGui::PopFont();
+            }
+            // Workspace tabs, right-aligned; each stores its own area layout (ADR 0061).
+            {
+                float tabsWidth = 0;
+                for (const char *name : fps::editor::workspaceNames)
+                    tabsWidth += ImGui::CalcTextSize(name).x + 22 + ui::metric::buttonGap;
+                ImGui::SameLine(
+                    std::max(ImGui::GetCursorPosX() + 24.f, io.DisplaySize.x - tabsWidth - 10.f));
+                ImGui::SetCursorPosY((fps::editor::EditorLayout::toolbarHeight - 22) * .5f);
+                for (std::size_t i = 0; i < fps::editor::workspaceCount; ++i) {
+                    if (i > 0)
+                        ImGui::SameLine(0, ui::metric::buttonGap);
+                    if (ui::workspaceTab(fps::editor::workspaceNames[i], i == workspaces.active) &&
+                        i != workspaces.active) {
+                        layoutSettings = workspaces.switchTo(i, layoutSettings);
+                        saveEditorLayout(layoutPath, layoutSettings);
+                        std::ofstream out(workspacePath, std::ios::trunc);
+                        out << fps::editor::serializeWorkspaces(workspaces);
+                    }
+                }
             }
             ui::panelEdges(false, false, true, false);
             ImGui::End();

@@ -99,3 +99,7 @@ window (panel, popup, docked or floating editor) is hovered and no UI widget is 
 Preset/Character/Weapon/Game Mode/Movement, Data Table, Tags, Video Settings) uses the same OS-window
 host and Save/Discard/Cancel prompt (`assetEditorForExtension`). Input actions, script graphs and
 animation graphs have no editor window yet; Behavior Tree/Blackboard editors do not exist.
+
+## Studio design system (ADR 0061)
+
+`studio-theme.hpp` holds palette (dark default, light variant), metrics and contrast helpers; `editor-style.hpp` maps them to ImGui. `workspace-layout.hpp` persists one layout per workspace tab (`editor-workspaces.txt`, version 1). Pending: area headers/editor-type switchers, split/join, Details icon tab strip, Lucide icons, 13 px body font.

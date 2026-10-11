@@ -5,6 +5,7 @@
 // main.cpp composes. Colors and metrics live here only; panels never hard-code their own.
 
 #include "projects/fps-editor/drag-field-input.hpp"
+#include "projects/fps-editor/studio-theme.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -18,29 +19,33 @@
 namespace fps::editor::ui {
 
 namespace color {
-// Neutral dark surfaces, darkest to lightest.
-constexpr ImU32 field = IM_COL32(15, 15, 15, 255);
-constexpr ImU32 background = IM_COL32(21, 21, 21, 255);
-constexpr ImU32 panel = IM_COL32(32, 32, 32, 255);
-constexpr ImU32 panelRaised = IM_COL32(40, 40, 40, 255);
-constexpr ImU32 border = IM_COL32(9, 9, 9, 255);
-constexpr ImU32 separator = IM_COL32(46, 46, 46, 255);
+// Studio palette (studio-theme.hpp tokens), surfaces from the gap between areas to raised fields.
+constexpr auto kDark = studio::dark();
+constexpr ImU32 field = studio::pack(kDark.fieldText);
+constexpr ImU32 background = studio::pack(kDark.header);
+constexpr ImU32 panel = studio::pack(kDark.area);
+constexpr ImU32 panelRaised = studio::pack(kDark.toolRow);
+constexpr ImU32 border = studio::pack(kDark.windowGap);
+constexpr ImU32 separator = studio::pack(kDark.outline);
 // Title bar, menu bar and toolbars share one surface so the top reads as a single band.
 constexpr ImU32 toolbar = background;
-constexpr ImU32 icon = IM_COL32(196, 196, 196, 255);
+constexpr ImU32 icon = studio::pack(kDark.textSecondary);
 // Interaction states.
-constexpr ImU32 hover = IM_COL32(52, 52, 52, 255);
-constexpr ImU32 pressed = IM_COL32(64, 64, 64, 255);
-constexpr ImU32 active = IM_COL32(58, 58, 58, 255);
-constexpr ImU32 selected = IM_COL32(38, 66, 104, 255);
-constexpr ImU32 selectedHover = IM_COL32(38, 76, 130, 255);
+constexpr ImU32 hover = studio::pack(kDark.hover);
+constexpr ImU32 pressed = studio::pack(kDark.pressed);
+constexpr ImU32 active = studio::pack(kDark.fieldNumber);
+constexpr ImU32 selected = studio::pack(kDark.selection);
+constexpr ImU32 selectedHover = studio::pack(kDark.accent);
 // Text hierarchy.
-constexpr ImU32 textPrimary = IM_COL32(222, 222, 222, 255);
-constexpr ImU32 textSecondary = IM_COL32(168, 168, 168, 255);
-constexpr ImU32 textTertiary = IM_COL32(120, 120, 120, 255);
-constexpr ImU32 textDisabled = IM_COL32(82, 82, 82, 255);
+constexpr ImU32 textPrimary = studio::pack(kDark.text);
+constexpr ImU32 textSecondary = studio::pack(kDark.textSecondary);
+constexpr ImU32 textTertiary = studio::pack(kDark.textDisabled);
+constexpr ImU32 textDisabled = IM_COL32(110, 110, 110, 255);
+// Active object highlight (outliner / viewport outline).
+constexpr ImU32 activeObject = studio::pack(kDark.activeObject);
+constexpr ImU32 selectedObject = studio::pack(kDark.selectedObject);
 // Semantic colors; used only for state, never for decoration.
-constexpr ImU32 accent = IM_COL32(69, 137, 255, 255);
+constexpr ImU32 accent = studio::pack(kDark.accent);
 constexpr ImU32 success = IM_COL32(74, 190, 110, 255);
 constexpr ImU32 warning = IM_COL32(241, 194, 27, 255);
 constexpr ImU32 error = IM_COL32(250, 77, 86, 255);
@@ -67,7 +72,7 @@ constexpr float dockTab = 32;
 constexpr float buttonGap = 2;
 constexpr float groupGap = 10;
 // Soft corner radius for controls; panels and docked windows stay square.
-constexpr float rounding = 3;
+constexpr float rounding = studio::metrics::fieldRounding;
 } // namespace metric
 
 struct Fonts {
@@ -145,7 +150,7 @@ inline void applyTheme() {
     style.WindowRounding = 0;
     style.ChildRounding = 0;
     style.FrameRounding = metric::rounding;
-    style.PopupRounding = 4;
+    style.PopupRounding = studio::metrics::panelRounding;
     style.ScrollbarRounding = 4;
     style.GrabRounding = 2;
     style.TabRounding = metric::rounding;
@@ -159,13 +164,13 @@ inline void applyTheme() {
     colors[ImGuiCol_TextDisabled] = vec(color::textTertiary);
     colors[ImGuiCol_WindowBg] = vec(color::panel);
     colors[ImGuiCol_ChildBg] = {0, 0, 0, 0};
-    colors[ImGuiCol_PopupBg] = vec(IM_COL32(28, 28, 28, 255));
+    colors[ImGuiCol_PopupBg] = vec(IM_COL32(36, 36, 36, 255));
     colors[ImGuiCol_MenuBarBg] = vec(color::background);
     colors[ImGuiCol_Border] = vec(color::border);
     colors[ImGuiCol_BorderShadow] = {0, 0, 0, 0};
     colors[ImGuiCol_FrameBg] = vec(color::field);
-    colors[ImGuiCol_FrameBgHovered] = vec(IM_COL32(24, 24, 24, 255));
-    colors[ImGuiCol_FrameBgActive] = vec(IM_COL32(28, 28, 28, 255));
+    colors[ImGuiCol_FrameBgHovered] = vec(IM_COL32(74, 74, 74, 255));
+    colors[ImGuiCol_FrameBgActive] = vec(IM_COL32(84, 84, 84, 255));
     colors[ImGuiCol_TitleBg] = vec(color::background);
     colors[ImGuiCol_TitleBgActive] = vec(color::background);
     colors[ImGuiCol_TitleBgCollapsed] = vec(color::background);
@@ -865,6 +870,22 @@ inline bool dockTab(const char *label, bool selected, bool emphasized) {
     const ImU32 text =
         selected || emphasized || hovered ? color::textPrimary : color::textSecondary;
     draw->AddText({origin.x + 14, origin.y + (size.y - textSize.y) * .5f - 1}, text, label);
+    return clicked;
+}
+
+// Workspace tab: compact rounded pill; the active one carries the raised field fill.
+inline bool workspaceTab(const char *label, bool selected) {
+    const ImVec2 textSize = ImGui::CalcTextSize(label);
+    const ImVec2 size{textSize.x + 22, 22};
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton(label, size);
+    const bool hovered = ImGui::IsItemHovered();
+    auto *draw = ImGui::GetWindowDrawList();
+    if (selected || hovered)
+        draw->AddRectFilled(origin, {origin.x + size.x, origin.y + size.y},
+                            selected ? color::active : color::hover, metric::rounding);
+    draw->AddText({origin.x + 11, origin.y + (size.y - textSize.y) * .5f},
+                  selected || hovered ? color::textPrimary : color::textSecondary, label);
     return clicked;
 }
 
