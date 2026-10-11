@@ -4,6 +4,7 @@
 // primitives (tool buttons, panel headers, sections, property rows, dock tabs, status items) that
 // main.cpp composes. Colors and metrics live here only; panels never hard-code their own.
 
+#include "projects/fps-editor/details-categories.hpp"
 #include "projects/fps-editor/drag-field-input.hpp"
 #include "projects/fps-editor/lucide-icons.hpp"
 #include "projects/fps-editor/studio-theme.hpp"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <numbers>
 #include <string>
+#include <string_view>
 
 namespace fps::editor::ui {
 
@@ -834,8 +836,19 @@ inline void panelHeader(const char *title, const char *meta, float topInset = 0)
         {position.x + ImGui::GetStyle().WindowPadding.x, position.y + metric::panelHeader + 8});
 }
 
+struct DetailFilter {
+    int category = DetailAll;
+    bool enabled = false; // only while the Details panel shows a scene (not a Blueprint)
+};
+inline DetailFilter &detailFilter() {
+    static DetailFilter filter;
+    return filter;
+}
+
 // Full-bleed collapsible category header (Transform, Rendering, ...). State persists per id.
 inline bool section(const char *label, bool defaultOpen = true) {
+    if (detailFilter().enabled && !sectionVisible(detailFilter().category, sectionCategory(label)))
+        return false;
     bool *open = ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID(label), defaultOpen);
     const auto &style = ImGui::GetStyle();
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
@@ -864,9 +877,44 @@ inline bool section(const char *label, bool defaultOpen = true) {
     draw->AddText(fonts().strong, fonts().strong->FontSize,
                   {left + 28, middle - fonts().strong->FontSize * .5f - 1},
                   tone(color::textPrimary), label);
+    // Right-side grip: a 2 x 4 dot matrix.
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 4; ++col)
+            draw->AddRectFilled({right - 38 + col * 4.f, middle - 3 + row * 4.f},
+                                {right - 36 + col * 4.f, middle - 1 + row * 4.f},
+                                tone(color::textTertiary));
     if (*open)
         ImGui::Dummy({0, 2}); // breathing room between an open header and its first row
     return *open;
+}
+
+// Vertical icon tab strip along the left of the Details panel. Draws at `origin` (screen) for
+// `height` px and updates the active category.
+inline void detailTabStrip(ImVec2 origin, float height) {
+    struct Tab {
+        Icon icon;
+        const char *tooltip;
+    };
+    static constexpr Tab tabs[DetailCount] = {
+        {Icon::Layers, "All"},       {Icon::Cube, "Object"},    {Icon::Palette, "Render"},
+        {Icon::Activity, "Physics"}, {Icon::Mountain, "World"}, {Icon::Workflow, "Gameplay"}};
+    auto *draw = ImGui::GetWindowDrawList();
+    const float width = studio::metrics::tabStripWidth;
+    draw->AddRectFilled(origin, {origin.x + width, origin.y + height}, color::background);
+    draw->AddRectFilled({origin.x + width - 1, origin.y}, {origin.x + width, origin.y + height},
+                        color::border);
+    ImGui::PushID("detail-tabs");
+    for (int i = 0; i < DetailCount; ++i) {
+        ImGui::SetCursorScreenPos({origin.x + 2, origin.y + 4 + i * (width - 2)});
+        if (toolButton({.id = tabs[i].tooltip,
+                        .icon = tabs[i].icon,
+                        .tooltip = tabs[i].tooltip,
+                        .active = detailFilter().category == i,
+                        .size = {width - 4, width - 4},
+                        .activeFill = color::active}))
+            detailFilter().category = i;
+    }
+    ImGui::PopID();
 }
 
 // Left-aligned property name in the label column; the next item fills the value column.
@@ -951,9 +999,25 @@ bool numericField(const char *id, ImGuiDataType type, T *value, T resetValue, fl
     // Typing needs the real format to parse; only an idle mixed field shows the placeholder.
     const char *shown = mixed && ImGui::GetActiveID() != item ? mixedValueText : format;
     const T before = *value;
+    // Number fields use the raised field fill with a centred value (Studio design system).
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, color::vec(studio::pack(color::kDark.fieldNumber)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, color::vec(studio::pack(color::kDark.hover)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, color::vec(studio::pack(color::kDark.pressed)));
     bool changed = ImGui::DragScalar(id, type, value, effective, bounded ? &minimum : nullptr,
                                      bounded ? &maximum : nullptr, shown,
                                      flags | ImGuiSliderFlags_NoSpeedTweaks);
+    ImGui::PopStyleColor(3);
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) {
+        // Step arrows appear on hover at both ends of the field.
+        const ImVec2 lo = ImGui::GetItemRectMin();
+        const ImVec2 hi = ImGui::GetItemRectMax();
+        const float cy = (lo.y + hi.y) * .5f;
+        auto *arrows = ImGui::GetWindowDrawList();
+        arrows->AddTriangleFilled({lo.x + 9, cy - 4}, {lo.x + 9, cy + 4}, {lo.x + 4, cy},
+                                  color::textSecondary);
+        arrows->AddTriangleFilled({hi.x - 9, cy - 4}, {hi.x - 9, cy + 4}, {hi.x - 4, cy},
+                                  color::textSecondary);
+    }
     if (dragFieldResetRequested(dragFieldInput().alt,
                                 ImGui::IsItemHovered() &&
                                     ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {

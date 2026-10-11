@@ -1,3 +1,4 @@
+#include "projects/fps-editor/details-categories.hpp"
 #include "projects/fps-editor/studio-theme.hpp"
 #include "projects/fps-editor/workspace-layout.hpp"
 
@@ -55,4 +56,14 @@ int main() {
     auto bad = serializeWorkspaces(set);
     bad.replace(bad.find('\n') + 1, 3, "-5 ");
     CHECK(parseWorkspaces(bad).active == 0);
+
+    using namespace fps::editor::ui;
+    CHECK(sectionCategory("World Settings  /  Lighting") == DetailWorld);
+    CHECK(sectionCategory("Transform") == DetailObject);
+    CHECK(sectionCategory("Collision") == DetailPhysics);
+    CHECK(sectionCategory("Rendering") == DetailRender);
+    CHECK(sectionCategory("Gameplay") == DetailGameplay);
+    CHECK(sectionVisible(DetailAll, DetailPhysics));
+    CHECK(sectionVisible(DetailPhysics, DetailPhysics) &&
+          !sectionVisible(DetailPhysics, DetailObject));
 }

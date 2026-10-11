@@ -6258,9 +6258,21 @@ int main() {
             // The property list spans the panel edge to edge so section headers and the scrollbar
             // sit flush with the panel, and everything is clipped to the scroll region.
             // Inset by the 1 px left seam: child windows paint over their parent's edges.
-            ImGui::SetCursorPosX(1);
+            const auto *activeDocument = documentHost.active();
+            ui::detailFilter().enabled =
+                !activeDocument || activeDocument->kind == fps::editor::AssetEditorKind::Scene;
+            const float tabStripWidth =
+                ui::detailFilter().enabled ? fps::editor::studio::metrics::tabStripWidth : 0;
+            if (tabStripWidth > 0) {
+                const ImVec2 stripOrigin = ImGui::GetCursorScreenPos();
+                ui::detailTabStrip({inspectorPosition.x, stripOrigin.y},
+                                   inspectorPosition.y + ImGui::GetWindowHeight() - stripOrigin.y);
+                ImGui::SetCursorScreenPos(stripOrigin);
+            }
+            ImGui::SetCursorPosX(1 + tabStripWidth);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {9, 0});
-            ImGui::BeginChild("Inspector Properties", {ImGui::GetWindowWidth() - 1, 0},
+            ImGui::BeginChild("Inspector Properties",
+                              {ImGui::GetWindowWidth() - 1 - tabStripWidth, 0},
                               ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::PopStyleVar();
             ImGui::BeginDisabled(playing);
