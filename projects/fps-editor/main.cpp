@@ -1847,13 +1847,13 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     if (ui::toolButton({.id = "add-folder",
                         .icon = ui::Icon::NewFolder,
                         .tooltip = "Link a source folder",
-                        .size = {28, 28}}))
+                        .size = {22, 22}}))
         SDL_ShowOpenFolderDialog(folderDialogCallback, &folderDialog, native, nullptr, false);
     ImGui::SameLine();
     if (ui::toolButton({.id = "refresh-assets",
                         .icon = ui::Icon::Reload,
                         .tooltip = "Refresh asset list",
-                        .size = {28, 28}})) {
+                        .size = {22, 22}})) {
         batch.reset();
         browser.refresh();
         status = browser.scanError().empty() ? "Asset list refreshed" : browser.scanError();
@@ -1862,19 +1862,19 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         log.flush();
     }
     ImGui::SameLine();
-    if (ImGui::Button(batch ? "Cancel Validation" : "Validate All", {0, 28})) {
+    if (ImGui::Button(batch ? "Cancel Validation" : "Validate All", {0, 22})) {
         if (batch)
             batch.reset();
         else
             batch = 0;
     }
     ImGui::SameLine();
-    if (ImGui::Button("New Blueprint", {0, 28}))
+    if (ImGui::Button("New Blueprint", {0, 22}))
         createBlueprintRequested = true;
     ImGui::SameLine();
     // ADR 0048: data-driven gameplay content is created here and edited in Details-style forms.
     ImGui::BeginDisabled(selectedSource != 0);
-    if (ImGui::Button("Create", {0, 28}))
+    if (ImGui::Button("Create", {0, 22}))
         ImGui::OpenPopup("create-gameplay-asset");
     ImGui::EndDisabled();
     if (ImGui::BeginPopup("create-gameplay-asset")) {
@@ -1944,7 +1944,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(selectedSource != 0);
-    if (ImGui::Button("New Folder", {0, 28}))
+    if (ImGui::Button("New Folder", {0, 22}))
         requestFolderDialog(1, selectedFolder, {});
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -1981,7 +1981,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
     // Breadcrumb: each segment is a link back up the hierarchy.
     {
         const auto crumb = [&](const char *id, const std::string &label, bool current) {
-            const ImVec2 size{ImGui::CalcTextSize(label.c_str()).x + 12, 28};
+            const ImVec2 size{ImGui::CalcTextSize(label.c_str()).x + 12, 22};
             const ImVec2 at = ImGui::GetCursorScreenPos();
             const bool clicked = ImGui::InvisibleButton(id, size);
             const bool hovered = ImGui::IsItemHovered();
@@ -2638,22 +2638,22 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         }
         ImGui::Dummy({0, 6});
         if (found->source == 0 && found->type == "Data Table" &&
-            ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 28}))
+            ImGui::Button("Edit Data Table", {ImGui::GetContentRegionAvail().x, 22}))
             editDataPath = found->relativePath;
         if (found->source == 0 && found->type == "Widget Blueprint" &&
-            ImGui::Button("Open in UI Designer", {ImGui::GetContentRegionAvail().x, 28}))
+            ImGui::Button("Open in UI Designer", {ImGui::GetContentRegionAvail().x, 22}))
             editDataPath = found->relativePath;
         if (found->source == 0 && found->type == "Gameplay Tags" &&
-            ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 28}))
+            ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 22}))
             editDataPath = found->relativePath;
         ImGui::BeginDisabled(batch.has_value());
-        if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
+        if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 22}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
         if (found->source == 0 &&
             (found->type == "Image" || found->type == "3D Model" || found->type == "Game Object" ||
              found->type == "Audio" || found->type == "Navigation" || found->type == "Data Table" ||
              found->type == "Visual Script Graph" || found->type == "Animation Graph") &&
-            ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 28})) {
+            ImGui::Button("Reload Resource", {ImGui::GetContentRegionAvail().x, 22})) {
             const auto index = static_cast<std::size_t>(found - browser.entries().begin());
             browser.reload(index);
             const auto &reloaded = browser.entries()[index];
@@ -2669,9 +2669,9 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             const auto assetIndex = static_cast<std::size_t>(found - browser.entries().begin());
             ImGui::BeginDisabled(found->status == fps::editor::AssetStatus::Missing ||
                                  found->status == fps::editor::AssetStatus::Failed);
-            if (ImGui::Button("Open Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
+            if (ImGui::Button("Open Blueprint", {ImGui::GetContentRegionAvail().x, 22}))
                 openBlueprintPath = found->relativePath;
-            if (ImGui::Button("Instantiate in Scene", {ImGui::GetContentRegionAvail().x, 28}))
+            if (ImGui::Button("Instantiate in Scene", {ImGui::GetContentRegionAvail().x, 22}))
                 instantiateBlueprintPath = found->relativePath;
             ImGui::EndDisabled();
             if (found->status == fps::editor::AssetStatus::Unchecked)
@@ -3044,8 +3044,11 @@ int main() {
         io.ConfigViewportsNoDecoration = false;
         io.ConfigDockingTransparentPayload = false;
         fps::editor::ui::loadFonts(
-            io, std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
-                    "Fonts");
+            io,
+            std::filesystem::path{SDL_getenv("WINDIR") ? SDL_getenv("WINDIR") : "C:/Windows"} /
+                "Fonts",
+            fps::platform::executableDirectory() / "starter-project" / "assets" / "fonts" /
+                "Inter.ttf");
         fps::editor::ui::applyTheme();
         // Inter, the game UI font, for the UI Designer's preview text (ADR 0055).
         ImFont *designerPreviewFont = nullptr;
@@ -5371,7 +5374,7 @@ int main() {
                                     ImGuiCond_Always);
             ImGui::SetNextWindowSize({layout.viewportToolbar.width, layout.viewportToolbar.height},
                                      ImGuiCond_Always);
-            constexpr float viewportButton = 28;
+            constexpr float viewportButton = 22;
             const float viewportBarPad =
                 (fps::editor::EditorLayout::viewportToolbarHeight - viewportButton) * .5f;
             // One frame padding sizes every item in the row to the button height, so text,
@@ -8261,7 +8264,7 @@ int main() {
                                            blueprintErrors.front().message.c_str());
                         ImGui::PopStyleColor();
                     }
-                    if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 28}))
+                    if (ImGui::Button("Save Blueprint", {ImGui::GetContentRegionAvail().x, 22}))
                         saveBlueprint();
                     ImGui::PopID();
                 }
@@ -8371,7 +8374,7 @@ int main() {
                      .icon =
                          layoutSettings.dockExpanded ? ui::Icon::ChevronDown : ui::Icon::ChevronUp,
                      .tooltip = layoutSettings.dockExpanded ? "Collapse dock" : "Expand dock",
-                     .size = {28, 28},
+                     .size = {22, 22},
                      .iconColor = ui::color::textSecondary})) {
                 layoutSettings.dockExpanded = !layoutSettings.dockExpanded;
                 if (!layoutSettings.dockExpanded)
@@ -8524,7 +8527,7 @@ int main() {
                 const float timingWidth = 120;
                 // Snap controls: same 28 px toggle and 54 px step field as the former toolbar
                 // group, vertically centered in the footer, left of the frame timing.
-                constexpr float snapButton = 28;
+                constexpr float snapButton = 22;
                 constexpr float snapFieldWidth = 54;
                 // Surface Snap toggle (ADR 0041) sits right after the grid snap step field.
                 const float snapGroupWidth = snapButton + 4 + snapFieldWidth + 4 + snapButton;

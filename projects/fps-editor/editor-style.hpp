@@ -60,15 +60,15 @@ inline ImVec4 vec(ImU32 value) {
 } // namespace color
 
 namespace metric {
-constexpr float fontSize = 15;
-constexpr float smallFontSize = 13;
-constexpr float iconSize = 16;
-constexpr float toolButton = 32;
-constexpr float railButton = 34;
+constexpr float fontSize = studio::metrics::fontPixels;
+constexpr float smallFontSize = studio::metrics::smallFontPixels;
+constexpr float iconSize = 14;
+constexpr float toolButton = 26;
+constexpr float railButton = 28;
 // Matches EditorLayout::viewportToolbarHeight so panel headers line up with the viewport bar.
-constexpr float panelHeader = 34;
-constexpr float sectionHeader = 28;
-constexpr float dockTab = 32;
+constexpr float panelHeader = 28;
+constexpr float sectionHeader = 22;
+constexpr float dockTab = 26;
 constexpr float buttonGap = 2;
 constexpr float groupGap = 10;
 // Soft corner radius for controls; panels and docked windows stay square.
@@ -90,7 +90,8 @@ inline Fonts &fonts() {
 
 // Uses the installed Windows UI family (Segoe UI) without redistributing a font asset; falls back
 // to the embedded ImGui font for every role when it is missing.
-inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory) {
+inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory,
+                      const std::filesystem::path &bodyFont = {}) {
     auto &result = fonts();
     const auto load = [&](const char *file, float size) -> ImFont * {
         const auto path = fontDirectory / file;
@@ -109,7 +110,13 @@ inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory) {
             result.icons = io.Fonts->AddFontFromFileTTF(path.string().c_str(), metric::iconSize,
                                                         nullptr, iconRange);
     }
-    result.regular = load("segoeui.ttf", metric::fontSize);
+    // Body text is Inter when shipped beside the editor (compact 13 px), else Segoe UI.
+    const bool hasBody = !bodyFont.empty() && std::filesystem::exists(bodyFont);
+    ImFontConfig bodyConfig;
+    bodyConfig.GlyphOffset.y = 0;
+    result.regular = hasBody ? io.Fonts->AddFontFromFileTTF(bodyFont.string().c_str(),
+                                                            metric::fontSize, &bodyConfig)
+                             : load("segoeui.ttf", metric::fontSize);
     if (!result.regular) {
         ImFontConfig config;
         config.SizePixels = metric::fontSize;
@@ -122,7 +129,9 @@ inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory) {
     // The icon font is loaded first; text must not default to it.
     io.FontDefault = result.regular;
     result.strong = load("seguisb.ttf", metric::fontSize);
-    result.caption = load("segoeui.ttf", metric::smallFontSize);
+    result.caption = hasBody ? io.Fonts->AddFontFromFileTTF(bodyFont.string().c_str(),
+                                                            metric::smallFontSize, &bodyConfig)
+                             : load("segoeui.ttf", metric::smallFontSize);
     if (!result.strong)
         result.strong = result.regular;
     if (!result.caption)
@@ -132,14 +141,14 @@ inline void loadFonts(ImGuiIO &io, const std::filesystem::path &fontDirectory) {
 inline void applyTheme() {
     ImGui::StyleColorsDark();
     auto &style = ImGui::GetStyle();
-    style.WindowPadding = {10, 8};
+    style.WindowPadding = {8, 6};
     // Chrome rows are thinner than ImGui's 32 px default minimum; keep them at layout height.
     style.WindowMinSize = {1, 1};
-    style.FramePadding = {8, 5};
+    style.FramePadding = {6, 3};
     style.CellPadding = {6, 3};
-    style.ItemSpacing = {8, 6};
+    style.ItemSpacing = {6, 3};
     style.ItemInnerSpacing = {6, 4};
-    style.IndentSpacing = 16;
+    style.IndentSpacing = 14;
     style.ScrollbarSize = 10;
     style.GrabMinSize = 10;
     // Panels have no ImGui borders; the editor draws one shared 1 px separator per seam.

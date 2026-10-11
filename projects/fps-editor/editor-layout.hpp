@@ -24,13 +24,13 @@ struct EditorLayoutSettings {
 
 struct EditorLayout {
     static constexpr float menuHeight = 0; // the menu bar is the native window menu
-    static constexpr float toolbarHeight = 40;
-    static constexpr float viewportToolbarHeight = 34;
-    static constexpr float toolRailWidth = 44;
+    static constexpr float toolbarHeight = 34;
+    static constexpr float viewportToolbarHeight = 28;
+    static constexpr float toolRailWidth = 36;
     // Matches the viewport toolbar so the footer can host the 28 px snap controls.
-    static constexpr float statusHeight = 34;
-    static constexpr float collapsedDockHeight = 32;
-    static constexpr float splitterSize = 5;
+    static constexpr float statusHeight = 26;
+    static constexpr float collapsedDockHeight = 26;
+    static constexpr float splitterSize = 4;
 
     EditorRect menu;
     EditorRect toolbar;
