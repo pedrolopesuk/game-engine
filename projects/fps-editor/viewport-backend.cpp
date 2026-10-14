@@ -144,6 +144,12 @@ struct ViewportBackend::Callbacks {
             config.height = std::max(1, round(viewport->Size.y));
             config.showOnCreate = false;
             entry->window = self->window_.createWindow(config);
+            // Popups/tooltips (ImGuiViewportFlags_NoFocusOnClick) must never take keyboard focus:
+            // hovering or clicking a combo dropdown would otherwise deactivate its editor window
+            // and the title bar would flicker between active and inactive.
+            entry->focusable = (viewport->Flags & ImGuiViewportFlags_NoFocusOnClick) == 0;
+            if (!entry->focusable)
+                self->window_.setWindowFocusable(entry->window, false);
             viewport->PlatformHandle =
                 reinterpret_cast<void *>(static_cast<std::uintptr_t>(entry->window));
             ++self->secondaryCount_;
@@ -219,6 +225,14 @@ struct ViewportBackend::Callbacks {
         if (transparent != entry->transparent) {
             entry->transparent = transparent;
             activeBackend->window_.setWindowInputTransparent(entry->window, transparent);
+        }
+        // ImGui may flag a viewport NoFocusOnClick after creation (e.g. a combo popup that just
+        // became its own platform window); keep the OS focusable state in sync so it never steals
+        // activation from the window that owns the dropdown.
+        const bool focusable = (viewport->Flags & ImGuiViewportFlags_NoFocusOnClick) == 0;
+        if (focusable != entry->focusable) {
+            entry->focusable = focusable;
+            activeBackend->window_.setWindowFocusable(entry->window, focusable);
         }
     }
     static float getWindowDpiScale(ImGuiViewport *viewport) {

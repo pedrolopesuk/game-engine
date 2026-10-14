@@ -158,6 +158,7 @@ struct Bot::Impl {
     BotConfig config;
     ai::BlackboardAsset blackboardAsset;
     ai::BehaviorTreeAsset treeAsset;
+    std::string treeAssetPath;
     ai::PerceptionSettings perception;
     const navigation::NavigationSystem &navigation;
     physics::World world;
@@ -180,10 +181,10 @@ struct Bot::Impl {
 
     Impl(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
-         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboardAsset)
+         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboardAsset, std::string treeAssetPath)
         : config(config), blackboardAsset(std::move(blackboardAsset)),
-          perception(perceptionSettings(config)), navigation(navigation),
-          world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
+          treeAssetPath(std::move(treeAssetPath)), perception(perceptionSettings(config)),
+          navigation(navigation), world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
           combat(weapon, targetStates(entities)) {
         validate(config);
         if (!finite(spawn))
@@ -203,8 +204,8 @@ struct Bot::Impl {
         seedBlackboard();
         perceptionComponent = std::make_unique<ai::PerceptionComponent>(perception);
         perceptionComponent->setTeam(0);
-        runner =
-            std::make_unique<ai::BehaviorTreeRunner>(std::move(tree), *blackboard, makeContext());
+        runner = std::make_unique<ai::BehaviorTreeRunner>(std::move(tree), *blackboard,
+                                                          makeContext(), treeAssetPath);
     }
 
     void seedBlackboard() {
@@ -416,7 +417,8 @@ struct Bot::Impl {
         seedBlackboard();
         perceptionComponent = std::make_unique<ai::PerceptionComponent>(perception);
         perceptionComponent->setTeam(0);
-        runner = std::make_unique<ai::BehaviorTreeRunner>(treeAsset, *blackboard, makeContext());
+        runner = std::make_unique<ai::BehaviorTreeRunner>(treeAsset, *blackboard, makeContext(),
+                                                          treeAssetPath);
         currentTarget = 0;
         lastSeen = {};
         facing = {0, 0, -1};
@@ -431,9 +433,10 @@ struct Bot::Impl {
 
 Bot::Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
-         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard) {
+         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard,
+         std::string behaviorTreeAssetPath) {
     impl = std::make_unique<Impl>(entities, navigation, spawn, config, weapon, std::move(tree),
-                                  std::move(blackboard));
+                                  std::move(blackboard), std::move(behaviorTreeAssetPath));
 }
 Bot::~Bot() = default;
 BotFrame Bot::advance(float seconds) {

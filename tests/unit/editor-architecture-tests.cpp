@@ -13,6 +13,11 @@ int main() {
     assert(commands.find(fps::editor::MenuAssetSearch));
     assert(commands.find(fps::editor::MenuAssetShowReferences));
     assert(commands.find(fps::editor::MenuAssetRenameMove));
+    assert(commands.find(fps::editor::MenuProjectSettings));
+    assert(commands.find(fps::editor::MenuProjectSettings)->category == "Settings");
+    assert(commands.find(fps::editor::MenuBehaviorTreeDebugger));
+    assert(commands.find(fps::editor::MenuBehaviorTreeDebugger)->category == "Tools");
+    assert(commands.search("project settings").size() == 1);
     bool duplicateRejected = false;
     try {
         commands.add({fps::editor::MenuSaveScene, "Duplicate", {}});

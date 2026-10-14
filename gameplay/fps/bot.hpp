@@ -44,7 +44,8 @@ class Bot {
   public:
     Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
-        ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard);
+        ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard,
+        std::string behaviorTreeAssetPath = {});
     ~Bot();
     Bot(const Bot &) = delete;
     Bot &operator=(const Bot &) = delete;

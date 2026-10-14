@@ -2763,6 +2763,12 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
         if (found->source == 0 && found->type == "Gameplay Tags" &&
             ImGui::Button("Edit Gameplay Tags", {ImGui::GetContentRegionAvail().x, 28}))
             editDataPath = found->relativePath;
+        if (found->source == 0 && found->type == "Project Settings" &&
+            ImGui::Button("Edit Project Settings", {ImGui::GetContentRegionAvail().x, 28}))
+            editDataPath = found->relativePath;
+        if (found->source == 0 && found->type == "Behavior Tree" &&
+            ImGui::Button("Edit Behavior Tree", {ImGui::GetContentRegionAvail().x, 28}))
+            editDataPath = found->relativePath;
         ImGui::BeginDisabled(batch.has_value());
         if (ImGui::Button("Validate", {ImGui::GetContentRegionAvail().x, 28}))
             validate(static_cast<std::size_t>(found - browser.entries().begin()));
@@ -3348,7 +3354,7 @@ int main() {
             log.flush();
         };
         // ADR 0051: the Point/Spot shadow budget comes from project.fpssettings (Lighting).
-        const auto applyProjectLightingSettings = [&] {
+        const auto applyProjectLightingSettings = [&](const fps::scene::Scene &activeScene) {
             std::vector<std::string> settingsDiagnostics;
             const auto lighting =
                 fps::gameplay::loadProjectSettings(renderer.resourceManager(), settingsDiagnostics);
@@ -3357,10 +3363,8 @@ int main() {
             renderer.setShadowSettings({static_cast<std::uint32_t>(lighting.maxShadowedLights),
                                         static_cast<std::uint32_t>(lighting.shadowResolution),
                                         static_cast<std::uint32_t>(lighting.shadowLayers)});
-            auto method = lighting.antiAliasingMethod;
-            if (lighting.antiAliasingMethodMigrated && scene.legacyAntiAliasing())
-                method = *scene.legacyAntiAliasing() ? fps::scene::ProjectAntiAliasingMethod::Fxaa
-                                                     : fps::scene::ProjectAntiAliasingMethod::None;
+            const auto method = fps::scene::effectiveProjectAntiAliasingMethod(
+                lighting, activeScene.legacyAntiAliasing());
             renderer.setAntiAliasingMethod(method == fps::scene::ProjectAntiAliasingMethod::None
                                                ? fps::renderer::AntiAliasingMethod::Off
                                                : fps::renderer::AntiAliasingMethod::Fxaa);
@@ -3374,7 +3378,6 @@ int main() {
             candidateCollections->load();
             // Validate both roots before switching the active document/project state.
             renderer.setAssetRoot(candidateAssets);
-            applyProjectLightingSettings();
             assetBrowser.setProjectRoot(candidateAssets);
             assets = candidateAssets;
             scenePath = candidate.sceneFile();
@@ -3382,6 +3385,7 @@ int main() {
             savedScene = scene;
             projectSession = std::move(candidate);
             contentCollections = std::move(candidateCollections);
+            applyProjectLightingSettings(scene);
             blueprintDocument.open = false;
             selected = 0;
             history.clear();
@@ -4688,8 +4692,9 @@ int main() {
                         if (!blackboardSource)
                             throw std::runtime_error("starter bot blackboard failed to load: " +
                                                      blackboardSource.info.diagnostic.describe());
+                        const std::string botBehaviorTreePath = "ai/bot-combat.fpsbt";
                         const auto treeSource = renderer.resourceManager().loadText(
-                            fps::resources::ResourceKind::BehaviorTree, "ai/bot-combat.fpsbt");
+                            fps::resources::ResourceKind::BehaviorTree, botBehaviorTreePath);
                         if (!treeSource)
                             throw std::runtime_error("starter bot behavior tree failed to load: " +
                                                      treeSource.info.diagnostic.describe());
@@ -4698,7 +4703,7 @@ int main() {
                         auto botTree = fps::ai::parseBehaviorTree(treeSource.data->contents);
                         candidateBot = std::make_unique<fps::gameplay::Bot>(
                             botEntities, *candidateNavigation, spawn, botConfig, botWeapon,
-                            std::move(botTree), std::move(botBlackboard));
+                            std::move(botTree), std::move(botBlackboard), botBehaviorTreePath);
                     }
                     auto initialFrame =
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
@@ -5111,6 +5116,9 @@ int main() {
             nativeMenu.setEnabled(MenuPause, playing);
             nativeMenu.setLabel(MenuPause, paused ? "&Resume\tF9" : "&Pause\tF9");
             nativeMenu.setEnabled(MenuStop, playing);
+            nativeMenu.setEnabled(MenuProjectSettings, !playing && projectSession.has_value());
+            nativeMenu.setEnabled(MenuBehaviorTreeDebugger,
+                                  playing && bot && !bot->debug().assetPath.empty());
             auto menuCommands = nativeMenu.takeCommands();
             if (paletteCommand != 0) {
                 menuCommands.push_back(paletteCommand);
@@ -5304,6 +5312,30 @@ int main() {
                 }
                 case MenuVideoSettings:
                     showVideoSettings = true;
+                    break;
+                case MenuProjectSettings:
+                    if (projectSession && !playing) {
+                        const auto relative =
+                            std::filesystem::path(fps::scene::projectSettingsFile);
+                        if (std::filesystem::is_regular_file(assets / relative)) {
+                            requestedDataEdit = relative;
+                        } else {
+                            layoutSettings.bottomTab = 0;
+                            layoutSettings.dockExpanded = true;
+                            selectedAssetFolder.clear();
+                            assetBrowser.refresh();
+                            saveEditorLayout(layoutPath, layoutSettings);
+                            status = "Project Settings is missing; use Content > Create > Project "
+                                     "Settings.";
+                        }
+                    }
+                    break;
+                case MenuBehaviorTreeDebugger:
+                    if (playing && bot && !bot->debug().assetPath.empty())
+                        requestedDataEdit = bot->debug().assetPath;
+                    else
+                        status =
+                            "Start Play with a Starter Bot to open its Behavior Tree debugger.";
                     break;
                 case MenuFrameSelected:
                     if (editable)
@@ -6346,9 +6378,8 @@ int main() {
                                     if (settings->antiAliasingMethodMigrated &&
                                         scene.legacyAntiAliasing())
                                         settings->antiAliasingMethod =
-                                            *scene.legacyAntiAliasing()
-                                                ? fps::scene::ProjectAntiAliasingMethod::Fxaa
-                                                : fps::scene::ProjectAntiAliasingMethod::None;
+                                            fps::scene::effectiveProjectAntiAliasingMethod(
+                                                *settings, scene.legacyAntiAliasing());
                             gameplayEditors.push_back(std::move(editor));
                         } else {
                             existing->open = true;
@@ -6462,7 +6493,8 @@ int main() {
             const fps::ai::Blackboard *liveBlackboard = bot ? bot->blackboard() : nullptr;
             const fps::ai::BehaviorTreeDebugState *liveDebug = bot ? &bot->debug() : nullptr;
             for (auto &editor : behaviorTreeEditors)
-                if (fps::editor::drawBehaviorTreeEditor(editor, status, liveBlackboard, liveDebug))
+                if (fps::editor::drawBehaviorTreeEditor(editor, status, liveBlackboard, liveDebug,
+                                                        bot ? botEntityId : 0))
                     reloadEdited(editor.relative);
             std::erase_if(behaviorTreeEditors, [](const auto &editor) { return !editor.open; });
             if (!widgetDesigners.empty()) {

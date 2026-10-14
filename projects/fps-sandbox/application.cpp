@@ -418,11 +418,8 @@ void runApplication(const ApplicationOptions &options) {
                 renderer->setShadowSettings({static_cast<std::uint32_t>(settings.maxShadowedLights),
                                              static_cast<std::uint32_t>(settings.shadowResolution),
                                              static_cast<std::uint32_t>(settings.shadowLayers)});
-                auto antiAliasing = settings.antiAliasingMethod;
-                if (settings.antiAliasingMethodMigrated && authoredScene.legacyAntiAliasing())
-                    antiAliasing = *authoredScene.legacyAntiAliasing()
-                                       ? scene::ProjectAntiAliasingMethod::Fxaa
-                                       : scene::ProjectAntiAliasingMethod::None;
+                const auto antiAliasing = scene::effectiveProjectAntiAliasingMethod(
+                    settings, authoredScene.legacyAntiAliasing());
                 renderer->setAntiAliasingMethod(antiAliasing ==
                                                         scene::ProjectAntiAliasingMethod::None
                                                     ? renderer::AntiAliasingMethod::Off
@@ -819,16 +816,17 @@ void runApplication(const ApplicationOptions &options) {
                     if (!blackboardSource)
                         throw std::runtime_error("starter bot blackboard failed to load: " +
                                                  blackboardSource.info.diagnostic.describe());
+                    const std::string botBehaviorTreePath = "ai/bot-combat.fpsbt";
                     const auto treeSource = renderer->resourceManager().loadText(
-                        resources::ResourceKind::BehaviorTree, "ai/bot-combat.fpsbt");
+                        resources::ResourceKind::BehaviorTree, botBehaviorTreePath);
                     if (!treeSource)
                         throw std::runtime_error("starter bot behavior tree failed to load: " +
                                                  treeSource.info.diagnostic.describe());
                     auto botBlackboard = ai::parseBlackboard(blackboardSource.data->contents);
                     auto botTree = ai::parseBehaviorTree(treeSource.data->contents);
-                    bot = std::make_unique<gameplay::Bot>(botWorld, *navigationDebug, botSpawn,
-                                                          botConfig, botWeapon, std::move(botTree),
-                                                          std::move(botBlackboard));
+                    bot = std::make_unique<gameplay::Bot>(
+                        botWorld, *navigationDebug, botSpawn, botConfig, botWeapon,
+                        std::move(botTree), std::move(botBlackboard), botBehaviorTreePath);
                     gameplayScriptContext = std::make_shared<gameplay::GameplayScriptContext>();
                     gameplayScriptContext->world = runtimeWorld.get();
                     gameplayScriptContext->resources = &renderer->resourceManager();

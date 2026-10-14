@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <optional>
@@ -445,7 +446,8 @@ bool editValue(std::optional<ai::BlackboardValue> &value, float labelWidth) {
 
 inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &status,
                                    const ai::Blackboard *liveBlackboard,
-                                   const ai::BehaviorTreeDebugState *liveDebug) {
+                                   const ai::BehaviorTreeDebugState *liveDebug,
+                                   std::uint64_t liveEntityId) {
     namespace ui = fps::editor::ui;
     if (!editor.open)
         return false;
@@ -477,15 +479,25 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
     }
 
     const bool playing = liveDebug != nullptr && liveBlackboard != nullptr;
-    if (playing)
-        ImGui::TextDisabled("Playing: the active branch is highlighted below.");
+    const bool debugMatches =
+        playing &&
+        behaviorTreeDebugMatchesAsset(editor.relative.generic_string(), liveDebug->assetPath);
+    if (playing) {
+        ImGui::TextDisabled("Live bot #%llu runs %s", static_cast<unsigned long long>(liveEntityId),
+                            liveDebug->assetPath.c_str());
+        if (debugMatches)
+            ImGui::TextDisabled(
+                "The active branch is highlighted below while its tasks are Running.");
+        else
+            ImGui::TextDisabled("Open the running tree asset to see its active-node highlights.");
+    }
 
     ImGui::Columns(2, "##bt-columns", true);
     // Left column: node tree.
     {
         ImGui::BeginChild("##bt-tree", {0, ImGui::GetContentRegionAvail().y - 48});
         std::set<std::string> activeNames;
-        if (liveDebug)
+        if (debugMatches)
             activeNames.insert(liveDebug->activePath.begin(), liveDebug->activePath.end());
         int idCounter = 0;
         renderTree(editor.asset.root, {}, editor.selected, activeNames, idCounter);

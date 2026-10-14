@@ -27,6 +27,27 @@
   Unbound Map Check output; change Project Settings > Rendering > Anti-Aliasing Method and the
   `sg.AntiAliasingQuality` group.
 
+## Editor discoverability + AA migration + popup focus (2026-10-14)
+
+- Settings > Project Settings… opens the project's existing `assets/project.fpssettings` through the
+  generic asset editor using the shared requested-edit path (no duplicate file); a missing asset
+  routes to Content with a Create > Project Settings hint. Content Details also exposes an
+  **Edit Project Settings** button; Create > Project Settings is unchanged.
+- Project open applies Project Settings to the newly loaded scene, so a pre-v21 level's legacy AA
+  flag seeds the migrated method (`effectiveProjectAntiAliasingMethod`, unit-tested in
+  `gameplay.content-assets`). Saving Project Settings applies the renderer method immediately and
+  persists as v3.
+- Tools > Behavior Tree Debugger (Starter Bot) opens the running bot's tree; the runtime debug state
+  now records its source asset path (`BehaviorTreeRunner` / `gameplay::Bot`), the panel prints the
+  live bot entity and actual tree path, and active-node highlights are suppressed when the open tree
+  does not match the running tree (`behaviorTreeDebugMatchesAsset`, tested in `editor.ai`).
+- Combo popups opened from a separate editor window are flagged `NoFocusOnAppearing |
+  NoFocusOnClick`; the viewport backend maps that to a non-focusable OS window
+  (`Window::setWindowFocusable`), fixing the window focus flicker while hovering dropdowns.
+- Tests run: `editor.architecture`, `editor.ai`, `gameplay.ai`, `gameplay.content-assets` and the
+  full Debug/Release/GPU gates; clang-format, format check and `git diff --check`.
+  **Pending native verification:** click through the new menu items and dropdowns in `fps_editor`.
+
 ## Editor icons, viewport navigation and orthographic view (ADR 0062, 2026-10-11)
 
 After the owner reverted the Studio redesign (ADR 0061), the old editor look stays and three pieces

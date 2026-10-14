@@ -147,8 +147,9 @@ struct BehaviorTreeRunner::Impl {
     std::vector<NodeState> state;
     BehaviorTreeDebugState debug;
 
-    Impl(BehaviorTreeAsset asset, Blackboard &bb, BehaviorTreeContext ctx)
+    Impl(BehaviorTreeAsset asset, Blackboard &bb, BehaviorTreeContext ctx, std::string assetPath)
         : definition(std::move(asset)), blackboard(bb), context(std::move(ctx)) {
+        debug.assetPath = std::move(assetPath);
         flatten(definition.root, -1, Role::Child);
     }
 
@@ -507,8 +508,9 @@ struct BehaviorTreeRunner::Impl {
 };
 
 BehaviorTreeRunner::BehaviorTreeRunner(BehaviorTreeAsset asset, Blackboard &blackboard,
-                                       BehaviorTreeContext context)
-    : impl(std::make_unique<Impl>(std::move(asset), blackboard, std::move(context))) {}
+                                       BehaviorTreeContext context, std::string assetPath)
+    : impl(std::make_unique<Impl>(std::move(asset), blackboard, std::move(context),
+                                  std::move(assetPath))) {}
 BehaviorTreeRunner::~BehaviorTreeRunner() = default;
 TaskStatus BehaviorTreeRunner::tick(float deltaSeconds) {
     return impl->tickTree(deltaSeconds);

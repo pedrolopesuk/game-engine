@@ -650,6 +650,11 @@ void Window::focusWindow(WindowId id) {
         SDL_RaiseWindow(window);
 }
 
+void Window::setWindowFocusable(WindowId id, bool focusable) {
+    if (auto *window = impl->find(id))
+        SDL_SetWindowFocusable(window, focusable);
+}
+
 void Window::raiseWindow(WindowId id) {
     focusWindow(id);
 }

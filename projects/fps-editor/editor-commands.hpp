@@ -71,6 +71,8 @@ enum MenuCommand : int {
     MenuScalabilityEpic,
     MenuScalabilityCinematic,
     MenuVideoSettings,
+    MenuProjectSettings,
+    MenuBehaviorTreeDebugger,
 };
 
 struct EditorCommand {

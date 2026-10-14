@@ -174,6 +174,10 @@ class Window {
     void showWindow(WindowId id, bool focus);
     void focusWindow(WindowId id);
     void raiseWindow(WindowId id);
+    // Whether the window may take keyboard focus at all. Popup/tooltip host windows (ImGui's
+    // NoFocusOnClick) set this false so hovering or clicking them never steals activation from
+    // their owner (the editor window stays active while its dropdown is open). No-op elsewhere.
+    void setWindowFocusable(WindowId id, bool focusable);
     bool windowFocused(WindowId id) const;
     bool windowMinimized(WindowId id) const;
     void setWindowOpacity(WindowId id, float opacity);

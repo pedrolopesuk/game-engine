@@ -45,12 +45,14 @@ struct BehaviorTreeContext {
 struct BehaviorTreeDebugState {
     // Node names (root first) currently on the active branch; empty when the tree is idle.
     std::vector<std::string> activePath;
+    // Project-relative source asset that produced this debug state; empty for unsourced test trees.
+    std::string assetPath;
 };
 
 class BehaviorTreeRunner {
   public:
-    BehaviorTreeRunner(BehaviorTreeAsset asset, Blackboard &blackboard,
-                       BehaviorTreeContext context);
+    BehaviorTreeRunner(BehaviorTreeAsset asset, Blackboard &blackboard, BehaviorTreeContext context,
+                       std::string assetPath = {});
     ~BehaviorTreeRunner();
     BehaviorTreeRunner(const BehaviorTreeRunner &) = delete;
     BehaviorTreeRunner &operator=(const BehaviorTreeRunner &) = delete;

@@ -45,10 +45,14 @@ Tasks observe and act on the world through `ai::BehaviorTreeContext` callbacks; 
    or a host can run the `BehaviorTreeRunner` directly (as `gameplay::Bot` does).
 
 The shipped starter bot is `assets/ai/bot.fpsbb` + `assets/ai/bot-combat.fpsbt`. `gameplay::Bot`
-loads them, injects its `BotConfig` tuning, and runs them through the runner + perception each
-simulation tick; its `fire` task and the hitscan `Combat` are the only FPS-specific pieces. The
-editor's Behavior Tree and Blackboard panels (Create > AI, or double-click in the Content Drawer)
-edit these assets and, during Play, highlight the active branch and show the bot's live blackboard.
+loads them, injects its `BotConfig` tuning, runs them through the runner + perception each simulation
+tick, and records the running tree's asset path in its debug state; its `fire` task and the hitscan
+`Combat` are the only FPS-specific pieces. The editor's Behavior Tree and Blackboard panels
+(Create > AI, or double-click in the Content Drawer) edit these assets. During Play, Tools > Behavior
+Tree Debugger opens the running bot's tree, and the panel prints the live bot entity and its actual
+asset path. Active-node highlights (and the live blackboard) appear only while a tick is `Running`
+and only when the open tree's path matches the running tree, so a same-named node in a different
+asset is never highlighted by mistake.
 
 ## Perception
 

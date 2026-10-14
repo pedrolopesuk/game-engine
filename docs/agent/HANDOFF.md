@@ -42,6 +42,27 @@ The full Debug, Release, Release `--gpu-tests`, clang-format 20.1.8, format-chec
 Native editor visual verification remains pending. The stale sibling `../game-engine-ppv` worktree
 was not reused.
 
+## Discoverability follow-up (2026-10-14)
+
+- **Settings > Project Settings…** opens the project's existing `assets/project.fpssettings` through
+  the generic gameplay-asset editor via the shared `requestedDataEdit` path (no duplicate files);
+  when the asset is missing the command opens Content and reports the Create > Project Settings hint.
+  Content's per-asset Details also gained an **Edit Project Settings** button, and Create >
+  Project Settings keeps its create-only behavior.
+- Project open now applies Project Settings (shadow budget and anti-aliasing) using the **newly
+  loaded scene**, so a pre-v21 level's legacy FXAA flag migrates correctly
+  (`effectiveProjectAntiAliasingMethod` in `engine/scene/gameplay-assets.*`).
+- **Tools > Behavior Tree Debugger (Starter Bot)** opens the running bot's tree during Play. The
+  runner's debug state now carries its source asset path; the panel prints the live bot entity and
+  the actual tree path and only highlights active nodes when the open tree matches the running tree.
+- Combo popups opened from a separate asset-editor window are now non-focusable
+  (`NoFocusOnAppearing | NoFocusOnClick` in `editor-style.hpp`; the viewport backend maps
+  `NoFocusOnClick` to `SDL_SetWindowFocusable(false)`), so opening/hovering a dropdown no longer
+  flickers the editor window's focus.
+- Native visual verification (create/open the dropdowns, Play the debugger, toggle AA) is still
+  pending; automated coverage is in `editor.architecture`, `editor.ai`, `gameplay.ai`,
+  `gameplay.content-assets`.
+
 ## How to run
 
 - Editor: `build\windows-release\fps_editor.exe` (auto-opens `starter-project/starter.fpsproj`).

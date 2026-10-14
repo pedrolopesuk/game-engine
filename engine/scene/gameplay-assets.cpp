@@ -214,6 +214,14 @@ std::vector<std::string> validate(const ProjectSettingsAsset &asset) {
     return schema::validate(copy);
 }
 
+ProjectAntiAliasingMethod
+effectiveProjectAntiAliasingMethod(const ProjectSettingsAsset &settings,
+                                   std::optional<bool> legacySceneFxaa) noexcept {
+    if (settings.antiAliasingMethodMigrated && legacySceneFxaa)
+        return *legacySceneFxaa ? ProjectAntiAliasingMethod::Fxaa : ProjectAntiAliasingMethod::None;
+    return settings.antiAliasingMethod;
+}
+
 std::vector<std::string> validate(const MovementTuningAsset &asset) {
     auto copy = asset;
     auto errors = schema::validate(copy);

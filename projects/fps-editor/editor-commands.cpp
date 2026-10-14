@@ -106,6 +106,8 @@ EditorCommandRegistry makeEditorCommandRegistry() {
                   {},
                   "Settings"});
     commands.add({MenuVideoSettings, "Video Settings...", {}, "Settings"});
+    commands.add({MenuProjectSettings, "Project Settings...", {}, "Settings"});
+    commands.add({MenuBehaviorTreeDebugger, "Behavior Tree Debugger (Starter Bot)", {}, "Tools"});
     return commands;
 }
 

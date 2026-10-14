@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1008,6 +1009,11 @@ struct ProjectSettingsAsset {
                shadowResolution == other.shadowResolution && shadowLayers == other.shadowLayers;
     }
 };
+
+// Resolves legacy per-level AA only while the Project Settings asset itself is migrating.
+ProjectAntiAliasingMethod
+effectiveProjectAntiAliasingMethod(const ProjectSettingsAsset &settings,
+                                   std::optional<bool> legacySceneFxaa) noexcept;
 
 inline constexpr std::uint32_t movementTuningFormatVersion = 1;
 struct MovementTuningAsset {

@@ -371,9 +371,11 @@ void botAssetsDrive(const char *assetRoot) {
     context.acquireTarget = [] { return ai::AcquiredTarget{true, 42, {10, 0, 0}}; };
     context.fire = [] { return true; };
 
-    ai::BehaviorTreeRunner runner(treeAsset, board, std::move(context));
+    ai::BehaviorTreeRunner runner(treeAsset, board, std::move(context), "ai/bot-combat.fpsbt");
     for (int i = 0; i < 40; ++i)
         runner.tick(1.0f / 60.0f);
+    require(runner.debug().assetPath == "ai/bot-combat.fpsbt",
+            "runner debug state should identify the exact Behavior Tree asset");
     require(board.getBool("HasTarget"), "the bot tree should perceive a target");
     require(board.getEntity("Target") == 42, "the bot tree should write the target entity");
     require(steered.x > 0, "the bot tree should steer toward the acquired target");

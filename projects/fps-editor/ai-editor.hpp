@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,11 @@ namespace fps::editor {
 
 // A path of child indices from the root (empty = the root node).
 using NodePath = std::vector<std::size_t>;
+
+inline bool behaviorTreeDebugMatchesAsset(std::string_view editorAsset,
+                                          std::string_view runtimeAsset) noexcept {
+    return !editorAsset.empty() && editorAsset == runtimeAsset;
+}
 
 const ai::BehaviorTreeNode *findNode(const ai::BehaviorTreeAsset &asset, const NodePath &path);
 ai::BehaviorTreeNode *findNode(ai::BehaviorTreeAsset &asset, const NodePath &path);

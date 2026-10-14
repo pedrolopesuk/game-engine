@@ -84,6 +84,7 @@ class ViewportBackend {
         platform::WindowId window = 0;
         renderer::Renderer::UiViewportId renderer = 0;
         bool transparent = false;
+        bool focusable = true;
     };
     struct Callbacks;
     friend struct Callbacks;

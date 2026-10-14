@@ -102,6 +102,15 @@ The 3D viewport takes mouse wheel and clicks only when the pointer is over the m
 window (panel, popup, docked or floating editor) is hovered and no UI widget is being dragged
 (`viewportTakesPointer`); secondary OS windows never leak input to the viewport. Every asset editor
 (Blueprint, UI Designer, gameplay assets such as Sound Cue/Effect/Physical Material/Destruction
-Preset/Character/Weapon/Game Mode/Movement, Data Table, Tags, Video Settings) uses the same OS-window
-host and Save/Discard/Cancel prompt (`assetEditorForExtension`). Input actions, script graphs and
-animation graphs have no editor window yet; Behavior Tree/Blackboard editors do not exist.
+Preset/Project Settings/Character/Weapon/Game Mode/Movement, Data Table, Tags, Behavior Tree,
+Blackboard, Video Settings) uses the same OS-window host and Save/Discard/Cancel prompt
+(`assetEditorForExtension`). Combo popups opened from a separate editor window are flagged
+`NoFocusOnAppearing | NoFocusOnClick`; the backend makes such a popup window non-focusable
+(`SDL_SetWindowFocusable`) so opening a dropdown never deactivates its editor window.
+
+Settings > Project Settings… opens the project's existing `assets/project.fpssettings` through the
+generic gameplay-asset editor (the same route as double-clicking it in Content); it does not create a
+file and reports a Content > Create hint when the asset is missing. Tools > Behavior Tree Debugger
+opens the running starter bot's tree (named after its actual asset path) during Play, and
+Content > Create > Project Settings keeps its original create-only behavior. Input actions, script
+graphs and animation graphs have no editor window yet.

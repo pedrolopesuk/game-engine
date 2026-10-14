@@ -31,6 +31,15 @@ void blackboardEditing() {
     require(asset.entries[0].name == "HasTarget", "the remaining key is unchanged");
 }
 
+void debuggerAssetMatching() {
+    require(editor::behaviorTreeDebugMatchesAsset("ai/bot-combat.fpsbt", "ai/bot-combat.fpsbt"),
+            "the live debugger should match the same Behavior Tree asset");
+    require(!editor::behaviorTreeDebugMatchesAsset("ai/new-tree.fpsbt", "ai/bot-combat.fpsbt"),
+            "the live debugger must reject active-node data from a different asset");
+    require(!editor::behaviorTreeDebugMatchesAsset("", "ai/bot-combat.fpsbt"),
+            "an unsourced tree must not display unrelated active-node highlights");
+}
+
 ai::BehaviorTreeNode task(const char *name, ai::NodeType type = ai::NodeType::Wait) {
     ai::BehaviorTreeNode node;
     node.type = type;
@@ -82,6 +91,7 @@ void behaviorTreeEditing() {
 int main() {
     try {
         blackboardEditing();
+        debuggerAssetMatching();
         behaviorTreeEditing();
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAILED: %s\n", error.what());

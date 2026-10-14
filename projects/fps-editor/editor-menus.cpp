@@ -67,8 +67,11 @@ std::vector<NativeMenuColumn> editorMenuColumns() {
           {MenuScalabilityEpic, "Engine Scalability: &Epic"},
           {MenuScalabilityCinematic, "Engine Scalability: &Cinematic"},
           {0, nullptr},
+          {MenuProjectSettings, "&Project Settings..."},
           {MenuVideoSettings, "&Video Settings..."}}},
-        {"&Tools", {{MenuValidateAssets, "&Validate Project Assets"}}},
+        {"&Tools",
+         {{MenuValidateAssets, "&Validate Project Assets"},
+          {MenuBehaviorTreeDebugger, "Behavior Tree &Debugger (Starter Bot)"}}},
         {"&Help", {{MenuShortcuts, "&Keyboard Shortcuts"}, {0, nullptr}, {MenuAbout, "&About"}}},
     };
 }

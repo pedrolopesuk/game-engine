@@ -199,6 +199,12 @@ void destructionPresetAndSettingsFormat() {
     settings.debrisBudget = 64;
     require(scene::parseProjectSettings(scene::serializeProjectSettings(settings)) == settings,
             "project settings round-trip");
+    const auto legacySettings = scene::parseProjectSettings("fps-project-settings 2\n");
+    require(scene::effectiveProjectAntiAliasingMethod(legacySettings, false) ==
+                    scene::ProjectAntiAliasingMethod::None &&
+                scene::effectiveProjectAntiAliasingMethod(legacySettings, true) ==
+                    scene::ProjectAntiAliasingMethod::Fxaa,
+            "loading project settings with a legacy scene must migrate that scene's AA flag");
     require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 3\n") &&
                 scene::parseProjectSettings("fps-project-settings 2\ndefault-game-mode \"\"\n")
                         .antiAliasingMethod == scene::ProjectAntiAliasingMethod::Fxaa &&
@@ -208,6 +214,9 @@ void destructionPresetAndSettingsFormat() {
     noAa.antiAliasingMethod = scene::ProjectAntiAliasingMethod::None;
     require(scene::parseProjectSettings(scene::serializeProjectSettings(noAa)) == noAa,
             "project rendering AA method must round-trip independently of per-user quality");
+    require(scene::effectiveProjectAntiAliasingMethod(noAa, true) ==
+                scene::ProjectAntiAliasingMethod::None,
+            "an explicit v3 project AA choice takes precedence over legacy scene metadata");
     rejects(
         [] {
             (void)scene::parseProjectSettings("fps-project-settings 3\nanti-aliasing-method taa\n");

@@ -980,6 +980,17 @@ inline bool beginCombo(const char *id, const char *preview) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float width = ImGui::CalcItemWidth();
     const float height = ImGui::GetFrameHeight();
+    // A combo popup opened from a separate asset-editor OS window must never take focus: if it is
+    // promoted to its own platform window, activating it would deactivate the editor window and
+    // its title bar would flicker as the pointer moves across the options. The backend turns
+    // NoFocusOnClick into a non-focusable OS window.
+    const auto *ownerViewport = ImGui::GetWindowViewport();
+    if (ownerViewport && ownerViewport->ID != ImGui::GetMainViewport()->ID) {
+        ImGuiWindowClass popupClass;
+        popupClass.ViewportFlagsOverrideSet =
+            ImGuiViewportFlags_NoFocusOnAppearing | ImGuiViewportFlags_NoFocusOnClick;
+        ImGui::SetNextWindowClass(&popupClass);
+    }
     const bool open = ImGui::BeginCombo(id, preview, ImGuiComboFlags_NoArrowButton);
     drawIcon(draw, Icon::ChevronDown, {at.x + width - 14, at.y + height * .5f},
              tone(color::textSecondary), 10);
