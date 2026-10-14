@@ -80,6 +80,10 @@ int main() {
                     high.antiAliasing == AntiAliasingMethod::Fxaa &&
                     cine.antiAliasing != AntiAliasingMethod::TemporalReserved,
                 "AA: Off at Low, FXAA above; the TAA slot is reserved, never selected");
+        require(!antiAliasingEnabled(AntiAliasingMethod::Fxaa, low) &&
+                    antiAliasingEnabled(AntiAliasingMethod::Fxaa, high) &&
+                    !antiAliasingEnabled(AntiAliasingMethod::Off, high),
+                "project Anti-Aliasing Method and sg.AntiAliasingQuality both gate FXAA");
         require(low.reflections == ReflectionMode::Off &&
                     high.reflections == ReflectionMode::SkyOnly &&
                     cine.reflections != ReflectionMode::ScreenSpaceReserved,
@@ -147,17 +151,13 @@ int main() {
         post.contrast = 1.2f;
         post.saturation = 1.3f;
         post.vignette = 0.4f;
-        post.fxaa = true;
         auto limited = applyQuality(post, low);
-        require(!limited.fxaa && limited.contrast == 1 && limited.saturation == 1 &&
-                    limited.vignette == 0,
-                "Low drops FXAA and grading");
+        require(limited.contrast == 1 && limited.saturation == 1 && limited.vignette == 0,
+                "Low drops grading; the separate AA method and quality gate control FXAA");
         limited = applyQuality(post, medium);
-        require(limited.fxaa && limited.contrast == 1.2f && limited.vignette == 0,
+        require(limited.contrast == 1.2f && limited.vignette == 0,
                 "Medium keeps grading, drops the vignette");
         require(applyQuality(post, high) == post, "High leaves the scene's post process alone");
-        post.fxaa = false;
-        require(!applyQuality(post, epic).fxaa, "quality never turns FXAA on over the scene");
 
         // ---- Budgets, pools, textures --------------------------------------------------------
         const LocalShadowBudget project{8, 512, 24};

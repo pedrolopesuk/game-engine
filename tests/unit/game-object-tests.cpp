@@ -385,10 +385,10 @@ int main(int argc, char **argv) {
 
         {
             std::ofstream malformed(fixture.path / "future.fpsobj", std::ios::binary);
-            malformed << "fps-game-object 9\nname \"Future\"\n";
+            malformed << "fps-game-object 10\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 9 for fps-game-object; expected 1..8");
+                "unsupported version 10 for fps-game-object; expected 1..9");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,
@@ -419,10 +419,24 @@ int main(int argc, char **argv) {
                                std::istreambuf_iterator<char>());
         };
         require(readBytes(copiedLegacy).starts_with("fps-game-object 7\n") &&
-                    readBytes(compatibilityPath).starts_with("fps-game-object 8\n") &&
+                    readBytes(compatibilityPath).starts_with("fps-game-object 9\n") &&
                     scene::loadGameObjectBlueprint(manager, "compatibility-round-trip.fpsobj") ==
                         legacyBlueprint,
-                "v7 Blueprints must migrate to v8 and retain their typed components on save");
+                "v7 Blueprints must migrate to v9 and retain their typed components on save");
+
+        scene::PostProcessVolumeComponent volume;
+        volume.mode = scene::PostProcessVolumeMode::Unbound;
+        volume.priority = 12;
+        volume.blendWeight = .65f;
+        volume.overrides = scene::PostProcessFieldExposure | scene::PostProcessFieldTonemapper |
+                           scene::PostProcessFieldVignette;
+        volume.exposure = 1.75f;
+        volume.tonemapper = 2;
+        volume.vignette = .4f;
+        scene::GameObjectBlueprint volumeBlueprint{"Volume", {volume}};
+        scene::saveGameObjectBlueprint(fixture.path / "volume.fpsobj", volumeBlueprint);
+        require(scene::loadGameObjectBlueprint(manager, "volume.fpsobj") == volumeBlueprint,
+                ".fpsobj v9 must round-trip generic post-process volume data and override fields");
 
         const auto missing = manager.loadGameObject("missing.fpsobj");
         require(missing.info.state == resources::ResourceState::Missing &&

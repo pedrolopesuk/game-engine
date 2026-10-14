@@ -1,3 +1,4 @@
+#include "engine/renderer/post-process-volumes.hpp"
 #include "engine/renderer/post-process.hpp"
 
 #include <cmath>
@@ -87,6 +88,86 @@ void invalidSettingsAreRejected() {
             "unknown tonemappers must be rejected");
     require(tonemapperName(Tonemapper::AcesFitted) == "aces-fitted", "tonemapper names are stable");
 }
+
+void volumesBlendInStablePriorityOrderAndRespectOverrides() {
+    using namespace fps;
+    scene::Entity unbound;
+    unbound.id = 10;
+    unbound.postProcessVolume = scene::PostProcessVolumeComponent{};
+    unbound.postProcessVolume->mode = scene::PostProcessVolumeMode::Unbound;
+    unbound.postProcessVolume->overrides = scene::PostProcessFieldExposure;
+    unbound.postProcessVolume->exposure = 2;
+    unbound.postProcessVolume->blendWeight = .5f;
+
+    scene::Entity lowPriority;
+    lowPriority.id = 20;
+    lowPriority.transform.scale = {2, 2, 2};
+    lowPriority.postProcessVolume = scene::PostProcessVolumeComponent{};
+    lowPriority.postProcessVolume->priority = 1;
+    lowPriority.postProcessVolume->overrides =
+        scene::PostProcessFieldExposure | scene::PostProcessFieldContrast;
+    lowPriority.postProcessVolume->exposure = 3;
+    lowPriority.postProcessVolume->contrast = 2;
+
+    scene::Entity highPriority = lowPriority;
+    highPriority.id = 30;
+    highPriority.postProcessVolume->priority = 2;
+    highPriority.postProcessVolume->blendWeight = .5f;
+    highPriority.postProcessVolume->exposure = 5;
+    highPriority.postProcessVolume->overrides = scene::PostProcessFieldExposure;
+
+    scene::Entity disabled = lowPriority;
+    disabled.id = 40;
+    disabled.postProcessVolume->enabled = false;
+    disabled.postProcessVolume->priority = 100;
+    disabled.postProcessVolume->exposure = 64;
+
+    const std::array volumes{highPriority, disabled, unbound, lowPriority};
+    auto fallback = PostProcessSettings{};
+    fallback.exposure = 1;
+    fallback.contrast = 1.25f;
+    const auto result = resolvePostProcessVolumes(volumes, {0, 0, 0}, fallback);
+    require(near(result.exposure, 4) && near(result.contrast, 2),
+            "unbound blends first, bounds follow priority and unowned fields fall through");
+    auto tieLow = lowPriority;
+    tieLow.id = 50;
+    tieLow.postProcessVolume->priority = 4;
+    tieLow.postProcessVolume->blendWeight = 1;
+    tieLow.postProcessVolume->exposure = 2;
+    auto tieHigh = tieLow;
+    tieHigh.id = 60;
+    tieHigh.postProcessVolume->exposure = 4;
+    const std::array tiesForward{tieHigh, tieLow};
+    const std::array tiesReverse{tieLow, tieHigh};
+    require(resolvePostProcessVolumes(tiesForward, {0, 0, 0}).exposure ==
+                resolvePostProcessVolumes(tiesReverse, {0, 0, 0}).exposure,
+            "equal-priority volumes use stable actor-id order regardless of input order");
+}
+
+void boundedVolumeDistanceAndBoundaryCases() {
+    using namespace fps;
+    scene::Entity box;
+    box.id = 1;
+    box.transform.scale = {2, 2, 2}; // half-extents are 1 m
+    box.postProcessVolume = scene::PostProcessVolumeComponent{};
+    box.postProcessVolume->blendRadius = 2;
+    box.postProcessVolume->overrides = scene::PostProcessFieldExposure;
+    box.postProcessVolume->exposure = 3;
+    const std::array volumes{box};
+    const auto fallback = PostProcessSettings{};
+    require(near(resolvePostProcessVolumes(volumes, {0, 0, 0}, fallback).exposure, 3),
+            "a camera inside the box gets full blend weight");
+    require(near(resolvePostProcessVolumes(volumes, {2, 0, 0}, fallback).exposure, 2),
+            "the blend radius fades linearly outside the box");
+    require(near(resolvePostProcessVolumes(volumes, {3, 0, 0}, fallback).exposure, 1),
+            "the exact outer blend-radius boundary has zero contribution");
+    auto noRadius = box;
+    noRadius.postProcessVolume->blendRadius = 0;
+    const std::array zeroRadius{noRadius};
+    require(near(resolvePostProcessVolumes(zeroRadius, {1, 0, 0}, fallback).exposure, 3) &&
+                near(resolvePostProcessVolumes(zeroRadius, {1.01f, 0, 0}, fallback).exposure, 1),
+            "zero blend radius includes the box boundary and excludes points beyond it");
+}
 } // namespace
 
 int main() {
@@ -95,6 +176,8 @@ int main() {
         tonemappersCompressHighlights();
         exposureSaturationContrast();
         invalidSettingsAreRejected();
+        volumesBlendInStablePriorityOrderAndRespectOverrides();
+        boundedVolumeDistanceAndBoundaryCases();
         std::cout << "post-process tests passed\n";
         return 0;
     } catch (const std::exception &error) {

@@ -91,7 +91,27 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     std::string line;
     std::string meshLine;
     std::string legacyMaterial;
+    bool sawLegacyPostProcess = false;
     while (std::getline(input, line)) {
+        if (fromVersion == 20 && line.rfind("world-post ", 0) == 0) {
+            std::istringstream fields(line);
+            std::string keyword;
+            float exposure = 0, contrast = 0, saturation = 0, vignette = 0;
+            std::uint32_t tonemapper = 0;
+            int fxaa = 1;
+            if (!(fields >> keyword >> exposure >> tonemapper >> contrast >> saturation >>
+                  vignette) ||
+                keyword != "world-post")
+                fail("cannot migrate malformed version-20 world-post settings");
+            fields >> std::ws;
+            if (!fields.eof() &&
+                (!(fields >> fxaa) || (fxaa != 0 && fxaa != 1) || !(fields >> std::ws).eof()))
+                fail("cannot migrate malformed version-20 world-post anti-aliasing flag");
+            output << "migrated-post-process " << exposure << ' ' << tonemapper << ' ' << contrast
+                   << ' ' << saturation << ' ' << vignette << ' ' << fxaa << '\n';
+            sawLegacyPostProcess = true;
+            continue;
+        }
         if (fromVersion == 13 && line.rfind("collider ", 0) == 0) {
             // ADR 0048: the numeric surface id (9th token) becomes a physical-material record.
             std::istringstream fields(line);
@@ -197,6 +217,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "light 0\naudio 0\n"; // Inherit the Blueprint's (ADR 0050).
             if (fromVersion == 19)
                 output << "player-start 0\n"; // New actor marker (ADR 0057).
+            if (fromVersion == 20)
+                output << "post-process-volume 0\n"; // Component record (ADR 0058).
             meshLine.clear();
         }
         output << line << '\n';
@@ -205,7 +227,36 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
     }
     if (input.bad())
         fail("scene migration could not read document body");
+    if (fromVersion == 20 && !sawLegacyPostProcess)
+        output << "migrated-post-process 1 2 1.08 1 0 1\n";
     return output.str();
+}
+
+std::optional<PostProcessVolumeComponent> parsePostProcessVolume(const std::string &line) {
+    std::istringstream input(line);
+    input.imbue(std::locale::classic());
+    std::string keyword;
+    int present = 0;
+    if (!(input >> keyword >> present) || keyword != "post-process-volume" ||
+        (present != 0 && present != 1))
+        fail("malformed post-process-volume line");
+    if (present == 0) {
+        if (!(input >> std::ws).eof())
+            fail("unexpected trailing data in post-process-volume line");
+        return std::nullopt;
+    }
+    PostProcessVolumeComponent value;
+    int mode = 0, enabled = 0;
+    if (!(input >> mode >> enabled >> value.priority >> value.blendRadius >> value.blendWeight >>
+          value.overrides >> value.exposure >> value.tonemapper >> value.contrast >>
+          value.saturation >> value.vignette) ||
+        !(input >> std::ws).eof() || mode < 0 || mode > 1 || (enabled != 0 && enabled != 1))
+        fail("malformed post-process-volume values");
+    value.mode = static_cast<PostProcessVolumeMode>(mode);
+    value.enabled = enabled == 1;
+    if (const char *field = postProcessVolumeError(value))
+        fail(std::string("post-process-volume ") + field + " is out of range");
+    return value;
 }
 
 // `collider-overrides 0` or `collider-overrides <fields> <17 normalized collider values>`.
@@ -375,12 +426,6 @@ std::string parsePhysicalMaterialLine(const std::string &line) {
     return path;
 }
 
-void requireWorldRange(float value, float minimum, float maximum, const char *field) {
-    if (!std::isfinite(value) || value < minimum || value > maximum)
-        fail(std::string("world post-process ") + field + " is outside " + std::to_string(minimum) +
-             ".." + std::to_string(maximum));
-}
-
 void requireWorldColor(core::Vec3 value, const char *field) {
     if (!finite(value) || value.x < 0 || value.x > 4 || value.y < 0 || value.y > 4 || value.z < 0 ||
         value.z > 4)
@@ -542,7 +587,8 @@ bool Scene::sameContent(const Scene &other) const {
             a.textureAsset != b.textureAsset || a.materialAsset != b.materialAsset ||
             a.gameObject != b.gameObject || a.solidInEditor != b.solidInEditor ||
             a.destructible != b.destructible || a.explosive != b.explosive || a.light != b.light ||
-            a.audio != b.audio || a.playerStart != b.playerStart ||
+            a.audio != b.audio || a.postProcessVolume != b.postProcessVolume ||
+            a.playerStart != b.playerStart ||
             a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
@@ -707,13 +753,6 @@ Scene Scene::defaultArena() {
 }
 
 void validateWorldSettings(const WorldSettings &settings) {
-    const auto &post = settings.postProcess;
-    requireWorldRange(post.exposure, 1.0f / 64.0f, 64.0f, "exposure");
-    if (post.tonemapper > 2)
-        fail("world post-process tonemapper must be 0 (none), 1 (Reinhard) or 2 (ACES)");
-    requireWorldRange(post.contrast, 0, 4, "contrast");
-    requireWorldRange(post.saturation, 0, 4, "saturation");
-    requireWorldRange(post.vignette, 0, 1, "vignette");
     const auto &physics = settings.physics;
     if (!std::isfinite(physics.gravity) || physics.gravity < -100 || physics.gravity > 100)
         fail("world physics gravity is outside -100..100 m/s^2");
@@ -744,9 +783,6 @@ void Scene::save(const std::filesystem::path &path) const {
     text << std::setprecision(std::numeric_limits<float>::max_digits10);
     text << "fps-scene " << formatVersion << '\n';
     validateWorldSettings(worldSettings);
-    const auto &post = worldSettings.postProcess;
-    text << "world-post " << post.exposure << ' ' << post.tonemapper << ' ' << post.contrast << ' '
-         << post.saturation << ' ' << post.vignette << ' ' << (post.fxaa ? 1 : 0) << '\n';
     text << "world-physics " << worldSettings.physics.gravity << ' '
          << worldSettings.physics.airDensity << '\n';
     const auto &lighting = worldSettings.lighting;
@@ -760,6 +796,8 @@ void Scene::save(const std::filesystem::path &path) const {
          << lighting.horizonColor.z << ' ' << lighting.zenithColor.x << ' '
          << lighting.zenithColor.y << ' ' << lighting.zenithColor.z << '\n';
     text << "world-game-mode " << std::quoted(worldSettings.gameModeOverride) << '\n';
+    if (legacyAntiAliasingValue)
+        text << "legacy-aa-migration " << (*legacyAntiAliasingValue ? 1 : 0) << '\n';
     std::vector<const Entity *> orderedEntities;
     orderedEntities.reserve(items.size());
     for (const auto &entity : items)
@@ -878,6 +916,17 @@ void Scene::save(const std::filesystem::path &path) const {
         }
         text << '\n';
         text << "player-start " << (entity.playerStart ? 1 : 0) << '\n';
+        text << "post-process-volume " << static_cast<bool>(entity.postProcessVolume);
+        if (const auto &volume = entity.postProcessVolume) {
+            if (const char *field = postProcessVolumeError(*volume))
+                fail(std::string("entity post-process volume ") + field + " is out of range");
+            text << ' ' << static_cast<unsigned>(volume->mode) << ' ' << (volume->enabled ? 1 : 0)
+                 << ' ' << volume->priority << ' ' << volume->blendRadius << ' '
+                 << volume->blendWeight << ' ' << volume->overrides << ' ' << volume->exposure
+                 << ' ' << volume->tonemapper << ' ' << volume->contrast << ' '
+                 << volume->saturation << ' ' << volume->vignette;
+        }
+        text << '\n';
         text << "end\n";
     }
     static std::atomic<std::uint64_t> nextSaveId{0};
@@ -942,6 +991,8 @@ Scene Scene::load(const std::filesystem::path &path) {
     if (version != formatVersion)
         fail("version migration did not produce the current scene format");
     Scene scene;
+    std::optional<PostProcessVolumeComponent> migratedPostProcess;
+    std::optional<bool> migratedFxaa;
     std::uint64_t lastId = 0;
     while (std::getline(file, line)) {
         std::istringstream entityLine(line);
@@ -949,20 +1000,33 @@ Scene Scene::load(const std::filesystem::path &path) {
         if (!(entityLine >> keyword)) {
             continue;
         }
-        if (keyword == "world-post") {
-            auto &post = scene.worldSettings.postProcess;
-            if (!(entityLine >> post.exposure >> post.tonemapper >> post.contrast >>
-                  post.saturation >> post.vignette))
-                fail("malformed world-post line");
-            entityLine >> std::ws;
-            if (!entityLine.eof()) {
-                int fxaa = 0;
-                if (!(entityLine >> fxaa) || (fxaa != 0 && fxaa != 1) ||
-                    !(entityLine >> std::ws).eof())
-                    fail("malformed world-post line");
-                post.fxaa = fxaa != 0;
-            }
-            validateWorldSettings(scene.worldSettings);
+        if (keyword == "migrated-post-process") {
+            if (migratedPostProcess || migratedFxaa)
+                fail("duplicate migrated-post-process record");
+            PostProcessVolumeComponent value;
+            int fxaa = 0;
+            if (!(entityLine >> value.exposure >> value.tonemapper >> value.contrast >>
+                  value.saturation >> value.vignette >> fxaa) ||
+                (fxaa != 0 && fxaa != 1) || !(entityLine >> std::ws).eof())
+                fail("malformed migrated-post-process record");
+            value.mode = PostProcessVolumeMode::Unbound;
+            value.enabled = true;
+            value.priority = 0;
+            value.blendRadius = 0;
+            value.blendWeight = 1;
+            value.overrides = postProcessVolumeImplementedFields;
+            if (const char *field = postProcessVolumeError(value))
+                fail(std::string("migrated post-process ") + field + " is out of range");
+            migratedPostProcess = value;
+            migratedFxaa = fxaa != 0;
+            continue;
+        }
+        if (keyword == "legacy-aa-migration") {
+            int method = -1;
+            if (scene.legacyAntiAliasingValue || !(entityLine >> method) ||
+                (method != 0 && method != 1) || !(entityLine >> std::ws).eof())
+                fail("malformed or duplicate legacy-aa-migration record");
+            scene.legacyAntiAliasingValue = method == 1;
             continue;
         }
         if (keyword == "world-physics") {
@@ -1046,9 +1110,9 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::string colliderOverridesLine;
         if (!std::getline(file, colliderOverridesLine))
             fail("entity collider-overrides block is truncated");
-        std::string lightLine, audioLine, playerStartLine;
+        std::string lightLine, audioLine, playerStartLine, postProcessVolumeLine;
         if (!std::getline(file, lightLine) || !std::getline(file, audioLine) ||
-            !std::getline(file, playerStartLine))
+            !std::getline(file, playerStartLine) || !std::getline(file, postProcessVolumeLine))
             fail("entity light/audio block is truncated");
         if (!std::getline(file, endLine)) {
             fail("entity block is truncated");
@@ -1241,11 +1305,20 @@ Scene Scene::load(const std::filesystem::path &path) {
             !(playerStartStream >> std::ws).eof())
             fail("malformed player-start line: expected 'player-start 0' or 'player-start 1'");
         instance->playerStart = playerStart == 1;
+        instance->postProcessVolume = parsePostProcessVolume(postProcessVolumeLine);
         lastId = id;
         scene.nextId = id + 1;
     }
     if (file.bad()) {
         fail("scene file read failed");
+    }
+    if (migratedPostProcess) {
+        if (scene.legacyAntiAliasingValue)
+            fail("legacy anti-aliasing migration appears both in the document and its migration");
+        const auto id = scene.create("PostProcessVolume_Legacy", {}, false, {1, 1, 1, 1}, 1, 0,
+                                     disabledCollider());
+        scene.find(id)->postProcessVolume = *migratedPostProcess;
+        scene.legacyAntiAliasingValue = migratedFxaa;
     }
     (void)scene.worldEntities(); // Forward references resolve only after every entity is loaded.
     return scene;

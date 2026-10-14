@@ -878,8 +878,16 @@ struct WeaponPresentationAsset {
 // ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
-inline constexpr std::uint32_t projectSettingsFormatVersion = 2;
+inline constexpr std::uint32_t projectSettingsFormatVersion = 3;
 inline constexpr const char *projectSettingsFile = "project.fpssettings";
+
+enum class ProjectAntiAliasingMethod : std::uint8_t {
+    None = 0,
+    Fxaa = 1,
+    TaaReserved = 2,
+    TsrReserved = 3,
+};
+inline constexpr EnumName projectAntiAliasingNames[]{{"none", 0}, {"fxaa", 1}};
 
 struct ProjectSettingsAsset {
     std::string defaultPhysicalMaterial; // used when a collider names no material
@@ -893,6 +901,10 @@ struct ProjectSettingsAsset {
     std::string defaultFont;
     std::string gameModeGraph;
     std::string defaultGameMode; // .fpsgamemode; empty preserves the legacy game-mode graph path
+    ProjectAntiAliasingMethod antiAliasingMethod = ProjectAntiAliasingMethod::Fxaa;
+    // True in memory when loaded from v1/v2, allowing the active legacy scene's FXAA flag to seed
+    // this setting. Not serialized; an explicit save writes the selected method in v3.
+    bool antiAliasingMethodMigrated = false;
     int maxTracers = 12;
     int maxFlashParts = 6;
     int maxParticles = 288;
@@ -936,6 +948,12 @@ struct ProjectSettingsAsset {
                  .tooltip = "Game Mode asset used when a level has no override.",
                  .extension = ".fpsgamemode",
                  .category = "Gameplay"});
+        v.field(
+            "anti-aliasing-method", antiAliasingMethod,
+            {.label = "Anti-Aliasing Method",
+             .tooltip = "Project rendering method. TAA and TSR are reserved for future support.",
+             .enumNames = projectAntiAliasingNames,
+             .category = "Rendering"});
         v.field("max-tracers", maxTracers,
                 {.label = "Max Tracers", .minimum = 0, .maximum = 256, .category = "FX Pools"});
         v.field("max-flash-parts", maxFlashParts,
@@ -976,7 +994,19 @@ struct ProjectSettingsAsset {
             "max-pending-sounds", maxPendingSounds,
             {.label = "Delayed Sound Queue", .minimum = 1, .maximum = 1024, .category = "Audio"});
     }
-    bool operator==(const ProjectSettingsAsset &) const = default;
+    bool operator==(const ProjectSettingsAsset &other) const {
+        return defaultPhysicalMaterial == other.defaultPhysicalMaterial &&
+               defaultCharacter == other.defaultCharacter && defaultWeapon == other.defaultWeapon &&
+               defaultFont == other.defaultFont && gameModeGraph == other.gameModeGraph &&
+               defaultGameMode == other.defaultGameMode &&
+               antiAliasingMethod == other.antiAliasingMethod && maxTracers == other.maxTracers &&
+               maxFlashParts == other.maxFlashParts && maxParticles == other.maxParticles &&
+               maxDecals == other.maxDecals && debrisBudget == other.debrisBudget &&
+               maxPendingSounds == other.maxPendingSounds &&
+               maxEffectLights == other.maxEffectLights &&
+               maxShadowedLights == other.maxShadowedLights &&
+               shadowResolution == other.shadowResolution && shadowLayers == other.shadowLayers;
+    }
 };
 
 inline constexpr std::uint32_t movementTuningFormatVersion = 1;

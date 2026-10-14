@@ -92,16 +92,24 @@ int main(int argc, char **argv) {
         require(thirdPersonMode.cameraMode == scene::CameraMode::ThirdPerson &&
                     thirdPersonMode.hudWidget == "ui/third-person-hud.fpsui",
                 "third-person GameMode must select its data-authored camera and HUD");
-        require(authored.entities().size() == 68,
+        require(authored.entities().size() == 69,
                 "starter scene must contain the showcase layout, "
-                "targets, props, banner, emitter, lights and bot");
+                "targets, props, banner, emitter, lights, bot and migrated volume");
         const auto authoredSceneBytes = fileContents(project.sceneFile());
         require(authoredSceneBytes.starts_with("fps-scene 19\n"),
-                "the existing starter scene must load through the v19-to-v20 migration");
-        require(
-            std::all_of(authored.entities().begin(), authored.entities().end(),
-                        [](const scene::Entity &entity) { return entity.gameObject.has_value(); }),
-            "every starter arena object must be a GameObjectInstance");
+                "the existing starter scene must load through the v19-to-v21 migrations");
+        require(std::all_of(authored.entities().begin(), authored.entities().end(),
+                            [](const scene::Entity &entity) {
+                                return entity.gameObject.has_value() ||
+                                       entity.postProcessVolume.has_value();
+                            }) &&
+                    std::count_if(authored.entities().begin(), authored.entities().end(),
+                                  [](const scene::Entity &entity) {
+                                      return entity.postProcessVolume &&
+                                             entity.postProcessVolume->mode ==
+                                                 scene::PostProcessVolumeMode::Unbound;
+                                  }) == 1,
+                "starter GameObjectInstances must retain one migrated Unbound post-process volume");
         auto entities = resolve(resources, authored);
         require(std::all_of(entities.begin(), entities.end(),
                             [](const auto &entity) {
@@ -423,7 +431,7 @@ int main(int argc, char **argv) {
         const auto before = reloadedScene;
         reloadedScene.save(copiedProject.sceneFile());
         reloadedScene = scene::Scene::load(copiedProject.sceneFile());
-        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 68,
+        require(reloadedScene.sameContent(before) && reloadedScene.entities().size() == 69,
                 "starter project scene must survive project-backed save/reload unchanged");
         const auto copiedSceneBytesBeforeNavigation = fileContents(copiedProject.sceneFile());
         resources::ResourceManager copiedResources(copiedProject.assetRoot());

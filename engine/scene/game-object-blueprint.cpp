@@ -131,6 +131,8 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return CameraComponent{};
     if (name == "movement")
         return MovementComponent{};
+    if (name == "post-process-volume")
+        return PostProcessVolumeComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -283,7 +285,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("gameobject.components", "a game object may contain at most 32 components");
     unsigned meshCount = 0, colliderCount = 0, weaponCount = 0, animationCount = 0,
              audioEmitterCount = 0, scriptCount = 0, destructibleCount = 0, explosiveCount = 0,
-             lightCount = 0, characterCount = 0, cameraCount = 0, movementCount = 0;
+             lightCount = 0, characterCount = 0, cameraCount = 0, movementCount = 0,
+             postProcessVolumeCount = 0;
     for (const auto &component : blueprint.components) {
         std::visit(
             [&](const auto &value) {
@@ -449,6 +452,11 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (!validResourcePath(value.tuningResource, ".fpsmove"))
                         add("movement.tuning",
                             "movement tuning must be a project-relative .fpsmove");
+                } else if constexpr (std::is_same_v<T, PostProcessVolumeComponent>) {
+                    ++postProcessVolumeCount;
+                    if (const char *field = postProcessVolumeError(value))
+                        add(std::string("post-process-volume.") + field,
+                            "post-process volume value is outside its supported range");
                 }
             },
             component);
@@ -501,6 +509,9 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
         add("component.camera", "only one CameraComponent is currently supported");
     if (movementCount > 1)
         add("component.movement", "only one MovementComponent is currently supported");
+    if (postProcessVolumeCount > 1)
+        add("component.post-process-volume",
+            "only one PostProcessVolumeComponent is currently supported");
     if (animationCount) {
         const auto mesh = std::find_if(
             blueprint.components.begin(), blueprint.components.end(),
@@ -584,7 +595,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             // v6 -> v7 adds the mesh `material` field (ADR 0054); records are unchanged.
             {6, [](std::string_view body) { return std::string(body); }},
             // v7 -> v8 registers Character, Camera and Movement composition components.
-            {7, [](std::string_view body) { return std::string(body); }}};
+            {7, [](std::string_view body) { return std::string(body); }},
+            // v8 -> v9 adds generic post-process volume composition (ADR 0058).
+            {8, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -622,6 +635,8 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             if ((type == "character" || type == "camera" || type == "movement") &&
                 sourceVersion < 8)
                 fail("the pawn components require fps-game-object version 8");
+            if (type == "post-process-volume" && sourceVersion < 9)
+                fail("the post-process volume component requires fps-game-object version 9");
             result.components.emplace_back(readReflectedComponent(input, type));
         }
         if (input.bad())
@@ -812,6 +827,9 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             // A scene instance's own light record overrides the Blueprint's (ADR 0050).
             if (!instance.light)
                 resolvedEntity.light = *light;
+        } else if (const auto *volume = std::get_if<PostProcessVolumeComponent>(&component)) {
+            if (!instance.postProcessVolume)
+                resolvedEntity.postProcessVolume = *volume;
         }
     }
     // A scene instance may override the Blueprint's physical material (ADR 0048); the ADR 0049

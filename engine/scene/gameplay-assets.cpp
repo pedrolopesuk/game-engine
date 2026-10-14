@@ -262,8 +262,21 @@ std::string serializeDestructionPreset(const DestructionPresetAsset &asset) {
 ProjectSettingsAsset parseProjectSettings(std::string_view text) {
     ProjectSettingsAsset asset;
     std::vector<std::string> seen;
+    std::uint32_t sourceVersion = 0;
+    {
+        std::istringstream header{std::string(text.substr(0, text.find('\n')))};
+        std::string signature;
+        if (!(header >> signature >> sourceVersion) || signature != "fps-project-settings")
+            assetFail("expected 'fps-project-settings' header");
+    }
     static const std::vector<DocumentMigration> migrations{
-        {1, [](std::string_view body) { return std::string(body); }}};
+        {1, [](std::string_view body) { return std::string(body); }},
+        {2, [](std::string_view body) {
+             std::string migrated(body);
+             migrated += "\nanti-aliasing-method fxaa\n";
+             return migrated;
+         }}};
+    asset.antiAliasingMethodMigrated = sourceVersion < projectSettingsFormatVersion;
     readDocument(
         text, "fps-project-settings", projectSettingsFormatVersion,
         [&](const std::string &key, std::istringstream &rest) {

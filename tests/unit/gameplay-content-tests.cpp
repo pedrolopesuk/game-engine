@@ -199,6 +199,20 @@ void destructionPresetAndSettingsFormat() {
     settings.debrisBudget = 64;
     require(scene::parseProjectSettings(scene::serializeProjectSettings(settings)) == settings,
             "project settings round-trip");
+    require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 3\n") &&
+                scene::parseProjectSettings("fps-project-settings 2\ndefault-game-mode \"\"\n")
+                        .antiAliasingMethod == scene::ProjectAntiAliasingMethod::Fxaa &&
+                scene::parseProjectSettings("fps-project-settings 2\n").antiAliasingMethodMigrated,
+            "project settings v1/v2 must migrate with the FXAA method and v3 serialization");
+    auto noAa = settings;
+    noAa.antiAliasingMethod = scene::ProjectAntiAliasingMethod::None;
+    require(scene::parseProjectSettings(scene::serializeProjectSettings(noAa)) == noAa,
+            "project rendering AA method must round-trip independently of per-user quality");
+    rejects(
+        [] {
+            (void)scene::parseProjectSettings("fps-project-settings 3\nanti-aliasing-method taa\n");
+        },
+        "unknown 'anti-aliasing-method' value");
     rejects(
         [] { (void)scene::parseProjectSettings("fps-project-settings 1\ndebris-budget 5000\n"); },
         "debris-budget");

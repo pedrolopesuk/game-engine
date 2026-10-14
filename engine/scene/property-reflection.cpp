@@ -252,6 +252,23 @@ constexpr PropertyFieldDescriptor movementFields[]{
     FIELD(MovementComponent, tuningResource, "tuning", Resource, "Movement", std::nullopt,
           std::nullopt),
     ENUM_FIELD(MovementComponent, mode, "mode", "Movement", movementModeValues)};
+constexpr EnumValueDescriptor postProcessModeValues[]{{"box", 0}, {"unbound", 1}};
+constexpr EnumValueDescriptor tonemapperValues[]{{"none", 0}, {"reinhard", 1}, {"aces-fitted", 2}};
+constexpr PropertyFieldDescriptor postProcessVolumeFields[]{
+    ENUM_FIELD(PostProcessVolumeComponent, mode, "mode", "Volume", postProcessModeValues),
+    FIELD(PostProcessVolumeComponent, enabled, "enabled", Boolean, "Volume", std::nullopt,
+          std::nullopt),
+    FIELD(PostProcessVolumeComponent, priority, "priority", Integer, "Volume", -100000.0, 100000.0),
+    FIELD(PostProcessVolumeComponent, blendRadius, "blend-radius", Number, "Volume", 0.0, 100000.0),
+    FIELD(PostProcessVolumeComponent, blendWeight, "blend-weight", Number, "Volume", 0.0, 1.0),
+    FIELD(PostProcessVolumeComponent, overrides, "overrides", Integer, "Overrides", 0.0, 31.0),
+    FIELD(PostProcessVolumeComponent, exposure, "exposure", Number, "Post Process", 1.0 / 64.0,
+          64.0),
+    ENUM_FIELD(PostProcessVolumeComponent, tonemapper, "tonemapper", "Post Process",
+               tonemapperValues),
+    FIELD(PostProcessVolumeComponent, contrast, "contrast", Number, "Post Process", 0.0, 4.0),
+    FIELD(PostProcessVolumeComponent, saturation, "saturation", Number, "Post Process", 0.0, 4.0),
+    FIELD(PostProcessVolumeComponent, vignette, "vignette", Number, "Post Process", 0.0, 1.0)};
 
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
@@ -265,7 +282,9 @@ constexpr PropertyTypeDescriptor types[]{
     {"light", "Light", lightFields, std::size(lightFields)},
     {"character", "Character", characterFields, std::size(characterFields)},
     {"camera", "Camera", cameraFields, std::size(cameraFields)},
-    {"movement", "Movement", movementFields, std::size(movementFields)}};
+    {"movement", "Movement", movementFields, std::size(movementFields)},
+    {"post-process-volume", "Post Process Volume", postProcessVolumeFields,
+     std::size(postProcessVolumeFields)}};
 
 } // namespace
 
@@ -296,6 +315,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "camera";
             else if constexpr (std::is_same_v<T, MovementComponent>)
                 name = "movement";
+            else if constexpr (std::is_same_v<T, PostProcessVolumeComponent>)
+                name = "post-process-volume";
             else
                 name = "script";
             return propertyType(name);

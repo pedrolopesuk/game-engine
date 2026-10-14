@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
             graded.contrast = 1.1f;
             graded.saturation = 0.8f;
             graded.vignette = 0.35f;
-            graded.fxaa = true;
+            renderer.setAntiAliasingMethod(fps::renderer::AntiAliasingMethod::Fxaa);
             renderer.setPostProcess(graded);
             renderFrames(window, renderer, 6);
             bool rejected = false;
@@ -287,11 +287,11 @@ int main(int argc, char **argv) {
             }
             require(rejected && renderer.postProcess() == graded,
                     "invalid post-process settings must be rejected and leave the active ones");
-            graded.fxaa = false;
-            renderer.setPostProcess(graded);
+            renderer.setAntiAliasingMethod(fps::renderer::AntiAliasingMethod::Off);
             renderFrames(window, renderer, 2);
-            require(!renderer.postProcess().fxaa,
-                    "the composite pass must accept the per-scene FXAA off setting");
+            require(renderer.antiAliasingMethod() == fps::renderer::AntiAliasingMethod::Off,
+                    "the project-level anti-aliasing method disables the composite FXAA filter");
+            renderer.setAntiAliasingMethod(fps::renderer::AntiAliasingMethod::Fxaa);
             renderer.setPostProcess({});
             renderFrames(window, renderer, 2);
             require(renderer.statistics().validationErrors == 0 &&

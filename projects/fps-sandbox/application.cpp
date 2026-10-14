@@ -15,6 +15,7 @@
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/physics/body-sync.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/post-process-volumes.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/renderer/video-settings.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -417,6 +418,15 @@ void runApplication(const ApplicationOptions &options) {
                 renderer->setShadowSettings({static_cast<std::uint32_t>(settings.maxShadowedLights),
                                              static_cast<std::uint32_t>(settings.shadowResolution),
                                              static_cast<std::uint32_t>(settings.shadowLayers)});
+                auto antiAliasing = settings.antiAliasingMethod;
+                if (settings.antiAliasingMethodMigrated && authoredScene.legacyAntiAliasing())
+                    antiAliasing = *authoredScene.legacyAntiAliasing()
+                                       ? scene::ProjectAntiAliasingMethod::Fxaa
+                                       : scene::ProjectAntiAliasingMethod::None;
+                renderer->setAntiAliasingMethod(antiAliasing ==
+                                                        scene::ProjectAntiAliasingMethod::None
+                                                    ? renderer::AntiAliasingMethod::Off
+                                                    : renderer::AntiAliasingMethod::Fxaa);
                 const auto modePath = authoredScene.world().gameModeOverride.empty()
                                           ? settings.defaultGameMode
                                           : authoredScene.world().gameModeOverride;
@@ -588,9 +598,8 @@ void runApplication(const ApplicationOptions &options) {
             }
             weaponReloadSeconds = starterWeapon.reloadSeconds;
             renderer->setScenario(runtimeEntities);
-            // The level's World Settings drive the final image exactly as in the editor.
-            renderer->setPostProcess(
-                renderer::postProcessFromWorld(authoredScene.world().postProcess));
+            // Volume resolution is repeated against the active player camera each frame below.
+            renderer->setPostProcess(renderer::defaultScenePostProcess());
             renderer->setWorldLighting(authoredScene.world().lighting);
         } else {
             log.info("subsystem=renderer event=disabled reason=explicit-no-render");
@@ -1273,6 +1282,8 @@ void runApplication(const ApplicationOptions &options) {
                     camera.verticalFov = renderer::verticalFovFromHorizontal(
                         videoSettings.fieldOfView, viewportAspect);
                 renderer->setCamera(camera);
+                renderer->setPostProcess(
+                    renderer::resolvePostProcessVolumes(runtimeEntities, camera.position));
                 if (navigationDebug) {
                     auto [vertices, indices] =
                         navigationOverlay(*navigationDebug, camera, viewportAspect);

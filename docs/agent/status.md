@@ -1,5 +1,32 @@
 # Current implementation status
 
+## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
+
+- Generic `PostProcessVolumeComponent` supports Box/Unbound, enabled, priority, blend radius/weight,
+  and per-field override bits for exposure, tonemapper, contrast, saturation and vignette. Bloom,
+  depth of field, motion blur and LUT override bits are reserved only. `.fpsobj` v9 and scene v21
+  serialize the component with adjacent in-memory migrations.
+- Runtime resolution is camera-relative: Unbound first, then Box volumes by ascending priority and
+  stable actor ID. Numeric fields blend by effective weight; non-overridden values fall through;
+  tonemapper selection switches at 50% weight. Disabled volumes are ignored.
+- Legacy `world-post` becomes one Unbound volume per migrated level. The obsolete World Settings UI
+  and writer are removed. A temporary `legacy-aa-migration` record preserves the old FXAA bit until
+  the migrated Project Settings document is explicitly saved.
+- `project.fpssettings` v3 adds Rendering > Anti-Aliasing Method (`none` / `fxaa`). `sg.AntiAliasingQuality`
+  still gates the composite FXAA filter; TAA and TSR are reserved and unavailable.
+- Editor: Create > Volume > Post Process Volume, distinct icon, selected Box wire bounds, scale-gizmo
+  resizing, Details override checkboxes and Map Check warning for equal-priority enabled Unbound
+  volumes. Asset-editor native-window behavior is unchanged.
+- Added scene/Blueprint/project-settings migration tests, editor icon/bounds checks and focused volume
+  resolver tests for ordering, overrides, disabled state, blending and boundaries. Verification:
+  `scripts/build.cmd windows-debug` **56/56**, `scripts/build.cmd windows-release` **56/56**, and
+  `scripts/build.cmd windows-release --gpu-tests` **58/58**. clang-format **20.1.8**,
+  `python scripts/check-format.py` and `git diff --check` pass.
+- **Pending native verification:** create a volume in `fps_editor`; inspect icon, bounds and scale
+  resizing; toggle each override; move the camera through the blend radius; check equal-priority
+  Unbound Map Check output; change Project Settings > Rendering > Anti-Aliasing Method and the
+  `sg.AntiAliasingQuality` group.
+
 ## Editor icons, viewport navigation and orthographic view (ADR 0062, 2026-10-11)
 
 After the owner reverted the Studio redesign (ADR 0061), the old editor look stays and three pieces
@@ -708,9 +735,9 @@ Every runtime capability added overnight that has editable data now has editor U
   Pure helpers `selection-set.hpp`, `multi-edit.hpp`, `clampGroupMove`; test
   `editor.selection`. Native check pending.
 - Audio emitter: mixer bus, attenuation curve, priority.
-- World Settings (Inspector with nothing selected): post-process exposure, tonemapper, contrast,
-  saturation, vignette; saved per scene and applied identically by editor Play and the sandbox.
-  HUD and editor UI now draw after post-processing.
+- Legacy World Settings post-process controls (superseded by ADR 0058): exposure, tonemapper,
+  contrast, saturation and vignette were saved per scene. v21 migrates them to an Unbound volume.
+  HUD and editor UI draw after post-processing.
 - Data Table and Gameplay Tags editors (Edit buttons / right-click on the asset) with validated,
   atomic saves (`saveDataTable`, `GameplayTagRegistry::save`).
 - Editor Play now reads `bot-tuning.fpstable` like the sandbox (it previously read `bot.cfg`).

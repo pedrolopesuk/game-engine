@@ -16,12 +16,14 @@ version only after every required step succeeds. Loading never writes migrated b
 Malformed signatures/versions, unsupported future/old versions and missing migration steps fail
 explicitly; diagnostics include the format and supported version range where relevant.
 
-The `.fps` loader registers each transition from v1 through v7. The transforms are rotation defaults,
-the historical collider derived from the v1/v2 target field, root parent IDs, then empty mesh, texture,
-Game Object and override records. The existing current-version parser remains responsible for strict
-record validation, ranges, references and hierarchy integrity. `.fpsobj` currently uses the same
-version negotiation at v1; it has no historical transition yet. Its reflected field/component
-serializer remains format-specific to preserve the checked-in v1 asset byte layout.
+The `.fps` loader registers every adjacent transition from v1 through v20. The pipeline adds actor
+defaults and component records, converts legacy physical-material/destruction data, and supplies
+current World Settings fields. The v20->v21 step converts legacy `world-post` grading and FXAA into
+an Unbound Post Process Volume plus temporary project-AA migration context; migrated World Settings
+records are not emitted on save. The current-version parser remains responsible for strict record
+validation, ranges, references and hierarchy integrity. `.fpsobj` registers sequential in-memory
+migrations from v1 through v8; v9 adds the Post Process Volume component. Its reflected
+field/component serializer remains format-specific to preserve the checked-in v1 asset byte layout.
 
 ## Identity and deterministic text
 

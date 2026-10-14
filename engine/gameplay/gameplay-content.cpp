@@ -201,7 +201,8 @@ scene::ProjectSettingsAsset loadProjectSettings(resources::ResourceManager &reso
                                   " (engine defaults used)");
             settings = {};
         }
-    }
+    } else
+        settings.antiAliasingMethodMigrated = true;
     return settings;
 }
 

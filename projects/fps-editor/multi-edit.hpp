@@ -19,14 +19,15 @@
 namespace fps::editor {
 
 struct SharedSections {
-    bool rendering = false;        // every actor is a plain (non-Blueprint) actor
-    bool collision = false;        // every actor owns an editable scene collider (plain actors)
-    bool gameObject = false;       // every actor is an instance of the same Blueprint
-    bool destructible = false;     // every actor can carry destruction settings (ADR 0047)
-    bool explosive = false;        // every actor can carry explosion settings (ADR 0048)
-    bool physicalMaterial = false; // every actor can name a physical material (ADR 0048)
-    bool light = false;            // every actor can carry a light (ADR 0050)
-    bool audio = false;            // every actor can carry a sound emitter (ADR 0050)
+    bool rendering = false;         // every actor is a plain (non-Blueprint) actor
+    bool collision = false;         // every actor owns an editable scene collider (plain actors)
+    bool gameObject = false;        // every actor is an instance of the same Blueprint
+    bool destructible = false;      // every actor can carry destruction settings (ADR 0047)
+    bool explosive = false;         // every actor can carry explosion settings (ADR 0048)
+    bool physicalMaterial = false;  // every actor can name a physical material (ADR 0048)
+    bool light = false;             // every actor can carry a light (ADR 0050)
+    bool audio = false;             // every actor can carry a sound emitter (ADR 0050)
+    bool postProcessVolume = false; // every actor can carry a post-process volume (ADR 0058)
 };
 
 inline SharedSections sharedSections(std::span<const scene::Entity *const> entities) {
@@ -43,6 +44,7 @@ inline SharedSections sharedSections(std::span<const scene::Entity *const> entit
     shared.physicalMaterial = true;
     shared.light = true;
     shared.audio = true;
+    shared.postProcessVolume = true;
     const auto &first = entities.front()->gameObject;
     shared.gameObject =
         first && std::all_of(entities.begin(), entities.end(), [&](const scene::Entity *entity) {

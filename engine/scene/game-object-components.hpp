@@ -307,6 +307,69 @@ struct LightComponent {
     bool operator==(const LightComponent &) const = default;
 };
 
+enum class PostProcessVolumeMode : std::uint8_t { Box = 0, Unbound = 1 };
+
+// Override bits are stable on disk. Bits 5..8 are reserved for the later bloom, depth-of-field,
+// motion-blur and color-grading-LUT slots; this version only accepts and evaluates bits 0..4.
+enum PostProcessVolumeField : std::uint32_t {
+    PostProcessFieldExposure = 1u << 0,
+    PostProcessFieldTonemapper = 1u << 1,
+    PostProcessFieldContrast = 1u << 2,
+    PostProcessFieldSaturation = 1u << 3,
+    PostProcessFieldVignette = 1u << 4,
+    PostProcessFieldBloomReserved = 1u << 5,
+    PostProcessFieldDepthOfFieldReserved = 1u << 6,
+    PostProcessFieldMotionBlurReserved = 1u << 7,
+    PostProcessFieldColorGradingLutReserved = 1u << 8,
+};
+inline constexpr std::uint32_t postProcessVolumeImplementedFields =
+    PostProcessFieldExposure | PostProcessFieldTonemapper | PostProcessFieldContrast |
+    PostProcessFieldSaturation | PostProcessFieldVignette;
+
+// A generic engine volume. Box bounds are the actor's transformed unit box; Unbound ignores its
+// transform. Values participate only when the corresponding override bit is enabled.
+struct PostProcessVolumeComponent {
+    PostProcessVolumeMode mode = PostProcessVolumeMode::Box;
+    bool enabled = true;
+    int priority = 0;
+    float blendRadius = 0;
+    float blendWeight = 1;
+    std::uint32_t overrides = 0;
+    float exposure = 1;
+    std::uint32_t tonemapper = 0; // none, Reinhard, ACES-fitted
+    float contrast = 1;
+    float saturation = 1;
+    float vignette = 0;
+    bool operator==(const PostProcessVolumeComponent &) const = default;
+};
+
+inline const char *postProcessVolumeError(const PostProcessVolumeComponent &value) {
+    const auto inRange = [](float number, float low, float high) {
+        return std::isfinite(number) && number >= low && number <= high;
+    };
+    if (static_cast<unsigned>(value.mode) > static_cast<unsigned>(PostProcessVolumeMode::Unbound))
+        return "mode";
+    if (value.priority < -100000 || value.priority > 100000)
+        return "priority";
+    if (!inRange(value.blendRadius, 0, 100000))
+        return "blend-radius";
+    if (!inRange(value.blendWeight, 0, 1))
+        return "blend-weight";
+    if ((value.overrides & ~postProcessVolumeImplementedFields) != 0)
+        return "override-mask";
+    if (!inRange(value.exposure, 1.0f / 64.0f, 64))
+        return "exposure";
+    if (value.tonemapper > 2)
+        return "tonemapper";
+    if (!inRange(value.contrast, 0, 4))
+        return "contrast";
+    if (!inRange(value.saturation, 0, 4))
+        return "saturation";
+    if (!inRange(value.vignette, 0, 1))
+        return "vignette";
+    return nullptr;
+}
+
 // Null when every field is inside its supported range, otherwise the first offending field.
 inline const char *lightError(const LightComponent &value) {
     const auto inRange = [](float number, float low, float high) {
@@ -517,7 +580,8 @@ struct GameObjectInstance {
 using GameObjectComponent =
     std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
                  AudioEmitterComponent, ScriptComponent, DestructibleComponent, ExplosiveComponent,
-                 LightComponent, CharacterComponent, CameraComponent, MovementComponent>;
+                 LightComponent, CharacterComponent, CameraComponent, MovementComponent,
+                 PostProcessVolumeComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

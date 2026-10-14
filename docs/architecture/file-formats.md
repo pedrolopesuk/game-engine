@@ -10,8 +10,8 @@ asset type here has its own extension. Format details and migrations live in the
 | Extension | What it is | Unreal equivalent | Reference |
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
-| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057 (scene v20: GameMode override and PlayerStart markers) |
-| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera and Movement components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057 (v8: Pawn composition components) |
+| `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057, 0058 (scene v21: Post Process Volume actor and migrated World Settings grade) |
+| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058 (v9: Post Process Volume composition) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
@@ -30,7 +30,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fptags` | Gameplay tag list | `Config/DefaultGameplayTags.ini` | `gameplay-data.md` |
 | `.fpsinput` | Input actions and contexts (`gameplay`, and `ui` for menu navigation) | Input Action / Input Mapping Context `.uasset` | issue #16, ADRs 0033, 0055 |
 | `.fpsnav` | Baked navigation | NavMesh data stored in the level | `navigation.md` |
-| `project.fpssettings` | Project settings (including default GameMode, character/weapon, effect pools and lights) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052, 0057 (v2; v1 migrates) |
+| `project.fpssettings` | Project settings (including default GameMode, character/weapon, effect pools, lights and Anti-Aliasing Method) | `Config/Default*.ini` | ADRs 0048, 0050, 0051, 0052, 0057, 0058 (v3; v1/v2 migrate) |
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
@@ -129,6 +129,27 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   malformed nesting and out-of-range values are rejected with a line number.
 - `.fpsgamemode` **v2** adds `default-behavior-tree` (`.fpsbt`) and `default-blackboard` (`.fpsbb`);
   v1 migrates in memory with empty values (an AI controller without a tree does nothing).
+
+### Post Process Volumes and project anti-aliasing (ADR 0058)
+
+- `.fpsobj` **v9** adds the generic `post-process-volume` component. Fields are `mode` (`box` or
+  `unbound`), `enabled`, signed `priority`, `blend-radius`, `blend-weight`, active override bitmask,
+  `exposure`, `tonemapper` (`none`, `reinhard`, `aces-fitted`), `contrast`, `saturation` and
+  `vignette`. v8 files migrate unchanged. Override bits 5–8 are reserved for bloom, depth of field,
+  motion blur and a LUT; these future slots currently have no serialized values and are rejected if
+  set.
+- Scene **v21** appends `post-process-volume 0` or a present record to each entity. The record stores
+  mode, enabled, priority, blend radius/weight, override mask and the five implemented values. v20
+  adds empty records during migration. Older versions migrate sequentially. A legacy `world-post`
+  record becomes one enabled Unbound volume per level with all five current fields overridden; old
+  defaults are used if the record was absent. New scene saves omit `world-post` entirely.
+- A pre-v21 scene with an old trailing FXAA flag carries `legacy-aa-migration 0|1` only as a temporary
+  cross-document migration hint. It is not an editable scene setting; after Project Settings v3 is
+  explicitly saved, the hint is inactive and is removed from disk on the next scene save.
+- `project.fpssettings` **v3** adds `anti-aliasing-method none|fxaa` (default `fxaa`) in the Rendering
+  category. v1/v2 add the FXAA default in memory. TAA and TSR enum IDs are reserved and rejected until
+  implemented. `sg.AntiAliasingQuality` remains in `user.fpsvideo`; Low disables FXAA, while higher
+  levels allow the project method to take effect. Project `none` always disables it.
 
 ## Generated / editor-state files (do not hand-edit)
 

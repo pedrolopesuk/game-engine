@@ -324,7 +324,7 @@ int main() {
         };
         write("fps-scene 99\n");
         rejects([&] { scene::Scene::load(file); },
-                "unsupported version 99 for fps-scene; expected 1..20");
+                "unsupported version 99 for fps-scene; expected 1..21");
         write("fps-scene 1\nentity 1 old\ntransform 0 0 0 1 1 1\nmesh 1 1 1 1 1 1 7\nend\n");
         const auto legacy = scene::Scene::load(file);
         require(legacy.entities().front().transform.rotation.x == 0,
@@ -344,7 +344,7 @@ int main() {
                     version2.entities().front().collider.shape == scene::ColliderShape::Box &&
                     version2.entities().front().collider.collisionEnabled,
                 "version-2 migration must preserve IDs and supply rotation/collider defaults");
-        require(version2.create("next", {}, true, {1, 1, 1, 1}, 1, 0) == 5,
+        require(version2.create("next", {}, true, {1, 1, 1, 1}, 1, 0) == 6,
                 "entities created after migration must continue above the highest loaded ID");
         write("fps-scene 2\nentity 1 bad\ntransform 0 0 0 1 1 1 0 0\nmesh 1 1 1 1 1 1 0\nend\n");
         rejects([&] { scene::Scene::load(file); }, "malformed transform");
@@ -541,14 +541,12 @@ int main() {
             std::ifstream saved(file, std::ios::binary);
             const std::string text{std::istreambuf_iterator<char>(saved),
                                    std::istreambuf_iterator<char>()};
-            require(
-                text.rfind("fps-scene 20\n", 0) == 0 &&
-                    text.find(
-                        "\neditor 1\ndestructible 0\nexplosive 0\nphysical-material "
-                        "\"\"\ncollider-overrides 0\nlight 0\naudio 0\nplayer-start 0\nend\n") !=
-                        std::string::npos,
-                "scene v15 must write the editor, destructible, explosive and "
-                "physical-material records before end");
+            require(text.rfind("fps-scene 21\n", 0) == 0 &&
+                        text.find("\neditor 1\ndestructible 0\nexplosive 0\nphysical-material "
+                                  "\"\"\ncollider-overrides 0\nlight 0\naudio 0\nplayer-start "
+                                  "0\npost-process-volume 0\nend\n") != std::string::npos,
+                    "scene v15 must write the editor, destructible, explosive and "
+                    "physical-material records before end");
         }
         const auto reloadedSolid = scene::Scene::load(file);
         require(reloadedSolid.sameContent(solid) && reloadedSolid.find(9)->solidInEditor,
@@ -585,8 +583,9 @@ int main() {
         }
         shapes.find(9)->meshAsset = "builtin:torus";
         rejects([&] { shapes.save(file); }, "unknown built-in mesh");
-        // Legacy scenes receive modern lighting/FXAA defaults, and world settings survive
-        // round-trip.
+        // Legacy scenes receive modern lighting defaults and migrate their global grade into an
+        // Unbound Post Process Volume. Level anti-aliasing becomes transient project migration
+        // data.
         require(version7.world() == scene::WorldSettings{},
                 "legacy scenes without world records get the modern world defaults");
         const auto &defaultLighting = version7.world().lighting;
@@ -594,12 +593,23 @@ int main() {
                     defaultLighting.sunColor.x > defaultLighting.sunColor.y &&
                     defaultLighting.sunColor.y > defaultLighting.sunColor.z &&
                     defaultLighting.skyAmbient.y > 0 && defaultLighting.skyAmbient.y <= .25f &&
-                    defaultLighting.groundAmbient.y < .1f && defaultLighting.castShadows &&
-                    version7.world().postProcess.exposure == 1 &&
-                    version7.world().postProcess.contrast > 1,
+                    defaultLighting.groundAmbient.y < .1f && defaultLighting.castShadows,
                 "legacy defaults must include an elevated warm sun, sky ambient and shadows");
+        require(version7.entities().size() == 2 && version7.find(10)->postProcessVolume &&
+                    version7.find(10)->postProcessVolume->mode ==
+                        scene::PostProcessVolumeMode::Unbound &&
+                    version7.find(10)->postProcessVolume->exposure == 1 &&
+                    version7.find(10)->postProcessVolume->contrast > 1 &&
+                    version7.legacyAntiAliasing() == true,
+                "legacy world grade and FXAA must migrate to an Unbound volume and project hint");
         auto graded = version7;
-        graded.world().postProcess = {1.5f, 2, 1.1f, .8f, .35f, false};
+        auto &grade = *graded.find(10)->postProcessVolume;
+        grade.exposure = 1.5f;
+        grade.tonemapper = 2;
+        grade.contrast = 1.1f;
+        grade.saturation = .8f;
+        grade.vignette = .35f;
+        grade.overrides = scene::postProcessVolumeImplementedFields;
         graded.world().lighting.sunDirection = {0.25f, 0.91f, -0.35f};
         graded.world().lighting.sunColor = {1.2f, 0.85f, 0.62f};
         graded.world().lighting.sunIntensity = 2.75f;
@@ -609,22 +619,44 @@ int main() {
         graded.world().lighting.zenithColor = {0.05f, 0.18f, 0.4f};
         graded.world().lighting.castShadows = false;
         require(!graded.sameContent(version7),
-                "world lighting and post-process edits must mark content changed");
+                "world lighting and volume edits must mark content changed");
         graded.save(file);
         const auto reloadedGraded = scene::Scene::load(file);
-        require(reloadedGraded.world() == graded.world(),
-                "world lighting, FXAA and post-process settings must survive save/load");
-        graded.world().postProcess.exposure = 0;
-        rejects([&] { graded.save(file); }, "exposure is outside");
+        require(reloadedGraded.world() == graded.world() &&
+                    reloadedGraded.find(10)->postProcessVolume ==
+                        graded.find(10)->postProcessVolume,
+                "world lighting and volume settings must survive save/load");
+        graded.find(10)->postProcessVolume->exposure = 0;
+        rejects([&] { graded.save(file); }, "post-process volume exposure is out of range");
         write("fps-scene 8\nworld-post 1 7 1 1 0\n");
-        rejects([&] { scene::Scene::load(file); }, "tonemapper must be 0");
+        rejects([&] { scene::Scene::load(file); },
+                "migrated post-process tonemapper is out of range");
         write("fps-scene 8\nworld-post 1 0 1 1\n");
-        rejects([&] { scene::Scene::load(file); }, "malformed world-post line");
+        rejects([&] { scene::Scene::load(file); },
+                "cannot migrate malformed version-20 world-post");
         write("fps-scene 11\nworld-post 1 0 1 1 0\n");
         const auto migratedLighting = scene::Scene::load(file);
         require(migratedLighting.world().lighting == scene::WorldLighting{} &&
-                    migratedLighting.world().postProcess.fxaa,
-                "version-11 scenes must migrate absent light/FXAA fields to scene defaults");
+                    migratedLighting.entities().size() == 1 &&
+                    migratedLighting.entities()[0].postProcessVolume &&
+                    migratedLighting.legacyAntiAliasing() == true,
+                "legacy scene defaults and explicit FXAA must migrate to the new owners");
+        write("fps-scene 20\nworld-post 1 2 1.08 1 0 0\n");
+        auto migratedNoAa = scene::Scene::load(file);
+        require(migratedNoAa.legacyAntiAliasing() == false,
+                "a legacy per-level FXAA-off flag must migrate to Project Settings as None");
+        migratedNoAa.save(file);
+        {
+            std::ifstream saved(file, std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(saved),
+                                   std::istreambuf_iterator<char>()};
+            require(text.find("world-post") == std::string::npos &&
+                        text.find("legacy-aa-migration 0\n") != std::string::npos,
+                    "saving removes legacy World Settings and retains AA migration context");
+        }
+        require(
+            scene::Scene::load(file).legacyAntiAliasing() == false,
+            "legacy AA migration context survives a scene save until Project Settings is saved");
         write("fps-scene 12\nworld-light 0 0 0 1 1 1 1 1 .2 .3 .4 .1 .1 .1 .4 .5 .6 .1 .2 .3\n");
         rejects([&] { scene::Scene::load(file); }, "sun direction must be finite and non-zero");
         write("fps-scene 12\nworld-light 0 .707 .707 1 1 1 1 2 .2 .3 .4 .1 .1 .1 .4 .5 .6 .1 .2 "

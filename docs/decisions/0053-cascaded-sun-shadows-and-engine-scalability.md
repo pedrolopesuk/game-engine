@@ -4,7 +4,8 @@
 - Status: Proposed - needs human review
 - Owner: FPS Engine project
 - Amends: ADR 0043 (the single 2048 sun shadow map), ADR 0051 (local shadow budget scaling and the
-  project shadow budget as the "High" baseline)
+  project shadow budget as the "High" baseline); ADR 0058 moves the AA method from per-level
+  `world-post` to Project Settings while preserving the `sg.AntiAliasingQuality` gate.
 
 ## Context
 

@@ -26,6 +26,7 @@ class ResolvedInstanceCache {
         // Instance light/audio records override the Blueprint's (ADR 0050), so they are inputs.
         std::optional<scene::LightComponent> light;
         std::optional<scene::AudioEmitterComponent> audio;
+        std::optional<scene::PostProcessVolumeComponent> postProcessVolume;
         std::optional<std::filesystem::file_time_type> stamp;
         std::uint64_t generation = 0;
         scene::Entity resolved;
@@ -40,12 +41,12 @@ class ResolvedInstanceCache {
     const Entry &get(const scene::Entity &entity,
                      std::optional<std::filesystem::file_time_type> stamp, Resolve &&resolve) {
         auto &cached = entries[entity.id];
-        const bool fresh = cached.valid && cached.generation == generation &&
-                           cached.instance == *entity.gameObject &&
-                           cached.target == entity.collider.target &&
-                           cached.legacyMaterial == entity.collider.physicalMaterial &&
-                           cached.light == entity.light && cached.audio == entity.audio && stamp &&
-                           cached.stamp == stamp;
+        const bool fresh =
+            cached.valid && cached.generation == generation &&
+            cached.instance == *entity.gameObject && cached.target == entity.collider.target &&
+            cached.legacyMaterial == entity.collider.physicalMaterial &&
+            cached.light == entity.light && cached.audio == entity.audio &&
+            cached.postProcessVolume == entity.postProcessVolume && stamp && cached.stamp == stamp;
         if (fresh)
             return cached;
         cached = {};
@@ -54,6 +55,7 @@ class ResolvedInstanceCache {
         cached.legacyMaterial = entity.collider.physicalMaterial;
         cached.light = entity.light;
         cached.audio = entity.audio;
+        cached.postProcessVolume = entity.postProcessVolume;
         cached.stamp = stamp;
         cached.generation = generation;
         ++resolves;

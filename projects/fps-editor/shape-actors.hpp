@@ -124,4 +124,15 @@ inline std::uint64_t createSoundEmitterActor(scene::Scene &scene, core::Vec3 pos
     return id;
 }
 
+// Create > Volume > Post Process Volume (ADR 0058). The actor's scale defines its box bounds.
+inline std::uint64_t createPostProcessVolumeActor(scene::Scene &scene, core::Vec3 position) {
+    scene::Transform transform;
+    transform.position = position;
+    transform.scale = {4, 4, 4};
+    const auto id = scene.create("PostProcessVolume", transform, false, {1, 1, 1, 1}, 1, 0,
+                                 scene::disabledCollider());
+    scene.find(id)->postProcessVolume = scene::PostProcessVolumeComponent{};
+    return id;
+}
+
 } // namespace fps::editor

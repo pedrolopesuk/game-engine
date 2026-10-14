@@ -101,14 +101,17 @@ struct ResolvedQuality {
 
 // Maps group levels to parameters. Pure and total over valid levels.
 ResolvedQuality resolveQuality(const ScalabilitySettings &settings) noexcept;
+// Project AA method and per-user sg.AntiAliasingQuality are independent gates: FXAA is active only
+// when the project selects it and the user quality level is not Off.
+bool antiAliasingEnabled(AntiAliasingMethod method, const ResolvedQuality &quality) noexcept;
 // Null when every field is usable by the renderer (cascades 1..4, sun map 64..8192, PCF radius
 // 0..4, positive finite scales, texture cap 1..16384, anisotropy a power of two 1..16, known
 // enum values), otherwise the name of
 // the first offending field.
 const char *qualityError(const ResolvedQuality &quality) noexcept;
 
-// The scene's post-process settings limited by the quality tiers: FXAA needs an anti-aliasing
-// level above Off; Basic post processing drops contrast, saturation and vignette, Standard
+// The scene's post-process settings limited by the quality tiers: Basic post processing drops
+// contrast, saturation and vignette, Standard
 // drops the vignette. Never turns anything on that the scene left off.
 PostProcessSettings applyQuality(const PostProcessSettings &post,
                                  const ResolvedQuality &quality) noexcept;

@@ -26,6 +26,7 @@ enum class ViewportIconKind : std::uint8_t {
     PointLight,
     SpotLight,
     SkyLight,
+    PostProcessVolume,
     PlayerStart,
 };
 
@@ -48,6 +49,8 @@ inline std::optional<ViewportIconKind> iconKind(const scene::Entity &resolved) {
     }
     if (resolved.audio)
         return ViewportIconKind::AudioEmitter;
+    if (resolved.postProcessVolume)
+        return ViewportIconKind::PostProcessVolume;
     if (!resolved.mesh)
         return ViewportIconKind::Actor;
     return std::nullopt;
@@ -180,6 +183,38 @@ inline std::vector<core::Vec3> wireCircle(core::Vec3 centre, core::Vec3 axis, fl
 inline std::array<std::vector<core::Vec3>, 3> wireSphere(core::Vec3 centre, float radius) {
     return {wireCircle(centre, {1, 0, 0}, radius), wireCircle(centre, {0, 1, 0}, radius),
             wireCircle(centre, {0, 0, 1}, radius)};
+}
+
+// Twelve transformed edges of the unit box, used to show a Box Post Process Volume's bounds.
+inline std::array<std::pair<core::Vec3, core::Vec3>, 12>
+wireBox(const scene::Transform &transform) {
+    const auto matrix = core::modelMatrix(transform.position, transform.scale, transform.rotation);
+    const auto point = [&](float x, float y, float z) {
+        return core::Vec3{
+            matrix.at(0, 0) * x + matrix.at(0, 1) * y + matrix.at(0, 2) * z + matrix.at(0, 3),
+            matrix.at(1, 0) * x + matrix.at(1, 1) * y + matrix.at(1, 2) * z + matrix.at(1, 3),
+            matrix.at(2, 0) * x + matrix.at(2, 1) * y + matrix.at(2, 2) * z + matrix.at(2, 3)};
+    };
+    const std::array<core::Vec3, 8> corners{point(-.5f, -.5f, -.5f), point(.5f, -.5f, -.5f),
+                                            point(.5f, .5f, -.5f),   point(-.5f, .5f, -.5f),
+                                            point(-.5f, -.5f, .5f),  point(.5f, -.5f, .5f),
+                                            point(.5f, .5f, .5f),    point(-.5f, .5f, .5f)};
+    constexpr std::array<std::pair<unsigned, unsigned>, 12> edges{{{0, 1},
+                                                                   {1, 2},
+                                                                   {2, 3},
+                                                                   {3, 0},
+                                                                   {4, 5},
+                                                                   {5, 6},
+                                                                   {6, 7},
+                                                                   {7, 4},
+                                                                   {0, 4},
+                                                                   {1, 5},
+                                                                   {2, 6},
+                                                                   {3, 7}}};
+    std::array<std::pair<core::Vec3, core::Vec3>, 12> result{};
+    for (std::size_t index = 0; index < edges.size(); ++index)
+        result[index] = {corners[edges[index].first], corners[edges[index].second]};
+    return result;
 }
 
 // Spot cone: the rim circle at `length` along `direction` with half angle `degrees`, plus four

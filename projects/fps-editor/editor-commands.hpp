@@ -62,6 +62,7 @@ enum MenuCommand : int {
     // Create > Light > Sky Light and Build > Map Check (ADR 0051).
     MenuCreateSkyLight,
     MenuMapCheck,
+    MenuCreatePostProcessVolume,
     // Settings > Engine Scalability (ADR 0053), in fps::renderer::QualityLevel order, and the
     // Video Settings panel.
     MenuScalabilityLow,

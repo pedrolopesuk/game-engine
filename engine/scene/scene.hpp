@@ -48,20 +48,8 @@ struct Entity {
     // Sound emitter (ADR 0050), same inherit/override rule. Create > Audio > Sound Emitter makes
     // a plain actor carrying one; an empty clip is silent.
     std::optional<AudioEmitterComponent> audio;
+    std::optional<PostProcessVolumeComponent> postProcessVolume;
     bool playerStart = false; // spawn marker created by the level editor
-};
-
-// Level-wide final-image controls. Engine-level values only: the renderer maps them onto its own
-// post-process settings (tonemapper 0 = none, 1 = Reinhard, 2 = ACES fitted). Defaults select
-// ACES-fitted tonemapping and FXAA for the linear-lit scene.
-struct WorldPostProcess {
-    float exposure = 1;
-    std::uint32_t tonemapper = 2;
-    float contrast = 1.08f;
-    float saturation = 1;
-    float vignette = 0;
-    bool fxaa = true;
-    bool operator==(const WorldPostProcess &) const = default;
 };
 
 // Level-wide physics (ADR 0039). gravity is vertical acceleration in m/s^2 (-100..100);
@@ -96,7 +84,6 @@ struct WorldLighting {
 };
 
 struct WorldSettings {
-    WorldPostProcess postProcess;
     WorldPhysics physics;
     WorldLighting lighting;
     std::string gameModeOverride; // project-relative .fpsgamemode; empty uses project default
@@ -131,7 +118,9 @@ class Scene {
     // <cascade-distribution-exponent> <cascade-transition-fraction>` to a present `light` record;
     // v17 migrates with the defaults `80 3 3 0.1`.
     // v20 (ADR 0057) adds optional `world-game-mode` and one `player-start` record per entity.
-    static constexpr std::uint32_t formatVersion = 20;
+    // v21 (ADR 0058) adds a per-entity post-process-volume record and migrates legacy world-post
+    // settings into an Unbound volume. Anti-aliasing migrates to project settings.
+    static constexpr std::uint32_t formatVersion = 21;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();
@@ -163,6 +152,15 @@ class Scene {
     const WorldSettings &world() const {
         return worldSettings;
     }
+    // Set only by loading a pre-v21 scene. Kept in memory as migration context so an old per-level
+    // FXAA flag can initialize the migrated Project Settings value; never serialized per-level.
+    std::optional<bool> legacyAntiAliasing() const {
+        return legacyAntiAliasingValue;
+    }
+    // Called after Project Settings v3 has been explicitly saved with the migrated method.
+    void clearLegacyAntiAliasingMigration() {
+        legacyAntiAliasingValue.reset();
+    }
 
     void save(const std::filesystem::path &path) const;
     static Scene load(const std::filesystem::path &path);
@@ -171,6 +169,7 @@ class Scene {
     std::vector<Entity> items;
     std::uint64_t nextId = 1;
     WorldSettings worldSettings;
+    std::optional<bool> legacyAntiAliasingValue;
 };
 
 } // namespace fps::scene

@@ -1,4 +1,4 @@
-# Agent handoff — 2026-10-10
+# Agent handoff — 2026-10-14
 
 Start here if you are a new agent (OpenCode, ChatGPT/Codex, Claude). Then read `AGENTS.md`,
 `SPECIFICATION.md` (authoritative) and the top of `docs/agent/status.md`. File extensions and
@@ -26,24 +26,21 @@ scripts\build.cmd windows-release --gpu-tests   :: renderer/GPU work
 git diff --check
 ```
 
-Run the format check before the final builds. Last green run on `main`: Debug 47/47,
-Release 47/47, GPU 49/49.
+Run the format check before the final builds. Latest ADR 0058 gate: Debug **56/56**, Release
+**56/56**, Release `--gpu-tests` **58/58**; clang-format 20.1.8, format check and `git diff --check`
+pass. Native visual verification is pending.
 
-In flight: rendering programme milestone 1, PBR + IBL (ADR 0054, issue #25). Slices 1, 2 and 3a done:
-`.fpsmat` format + instances; textures get GPU mips and trilinear + anisotropic sampling
-(`sg.TextureQuality`); the renderer shades GGX through a per-surface material set (sRGB colour /
-linear data slots, white fallbacks) built from `assets/default.fpsmat` plus the actor texture.
-Slice 3b done: scene v19 / `.fpsobj` v7 `material` slot, Details > Material picker (plain actors;
-Blueprint instances use the Blueprint's), sample materials. Slice 4 done: normal maps (derivative
-tangent frame, no vertex change), full glTF material import -> `imports/material-*.fpsmat`, Poly
-Haven props on full texture sets. Slice 5 done: CPU-prefiltered GGX sky
-reflection cube + BRDF table (`engine/renderer/ibl.cpp`), Sky Light-driven reflection source,
-`sg.ReflectionQuality` capture sizes 64/128/256. Slice 6 done: Material editor (Create >
-Material, instance-aware save, live viewport preview). **Milestone 1 (PBR + IBL) complete.** Next:
-milestone 2, render graph & profiling (#24, #31) - write its ADR (0056+; 0055 is the UI
-framework) before code. Known: the sandbox showcase screenshot shows smeared/ghosted shadow edges
-and a wider framing already at 24d70c2 (before slice 4); not yet investigated. ADR 0055 belongs to
-the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved for ADR 0054.
+## Current slice — Post Process Volumes (ADR 0058)
+
+The implementation is in this `main` checkout: `.fpsobj` v9, scene v21 and project settings v3.
+Legacy World Settings grades migrate to one Unbound volume per level; FXAA moves to Project Settings
+> Rendering, where the user-selectable methods are None and FXAA. The resolver orders Unbound first,
+then Box volumes by priority and stable actor ID, and applies override-aware blends against the active
+camera. Create, Details, icons, bounds, scale-gizmo use and Map Check warning are integrated.
+
+The full Debug, Release, Release `--gpu-tests`, clang-format 20.1.8, format-check and diff gates pass.
+Native editor visual verification remains pending. The stale sibling `../game-engine-ppv` worktree
+was not reused.
 
 ## How to run
 
@@ -64,6 +61,15 @@ the parallel UI-framework work (`.fpsui`); scene v19 / `.fpsobj` v7 are reserved
   (VSync is off by default, as in Unreal). Settings > Engine Scalability, the viewport
   "Scalability" dropdown and Settings > Video Settings... edit the same `user.fpsvideo`; the sandbox
   opens an in-game menu with Esc.
+
+## Pending verification — Post Process Volumes (ADR 0058)
+
+Launch `fps_editor.exe`; use Create > Volume > Post Process Volume. Confirm its icon is selectable,
+Box bounds draw in the viewport, the scale gizmo changes those bounds, and each Details override
+checkbox can be toggled and saved/reloaded. Play and move the active camera through the blend radius.
+Create two enabled Unbound volumes at the same priority and confirm Build > Map Check warns. Open
+Project Settings and verify Rendering > Anti-Aliasing Method (`None` / `FXAA`); change it and
+`sg.AntiAliasingQuality` and verify the composite filter responds.
 
 ## Editor UI direction (2026-10-11)
 
@@ -101,8 +107,9 @@ second click flips side), drag the gizmo, use Zoom/Pan, add a Player Start and t
 | Runtime UI framework: `.fpsui` Widget Blueprints (Canvas Panel, boxes, Overlay, Border, Size Box, Spacer, Text, Image, Button, Slider, Check Box, Combo Box, Progress Bar), measure/arrange layout with DPI scale, hover/press/focus, keyboard + gamepad navigation, input modes, bindings and `{Variable}` text, widget events into `.fpsgraph` (graph v2: call arguments/results/event payloads), UI/settings script nodes, Inter TTF via stb_truetype, `ui` input context, Pause as data (game-mode graph), pause menu + HUD as widgets (hardcoded Esc menu removed), UI Designer in the editor (palette, hierarchy, canvas preview, Details, Graph tab, undo through EditorTransactions); `docs/architecture/ui.md` | done (branch `worktree-agent-abc3d7fc9c0561fed`) | 0055 |
 | Issue #15 genre-agnostic framework: Pawn/Character composition, Player/AI Controller possession, GameMode/GameState/PlayerState, PlayerStart spawn/respawn, Camera Manager (first/third/top-down/orbit), data-driven CharacterMovement, `.fpsgamemode`/`.fpsmove`, `.fpsobj` v8, scene v20, settings v2, editor Create/Details/World Settings, gameplay script natives, FPS template and Third-Person proof level | implemented; Debug 50/50, Release 50/50, GPU 52/52; native play/visual review pending | 0057 |
 | Generic AI (issue #78): `engine/ai/` Blackboard (`.fpsbb` v1), Behavior Tree (`.fpsbt` v1) and Perception; deterministic runner with composites/decorators/services/tasks and aborts; `AIController` runs the GameMode's default tree; `.fpsgamemode` v2 AI fields; shipped `assets/ai/bot.fpsbb` + `ai/bot-combat.fpsbt`; the FPS starter bot now runs them through the runner + perception (M4.7 hard-coded state machine removed); Behavior Tree + Blackboard ImGui editors with live Play debug; typed Set/Get blackboard script nodes | implemented; Debug 52/52, Release 52/52, GPU 54/54; no visual check | 0059 |
+| Post Process Volumes and project Anti-Aliasing Method (`.fpsobj` v9, scene v21, project settings v3), legacy migration, runtime blending and editor authoring | implemented; full gate and native visual verification pending | 0058 |
 
-Current branch work: issue #15 implementation beyond the ADR 0056 ownership foundation. The FPS
+Historical status snapshot (2026-10-10): issue #15 implementation beyond the ADR 0056 ownership foundation. The FPS
 starter consumes the shared movement component and GameMode/Pawn assets; World Settings can select
 the shipped Third-Person mode in `scenes/third-person-test.fps`. Debug **50/50**, Release **50/50**,
 and Release `--gpu-tests` **52/52** pass. `clang-format 20.1.8`, `python scripts/check-format.py`,
@@ -120,10 +127,10 @@ asset editors have no live preview.
 
 1. **Art quality:** CC0 art is the ceiling; the owner plans to buy pro packs (arms, guns, character,
    sounds). Check licence and format before import.
-2. **Renderer gaps vs Unreal:** no PBR (normal/roughness), no GPU skinning, no true
-   additive blending/decal materials, no sky cubemap capture/reflections (reflections are a
-   sky-only fresnel term, ADR 0053), local shadows are opaque-only and CPU-clustered (ADR 0051),
-   no TAA/SSR/Lumen (the scalability slots exist), only the primary directional light has cascades.
+2. **Renderer gaps vs Unreal:** no GPU skinning, no true additive blending/decal materials, no SSR/GI,
+   reflections are sky-only, local shadows are opaque-only and CPU-clustered (ADR 0051), no TAA/TSR,
+   and only the primary directional light has cascades. Post-process bloom/DOF/motion blur/LUT remain
+   future work under ADR 0058.
 3. **Destruction limits:** box fragments (not mesh slices); bot physics/nav do not see breaks; F
    restart keeps things broken (Stop restores).
 4. **Collision channel responses** (Block/Overlap/Ignore UI) are stored but not enforced body-vs-body.

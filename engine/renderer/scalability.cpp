@@ -167,11 +167,13 @@ ResolvedQuality resolveQuality(const ScalabilitySettings &settings) noexcept {
     return quality;
 }
 
+bool antiAliasingEnabled(AntiAliasingMethod method, const ResolvedQuality &quality) noexcept {
+    return method == AntiAliasingMethod::Fxaa && quality.antiAliasing != AntiAliasingMethod::Off;
+}
+
 PostProcessSettings applyQuality(const PostProcessSettings &post,
                                  const ResolvedQuality &quality) noexcept {
     auto result = post;
-    if (quality.antiAliasing == AntiAliasingMethod::Off)
-        result.fxaa = false;
     if (quality.postProcess == PostProcessTier::Basic) {
         result.contrast = 1.0f;
         result.saturation = 1.0f;

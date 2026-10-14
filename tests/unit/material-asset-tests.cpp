@@ -2,6 +2,7 @@
 #include "engine/scene/material-asset.hpp"
 #include "engine/scene/scene.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -154,7 +155,7 @@ void shippedDefault(const std::filesystem::path &assets) {
             "default material is not stable when re-saved");
 }
 
-// Scene v20 stores the actor's render material after its texture and PlayerStart markers at the
+// Scene v21 stores the actor's render material after its texture and volume marker at the
 // end of actors; older scene versions migrate to the engine default and bad references are
 // rejected.
 void sceneMaterialSlot() {
@@ -170,18 +171,7 @@ void sceneMaterialSlot() {
         const auto id = level.create("MetalBox", {}, true, {1, 1, 1, 1}, 1, 0, {});
         level.find(id)->materialAsset = "materials/polished-metal.fpsmat";
         level.save(root / "v20.fps");
-        const auto text = scene::readTextAsset(root / "v20.fps");
-        require(text.rfind("fps-scene 20\n", 0) == 0 &&
-                    text.find("texture \"\"\nmaterial \"materials/polished-metal.fpsmat\"\n") !=
-                        std::string::npos,
-                "scene v20 writes the material record after the texture record");
-        const auto loaded = scene::Scene::load(root / "v20.fps");
-        require(loaded.sameContent(level) &&
-                    loaded.find(id)->materialAsset == "materials/polished-metal.fpsmat",
-                "the material slot round-trips");
-
-        auto v19 = text;
-        v19.replace(0, std::string("fps-scene 20").size(), "fps-scene 19");
+        auto text = scene::readTextAsset(root / "v20.fps");
         const auto eraseLine = [](std::string &document, const std::string &prefix) {
             for (auto at = document.find(prefix); at != std::string::npos;
                  at = document.find(prefix)) {
@@ -189,6 +179,25 @@ void sceneMaterialSlot() {
                 document.erase(at, end - at + 1);
             }
         };
+        eraseLine(text, "post-process-volume ");
+        text.replace(0, std::string("fps-scene 21").size(), "fps-scene 20");
+        write("v20.fps", text);
+        require(text.rfind("fps-scene 20\n", 0) == 0 &&
+                    text.find("texture \"\"\nmaterial \"materials/polished-metal.fpsmat\"\n") !=
+                        std::string::npos,
+                "scene v20 writes the material record after the texture record");
+        const auto loaded = scene::Scene::load(root / "v20.fps");
+        require(loaded.find(id)->materialAsset == "materials/polished-metal.fpsmat" &&
+                    std::count_if(loaded.entities().begin(), loaded.entities().end(),
+                                  [](const auto &entity) {
+                                      return entity.postProcessVolume &&
+                                             entity.postProcessVolume->mode ==
+                                                 scene::PostProcessVolumeMode::Unbound;
+                                  }) == 1,
+                "the material slot round-trips and v20 receives its migrated Unbound volume");
+
+        auto v19 = text;
+        v19.replace(0, std::string("fps-scene 20").size(), "fps-scene 19");
         eraseLine(v19, "world-game-mode ");
         eraseLine(v19, "player-start ");
         write("v19.fps", v19);

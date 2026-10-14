@@ -484,6 +484,7 @@ struct Renderer::Impl {
     VkExtent2D renderExtent{};
     // Scalability (ADR 0053).
     ResolvedQuality quality;
+    AntiAliasingMethod antiAliasingMethod = AntiAliasingMethod::Fxaa;
     float resolutionScalePercent = 100;
     float appliedResolutionScalePercent = 100;
     float maxFps = 0;
@@ -5204,7 +5205,8 @@ struct Renderer::Impl {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, compositeLayout, 0, 1,
                                 &compositeSets.at(image), 0, nullptr);
-        // Scalability limits the scene's grading and FXAA (ADR 0053).
+        // Scalability limits scene grading; AA is independently gated by Project Settings and
+        // sg.AntiAliasingQuality (ADR 0058).
         const auto effectivePost = applyQuality(post, quality);
         CompositePush push;
         push.exposure = effectivePost.exposure;
@@ -5216,7 +5218,7 @@ struct Renderer::Impl {
         push.outputInverseExtent = {1.0f / static_cast<float>(extent.width),
                                     1.0f / static_cast<float>(extent.height)};
         push.tonemapper = static_cast<std::int32_t>(effectivePost.tonemapper);
-        push.fxaa = effectivePost.fxaa ? 1 : 0;
+        push.fxaa = antiAliasingEnabled(antiAliasingMethod, quality) ? 1 : 0;
         push.outputIsSrgb = swapchainSrgb ? 1 : 0;
         vkCmdPushConstants(commands, compositeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
                            &push);
@@ -5746,6 +5748,16 @@ void Renderer::setPostProcess(const PostProcessSettings &settings) {
 
 PostProcessSettings Renderer::postProcess() const {
     return impl->post;
+}
+
+void Renderer::setAntiAliasingMethod(AntiAliasingMethod method) {
+    if (method != AntiAliasingMethod::Off && method != AntiAliasingMethod::Fxaa)
+        throw std::invalid_argument("anti-aliasing method is not implemented");
+    impl->antiAliasingMethod = method;
+}
+
+AntiAliasingMethod Renderer::antiAliasingMethod() const {
+    return impl->antiAliasingMethod;
 }
 
 void Renderer::setWorldLighting(const scene::WorldLighting &settings) {

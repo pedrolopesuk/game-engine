@@ -11,6 +11,7 @@
 #include "engine/physics/world.hpp"
 #include "engine/platform/window-native.hpp"
 #include "engine/platform/window.hpp"
+#include "engine/renderer/post-process-volumes.hpp"
 #include "engine/renderer/renderer.hpp"
 #include "engine/renderer/video-settings.hpp"
 #include "engine/scene/game-object-blueprint.hpp"
@@ -1196,6 +1197,78 @@ bool drawAudioFields(fps::scene::AudioEmitterComponent &value, float labelWidth,
     return changed;
 }
 
+bool drawPostProcessVolumeFields(fps::scene::PostProcessVolumeComponent &value, float labelWidth,
+                                 bool editable) {
+    bool changed = false;
+    ImGui::BeginDisabled(!editable);
+    const auto defaults = fps::scene::PostProcessVolumeComponent{};
+    static constexpr const char *modes[]{"Box", "Unbound"};
+    int mode = static_cast<int>(value.mode);
+    ui::propertyLabel("Mode", labelWidth);
+    if (ui::combo("##ppv-mode", &mode, modes, IM_ARRAYSIZE(modes))) {
+        value.mode = static_cast<fps::scene::PostProcessVolumeMode>(mode);
+        changed = true;
+    }
+    ui::propertyLabel("Enabled", labelWidth);
+    changed |= ImGui::Checkbox("##ppv-enabled", &value.enabled);
+    ui::propertyLabel("Priority", labelWidth);
+    changed |= ImGui::DragInt("##ppv-priority", &value.priority, 1, -100000, 100000);
+    if (value.mode == fps::scene::PostProcessVolumeMode::Box) {
+        ui::propertyLabel("Blend Radius", labelWidth);
+        changed |= ImGui::DragFloat("##ppv-radius", &value.blendRadius, .05f, 0, 100000, "%.2f m");
+    }
+    ui::propertyLabel("Blend Weight", labelWidth);
+    changed |= ImGui::SliderFloat("##ppv-weight", &value.blendWeight, 0, 1, "%.2f");
+    const auto overrideFloat = [&](const char *label, const char *id, std::uint32_t bit,
+                                   float &field, float defaultValue, float low, float high,
+                                   const char *format, bool logarithmic = false) {
+        bool enabled = (value.overrides & bit) != 0;
+        ui::propertyLabel(label, labelWidth);
+        if (ImGui::Checkbox((std::string("##ppv-override-") + id).c_str(), &enabled)) {
+            if (enabled)
+                value.overrides |= bit;
+            else
+                value.overrides &= ~bit;
+            changed = true;
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!enabled);
+        changed |= ui::dragFloat((std::string("##ppv-value-") + id).c_str(), &field, defaultValue,
+                                 .01f, low, high, format,
+                                 ImGuiSliderFlags_AlwaysClamp |
+                                     (logarithmic ? ImGuiSliderFlags_Logarithmic : 0));
+        ImGui::EndDisabled();
+    };
+    overrideFloat("Exposure", "exposure", fps::scene::PostProcessFieldExposure, value.exposure,
+                  defaults.exposure, 1.0f / 64.0f, 64, "%.2f", true);
+    bool toneOverride = (value.overrides & fps::scene::PostProcessFieldTonemapper) != 0;
+    ui::propertyLabel("Tonemapper", labelWidth);
+    if (ImGui::Checkbox("##ppv-override-tonemapper", &toneOverride)) {
+        if (toneOverride)
+            value.overrides |= fps::scene::PostProcessFieldTonemapper;
+        else
+            value.overrides &= ~fps::scene::PostProcessFieldTonemapper;
+        changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!toneOverride);
+    static constexpr const char *tonemappers[]{"None (Clamp)", "Reinhard", "ACES Fitted"};
+    int tonemapper = static_cast<int>(value.tonemapper);
+    if (ui::combo("##ppv-tonemapper", &tonemapper, tonemappers, IM_ARRAYSIZE(tonemappers))) {
+        value.tonemapper = static_cast<std::uint32_t>(tonemapper);
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    overrideFloat("Contrast", "contrast", fps::scene::PostProcessFieldContrast, value.contrast,
+                  defaults.contrast, 0, 4, "%.2f");
+    overrideFloat("Saturation", "saturation", fps::scene::PostProcessFieldSaturation,
+                  value.saturation, defaults.saturation, 0, 4, "%.2f");
+    overrideFloat("Vignette", "vignette", fps::scene::PostProcessFieldVignette, value.vignette,
+                  defaults.vignette, 0, 1, "%.2f");
+    ImGui::EndDisabled();
+    return changed;
+}
+
 // ADR 0050: screen-facing icons for actors without a visible mesh. Drawn with the ImGui draw list
 // (no art assets): a dark disc with a glyph per kind, tinted by the light colour, ringed when
 // selected.
@@ -1214,6 +1287,8 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
         ImU32 glyph = IM_COL32(235, 235, 240, 255);
         if (icon.kind == fps::editor::ViewportIconKind::PlayerStart)
             glyph = IM_COL32(82, 220, 190, 255);
+        else if (icon.kind == fps::editor::ViewportIconKind::PostProcessVolume)
+            glyph = IM_COL32(190, 132, 255, 255);
         for (const auto &entity : resolved)
             if (entity.id == icon.id && entity.light) {
                 const auto &color = entity.light->color;
@@ -1269,6 +1344,12 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
                 draw->AddLine({c.x + dx * s, c.y - s * .15f}, {c.x + dx * s * 1.3f, c.y - s * .4f},
                               glyph, 1.4f);
             break;
+        case fps::editor::ViewportIconKind::PostProcessVolume:
+            draw->AddRect({c.x - s * .65f, c.y - s * .65f}, {c.x + s * .65f, c.y + s * .65f}, glyph,
+                          1.f, 0, 2.f);
+            draw->AddRect({c.x - s * .32f, c.y - s * .32f}, {c.x + s * .32f, c.y + s * .32f}, glyph,
+                          1.f, 0, 1.3f);
+            break;
         case fps::editor::ViewportIconKind::AudioEmitter:
             draw->AddRectFilled({c.x - s * .8f, c.y - s * .3f}, {c.x - s * .35f, c.y + s * .3f},
                                 glyph);
@@ -1298,8 +1379,7 @@ void drawViewportIcons(std::span<const fps::editor::ViewportIcon> icons,
     draw->PopClipRect();
 }
 
-// Wire helpers for the selected actor (ADR 0050): sound attenuation spheres, point light radius,
-// spot cones and the directional light's arrow.
+// Wire helpers for selected actors: attenuation, light shapes and Post Process Volume bounds.
 void drawViewportComponentHelpers(const fps::scene::Entity &resolved,
                                   const fps::core::Camera &camera, fps::editor::Viewport viewport) {
     auto *draw = ImGui::GetBackgroundDrawList();
@@ -1351,6 +1431,11 @@ void drawViewportComponentHelpers(const fps::scene::Entity &resolved,
                                      fps::editor::scale(basis[1], -1)})
                 segment(tip, fps::editor::add(back, fps::editor::scale(side, .25f)), color, 2.f);
         }
+    }
+    if (resolved.postProcessVolume &&
+        resolved.postProcessVolume->mode == fps::scene::PostProcessVolumeMode::Box) {
+        for (const auto &[from, to] : fps::editor::wireBox(resolved.transform))
+            segment(from, to, IM_COL32(190, 132, 255, 210), 1.5f);
     }
     draw->PopClipRect();
 }
@@ -3272,6 +3357,13 @@ int main() {
             renderer.setShadowSettings({static_cast<std::uint32_t>(lighting.maxShadowedLights),
                                         static_cast<std::uint32_t>(lighting.shadowResolution),
                                         static_cast<std::uint32_t>(lighting.shadowLayers)});
+            auto method = lighting.antiAliasingMethod;
+            if (lighting.antiAliasingMethodMigrated && scene.legacyAntiAliasing())
+                method = *scene.legacyAntiAliasing() ? fps::scene::ProjectAntiAliasingMethod::Fxaa
+                                                     : fps::scene::ProjectAntiAliasingMethod::None;
+            renderer.setAntiAliasingMethod(method == fps::scene::ProjectAntiAliasingMethod::None
+                                               ? fps::renderer::AntiAliasingMethod::Off
+                                               : fps::renderer::AntiAliasingMethod::Fxaa);
         };
         const auto openProjectAt = [&](const std::filesystem::path &path) {
             auto candidate = fps::editor::ProjectDocument::load(path);
@@ -3328,8 +3420,8 @@ int main() {
         // Authored entities with Blueprint render/collider/light/audio fields applied through the
         // per-instance cache (ADR 0049/0050). Failed instances keep no mesh so they stay
         // selectable.
-        const auto cachedResolvedEntities = [&] {
-            auto entities = scene.worldEntities();
+        const auto cachedResolvedEntities = [&](const fps::scene::Scene &sourceScene) {
+            auto entities = sourceScene.worldEntities();
             for (auto &entity : entities) {
                 if (!entity.gameObject)
                     continue;
@@ -3360,6 +3452,7 @@ int main() {
                 entity.collider = derived.collider;
                 entity.light = derived.light;
                 entity.audio = derived.audio;
+                entity.postProcessVolume = derived.postProcessVolume;
             }
             return entities;
         };
@@ -4177,6 +4270,17 @@ int main() {
                          std::to_string(selected));
                 log.flush();
             };
+            const auto addPostProcessVolume = [&] {
+                finishInspectorTransaction();
+                history.recordScene(scene);
+                selected = fps::editor::createPostProcessVolumeActor(scene, {0, 2, 0});
+                selection.selectOnly(selected);
+                sceneDirty = true;
+                status = "Added Post Process Volume #" + std::to_string(selected);
+                log.info("subsystem=editor event=post-process-volume-created id=" +
+                         std::to_string(selected));
+                log.flush();
+            };
             const auto addPlayerStart = [&] {
                 finishInspectorTransaction();
                 history.recordScene(scene);
@@ -4195,6 +4299,27 @@ int main() {
             // them all on demand.
             const auto collectLightingWarnings = [&](std::span<const fps::scene::Entity> entities) {
                 auto messages = fps::scene::lightingDiagnostics(entities);
+                std::vector<std::pair<int, unsigned>> unboundPriorities;
+                for (const auto &entity : entities)
+                    if (entity.postProcessVolume && entity.postProcessVolume->enabled &&
+                        entity.postProcessVolume->mode ==
+                            fps::scene::PostProcessVolumeMode::Unbound) {
+                        auto found = std::find_if(unboundPriorities.begin(),
+                                                  unboundPriorities.end(), [&](const auto &entry) {
+                                                      return entry.first ==
+                                                             entity.postProcessVolume->priority;
+                                                  });
+                        if (found == unboundPriorities.end())
+                            unboundPriorities.emplace_back(entity.postProcessVolume->priority, 1);
+                        else
+                            ++found->second;
+                    }
+                for (const auto &[priority, count] : unboundPriorities)
+                    if (count > 1)
+                        messages.push_back(std::to_string(count) +
+                                           " enabled Unbound Post Process Volumes share priority " +
+                                           std::to_string(priority) +
+                                           "; their stable actor-id order decides the blend.");
                 const auto stats = renderer.statistics();
                 if (stats.shadowFallbacks > 0) {
                     const auto budget = renderer.shadowSettings();
@@ -4229,10 +4354,10 @@ int main() {
                 lastLightingWarnings = std::move(messages);
             };
             const auto runMapCheck = [&] {
-                const auto entities = cachedResolvedEntities();
+                const auto entities = cachedResolvedEntities(scene);
                 const auto messages = collectLightingWarnings(entities);
                 appendOutput("Map Check: " + std::to_string(messages.size()) +
-                             (messages.size() == 1 ? " lighting warning" : " lighting warnings"));
+                             (messages.size() == 1 ? " warning" : " warnings"));
                 for (const auto &message : messages) {
                     appendOutput("Warning: " + message);
                     log.info("subsystem=editor event=map-check-warning detail=" + message);
@@ -4965,7 +5090,7 @@ int main() {
             nativeMenu.setChecked(MenuShowIcons, showIcons);
             for (const int create :
                  {MenuCreateDirectionalLight, MenuCreatePointLight, MenuCreateSpotLight,
-                  MenuCreateSkyLight, MenuCreateSoundEmitter})
+                  MenuCreateSkyLight, MenuCreateSoundEmitter, MenuCreatePostProcessVolume})
                 nativeMenu.setEnabled(create, !playing);
             nativeMenu.setChecked(MenuNavigationOverlay, showNavigation && navigationSystem);
             nativeMenu.setEnabled(MenuNavigationOverlay, navigationSystem != nullptr);
@@ -5084,6 +5209,10 @@ int main() {
                 case MenuCreateSoundEmitter:
                     if (editable)
                         addSoundEmitter();
+                    break;
+                case MenuCreatePostProcessVolume:
+                    if (editable)
+                        addPostProcessVolume();
                     break;
                 case MenuShowIcons:
                     showIcons = !showIcons;
@@ -6139,6 +6268,11 @@ int main() {
                                 addSoundEmitter();
                             ImGui::EndMenu();
                         }
+                        if (ImGui::BeginMenu("Volume")) {
+                            if (ImGui::MenuItem("Post Process Volume"))
+                                addPostProcessVolume();
+                            ImGui::EndMenu();
+                        }
                         if (ImGui::MenuItem("Player Start"))
                             addPlayerStart();
                         ImGui::EndMenu();
@@ -6206,6 +6340,15 @@ int main() {
                         if (existing == gameplayEditors.end()) {
                             fps::editor::GameplayAssetEditor editor;
                             editor.openFile(absolute, relative);
+                            if (editor.kind == fps::editor::GameplayAssetKind::ProjectSettings)
+                                if (auto *settings = std::get_if<fps::scene::ProjectSettingsAsset>(
+                                        &editor.value))
+                                    if (settings->antiAliasingMethodMigrated &&
+                                        scene.legacyAntiAliasing())
+                                        settings->antiAliasingMethod =
+                                            *scene.legacyAntiAliasing()
+                                                ? fps::scene::ProjectAntiAliasingMethod::Fxaa
+                                                : fps::scene::ProjectAntiAliasingMethod::None;
                             gameplayEditors.push_back(std::move(editor));
                         } else {
                             existing->open = true;
@@ -6285,6 +6428,17 @@ int main() {
                 if (fps::editor::drawGameplayAssetEditor(editor, status)) {
                     reloadEdited(editor.relative);
                     fps::editor::assetCatalog().invalidate();
+                    if (editor.kind == fps::editor::GameplayAssetKind::ProjectSettings)
+                        if (auto *settings =
+                                std::get_if<fps::scene::ProjectSettingsAsset>(&editor.value)) {
+                            settings->antiAliasingMethodMigrated = false;
+                            scene.clearLegacyAntiAliasingMigration();
+                            renderer.setAntiAliasingMethod(
+                                settings->antiAliasingMethod ==
+                                        fps::scene::ProjectAntiAliasingMethod::None
+                                    ? fps::renderer::AntiAliasingMethod::Off
+                                    : fps::renderer::AntiAliasingMethod::Fxaa);
+                        }
                 }
                 // ADR 0054: unsaved Material edits preview live on every actor using it.
                 if (editor.kind != fps::editor::GameplayAssetKind::Material)
@@ -6513,7 +6667,7 @@ int main() {
             std::vector<fps::scene::Entity> iconEntities;
             std::vector<fps::editor::ViewportIcon> viewportIcons;
             if (!playing && showIcons) {
-                iconEntities = cachedResolvedEntities();
+                iconEntities = cachedResolvedEntities(scene);
                 viewportIcons = fps::editor::layoutIcons(iconEntities, camera, viewport);
             }
             InteractOptions options{activeTool,          snapStep,
@@ -6604,11 +6758,6 @@ int main() {
                 if (!scene.find(selected)) {
                     const float worldLabelWidth =
                         ui::propertyLabelWidth(ImGui::GetContentRegionAvail().x);
-                    const bool showWorld =
-                        !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
-                        inspectorFilter.PassFilter("Post") || inspectorFilter.PassFilter("FXAA") ||
-                        inspectorFilter.PassFilter("Exposure") ||
-                        inspectorFilter.PassFilter("Tonemap");
                     const bool showGameplay = !inspectorFilter.IsActive() ||
                                               inspectorFilter.PassFilter("World") ||
                                               inspectorFilter.PassFilter("Game Mode") ||
@@ -6620,49 +6769,6 @@ int main() {
                                                      ".fpsgamemode", "(Project Default)"))
                             inspectorChanged = true;
                         ImGui::TextDisabled("Empty uses the Game Mode set in Project Settings.");
-                    }
-                    if (showWorld && ui::section("World Settings  /  Post Process")) {
-                        auto &post = scene.world().postProcess;
-                        static constexpr const char *tonemappers[]{"None (clamp)", "Reinhard",
-                                                                   "ACES (filmic)"};
-                        ui::propertyLabel("Exposure", worldLabelWidth);
-                        if (ui::dragFloat(
-                                "##world-exposure", &post.exposure,
-                                fps::scene::WorldPostProcess{}.exposure, .01f, 1.0f / 64.0f, 64.0f,
-                                "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic,
-                                "Scales scene light before tonemapping (1 = "
-                                "unchanged)."))
-                            inspectorChanged = true;
-                        int tonemapper = static_cast<int>(post.tonemapper);
-                        ui::propertyLabel("Tonemapper", worldLabelWidth);
-                        if (ui::combo("##world-tonemapper", &tonemapper, tonemappers,
-                                      IM_ARRAYSIZE(tonemappers))) {
-                            post.tonemapper = static_cast<std::uint32_t>(tonemapper);
-                            inspectorChanged = true;
-                        }
-                        ui::propertyLabel("Contrast", worldLabelWidth);
-                        if (ImGui::SliderFloat("##world-contrast", &post.contrast, 0, 4, "%.2f",
-                                               ImGuiSliderFlags_AlwaysClamp))
-                            inspectorChanged = true;
-                        ui::propertyLabel("Saturation", worldLabelWidth);
-                        if (ImGui::SliderFloat("##world-saturation", &post.saturation, 0, 4, "%.2f",
-                                               ImGuiSliderFlags_AlwaysClamp))
-                            inspectorChanged = true;
-                        ui::propertyLabel("Vignette", worldLabelWidth);
-                        if (ImGui::SliderFloat("##world-vignette", &post.vignette, 0, 1, "%.2f",
-                                               ImGuiSliderFlags_AlwaysClamp))
-                            inspectorChanged = true;
-                        ui::propertyLabel("Anti-Aliasing", worldLabelWidth);
-                        if (ImGui::Checkbox("FXAA", &post.fxaa))
-                            inspectorChanged = true;
-                        if (ImGui::Button("Reset Post Process",
-                                          {ImGui::GetContentRegionAvail().x, 26}) &&
-                            !(post == fps::scene::WorldPostProcess{})) {
-                            post = {};
-                            inspectorChanged = true;
-                        }
-                        ImGui::TextDisabled("Saved with the scene; Play and packaged builds use "
-                                            "the same values.");
                     }
                     const bool showLighting =
                         !inspectorFilter.IsActive() || inspectorFilter.PassFilter("World") ||
@@ -6819,7 +6925,8 @@ int main() {
                         }
                         fieldLabel("Type");
                         const char *type =
-                            entity->gameObject ? "Game Object Instance"
+                            entity->postProcessVolume ? "Post Process Volume"
+                            : entity->gameObject      ? "Game Object Instance"
                             : fps::scene::builtinShapeFromReference(entity->meshAsset)
                                 ? "Primitive Actor"
                                 : "Static Mesh Actor";
@@ -7365,6 +7472,53 @@ int main() {
                                                   .index());
                         } else {
                             ImGui::TextDisabled("No sound.");
+                        }
+                    }
+                    const bool showPostProcessVolume =
+                        !inspectorFilter.IsActive() ||
+                        inspectorFilter.PassFilter("Post Process Volume") ||
+                        inspectorFilter.PassFilter("Exposure") ||
+                        inspectorFilter.PassFilter("Tonemapper") ||
+                        inspectorFilter.PassFilter("Blend Radius");
+                    const auto inheritedPostProcessVolume =
+                        showPostProcessVolume
+                            ? inheritedComponent(fps::scene::PostProcessVolumeComponent{})
+                            : std::optional<fps::scene::PostProcessVolumeComponent>{};
+                    if (shared.postProcessVolume && showPostProcessVolume &&
+                        ui::section("Post Process Volume",
+                                    entity->postProcessVolume.has_value() ||
+                                        inheritedPostProcessVolume.has_value())) {
+                        bool own = entity->postProcessVolume.has_value();
+                        ImGui::BeginDisabled(multi);
+                        fieldLabel(entity->gameObject ? "Override" : "Volume");
+                        if (ImGui::Checkbox("##post-process-volume-own", &own)) {
+                            if (own)
+                                entity->postProcessVolume = inheritedPostProcessVolume.value_or(
+                                    fps::scene::PostProcessVolumeComponent{});
+                            else
+                                entity->postProcessVolume.reset();
+                            inspectorChanged = true;
+                        }
+                        ImGui::EndDisabled();
+                        if (entity->postProcessVolume) {
+                            ImGui::BeginDisabled(multi);
+                            inspectorChanged |= drawPostProcessVolumeFields(
+                                *entity->postProcessVolume, labelWidth, true);
+                            ImGui::EndDisabled();
+                            if (multi)
+                                ImGui::TextDisabled(
+                                    "Edit post-process volumes one actor at a time.");
+                        } else if (inheritedPostProcessVolume) {
+                            auto view = *inheritedPostProcessVolume;
+                            (void)drawPostProcessVolumeFields(view, labelWidth, false);
+                            ImGui::TextDisabled("Inherited from the Blueprint.");
+                            if (ImGui::SmallButton("Edit Blueprint##inherited-post-process"))
+                                editBlueprint(entity->gameObject->blueprintResource,
+                                              fps::scene::GameObjectComponent{
+                                                  fps::scene::PostProcessVolumeComponent{}}
+                                                  .index());
+                        } else {
+                            ImGui::TextDisabled("No post-process volume.");
                         }
                     }
                     if (entity->gameObject && (!multi || shared.gameObject) &&
@@ -8023,6 +8177,9 @@ int main() {
                                     return "Camera";
                                 else if constexpr (std::is_same_v<T, fps::scene::MovementComponent>)
                                     return "Movement";
+                                else if constexpr (std::is_same_v<
+                                                       T, fps::scene::PostProcessVolumeComponent>)
+                                    return "Post Process Volume";
                                 else
                                     return "Audio Emitter";
                             },
@@ -8370,6 +8527,11 @@ int main() {
                                 fieldLabel("Loop");
                                 blueprintChanged |=
                                     ImGui::Checkbox("##animation-loop", &animation->loop);
+                            } else if (auto *volume =
+                                           std::get_if<fps::scene::PostProcessVolumeComponent>(
+                                               &component)) {
+                                blueprintChanged |=
+                                    drawPostProcessVolumeFields(*volume, labelWidth, true);
                             } else if (auto *emitter =
                                            std::get_if<fps::scene::AudioEmitterComponent>(
                                                &component)) {
@@ -8569,6 +8731,12 @@ int main() {
                     if (!hasComponent(fps::scene::LightComponent{}) && ImGui::Button("Add Light")) {
                         blueprintDocument.blueprint.components.emplace_back(
                             fps::editor::defaultLight(fps::scene::LightType::Point));
+                        blueprintChanged = true;
+                    }
+                    if (!hasComponent(fps::scene::PostProcessVolumeComponent{}) &&
+                        ImGui::Button("Add Post Process Volume")) {
+                        blueprintDocument.blueprint.components.emplace_back(
+                            fps::scene::PostProcessVolumeComponent{});
                         blueprintChanged = true;
                     }
                     if (!hasComponent(fps::scene::CharacterComponent{}) &&
@@ -9707,23 +9875,24 @@ int main() {
 
             // Submit after editing/simulation so the scene, outline and camera agree this frame.
             renderer.setCamera(playing ? *playCamera : camera);
+            std::vector<fps::scene::Entity> frameRenderEntities;
             if (playing) {
-                auto playEntities = runtimeScene.worldEntities();
-                playEntities.insert(playEntities.end(), characterEntities.begin(),
-                                    characterEntities.end());
-                renderer.setScenario(playEntities);
-                reportLightingWarnings(playEntities);
+                frameRenderEntities = cachedResolvedEntities(runtimeScene);
+                frameRenderEntities.insert(frameRenderEntities.end(), characterEntities.begin(),
+                                           characterEntities.end());
+                renderer.setScenario(frameRenderEntities);
+                reportLightingWarnings(frameRenderEntities);
             } else {
                 // Resolving re-reads and validates the Blueprint; doing that for every instance
                 // every frame cost ~15 ms on the starter level, so Blueprint-derived fields are
                 // cached. Failed instances keep no mesh so they stay selectable in the Outliner.
-                const auto authoredRenderEntities = cachedResolvedEntities();
-                renderer.setScenario(authoredRenderEntities);
-                reportLightingWarnings(authoredRenderEntities);
+                frameRenderEntities = cachedResolvedEntities(scene);
+                renderer.setScenario(frameRenderEntities);
+                reportLightingWarnings(frameRenderEntities);
                 // Details-panel warnings for the light actors (next frame).
                 lightActorWarnings.clear();
-                const auto setup = fps::scene::gatherLightingSetup(authoredRenderEntities);
-                for (const auto &entity : authoredRenderEntities)
+                const auto setup = fps::scene::gatherLightingSetup(frameRenderEntities);
+                for (const auto &entity : frameRenderEntities)
                     if (entity.light)
                         if (auto warning = fps::scene::lightWarning(entity, setup);
                             !warning.empty())
@@ -9735,11 +9904,11 @@ int main() {
             else
                 renderer.setSelectedEntities(selection.ids());
             try {
-                renderer.setPostProcess(
-                    fps::renderer::postProcessFromWorld(scene.world().postProcess));
+                renderer.setPostProcess(fps::renderer::resolvePostProcessVolumes(
+                    frameRenderEntities, (playing ? *playCamera : camera).position));
                 renderer.setWorldLighting(scene.world().lighting);
             } catch (const std::exception &error) {
-                status = std::string("World post-process ignored: ") + error.what();
+                status = std::string("Post-process volume ignored: ") + error.what();
             }
             profileLap(2);
             const bool presented = running && renderer.render();

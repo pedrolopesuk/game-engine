@@ -197,7 +197,8 @@ endforeach()
 add_custom_target(fps_shaders DEPENDS ${FPS_SHADER_OUTPUTS})
 # Graphics-API-free frame graph: pass ordering, culling and resource state transitions.
 add_library(fps_frame_graph STATIC engine/renderer/frame-graph.cpp
-    engine/renderer/post-process.cpp engine/renderer/lighting.cpp engine/renderer/cascades.cpp
+    engine/renderer/post-process.cpp engine/renderer/post-process-volumes.cpp
+    engine/renderer/lighting.cpp engine/renderer/cascades.cpp
     engine/renderer/scalability.cpp engine/renderer/ibl.cpp)
 target_include_directories(fps_frame_graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_frame_graph PUBLIC cxx_std_20)

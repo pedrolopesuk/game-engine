@@ -111,14 +111,13 @@ void sceneFormat(const TemporaryRoot &root) {
     const auto path = root.path / "lights.fps";
     level.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 20\n", 0) == 0, "scenes save as version 20");
+    require(text.rfind("fps-scene 21\n", 0) == 0, "scenes save as version 21");
     require(text.find("\nlight 1 2 1 1 0.5 0.25 42.5 9 0.200000003 15 30 0 0.5 0.5 0 0 0.07") !=
                 std::string::npos,
             "a spot light record must follow collider-overrides and end with the v17 fields");
-    require(
-        text.find("\nlight 0\naudio 1 \"audio/hum.wav\" 0.5 1 2 20 0 1 3\nplayer-start 0\nend\n") !=
-            std::string::npos,
-        "an audio record must follow the light record");
+    require(text.find("\nlight 0\naudio 1 \"audio/hum.wav\" 0.5 1 2 20 0 1 3\nplayer-start 0\n"
+                      "post-process-volume 0\nend\n") != std::string::npos,
+            "an audio record must follow the light record");
     const auto loaded = scene::Scene::load(path);
     require(loaded.sameContent(level), "light and audio records must round-trip");
     require(loaded.find(lamp)->light == spot && loaded.find(speaker)->audio == emitter &&
@@ -133,8 +132,13 @@ void sceneFormat(const TemporaryRoot &root) {
         "explosive 0\nphysical-material \"\"\ncollider-overrides 0\nend\n";
     write(root.path / "v15.fps", v15);
     const auto migrated = scene::Scene::load(root.path / "v15.fps");
-    require(migrated.entities().size() == 1 && !migrated.entities().front().light &&
-                !migrated.entities().front().audio,
+    require(migrated.find(4) && !migrated.find(4)->light && !migrated.find(4)->audio &&
+                std::count_if(migrated.entities().begin(), migrated.entities().end(),
+                              [](const auto &entity) {
+                                  return entity.postProcessVolume &&
+                                         entity.postProcessVolume->mode ==
+                                             scene::PostProcessVolumeMode::Unbound;
+                              }) == 1,
             "v15 scenes migrate to no light and no audio");
 
     const auto v16 = [&](const std::string &light, const std::string &audio) {
@@ -168,7 +172,7 @@ void blueprintFormat(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint lamp{"Lamp", {light}};
     scene::saveGameObjectBlueprint(root.path / "lamp.fpsobj", lamp);
     const auto text = read(root.path / "lamp.fpsobj");
-    require(text.rfind("fps-game-object 8\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 9\n", 0) == 0 &&
                 text.find("component light\ntype 1\nenabled 1\ncolor 1 ") != std::string::npos,
             "v5 Blueprints write the light component");
     require(scene::loadGameObjectBlueprint(resources, "lamp.fpsobj") == lamp,
@@ -356,7 +360,7 @@ void iconPicking() {
     camera.pitch = 0;
     camera.yaw = 0;
     const editor::Viewport viewport{0, 0, 800, 600};
-    std::vector<scene::Entity> entities(5);
+    std::vector<scene::Entity> entities(6);
     entities[0].id = 1; // visible mesh: no icon
     entities[0].transform.position = {0, 1, 0};
     entities[1].id = 2; // point light
@@ -375,14 +379,19 @@ void iconPicking() {
     entities[4].light = scene::LightComponent{};
     entities[4].light->type = scene::LightType::Spot;
     entities[4].transform.position = {2, 1, 0};
+    entities[5].id = 6;
+    entities[5].mesh = false;
+    entities[5].postProcessVolume = scene::PostProcessVolumeComponent{};
+    entities[5].transform.position = {-2, 1, 0};
     require(!editor::iconKind(entities[0]) &&
                 editor::iconKind(entities[1]) == editor::ViewportIconKind::PointLight &&
                 editor::iconKind(entities[2]) == editor::ViewportIconKind::AudioEmitter &&
                 editor::iconKind(entities[3]) == editor::ViewportIconKind::Actor &&
-                editor::iconKind(entities[4]) == editor::ViewportIconKind::SpotLight,
+                editor::iconKind(entities[4]) == editor::ViewportIconKind::SpotLight &&
+                editor::iconKind(entities[5]) == editor::ViewportIconKind::PostProcessVolume,
             "icon kinds follow light type, emitter and mesh-less actors");
     const auto icons = editor::layoutIcons(entities, camera, viewport);
-    require(icons.size() == 3, "icons skip meshes and actors behind the camera");
+    require(icons.size() == 4, "icons skip meshes and actors behind the camera");
     require(icons.front().depth >= icons.back().depth, "icons are ordered far to near");
     require(editor::pickIcon(icons, {400, 300}) == 3u,
             "overlapping icons pick the one nearest the camera");
@@ -399,6 +408,11 @@ void iconPicking() {
             require(near(std::sqrt(point.x * point.x + point.y * point.y + point.z * point.z), 2,
                          1e-3f),
                     "wire sphere points lie on the radius");
+    scene::Transform volumeBounds{{1, 2, 3}, {2, 4, 6}, {0, 0, 0}};
+    const auto box = editor::wireBox(volumeBounds);
+    require(box.size() == 12 && near(box.front().first.x, 0) && near(box.front().first.y, 0) &&
+                near(box.front().first.z, 0),
+            "Box volume wire geometry follows the actor's transformed unit bounds");
     const auto [rim, edges] = editor::wireCone({0, 0, 0}, {0, -1, 0}, 4, 30);
     require(edges.size() == 4 && near(rim.front().y, -4 * std::cos(30 * 3.14159265f / 180), 1e-3f),
             "the cone rim sits at the attenuation radius along the spot axis");
@@ -410,7 +424,8 @@ void editorActors(const TemporaryRoot &root) {
     const auto point = editor::createLightActor(level, scene::LightType::Point, {0, 2, 0});
     const auto spot = editor::createLightActor(level, scene::LightType::Spot, {1, 2, 0});
     const auto speaker = editor::createSoundEmitterActor(level, {0, 1, 0});
-    for (const auto id : {sun, point, spot, speaker}) {
+    const auto volume = editor::createPostProcessVolumeActor(level, {0, 2, 0});
+    for (const auto id : {sun, point, spot, speaker, volume}) {
         const auto &entity = *level.find(id);
         require(!entity.mesh && entity.collider.shape == scene::ColliderShape::None &&
                     !entity.collider.collisionEnabled && editor::iconKind(entity),
@@ -424,6 +439,10 @@ void editorActors(const TemporaryRoot &root) {
     require(level.find(speaker)->audio && level.find(speaker)->audio->loop &&
                 level.find(speaker)->audio->audioResource.empty(),
             "a created Sound Emitter loops and starts silent");
+    require(level.find(volume)->postProcessVolume &&
+                level.find(volume)->postProcessVolume->mode == scene::PostProcessVolumeMode::Box &&
+                level.find(volume)->transform.scale.x == 4,
+            "Create > Volume makes a scaled, icon-backed Box Post Process Volume");
     level.save(root.path / "created.fps");
     require(scene::Scene::load(root.path / "created.fps").sameContent(level),
             "created light and sound actors save and load");
@@ -843,7 +862,7 @@ void lightFormatsV17(const TemporaryRoot &root) {
     require(lamp.castShadows, "new Point lights cast shadows like Unreal's default");
     level.save(root.path / "v17.fps");
     const auto text = read(root.path / "v17.fps");
-    require(text.rfind("fps-scene 20\n", 0) == 0 &&
+    require(text.rfind("fps-scene 21\n", 0) == 0 &&
                 text.find("\nlight 1 3 1 0.5 0.25 0.75 2 ") != std::string::npos,
             "a Sky Light is stored as light type 3");
     const auto loaded = scene::Scene::load(root.path / "v17.fps");
@@ -908,7 +927,7 @@ void blueprintFormatV5(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint skyBlueprint{"Sky", {sky}};
     scene::saveGameObjectBlueprint(root.path / "sky.fpsobj", skyBlueprint);
     const auto text = read(root.path / "sky.fpsobj");
-    require(text.rfind("fps-game-object 8\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 9\n", 0) == 0 &&
                 text.find("type 3\n") != std::string::npos &&
                 text.find("sky-source 1\n") != std::string::npos &&
                 text.find("lower-color 0.0625 0.125 0.25 1\n") != std::string::npos &&
@@ -1119,7 +1138,7 @@ void cascadeFields(const TemporaryRoot &root) {
     level.find(sunId)->light = sun;
     level.save(root.path / "v18.fps");
     const auto text = read(root.path / "v18.fps");
-    require(text.rfind("fps-scene 20\n", 0) == 0 &&
+    require(text.rfind("fps-scene 21\n", 0) == 0 &&
                 text.find(" 150.5 4 2.5 0.25\n") != std::string::npos,
             "scene v18 stores the four cascade fields at the end of the light record");
     const auto loaded = scene::Scene::load(root.path / "v18.fps");
@@ -1182,7 +1201,7 @@ void cascadeFields(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint blueprint{"Sun", {sun}};
     scene::saveGameObjectBlueprint(root.path / "sun6.fpsobj", blueprint);
     const auto blueprintText = read(root.path / "sun6.fpsobj");
-    require(blueprintText.rfind("fps-game-object 8\n", 0) == 0 &&
+    require(blueprintText.rfind("fps-game-object 9\n", 0) == 0 &&
                 blueprintText.find("dynamic-shadow-distance 150.5\n") != std::string::npos &&
                 blueprintText.find("num-cascades 4\n") != std::string::npos &&
                 blueprintText.find("cascade-distribution-exponent 2.5\n") != std::string::npos &&
@@ -1206,9 +1225,9 @@ void cascadeFields(const TemporaryRoot &root) {
                                              "dynamic-shadow-distance 99999\nendcomponent\n");
     rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "bad-distance.fpsobj"); },
             "light.dynamic-shadow-distance");
-    write(root.path / "future.fpsobj", "fps-game-object 9\nname \"Future\"\n");
+    write(root.path / "future.fpsobj", "fps-game-object 10\nname \"Future\"\n");
     rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "future.fpsobj"); },
-            "expected 1..8");
+            "expected 1..9");
 
     // The primary sun's fields reach the renderer through scene-lights.
     scene::Entity entity;

@@ -16,7 +16,7 @@ enum class Tonemapper : std::uint8_t {
 std::string_view tonemapperName(Tonemapper tonemapper) noexcept;
 
 // Final-image controls applied by the composite pass to the HDR scene color. Color grading fields
-// default to identity; FXAA is an independent image-level filter enabled by default.
+// default to identity. Anti-aliasing is a project rendering setting, not a post-process property.
 struct PostProcessSettings {
     float exposure = 1.0f;
     Tonemapper tonemapper = Tonemapper::None;
@@ -24,7 +24,6 @@ struct PostProcessSettings {
     float saturation = 1.0f;
     // 0 disables; 1 darkens the corners fully.
     float vignette = 0.0f;
-    bool fxaa = true;
     friend bool operator==(const PostProcessSettings &, const PostProcessSettings &) = default;
 };
 
