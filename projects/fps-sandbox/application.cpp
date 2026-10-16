@@ -10,6 +10,8 @@
 #include "engine/gameplay/gameplay-content.hpp"
 #include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
+#include "engine/gameplay/match-flow.hpp"
+#include "engine/gameplay/match-hud.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/modules/module-registry.hpp"
 #include "engine/navigation/navigation-system.hpp"
@@ -148,6 +150,59 @@ navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &
 }
 
 } // namespace
+
+// Match events (ADR 0065) reach the game-mode graph as OnMatchStateChanged(phase),
+// OnPlayerKilled(killer, victim) and OnScoreChanged(player, score).
+std::string matchPlayerLabel(std::uint64_t player, std::uint64_t localPlayer) {
+    return player == localPlayer ? std::string("You") : "Player " + std::to_string(player);
+}
+
+void publishMatchEvents(ui::GameUi *gameUi, std::vector<std::string> &killFeed,
+                        std::uint64_t localPlayer,
+                        const std::vector<gameplay::MatchEvent> &events) {
+    if (!gameUi)
+        return;
+    for (const auto &event : events) {
+        switch (event.kind) {
+        case gameplay::MatchEventKind::PhaseChanged:
+            gameUi->sendGameModeEvent("OnMatchStateChanged",
+                                      {static_cast<std::int64_t>(event.phase)});
+            break;
+        case gameplay::MatchEventKind::PlayerKilled:
+            gameUi->sendGameModeEvent("OnPlayerKilled", {event.player, event.victim});
+            killFeed.push_back(gameplay::killFeedLine(
+                event.player == 0 ? std::string() : matchPlayerLabel(event.player, localPlayer),
+                matchPlayerLabel(event.victim, localPlayer)));
+            if (killFeed.size() > gameplay::matchHudKillFeedRows)
+                killFeed.erase(killFeed.begin());
+            break;
+        case gameplay::MatchEventKind::ScoreChanged:
+            gameUi->sendGameModeEvent("OnScoreChanged",
+                                      {event.player, static_cast<std::int64_t>(event.score)});
+            break;
+        case gameplay::MatchEventKind::WaveRespawn:
+            break;
+        }
+    }
+}
+
+// Publishes the Match.*, Team.* and KillFeed.* globals the match HUD binds to (ADR 0065).
+void publishMatchHud(ui::GameUi &gameUi, const gameplay::GameMode &mode,
+                     const gameplay::GameState &state, std::uint64_t localPlayer,
+                     const std::vector<std::string> &killFeed) {
+    for (const auto &[name, value] : gameplay::matchHudValues(mode, state, localPlayer, killFeed))
+        gameUi.manager().setGlobal(name, value);
+}
+
+// PlayerState team used for PlayerStart selection; free-for-all has no teams (-1).
+int spawnTeam(const gameplay::GameState &state, std::uint64_t playerId) {
+    if (state.teamScores.empty())
+        return -1;
+    const auto found = std::find_if(
+        state.players.begin(), state.players.end(),
+        [&](const gameplay::PlayerState &player) { return player.playerId == playerId; });
+    return found == state.players.end() ? -1 : found->team;
+}
 
 void runApplication(const ApplicationOptions &options) {
     modules::ModuleRegistry moduleRegistry;
@@ -312,8 +367,14 @@ void runApplication(const ApplicationOptions &options) {
         std::vector<scene::Entity> playStartEntities;
         std::unique_ptr<scene::Scene> runtimeWorld;
         std::unique_ptr<gameplay::GameMode> activeGameMode;
+        std::unique_ptr<gameplay::MatchFlow> matchFlow; // lives only while Play runs (ADR 0065)
+        std::vector<std::string> killFeed;              // newest match kill lines (ADR 0065)
         std::string activeGameModePath;
         std::unique_ptr<gameplay::Controller> activeController;
+        // The player's controller id (ADR 0065); 0 before any controller exists.
+        auto localId = [&]() -> std::uint64_t {
+            return activeController ? activeController->controllerId() : 0;
+        };
         gameplay::GameState gameState;
         std::shared_ptr<gameplay::GameplayScriptContext> gameplayScriptContext;
         scene::CameraComponent activePawnCamera;
@@ -326,6 +387,7 @@ void runApplication(const ApplicationOptions &options) {
         std::uint64_t pawnEntityId = 0;
         int respawnsUsed = 0;
         double defeatedSeconds = 0;
+        bool playerAliveLastFrame = true; // match death detection (ADR 0065)
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
@@ -429,6 +491,7 @@ void runApplication(const ApplicationOptions &options) {
                                           : authoredScene.world().gameModeOverride;
                 if (!modePath.empty()) {
                     activeGameModePath = modePath;
+                    matchFlow.reset();
                     activeGameMode = std::make_unique<gameplay::GameMode>(
                         gameplay::loadGameMode(renderer->resourceManager(), modePath));
                     const auto pawn = scene::loadGameObjectBlueprint(
@@ -732,13 +795,23 @@ void runApplication(const ApplicationOptions &options) {
                     playStartEntities = runtimeEntities;
                     if (!runtimeWorld)
                         runtimeWorld = std::make_unique<scene::Scene>(authoredScene);
+                    gameState = {};
+                    killFeed.clear();
+                    playerAliveLastFrame = true;
                     if (activeGameMode) {
                         if (!activeController)
                             throw std::runtime_error(
                                 "Game Mode has no default controller instance");
+                        activeGameMode->initializeState(gameState);
+                        (void)activeGameMode->addPlayer(gameState,
+                                                        activeController->controllerId());
                         const auto spawned = activeGameMode->spawnDefaultPawn(
-                            *runtimeWorld, renderer->resourceManager(), *activeController);
+                            *runtimeWorld, renderer->resourceManager(), *activeController,
+                            spawnTeam(gameState, activeController->controllerId()));
                         pawnEntityId = spawned.entity;
+                        matchFlow = std::make_unique<gameplay::MatchFlow>(*activeGameMode);
+                        publishMatchEvents(gameUi.get(), killFeed, localId(),
+                                           matchFlow->start(gameState));
                         respawnsUsed = 0;
                         playerTuning.spawn = spawned.position;
                         playerTuning.enableCombat =
@@ -856,10 +929,13 @@ void runApplication(const ApplicationOptions &options) {
                         const auto defeated = pawnEntityId;
                         const auto spawned = activeGameMode->respawn(
                             *runtimeWorld, renderer->resourceManager(), *activeController, defeated,
-                            respawnsUsed, defeatedSeconds);
+                            respawnsUsed, defeatedSeconds,
+                            spawnTeam(gameState, activeController->controllerId()));
                         if (!spawned)
                             return false;
                         ++respawnsUsed;
+                        if (matchFlow)
+                            matchFlow->playerSpawned(gameState, activeController->controllerId());
                         defeatedSeconds = 0;
                         if (defeated != 0) {
                             animationSystem.remove(defeated);
@@ -986,6 +1062,9 @@ void runApplication(const ApplicationOptions &options) {
                         playerTuning.spawn = {0, 0, 3};
                     }
                     started = false;
+                    matchFlow.reset();
+                    if (gameUi && activeGameMode)
+                        publishMatchHud(*gameUi, *activeGameMode, gameplay::GameState{}, 0, {});
                     paused = false;
                     camera = startCamera;
                     window.setMouseCaptured(false);
@@ -1001,9 +1080,38 @@ void runApplication(const ApplicationOptions &options) {
                         defeatedSeconds = 0;
                     else
                         defeatedSeconds += frame.clampedSeconds;
+                    std::vector<gameplay::MatchEvent> matchEvents;
+                    if (matchFlow)
+                        matchEvents = matchFlow->advance(gameState, frame.clampedSeconds);
+                    publishMatchEvents(gameUi.get(), killFeed, localId(), matchEvents);
+                    if (gameUi && matchFlow && activeGameMode)
+                        publishMatchHud(*gameUi, *activeGameMode, gameState, localId(), killFeed);
+                    const bool waveDue =
+                        std::any_of(matchEvents.begin(), matchEvents.end(), [&](const auto &event) {
+                            return event.kind == gameplay::MatchEventKind::WaveRespawn &&
+                                   (event.team < 0 ||
+                                    event.team ==
+                                        spawnTeam(gameState, activeController
+                                                                 ? activeController->controllerId()
+                                                                 : 0));
+                        });
+                    if (playerAliveLastFrame && !playerFrame.alive && matchFlow &&
+                        activeController) {
+                        // The starter runtime has no player-damage path, so every player death
+                        // is environmental (a fall out of the arena) and has no killer.
+                        constexpr std::uint64_t killer = 0; // environment
+                        publishMatchEvents(
+                            gameUi.get(), killFeed, localId(),
+                            matchFlow->kill(gameState, killer, activeController->controllerId()));
+                    }
+                    playerAliveLastFrame = playerFrame.alive;
+                    const bool respawnDue =
+                        activeGameMode &&
+                        (activeGameMode->asset().respawnMode == scene::RespawnMode::Wave
+                             ? waveDue
+                             : defeatedSeconds >= activeGameMode->asset().respawnDelay);
                     if (!playerFrame.alive && activeGameMode &&
-                        activeGameMode->asset().respawnEnabled &&
-                        defeatedSeconds >= activeGameMode->asset().respawnDelay &&
+                        activeGameMode->asset().respawnEnabled && respawnDue &&
                         gameplayScriptContext && gameplayScriptContext->respawn)
                         (void)gameplayScriptContext->respawn();
                     if (activeGameMode && activePawnCamera.mode != scene::CameraMode::FirstPerson) {
@@ -1134,6 +1242,12 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && player)
                     lastKills += playerFrame.combat.kills;
+                if (started && player && bot && matchFlow && activeController)
+                    for (int kill = 0; kill < playerFrame.combat.kills; ++kill)
+                        publishMatchEvents(
+                            gameUi.get(), killFeed, localId(),
+                            matchFlow->kill(gameState, activeController->controllerId(),
+                                            gameplay::AIController().controllerId()));
                 hitMarker = std::max(0.f, hitMarker - static_cast<float>(frame.realSeconds));
                 for (std::size_t i = 0;
                      started && player && i < targetTints.size() && i < playerFrame.targets.size();

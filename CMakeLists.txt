@@ -313,7 +313,9 @@ fps_target_warnings(fps_ai)
 
 add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
     engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
-    engine/gameplay/gameplay-framework.cpp)
+    engine/gameplay/gameplay-framework.cpp
+    engine/gameplay/match-flow.cpp
+    engine/gameplay/match-hud.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)
 target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene fps_game_objects
@@ -670,6 +672,11 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.framework COMMAND fps_gameplay_framework_tests
         "${CMAKE_BINARY_DIR}/starter-project/assets")
     set_tests_properties(gameplay.framework PROPERTIES TIMEOUT 30)
+    add_executable(fps_match_rules_tests tests/unit/match-rules-tests.cpp)
+    target_link_libraries(fps_match_rules_tests PRIVATE fps_gameplay)
+    fps_target_warnings(fps_match_rules_tests)
+    add_test(NAME gameplay.match-rules COMMAND fps_match_rules_tests)
+    set_tests_properties(gameplay.match-rules PROPERTIES TIMEOUT 30)
     add_executable(fps_ai_tests tests/unit/ai-tests.cpp)
     target_link_libraries(fps_ai_tests PRIVATE fps_ai)
     add_dependencies(fps_ai_tests fps_starter_project)

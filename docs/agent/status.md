@@ -1,5 +1,23 @@
 # Current implementation status
 
+## Generic match rules, teams, respawn and match HUD (ADR 0065, 2026-10-16)
+
+- `.fpsgamemode` v5: teams (repeated `team` records, friendly fire per team), kill score, match flow
+  (warmup, rounds, round time limit, score limit, most-score or last-team-standing), respawn mode
+  (individual or wave) and spawn protection. v1-v4 migrate in memory. Scene v22 adds a team tag to
+  PlayerStart markers.
+- `MatchFlow` (`engine/gameplay/match-flow.*`) runs WaitingToStart, Warmup, InProgress, RoundEnd and
+  MatchEnd over `GameState`, emits OnMatchStateChanged / OnPlayerKilled / OnScoreChanged / wave events,
+  and is driven by the sandbox Play loop.
+- Shipped templates: `game-modes/deathmatch`, `team-deathmatch` and `elimination`
+  (`.fpsgamemode`), with `ui/match-hud.fpsui` (round clock, scoreboard, kill feed).
+- Verification: Debug 57/57, Release 57/57, Release `--gpu-tests` 59/59. Tests in
+  `tests/unit/match-rules-tests.cpp`, `gameplay-framework-tests.cpp` (templates) and `ui-tests.cpp`
+  (match HUD structure).
+- Not done: bots filling Elimination slots (one bot host), editor authoring and editor Play of match
+  rules, combat consumption of spawn protection (no player-damage path yet). Visual HUD check pending
+  human review. See ADR 0065 for the full list and pending checks.
+
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 
 - Generic `PostProcessVolumeComponent` supports Box/Unbound, enabled, priority, blend radius/weight,
