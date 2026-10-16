@@ -879,7 +879,7 @@ struct WeaponPresentationAsset {
 // ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
-inline constexpr std::uint32_t projectSettingsFormatVersion = 3;
+inline constexpr std::uint32_t projectSettingsFormatVersion = 4;
 inline constexpr const char *projectSettingsFile = "project.fpssettings";
 
 enum class ProjectAntiAliasingMethod : std::uint8_t {
@@ -900,6 +900,9 @@ struct ProjectSettingsAsset {
     // the graph that acts as the game mode / player controller: it receives BeginPlay and the
     // input actions as `Input.<action>.Pressed` events and creates the HUD and menus.
     std::string defaultFont;
+    // UI style (.fpsuistyle) applied to Buttons that name no style (ADR 0063, part 8); empty =
+    // none.
+    std::string defaultUiStyle;
     std::string gameModeGraph;
     std::string defaultGameMode; // .fpsgamemode; empty preserves the legacy game-mode graph path
     ProjectAntiAliasingMethod antiAliasingMethod = ProjectAntiAliasingMethod::Fxaa;
@@ -937,6 +940,11 @@ struct ProjectSettingsAsset {
                 {.label = "Default Font",
                  .tooltip = "Font (.ttf, .otf) or family (.fpsfont) the game UI draws with.",
                  .extension = "font",
+                 .category = "UI"});
+        v.field("default-ui-style", defaultUiStyle,
+                {.label = "Default UI Style",
+                 .tooltip = "UI style (.fpsuistyle) for Buttons that name no style.",
+                 .extension = ".fpsuistyle",
                  .category = "UI"});
         v.field("game-mode-graph", gameModeGraph,
                 {.label = "Game Mode Graph",
@@ -998,8 +1006,8 @@ struct ProjectSettingsAsset {
     bool operator==(const ProjectSettingsAsset &other) const {
         return defaultPhysicalMaterial == other.defaultPhysicalMaterial &&
                defaultCharacter == other.defaultCharacter && defaultWeapon == other.defaultWeapon &&
-               defaultFont == other.defaultFont && gameModeGraph == other.gameModeGraph &&
-               defaultGameMode == other.defaultGameMode &&
+               defaultFont == other.defaultFont && defaultUiStyle == other.defaultUiStyle &&
+               gameModeGraph == other.gameModeGraph && defaultGameMode == other.defaultGameMode &&
                antiAliasingMethod == other.antiAliasingMethod && maxTracers == other.maxTracers &&
                maxFlashParts == other.maxFlashParts && maxParticles == other.maxParticles &&
                maxDecals == other.maxDecals && debrisBudget == other.debrisBudget &&

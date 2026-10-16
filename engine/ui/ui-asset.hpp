@@ -160,6 +160,10 @@ struct WidgetProps {
     Color hoveredColor{.22f, .26f, .35f, 1};
     Color pressedColor{.10f, .12f, .17f, 1};
     Color disabledColor{.12f, .13f, .16f, .7f};
+    // Buttons: a .fpsuistyle reference (project-relative). Empty = the project default style, or
+    // none. The style overrides the four state colours, corner radius and padding (ADR 0063, part
+    // 8).
+    std::string style;
     Color focusColor{.36f, .62f, 1.f, 1};
 
     // ---- Slider / Progress Bar / Check Box / Combo Box ----
@@ -385,6 +389,11 @@ struct WidgetProps {
                      .category = "Size"});
             break;
         case WidgetType::Button:
+            v.field("style", style,
+                    {.label = "Style",
+                     .tooltip = "UI style (.fpsuistyle); empty uses the project default.",
+                     .extension = ".fpsuistyle",
+                     .category = "Style"});
             v.field("normal-color", normalColor,
                     {.label = "Normal", .minimum = 0, .maximum = 1, .category = "Style"});
             v.field("hovered-color", hoveredColor,

@@ -41,7 +41,9 @@ enum class ResourceKind : std::uint8_t {
     MovementTuning,
     // Issue #78: AI behavior trees and blackboards.
     Blackboard,
-    BehaviorTree
+    BehaviorTree,
+    // ADR 0063 part 8: UI styles (.fpsuistyle) referenced by widgets and the project default.
+    UiStyle
 };
 
 // True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
@@ -52,7 +54,8 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::ProjectSettings || kind == ResourceKind::Character ||
            kind == ResourceKind::Weapon || kind == ResourceKind::Widget ||
            kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning ||
-           kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree;
+           kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree ||
+           kind == ResourceKind::UiStyle;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };

@@ -99,6 +99,13 @@ void GameUi::begin() {
             return std::nullopt;
         return graph.data->contents;
     });
+    ui->setStyleLoader([&resources](const std::string &path) -> std::optional<std::string> {
+        const auto style = resources.loadText(resources::ResourceKind::UiStyle, path);
+        if (!style)
+            return std::nullopt;
+        return style.data->contents;
+    });
+    ui->setDefaultStyle(settings.defaultUiStyle);
 
     host = {};
     host.video = config.video;

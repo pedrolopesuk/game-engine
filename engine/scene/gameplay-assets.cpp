@@ -300,11 +300,14 @@ ProjectSettingsAsset parseProjectSettings(std::string_view text) {
     }
     static const std::vector<DocumentMigration> migrations{
         {1, [](std::string_view body) { return std::string(body); }},
-        {2, [](std::string_view body) {
+        {2,
+         [](std::string_view body) {
              std::string migrated(body);
              migrated += "\nanti-aliasing-method fxaa\n";
              return migrated;
-         }}};
+         }},
+        // Version 4 added default-ui-style (absent = none): nothing to rewrite.
+        {3, [](std::string_view body) { return std::string(body); }}};
     asset.antiAliasingMethodMigrated = sourceVersion < projectSettingsFormatVersion;
     readDocument(
         text, "fps-project-settings", projectSettingsFormatVersion,

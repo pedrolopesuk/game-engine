@@ -179,6 +179,8 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Game Mode";
     case ResourceKind::MovementTuning:
         return "Movement Tuning";
+    case ResourceKind::UiStyle:
+        return "UI Style";
     case ResourceKind::Blackboard:
         return "Blackboard";
     case ResourceKind::BehaviorTree:
@@ -329,6 +331,7 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::Widget            ? "ui://"
                             : kind == ResourceKind::GameMode          ? "gamemode://"
                             : kind == ResourceKind::MovementTuning    ? "movement://"
+                            : kind == ResourceKind::UiStyle           ? "uistyle://"
                                                                       : "gameobject://";
         id.value = std::string(prefix) + id.relativePath;
         return id;
@@ -353,7 +356,8 @@ struct ResourceManager::Impl {
             {"weapon://", ResourceKind::Weapon},
             {"ui://", ResourceKind::Widget},
             {"gamemode://", ResourceKind::GameMode},
-            {"movement://", ResourceKind::MovementTuning}};
+            {"movement://", ResourceKind::MovementTuning},
+            {"uistyle://", ResourceKind::UiStyle}};
         for (const auto &[prefix, contentKind] : contentPrefixes)
             if (value.starts_with(prefix)) {
                 const auto id = identify(contentKind, value.substr(prefix.size()));
@@ -602,6 +606,7 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::MovementTuning    ? extension == ".fpsmove"
             : kind == ResourceKind::Blackboard        ? extension == ".fpsbb"
             : kind == ResourceKind::BehaviorTree      ? extension == ".fpsbt"
+            : kind == ResourceKind::UiStyle           ? extension == ".fpsuistyle"
                                                       : extension == ".fpanim";
         if (!supported)
             throw ResourceFailure(ResourceError::UnsupportedFormat,

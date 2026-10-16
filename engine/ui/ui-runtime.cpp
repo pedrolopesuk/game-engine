@@ -60,6 +60,55 @@ void UiManager::note(const std::string &message) {
         messages.push_back(message);
 }
 
+// ---- UI styles (ADR 0063, part 8) -------------------------------------------------------------
+
+const std::optional<UiStyle> &UiManager::styleFor(const std::string &path) {
+    if (const auto found = styleCache.find(path); found != styleCache.end())
+        return found->second;
+    std::optional<UiStyle> parsed;
+    if (!styleLoader) {
+        note(path + ": no style loader; the UI style is ignored");
+    } else if (const auto text = styleLoader(path)) {
+        try {
+            parsed = parseUiStyle(*text);
+        } catch (const std::exception &error) {
+            note(path + ": " + error.what());
+        }
+    } else {
+        note(path + ": UI style not found; the widget keeps its own colours");
+    }
+    return styleCache.emplace(path, std::move(parsed)).first->second;
+}
+
+void UiManager::applyStyles(LayoutTree &tree) {
+    for (auto &node : tree.nodes) {
+        auto &p = node.props;
+        if (p.type != WidgetType::Button)
+            continue;
+        const std::string &path = p.style.empty() ? defaultStyle : p.style;
+        if (path.empty())
+            continue;
+        const auto &style = styleFor(path);
+        if (!style)
+            continue;
+        // A state the style does not set keeps the widget's own colour for that state.
+        const auto resolve = [&](StyleState state, const Color &own) {
+            ResolvedStyle fallback;
+            fallback.background = own;
+            return resolveUiStyle(*style, state, fallback);
+        };
+        const auto normal = resolve(StyleState::Normal, p.normalColor);
+        p.normalColor = normal.background;
+        p.hoveredColor = resolve(StyleState::Hovered, p.hoveredColor).background;
+        p.pressedColor = resolve(StyleState::Pressed, p.pressedColor).background;
+        p.disabledColor = resolve(StyleState::Disabled, p.disabledColor).background;
+        if (style->cornerRadius)
+            p.cornerRadius = normal.cornerRadius;
+        if (style->padding)
+            p.padding = normal.padding;
+    }
+}
+
 // ---- Widgets --------------------------------------------------------------------------------
 
 std::string UiManager::create(const UiAsset &asset, const std::string &assetPath) {
@@ -68,6 +117,7 @@ std::string UiManager::create(const UiAsset &asset, const std::string &assetPath
     instance->assetPath = assetPath;
     instance->asset = asset;
     instance->tree = buildTree(asset.root);
+    applyStyles(instance->tree);
     if (!asset.graph.empty()) {
         if (!graphLoader) {
             note(assetPath + ": no graph loader; graph '" + asset.graph + "' is not running");
@@ -106,6 +156,7 @@ bool UiManager::replaceAsset(const std::string &handle, const UiAsset &asset) {
         return false;
     instance->asset = asset;
     instance->tree = buildTree(asset.root);
+    applyStyles(instance->tree);
     return true;
 }
 
@@ -325,6 +376,12 @@ std::optional<std::string> UiManager::text(const std::string &handle,
                                            const std::string &widget) const {
     const auto *node = nodeNamed(find(handle), widget);
     return node ? std::optional<std::string>(node->displayText) : std::nullopt;
+}
+
+std::optional<WidgetProps> UiManager::widgetProps(const std::string &handle,
+                                                  const std::string &widget) const {
+    const auto *node = nodeNamed(find(handle), widget);
+    return node ? std::optional<WidgetProps>(node->props) : std::nullopt;
 }
 
 std::optional<float> UiManager::value(const std::string &handle, const std::string &widget) const {

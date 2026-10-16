@@ -1302,6 +1302,48 @@ void styleTests() {
     require(rejects("fps-ui-style 1\ncolour #fff\n"), "unknown keys are rejected");
 }
 
+void styleRuntimeTests() {
+    UiManager ui;
+    ui.setStyleLoader([](const std::string &path) -> std::optional<std::string> {
+        if (path == "styles/red.fpsuistyle")
+            return std::string("fps-ui-style 1\nstate normal background #ff0000\n"
+                               "state hovered background #00ff00\ncorner-radius 3\n");
+        if (path == "styles/broken.fpsuistyle")
+            return std::string("not a style");
+        return std::nullopt;
+    });
+    const auto styled = parseUi(
+        "fps-ui 3\nwidget Button\nname \"Styled\"\nstyle \"styles/red.fpsuistyle\"\nendwidget\n");
+    const auto plain = parseUi("fps-ui 3\nwidget Button\nname \"Plain\"\nendwidget\n");
+    const auto broken = parseUi("fps-ui 3\nwidget Button\nname \"Broken\"\nstyle "
+                                "\"styles/broken.fpsuistyle\"\nendwidget\n");
+    const auto missing = parseUi(
+        "fps-ui 3\nwidget Button\nname \"Missing\"\nstyle \"styles/none.fpsuistyle\"\nendwidget\n");
+    const auto h1 = ui.create(styled, "ui/styled.fpsui");
+    const auto h2 = ui.create(plain, "ui/plain.fpsui");
+    const auto h3 = ui.create(broken, "ui/broken.fpsui");
+    const auto h4 = ui.create(missing, "ui/missing.fpsui");
+
+    const auto s = ui.widgetProps(h1, "Styled");
+    require(s && near(s->normalColor[0], 1) && near(s->normalColor[1], 0) &&
+                near(s->hoveredColor[1], 1) && near(s->cornerRadius, 3) &&
+                near(s->pressedColor[1], 1),
+            "a Button's style sets normal and hovered colours and the corner radius; unset states "
+            "keep the widget's colour");
+    const auto p = ui.widgetProps(h2, "Plain");
+    require(p && near(p->normalColor[0], .16f), "a Button with no style keeps its own colours");
+    const auto b = ui.widgetProps(h3, "Broken");
+    const auto m = ui.widgetProps(h4, "Missing");
+    require(b && near(b->normalColor[0], .16f) && m && near(m->normalColor[0], .16f),
+            "a broken or missing style leaves the widget unchanged");
+
+    ui.setDefaultStyle("styles/red.fpsuistyle");
+    const auto h5 = ui.create(plain, "ui/plain2.fpsui");
+    const auto p2 = ui.widgetProps(h5, "Plain");
+    require(p2 && near(p2->normalColor[0], 1),
+            "the project default style applies to Buttons that name no style");
+}
+
 void fontFamilyTests(const std::filesystem::path &assets) {
     const auto family = parseFontFamily("# comment\nfps-font 1\nregular \"A.ttf\"\n"
                                         "bold \"B.ttf\"  # trailing\nbold-italic \"C.ttf\"\n");
@@ -1605,6 +1647,7 @@ int main(int argc, char **argv) {
         editableTextRuntimeTests();
         richTextTests();
         styleTests();
+        styleRuntimeTests();
         std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";

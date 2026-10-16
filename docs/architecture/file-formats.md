@@ -217,3 +217,13 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
 
 When adding a new asset type: give it its own `.fps*` extension, a signature + version header, a
 migration path, round-trip tests, a row in this table, and an ADR.
+
+### Project settings version 4 (ADR 0063, part 9)
+
+`fps-project-settings 4` adds `default-ui-style "<path>.fpsuistyle"` (empty = none). Version 3
+files load with an identity migration.
+
+### Button style reference (ADR 0063, part 9)
+
+A Button's `style "<path>.fpsuistyle"` is optional. Empty uses `default-ui-style`. The field is
+written only when it is not empty, so existing `.fpsui` files are unchanged.

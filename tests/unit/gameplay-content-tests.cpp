@@ -205,11 +205,11 @@ void destructionPresetAndSettingsFormat() {
                 scene::effectiveProjectAntiAliasingMethod(legacySettings, true) ==
                     scene::ProjectAntiAliasingMethod::Fxaa,
             "loading project settings with a legacy scene must migrate that scene's AA flag");
-    require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 3\n") &&
+    require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 4\n") &&
                 scene::parseProjectSettings("fps-project-settings 2\ndefault-game-mode \"\"\n")
                         .antiAliasingMethod == scene::ProjectAntiAliasingMethod::Fxaa &&
                 scene::parseProjectSettings("fps-project-settings 2\n").antiAliasingMethodMigrated,
-            "project settings v1/v2 must migrate with the FXAA method and v3 serialization");
+            "project settings v1/v2 must migrate with the FXAA method and v4 serialization");
     auto noAa = settings;
     noAa.antiAliasingMethod = scene::ProjectAntiAliasingMethod::None;
     require(scene::parseProjectSettings(scene::serializeProjectSettings(noAa)) == noAa,

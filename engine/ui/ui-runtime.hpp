@@ -10,6 +10,7 @@
 #include "engine/ui/ui-asset.hpp"
 #include "engine/ui/ui-font.hpp"
 #include "engine/ui/ui-layout.hpp"
+#include "engine/ui/ui-style.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -113,6 +114,8 @@ class UiManager {
     using ImageLoader = std::function<bool(const std::string &path, std::uint32_t &width,
                                            std::uint32_t &height, std::vector<std::uint8_t> &rgba)>;
     using GraphLoader = std::function<std::optional<std::string>(const std::string &path)>;
+    // Text of a .fpsuistyle document (ADR 0063, part 8); nullopt when it cannot be read.
+    using StyleLoader = std::function<std::optional<std::string>(const std::string &path)>;
     using BindingsFactory = std::function<script::Bindings()>;
 
     UiManager();
@@ -130,6 +133,14 @@ class UiManager {
     }
     void setGraphLoader(GraphLoader loader) {
         graphLoader = std::move(loader);
+    }
+    void setStyleLoader(StyleLoader loader) {
+        styleLoader = std::move(loader);
+        styleCache.clear();
+    }
+    // The project default style (project.fpssettings default-ui-style); empty = none.
+    void setDefaultStyle(std::string path) {
+        defaultStyle = std::move(path);
     }
     // Native functions every widget graph can call (the host registers its UI/settings nodes).
     void setBindingsFactory(BindingsFactory factory) {
@@ -175,6 +186,9 @@ class UiManager {
     // Current state, for tests and natives.
     std::optional<std::string> text(const std::string &handle, const std::string &widget) const;
     std::optional<float> value(const std::string &handle, const std::string &widget) const;
+    // The widget's properties as built (after styles are applied); for tests and the designer.
+    std::optional<WidgetProps> widgetProps(const std::string &handle,
+                                           const std::string &widget) const;
     std::optional<bool> checked(const std::string &handle, const std::string &widget) const;
     std::optional<int> selectedIndex(const std::string &handle, const std::string &widget) const;
     std::optional<Visibility> visibility(const std::string &handle,
@@ -274,6 +288,9 @@ class UiManager {
     std::shared_ptr<UiFont> fontPtr;
     ImageLoader imageLoader;
     GraphLoader graphLoader;
+    StyleLoader styleLoader;
+    std::string defaultStyle;
+    std::map<std::string, std::optional<UiStyle>> styleCache;
     BindingsFactory bindingsFactory;
     std::map<std::string, script::Value, std::less<>> globals;
     std::vector<std::string> messages;
@@ -311,6 +328,10 @@ class UiManager {
 
     Instance *find(const std::string &handle) const;
     void note(const std::string &message);
+    // Parsed style for `path`, cached (a failed path is cached too, so it is reported once).
+    const std::optional<UiStyle> &styleFor(const std::string &path);
+    // Applies the Button styles of a freshly built tree: state colours, corner radius, padding.
+    void applyStyles(LayoutTree &tree);
     void dispatch(Instance &instance, int node, std::string_view event,
                   std::vector<script::Value> arguments);
     void dispatchRaw(Instance &instance, const std::string &event,

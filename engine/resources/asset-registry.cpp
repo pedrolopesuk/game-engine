@@ -6,6 +6,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-style.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -86,6 +87,8 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::MovementTuning;
     if (extension == ".fpsbb")
         return ResourceKind::Blackboard;
+    if (extension == ".fpsuistyle")
+        return ResourceKind::UiStyle;
     if (extension == ".fpsbt")
         return ResourceKind::BehaviorTree;
     if (extension == ".fpanim")
@@ -236,6 +239,7 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::MovementTuning:
         case ResourceKind::Blackboard:
         case ResourceKind::BehaviorTree:
+        case ResourceKind::UiStyle:
         case ResourceKind::ProjectSettings: {
             // ADR 0048 content: parse + range-validate the document, then check that every
             // asset it references exists in the inventory.
@@ -260,6 +264,8 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseWeaponPresentation(contents));
                 else if (asset.kind == ResourceKind::Widget)
                     referenced = ui::references(ui::parseUi(contents));
+                else if (asset.kind == ResourceKind::UiStyle)
+                    (void)ui::parseUiStyle(contents);
                 else if (asset.kind == ResourceKind::GameMode)
                     referenced = scene::references(scene::parseGameMode(contents));
                 else if (asset.kind == ResourceKind::MovementTuning)

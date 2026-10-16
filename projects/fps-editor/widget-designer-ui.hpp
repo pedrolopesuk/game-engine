@@ -16,10 +16,12 @@
 
 #include <imgui.h>
 
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -125,6 +127,7 @@ class WidgetDesigner {
     bool dragMoved = false;
     bool snapToGrid = false;
     bool fontSet = false;
+    bool styleLoaderSet = false;
     int focusFrames = 4; // keep the new window in front while the editor panels settle
     // Closed with unsaved changes: ask to save in the designer's own window (ADR 0060).
     bool closePrompt = false;
@@ -554,6 +557,20 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
     if (services.measureFont && !designer.fontSet) {
         designer.preview->setFont(services.measureFont);
         designer.fontSet = true;
+    }
+    if (!designer.styleLoaderSet) {
+        // Button styles (.fpsuistyle) read from the project assets; the preview shows them as the
+        // game does.
+        designer.preview->setStyleLoader(
+            [root = services.assetRoot](const std::string &path) -> std::optional<std::string> {
+                std::ifstream in(root / path, std::ios::binary);
+                if (!in)
+                    return std::nullopt;
+                std::ostringstream text;
+                text << in.rdbuf();
+                return text.str();
+            });
+        designer.styleLoaderSet = true;
     }
     refreshPreview(designer, resolution);
 

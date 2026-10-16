@@ -194,3 +194,24 @@ designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
 
 - Rotated and sheared widgets look right in the sandbox and editor Play.
 - Clip To Bounds hides children at the widget edge with no seams on borders with corner radius.
+
+## Part 9: widget style reference, runtime draw, project default style (item 3, partial)
+
+- `ResourceKind::UiStyle` (`.fpsuistyle`, `uistyle://`, "UI Style") is a text resource kind; the
+  asset registry validates it with `parseUiStyle`.
+- Button `style` (`.fpsuistyle` reference, empty = project default or none). `UiManager::applyStyles`
+  runs when a tree is built (`create`, `replaceAsset`): the style sets the four state colours
+  (a state the style does not set keeps the widget's colour, through the state fallback chain),
+  the corner radius and the padding. Layout and draw are unchanged.
+- Project default: `default-ui-style` in `project.fpssettings` (settings version 4, identity
+  migration from 3). Buttons with no `style` use it. Empty by default, so the sandbox looks the same.
+- Broken or missing styles are reported once (`styleFor` caches the failure) and leave the widget
+  unchanged.
+- Designer: the Button's Style field is a reference picker in Details (asset-reference field). The
+  preview reads styles from the project assets. The preview does not get the project default style.
+- Tests (`styleRuntimeTests`): a Button's state colours and corner radius from a style, unset states,
+  no style, broken and missing styles, the project default style. `widgetProps` exposes the built
+  properties for tests and the designer.
+- Not in this part: editing a `.fpsuistyle` in the designer (a style editor), Buttons' label text
+  colour and font from the style, other widget types taking a style, and style hot reload.
+- Gates: Debug 57/57, Release 59/59 with `--gpu-tests`, format and diff check pass.

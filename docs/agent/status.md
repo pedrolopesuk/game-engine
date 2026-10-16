@@ -10,8 +10,8 @@
   render. Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format pass. Needs a visual check.
 - Rich Text layout measures bold and italic runs in their faces. `.fpsuistyle` format, parser,
   writer and state resolution with tests. Debug 56/56, Release 56/56, `--gpu-tests` 58/58.
-- Not started: widget style reference and runtime draw, project default style, designer editing of
-  families and styles (item 3 remainder), animations (4), User Widgets (5), List/Tile views (6),
+- Button style reference and project default style applied (ADR 0063 part 9). Debug 57/57, Release
+  59/59 with --gpu-tests. Not started: editing styles in the designer (item 3 remainder), animations (4), User Widgets (5), List/Tile views (6),
   designer UX (7).
 
 ## UI Designer v2, part 1: render transform and clip to bounds (ADR 0063, 2026-10-16)
