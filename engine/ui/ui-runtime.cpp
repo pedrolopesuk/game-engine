@@ -1036,6 +1036,7 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
         const float scale = instance->scale;
         if (!design)
             applyBindings(*instance);
+        advanceAnimations(*instance, deltaSeconds);
         LayoutServices services;
         services.measureText = [&font, scale](std::string_view text, float fontSize,
                                               float wrapWidth) {
@@ -1082,6 +1083,149 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
         dispatchRaw(*instance, "Tick", {deltaSeconds});
     }
     flushDestroy();
+}
+
+// ---- Widget animations (ADR 0063, part 11) ----------------------------------------------------
+
+namespace {
+const WidgetAnimation *findAnimation(const UiManager::Instance &instance, const std::string &name) {
+    for (const auto &animation : instance.asset.animations)
+        if (animation.name == name)
+            return &animation;
+    return nullptr;
+}
+
+AnimationPlayback &playbackFor(UiManager::Instance &instance, const std::string &name) {
+    for (auto &playback : instance.playbacks)
+        if (playback.name == name)
+            return playback;
+    instance.playbacks.push_back(AnimationPlayback{name});
+    return instance.playbacks.back();
+}
+} // namespace
+
+bool UiManager::playAnimation(const std::string &handle, const std::string &name, bool reverse) {
+    auto *instance = find(handle);
+    const WidgetAnimation *animation = instance ? findAnimation(*instance, name) : nullptr;
+    if (!animation)
+        return false;
+    auto &playback = playbackFor(*instance, name);
+    playback.direction = reverse ? -1.f : 1.f;
+    if (reverse && playback.time <= 0)
+        playback.time = animation->duration;
+    if (!reverse && playback.time >= animation->duration)
+        playback.time = 0;
+    playback.playing = true;
+    applyAnimation(*instance, *animation, playback.time);
+    return true;
+}
+
+bool UiManager::stopAnimation(const std::string &handle, const std::string &name) {
+    auto *instance = find(handle);
+    if (!instance || !findAnimation(*instance, name))
+        return false;
+    playbackFor(*instance, name).playing = false;
+    return true;
+}
+
+bool UiManager::seekAnimation(const std::string &handle, const std::string &name, float seconds) {
+    auto *instance = find(handle);
+    const WidgetAnimation *animation = instance ? findAnimation(*instance, name) : nullptr;
+    if (!animation)
+        return false;
+    auto &playback = playbackFor(*instance, name);
+    playback.time = std::clamp(seconds, 0.f, animation->duration);
+    playback.playing = false;
+    applyAnimation(*instance, *animation, playback.time);
+    return true;
+}
+
+bool UiManager::animationPlaying(const std::string &handle, const std::string &name) {
+    auto *instance = find(handle);
+    if (!instance)
+        return false;
+    for (const auto &playback : instance->playbacks)
+        if (playback.name == name)
+            return playback.playing;
+    return false;
+}
+
+float UiManager::animationTime(const std::string &handle, const std::string &name) {
+    auto *instance = find(handle);
+    if (!instance)
+        return 0;
+    for (const auto &playback : instance->playbacks)
+        if (playback.name == name)
+            return playback.time;
+    return 0;
+}
+
+void UiManager::advanceAnimations(Instance &instance, double deltaSeconds) {
+    // Events are fired after the loop: a graph may start another animation and grow the list.
+    std::vector<std::string> finished;
+    for (auto &playback : instance.playbacks) {
+        if (!playback.playing)
+            continue;
+        const WidgetAnimation *animation = findAnimation(instance, playback.name);
+        if (!animation) {
+            playback.playing = false;
+            continue;
+        }
+        playback.time += static_cast<float>(deltaSeconds) * playback.direction;
+        bool done = false;
+        if (playback.direction > 0 && playback.time >= animation->duration) {
+            playback.time = animation->duration;
+            done = true;
+        } else if (playback.direction < 0 && playback.time <= 0) {
+            playback.time = 0;
+            done = true;
+        }
+        applyAnimation(instance, *animation, playback.time);
+        if (done) {
+            playback.playing = false;
+            finished.push_back(playback.name);
+        }
+    }
+    for (const auto &name : finished)
+        dispatchRaw(instance, "AnimationFinished", std::vector<script::Value>{name});
+}
+
+void UiManager::applyAnimation(Instance &instance, const WidgetAnimation &animation,
+                               float seconds) {
+    for (const auto &track : animation.tracks) {
+        auto *node = nodeNamed(&instance, track.widget);
+        if (!node)
+            continue;
+        const auto value = sampleAnimTrack(track, seconds);
+        WidgetProps &props = node->props;
+        switch (track.track) {
+        case AnimTrack::Opacity:
+            props.renderOpacity = value[0];
+            break;
+        case AnimTrack::TranslationX:
+            props.renderTranslation[0] = value[0];
+            break;
+        case AnimTrack::TranslationY:
+            props.renderTranslation[1] = value[0];
+            break;
+        case AnimTrack::ScaleX:
+            props.renderScale[0] = value[0];
+            break;
+        case AnimTrack::ScaleY:
+            props.renderScale[1] = value[0];
+            break;
+        case AnimTrack::Angle:
+            props.renderAngle = value[0];
+            break;
+        case AnimTrack::Tint:
+            props.color = value;
+            break;
+        case AnimTrack::Visibility:
+            props.visibility =
+                static_cast<Visibility>(std::clamp(static_cast<int>(std::lround(value[0])), 0, 4));
+            break;
+        }
+    }
 }
 
 } // namespace fps::ui

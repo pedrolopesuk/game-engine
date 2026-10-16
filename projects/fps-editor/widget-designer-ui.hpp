@@ -16,6 +16,10 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cstdio>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -113,6 +117,17 @@ class WidgetDesigner {
     // Preview manager and its single widget.
     std::unique_ptr<fps::ui::UiManager> preview;
     std::string previewHandle;
+
+    // Animation timeline (ADR 0063, part 11): the selected animation, track and key, the playhead
+    // and the key being dragged (-1 when none).
+    int timelineAnimation = -1;
+    int timelineTrack = -1;
+    int timelineKey = -1;
+    float timelineTime = 0;
+    bool timelinePlaying = false;
+    float timelineDragTime = -1;
+    int timelineWidgetPick = 0;
+    int timelineTrackPick = 0;
 
     // Canvas interaction.
     struct DragItem {
@@ -1153,6 +1168,431 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
 
 // Draws one designer window; returns true after a successful save so the caller can refresh the
 // Content. `open` turns false when the window is closed.
+// ---- Animation timeline (ADR 0063, part 11) ---------------------------------------------------
+// Edits go through designerEdit, so each change is one undo step. The preview instance plays and
+// scrubs the animation; the playhead is a designer field, not document state.
+
+inline std::string uniqueAnimationName(const std::vector<fps::ui::WidgetAnimation> &animations) {
+    for (int n = 1;; ++n) {
+        std::string name = "Animation " + std::to_string(n);
+        if (std::none_of(
+                animations.begin(), animations.end(),
+                [&](const fps::ui::WidgetAnimation &animation) { return animation.name == name; }))
+            return name;
+    }
+}
+
+// A new track's first key: the value the widget shows with no animation.
+inline float defaultTrackValue(fps::ui::AnimTrack track) {
+    switch (track) {
+    case fps::ui::AnimTrack::Opacity:
+    case fps::ui::AnimTrack::ScaleX:
+    case fps::ui::AnimTrack::ScaleY:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+// Re-renders the preview with the document and puts the selected animation's pose at the playhead.
+inline void syncTimelinePreview(WidgetDesigner &designer, const ResolutionPreset &resolution) {
+    refreshPreview(designer, resolution);
+    const auto &animations = designer.document.asset.animations;
+    if (designer.timelineAnimation < 0 ||
+        designer.timelineAnimation >= static_cast<int>(animations.size()))
+        return;
+    if (!designer.timelinePlaying)
+        designer.preview->seekAnimation(
+            designer.previewHandle,
+            animations[static_cast<std::size_t>(designer.timelineAnimation)].name,
+            designer.timelineTime);
+}
+
+inline void drawTimelineTab(WidgetDesigner &designer, DesignerServices &services,
+                            const ResolutionPreset &resolution) {
+    auto &document = designer.document;
+    auto &preview = *designer.preview;
+    const auto animationCount = static_cast<int>(document.asset.animations.size());
+    // Undo and redo can remove what the selection points at.
+    if (designer.timelineAnimation >= animationCount)
+        designer.timelineAnimation = -1;
+    if (designer.timelineAnimation < 0) {
+        designer.timelineTrack = -1;
+        designer.timelineKey = -1;
+        designer.timelinePlaying = false;
+    }
+    const auto selectAnimation = [&](int index) {
+        if (designer.timelinePlaying)
+            preview.stopAnimation(designer.previewHandle,
+                                  document.asset.animations[static_cast<std::size_t>(index)].name);
+        designer.timelineAnimation = index;
+        designer.timelineTrack = -1;
+        designer.timelineKey = -1;
+        designer.timelineTime = 0;
+        designer.timelinePlaying = false;
+    };
+
+    ImGui::BeginChild("##anim-list", {200, 0}, true);
+    if (ImGui::Button("New Animation", {-FLT_MIN, 0})) {
+        const std::string name = uniqueAnimationName(document.asset.animations);
+        const int created = animationCount;
+        if (designerEdit(designer, services, [&] {
+                fps::ui::WidgetAnimation animation;
+                animation.name = name;
+                animation.duration = 1;
+                document.asset.animations.push_back(animation);
+            })) {
+            selectAnimation(created);
+            syncTimelinePreview(designer, resolution);
+        }
+    }
+    for (int i = 0; i < animationCount; ++i) {
+        ImGui::PushID(i);
+        if (ImGui::Selectable(document.asset.animations[static_cast<std::size_t>(i)].name.c_str(),
+                              designer.timelineAnimation == i) &&
+            designer.timelineAnimation != i) {
+            selectAnimation(i);
+            syncTimelinePreview(designer, resolution);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+
+    ImGui::BeginChild("##anim-main", {0, 0}, true);
+    if (designer.timelineAnimation < 0) {
+        ImGui::TextDisabled("Create an animation, or select one on the left.");
+        ImGui::EndChild();
+        return;
+    }
+    const auto ai = static_cast<std::size_t>(designer.timelineAnimation);
+    const std::string handle = designer.previewHandle;
+    const auto animationName = [&] { return document.asset.animations[ai].name; };
+    float duration = document.asset.animations[ai].duration;
+
+    // Name (Enter applies, so typing is one undo step) and duration.
+    std::array<char, 64> nameText{};
+    std::snprintf(nameText.data(), nameText.size(), "%s", animationName().c_str());
+    ImGui::SetNextItemWidth(220);
+    if (ImGui::InputText("Name", nameText.data(), nameText.size(),
+                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+        const std::string newName = nameText.data();
+        bool unique = !newName.empty();
+        for (const auto &animation : document.asset.animations)
+            unique = unique &&
+                     (animation.name != newName || &animation == &document.asset.animations[ai]);
+        if (unique && newName != animationName() &&
+            designerEdit(designer, services, [&] { document.asset.animations[ai].name = newName; }))
+            syncTimelinePreview(designer, resolution);
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::DragFloat("Duration (s)", &duration, 0.05f, 0.05f, 3600.f, "%.2f") &&
+        designerEdit(designer, services,
+                     [&] { document.asset.animations[ai].duration = duration; })) {
+        syncTimelinePreview(designer, resolution);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Delete Animation")) {
+        if (designerEdit(designer, services, [&] {
+                document.asset.animations.erase(document.asset.animations.begin() +
+                                                static_cast<std::ptrdiff_t>(ai));
+            })) {
+            designer.timelineAnimation = -1;
+            syncTimelinePreview(designer, resolution);
+        }
+        ImGui::EndChild();
+        return;
+    }
+    duration = document.asset.animations[ai].duration;
+
+    // Playback: the preview plays the animation; the playhead follows it.
+    if (designer.timelinePlaying) {
+        const auto &viewport = resolution;
+        preview.update(ImGui::GetIO().DeltaTime,
+                       {static_cast<float>(viewport.width), static_cast<float>(viewport.height)},
+                       {});
+        designer.timelineTime = preview.animationTime(handle, animationName());
+        if (!preview.animationPlaying(handle, animationName()))
+            designer.timelinePlaying = false;
+    }
+    if (ImGui::Button(designer.timelinePlaying ? "Pause" : "Play", {80, 0})) {
+        if (designer.timelinePlaying) {
+            preview.stopAnimation(handle, animationName());
+            designer.timelinePlaying = false;
+        } else {
+            preview.seekAnimation(handle, animationName(), designer.timelineTime);
+            preview.playAnimation(handle, animationName());
+            designer.timelinePlaying = true;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Stop", {80, 0})) {
+        preview.seekAnimation(handle, animationName(), 0);
+        designer.timelinePlaying = false;
+        designer.timelineTime = 0;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    float scrub = designer.timelineTime;
+    if (ImGui::SliderFloat("##scrub", &scrub, 0, duration, "%.2f s")) {
+        if (designer.timelinePlaying) {
+            preview.stopAnimation(handle, animationName());
+            designer.timelinePlaying = false;
+        }
+        designer.timelineTime = scrub;
+        preview.seekAnimation(handle, animationName(), scrub);
+    }
+
+    // Track picker.
+    std::vector<std::string> widgetNames;
+    fps::ui::forEachWidget(document.asset.root, [&](const fps::ui::Widget &widget) {
+        widgetNames.push_back(widget.name);
+    });
+    static constexpr int trackKinds = fps::ui::animTrackCount;
+    if (!widgetNames.empty()) {
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::BeginCombo("##pick-widget",
+                              widgetNames[static_cast<std::size_t>(
+                                              std::clamp(designer.timelineWidgetPick, 0,
+                                                         static_cast<int>(widgetNames.size()) - 1))]
+                                  .c_str())) {
+            for (int i = 0; i < static_cast<int>(widgetNames.size()); ++i)
+                if (ImGui::Selectable(widgetNames[static_cast<std::size_t>(i)].c_str(),
+                                      designer.timelineWidgetPick == i))
+                    designer.timelineWidgetPick = i;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::BeginCombo("##pick-track",
+                              std::string(fps::ui::animTrackName(static_cast<fps::ui::AnimTrack>(
+                                              designer.timelineTrackPick)))
+                                  .c_str())) {
+            for (int i = 0; i < trackKinds; ++i)
+                if (ImGui::Selectable(
+                        std::string(fps::ui::animTrackName(static_cast<fps::ui::AnimTrack>(i)))
+                            .c_str(),
+                        designer.timelineTrackPick == i))
+                    designer.timelineTrackPick = i;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Add Track")) {
+            const auto kind = static_cast<fps::ui::AnimTrack>(designer.timelineTrackPick);
+            const std::string widget = widgetNames[static_cast<std::size_t>(std::clamp(
+                designer.timelineWidgetPick, 0, static_cast<int>(widgetNames.size()) - 1))];
+            const auto existing =
+                std::find_if(document.asset.animations[ai].tracks.begin(),
+                             document.asset.animations[ai].tracks.end(),
+                             [&](const fps::ui::AnimTrackData &track) {
+                                 return track.widget == widget && track.track == kind;
+                             });
+            if (existing == document.asset.animations[ai].tracks.end()) {
+                const int created = static_cast<int>(document.asset.animations[ai].tracks.size());
+                if (designerEdit(designer, services, [&] {
+                        fps::ui::AnimTrackData track{widget, kind, {}};
+                        const float value = defaultTrackValue(kind);
+                        fps::ui::setAnimKey(
+                            track, {0, {value, value, value, 1}, fps::ui::AnimEasing::Linear});
+                        document.asset.animations[ai].tracks.push_back(track);
+                    })) {
+                    designer.timelineTrack = created;
+                    designer.timelineKey = -1;
+                    syncTimelinePreview(designer, resolution);
+                }
+            } else {
+                designer.timelineTrack =
+                    static_cast<int>(existing - document.asset.animations[ai].tracks.begin());
+            }
+        }
+    } else {
+        ImGui::TextDisabled("Add a widget to the tree to animate it.");
+    }
+
+    // One lane per track: keys are diamonds; drag one to move it, click the lane to scrub.
+    const float laneWidth = std::max(120.f, ImGui::GetContentRegionAvail().x - 4);
+    const float laneHeight = 22;
+    const auto tracks = document.asset.animations[ai].tracks.size();
+    for (std::size_t ti = 0; ti < tracks; ++ti) {
+        const auto &track = document.asset.animations[ai].tracks[ti];
+        ImGui::PushID(static_cast<int>(ti));
+        const std::string label =
+            track.widget + " / " + std::string(fps::ui::animTrackName(track.track));
+        if (ImGui::Selectable(label.c_str(), designer.timelineTrack == static_cast<int>(ti))) {
+            designer.timelineTrack = static_cast<int>(ti);
+            designer.timelineKey = -1;
+        }
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const auto timeToX = [&](float time) {
+            return origin.x + (duration > 0 ? time / duration : 0) * laneWidth;
+        };
+        ImGui::InvisibleButton("##lane", {laneWidth, laneHeight});
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && duration > 0) {
+            const float time =
+                std::clamp((ImGui::GetIO().MousePos.x - origin.x) / laneWidth, 0.f, 1.f) * duration;
+            designer.timelineTrack = static_cast<int>(ti);
+            designer.timelineKey = -1;
+            designer.timelineTime = time;
+            designer.timelinePlaying = false;
+            preview.seekAnimation(handle, animationName(), time);
+        }
+        ImDrawList *drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(origin, {origin.x + laneWidth, origin.y + laneHeight},
+                                IM_COL32(38, 42, 50, 255), 3);
+        for (std::size_t ki = 0; ki < track.keys.size(); ++ki) {
+            const bool dragged = designer.timelineDragTime >= 0 &&
+                                 designer.timelineTrack == static_cast<int>(ti) &&
+                                 designer.timelineKey == static_cast<int>(ki);
+            const float time = dragged ? designer.timelineDragTime : track.keys[ki].time;
+            const ImVec2 centre{timeToX(time), origin.y + laneHeight * 0.5f};
+            const bool selected = designer.timelineTrack == static_cast<int>(ti) &&
+                                  designer.timelineKey == static_cast<int>(ki);
+            drawList->AddQuadFilled({centre.x, centre.y - 6}, {centre.x + 6, centre.y},
+                                    {centre.x, centre.y + 6}, {centre.x - 6, centre.y},
+                                    selected ? IM_COL32(120, 220, 255, 255)
+                                             : IM_COL32(255, 200, 80, 255));
+            ImGui::SetCursorScreenPos({centre.x - 7, centre.y - 7});
+            ImGui::PushID(static_cast<int>(ki));
+            ImGui::InvisibleButton("##key", {14, 14});
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                designer.timelineTrack = static_cast<int>(ti);
+                designer.timelineKey = static_cast<int>(ki);
+            }
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
+                duration > 0) {
+                designer.timelineTrack = static_cast<int>(ti);
+                designer.timelineKey = static_cast<int>(ki);
+                designer.timelineDragTime =
+                    std::clamp((ImGui::GetIO().MousePos.x - origin.x) / laneWidth, 0.f, 1.f) *
+                    duration;
+            }
+            if (ImGui::IsItemDeactivated() && dragged) {
+                const float target = std::round(designer.timelineDragTime * 100) / 100;
+                designer.timelineDragTime = -1;
+                if (designerEdit(designer, services, [&] {
+                        const auto moved = fps::ui::moveAnimKey(
+                            document.asset.animations[ai].tracks[ti], ki, target);
+                        if (moved)
+                            designer.timelineKey = static_cast<int>(*moved);
+                    }))
+                    syncTimelinePreview(designer, resolution);
+            }
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos({origin.x, origin.y + laneHeight + 4});
+        if (designer.timelineTrack == static_cast<int>(ti) && duration > 0) {
+            const float x = timeToX(designer.timelineTime);
+            drawList->AddLine({x, origin.y}, {x, origin.y + laneHeight}, IM_COL32(255, 90, 90, 255),
+                              1.5f);
+        }
+        ImGui::PopID();
+    }
+
+    // Selected track and key: add a key at the playhead, edit the key, or remove the track.
+    if (designer.timelineTrack >= 0 && designer.timelineTrack < static_cast<int>(tracks)) {
+        const auto ti = static_cast<std::size_t>(designer.timelineTrack);
+        if (ImGui::Button("Key at Playhead")) {
+            const auto current = fps::ui::sampleAnimTrack(document.asset.animations[ai].tracks[ti],
+                                                          designer.timelineTime);
+            const float time = designer.timelineTime;
+            if (designerEdit(designer, services, [&] {
+                    fps::ui::setAnimKey(document.asset.animations[ai].tracks[ti],
+                                        {time, current, fps::ui::AnimEasing::Linear});
+                })) {
+                const auto &keys = document.asset.animations[ai].tracks[ti].keys;
+                for (std::size_t k = 0; k < keys.size(); ++k)
+                    if (keys[k].time == time)
+                        designer.timelineKey = static_cast<int>(k);
+                syncTimelinePreview(designer, resolution);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Remove Track")) {
+            if (designerEdit(designer, services, [&] {
+                    auto &list = document.asset.animations[ai].tracks;
+                    list.erase(list.begin() + static_cast<std::ptrdiff_t>(ti));
+                })) {
+                designer.timelineTrack = -1;
+                designer.timelineKey = -1;
+                syncTimelinePreview(designer, resolution);
+            }
+            ImGui::EndChild();
+            return;
+        }
+        const auto &track = document.asset.animations[ai].tracks[ti];
+        if (designer.timelineKey >= 0 &&
+            designer.timelineKey < static_cast<int>(track.keys.size())) {
+            const auto ki = static_cast<std::size_t>(designer.timelineKey);
+            fps::ui::AnimKey key = track.keys[ki];
+            float time = key.time;
+            ImGui::SetNextItemWidth(120);
+            if (ImGui::DragFloat("Key Time (s)", &time, 0.01f, 0, duration, "%.2f") &&
+                time != key.time) {
+                if (designerEdit(designer, services, [&] {
+                        const auto moved = fps::ui::moveAnimKey(
+                            document.asset.animations[ai].tracks[ti], ki, time);
+                        if (moved)
+                            designer.timelineKey = static_cast<int>(*moved);
+                    }))
+                    syncTimelinePreview(designer, resolution);
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(160);
+            if (ImGui::BeginCombo("Easing",
+                                  std::string(fps::ui::animEasingName(key.easing)).c_str())) {
+                for (int e = 0; e < 4; ++e) {
+                    const auto easing = static_cast<fps::ui::AnimEasing>(e);
+                    if (ImGui::Selectable(std::string(fps::ui::animEasingName(easing)).c_str(),
+                                          key.easing == easing) &&
+                        key.easing != easing) {
+                        if (designerEdit(designer, services, [&] {
+                                document.asset.animations[ai].tracks[ti].keys[ki].easing = easing;
+                            }))
+                            syncTimelinePreview(designer, resolution);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            const int values = fps::ui::animTrackValueCount(track.track);
+            static constexpr const char *channel[4] = {"R", "G", "B", "A"};
+            for (int j = 0; j < values; ++j) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(90);
+                float value = key.value[static_cast<std::size_t>(j)];
+                const char *caption = values == 1 ? "Value" : channel[j];
+                const std::string id = std::string(caption) + "##value" + std::to_string(j);
+                if (ImGui::DragFloat(id.c_str(), &value, 0.01f,
+                                     track.track == fps::ui::AnimTrack::Visibility ? 0 : -1e6f,
+                                     track.track == fps::ui::AnimTrack::Visibility ? 4 : 1e6f) &&
+                    value != key.value[static_cast<std::size_t>(j)]) {
+                    if (designerEdit(designer, services, [&] {
+                            auto &stored = document.asset.animations[ai].tracks[ti].keys[ki];
+                            stored.value[static_cast<std::size_t>(j)] =
+                                track.track == fps::ui::AnimTrack::Visibility ? std::round(value)
+                                                                              : value;
+                        }))
+                        syncTimelinePreview(designer, resolution);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Delete Key")) {
+                if (designerEdit(designer, services, [&] {
+                        fps::ui::removeAnimKey(document.asset.animations[ai].tracks[ti], ki);
+                    })) {
+                    designer.timelineKey = -1;
+                    syncTimelinePreview(designer, resolution);
+                }
+            }
+        } else {
+            ImGui::TextDisabled("Click a key to edit it. Drag keys along the lane to move them.");
+        }
+    } else {
+        ImGui::TextDisabled("Select a track to add keys at the playhead.");
+    }
+    ImGui::EndChild();
+}
+
 inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &services) {
     auto &document = designer.document;
     bool saved = false;
@@ -1244,9 +1684,18 @@ inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &servi
         const bool graphTab = ImGui::BeginTabItem("Graph", nullptr, graphFlags);
         if (graphTab)
             ImGui::EndTabItem();
+        const bool animationTab = ImGui::BeginTabItem("Animation");
+        if (animationTab)
+            ImGui::EndTabItem();
         ImGui::EndTabBar();
         const float height = ImGui::GetContentRegionAvail().y - 28;
-        if (graphTab) {
+        if (animationTab) {
+            ImGui::BeginChild("##animation-tab", {0, height});
+            drawTimelineTab(
+                designer, services,
+                resolutionPresets[std::clamp(document.resolution, 0, resolutionPresetCount - 1)]);
+            ImGui::EndChild();
+        } else if (graphTab) {
             ImGui::BeginChild("##graph-tab", {0, height});
             drawGraphTab(designer, services);
             ImGui::EndChild();

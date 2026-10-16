@@ -1,4 +1,10 @@
 # Current implementation status
+
+## UI Designer v2, part 11: widget animations and timeline (ADR 0063)
+
+- Animation tracks, easing, `.fpsui` v4 animation blocks, runtime play/reverse/stop/seek with
+  AnimationFinished, script nodes, and the designer Animation tab. Debug 57/57, Release `--gpu-tests` 59/59, format pass. Needs a visual check of the timeline.
+- Not started: User Widgets (5), List/Tile views (6), designer UX (7).
 ## UI Designer v2, part 10: `.fpsuistyle` editor and Text style (ADR 0063, 2026-10-16)
 
 - Style editor in its own asset window: optional fields, per-state colours and image, live preview

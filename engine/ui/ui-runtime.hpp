@@ -167,6 +167,16 @@ class UiManager {
     bool removeFromParent(const std::string &handle); // fires `Destruct`; the widget stays alive
     void destroy(const std::string &handle);
     bool exists(const std::string &handle) const;
+    // Widget animations (ADR 0063, part 11). Play runs forward from the start, or resumes; Reverse
+    // runs backward from the end. Playing to the end (or back to the start) fires AnimationFinished
+    // with the animation name. Stop keeps the pose where it is. Seek sets the pose at `seconds`
+    // without playing or firing events. All return false for an unknown handle or animation.
+    bool playAnimation(const std::string &handle, const std::string &name, bool reverse = false);
+    bool stopAnimation(const std::string &handle, const std::string &name);
+    bool seekAnimation(const std::string &handle, const std::string &name, float seconds);
+    bool animationPlaying(const std::string &handle, const std::string &name);
+    // Seconds into the animation (0 when it was never played or seeked).
+    float animationTime(const std::string &handle, const std::string &name);
     // "Self" names the widget whose graph is running (Unreal's Get Self); other handles pass.
     std::string resolveHandle(const std::string &handle) const;
     bool inViewport(const std::string &handle) const;
@@ -332,6 +342,11 @@ class UiManager {
     const std::optional<UiStyle> &styleFor(const std::string &path);
     // Applies the Button styles of a freshly built tree: state colours, corner radius, padding.
     void applyStyles(LayoutTree &tree);
+    // Advances the playing animations of one instance and fires AnimationFinished for those that
+    // end.
+    void advanceAnimations(Instance &instance, double deltaSeconds);
+    // Writes the sampled track values of `animation` at `seconds` into the widgets.
+    void applyAnimation(Instance &instance, const WidgetAnimation &animation, float seconds);
     void dispatch(Instance &instance, int node, std::string_view event,
                   std::vector<script::Value> arguments);
     void dispatchRaw(Instance &instance, const std::string &event,

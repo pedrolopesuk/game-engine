@@ -101,7 +101,7 @@ void assetTests() {
     asset.root.children = {panel};
 
     const auto text = serializeUi(asset);
-    require(text.rfind("fps-ui 3\n", 0) == 0, "serialized assets carry signature and version");
+    require(text.rfind("fps-ui 4\n", 0) == 0, "serialized assets carry signature and version");
     require(text.find("fill-color") == std::string::npos &&
                 text.find("font-size 32") != std::string::npos,
             "only fields that differ from the widget defaults are written");
@@ -121,7 +121,7 @@ void assetTests() {
     // Rejections.
     require(throwsContaining([&] { parseUi("fps-scene 1\n"); }, "fps-ui"), "wrong signature");
     require(
-        throwsContaining([&] { parseUi("fps-ui 4\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
+        throwsContaining([&] { parseUi("fps-ui 5\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
                          "unsupported version"),
         "future version is rejected");
     require(throwsContaining([&] { parseUi("fps-ui 1\n"); }, "no root"), "no root widget");
@@ -1302,6 +1302,156 @@ void styleTests() {
     require(rejects("fps-ui-style 1\ncolour #fff\n"), "unknown keys are rejected");
 }
 
+void animationTests() {
+    // Sampling: linear blend, clamped ends, the earlier key's easing, held visibility, tint.
+    AnimTrackData fade{
+        "Title",
+        AnimTrack::Opacity,
+        {{0, {0, 0, 0, 0}, AnimEasing::Linear}, {1, {1, 0, 0, 0}, AnimEasing::Linear}}};
+    require(near(sampleAnimTrack(fade, .5f)[0], .5f) && near(sampleAnimTrack(fade, 2.f)[0], 1) &&
+                near(sampleAnimTrack(fade, -1.f)[0], 0),
+            "linear sampling blends and clamps at both ends");
+    AnimTrackData eased = fade;
+    eased.keys[0].easing = AnimEasing::EaseIn;
+    require(near(sampleAnimTrack(eased, .5f)[0], .25f),
+            "a segment uses the easing of the key it starts from");
+    require(near(applyAnimEasing(AnimEasing::EaseOut, .5f), .75f) &&
+                near(applyAnimEasing(AnimEasing::EaseInOut, .25f), .125f),
+            "ease-out and ease-in-out curves");
+    AnimTrackData visibility{
+        "Title",
+        AnimTrack::Visibility,
+        {{0, {0, 0, 0, 0}, AnimEasing::Linear}, {1, {2, 0, 0, 0}, AnimEasing::Linear}}};
+    require(near(sampleAnimTrack(visibility, .5f)[0], 0),
+            "visibility is held at the earlier key, never blended");
+    AnimTrackData tint{
+        "Title",
+        AnimTrack::Tint,
+        {{0, {0, 0, 0, 1}, AnimEasing::Linear}, {1, {1, 1, 1, 1}, AnimEasing::Linear}}};
+    require(near(sampleAnimTrack(tint, .5f)[0], .5f) && near(sampleAnimTrack(tint, .5f)[3], 1),
+            "tint blends every channel");
+
+    // Format: parse, round trip, and the errors a bad block reports.
+    const std::string header = "fps-ui 4\nwidget CanvasPanel\nname \"Root\"\nwidget Text\n"
+                               "name \"Title\"\ntext \"Hi\"\nendwidget\nendwidget\n";
+    const auto asset = parseUi(header + "animation \"Fade In\" 1\n"
+                                        "key \"Title\" opacity 0 0 linear\n"
+                                        "key \"Title\" opacity 1 1 ease-out\n"
+                                        "key \"Title\" tint 0 1 1 1 1 linear\n"
+                                        "endanimation\n");
+    require(asset.animations.size() == 1 && asset.animations[0].name == "Fade In" &&
+                near(asset.animations[0].duration, 1) && asset.animations[0].tracks.size() == 2 &&
+                asset.animations[0].tracks[0].keys.size() == 2,
+            "animations parse with their tracks and keys");
+    require(parseUi(serializeUi(asset)).animations == asset.animations,
+            "animations round-trip through the .fpsui text");
+    require(throwsContaining([&] { parseUi(header + "key \"Title\" opacity 0 0 linear\n"); },
+                             "key outside an animation"),
+            "a key outside an animation is rejected");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header +
+                            "animation \"A\" 1\nkey \"Title\" spin 0 0 linear\nendanimation\n");
+                },
+                "unknown animation track"),
+            "an unknown track is rejected");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header +
+                            "animation \"A\" 1\nkey \"Title\" tint 0 1 linear\nendanimation\n");
+                },
+                "key needs 4 value(s)"),
+            "a tint key needs four values");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header + "animation \"A\" 1\nkey \"Ghost\" opacity 0 0 linear\n"
+                                     "endanimation\n");
+                },
+                "not in the widget tree"),
+            "a track on a missing widget is rejected");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header + "animation \"A\" 1\nkey \"Title\" opacity 0.5 0 linear\n"
+                                     "key \"Title\" opacity 0.2 1 linear\nendanimation\n");
+                },
+                "increasing time order"),
+            "keys must be in increasing time order");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header + "animation \"A\" 1\nkey \"Title\" opacity 2 0 linear\n"
+                                     "endanimation\n");
+                },
+                "outside its duration"),
+            "keys must fall inside the duration");
+    require(throwsContaining(
+                [&] {
+                    parseUi(header + "animation \"A\" 1\nkey \"Title\" visibility 0 7 linear\n"
+                                     "endanimation\n");
+                },
+                "visibility key"),
+            "a visibility key must name a visibility");
+    require(throwsContaining(
+                [&] { parseUi(header + "animation \"A\" 1\nkey \"Title\" opacity 0 0 linear\n"); },
+                "missing endanimation"),
+            "an animation must be closed");
+
+    // Keyframe editing: setting replaces a key at the same time, moving keeps order and refuses
+    // collisions, removing drops one key.
+    AnimTrackData editable{"Title", AnimTrack::Opacity, {}};
+    setAnimKey(editable, {1, {1, 0, 0, 0}, AnimEasing::Linear});
+    setAnimKey(editable, {0, {0, 0, 0, 0}, AnimEasing::EaseOut});
+    setAnimKey(editable, {1, {.5f, 0, 0, 0}, AnimEasing::Linear});
+    require(editable.keys.size() == 2 && near(editable.keys[1].value[0], .5f) &&
+                editable.keys[0].time == 0,
+            "setting a key keeps the keys sorted and replaces the one at the same time");
+    const auto moved = moveAnimKey(editable, 0, 2);
+    require(moved && *moved == 1 && near(editable.keys[1].time, 2),
+            "moving a key re-sorts it and reports its new index");
+    require(!moveAnimKey(editable, 0, 2) && !moveAnimKey(editable, 9, 1) &&
+                near(editable.keys[1].time, 2),
+            "moving onto another key or a missing index changes nothing");
+    removeAnimKey(editable, 0);
+    require(editable.keys.size() == 1 && near(editable.keys[0].time, 2),
+            "removing a key drops only that key");
+
+    // Runtime: play, finish with an event, reverse, stop, seek.
+    UiManager ui;
+    const auto handle = ui.create(asset, "ui/fade.fpsui");
+    require(ui.addToViewport(handle), "the animated widget reaches the viewport");
+    UiInputFrame idle;
+    const auto opacity = [&] { return ui.widgetProps(handle, "Title")->renderOpacity; };
+    require(!ui.playAnimation(handle, "Missing") && !ui.playAnimation("no-such-handle", "Fade In"),
+            "an unknown animation or handle is refused");
+    require(ui.playAnimation(handle, "Fade In") && ui.animationPlaying(handle, "Fade In"),
+            "play starts the animation");
+    ui.update(.5, {1000, 500}, idle);
+    require(near(opacity(), .5f), "a playing animation writes its sampled value");
+    ui.clearEvents();
+    ui.update(.6, {1000, 500}, idle);
+    require(!ui.animationPlaying(handle, "Fade In") && near(opacity(), 1),
+            "an animation stops at its end with the final value");
+    require(std::any_of(
+                ui.events().begin(), ui.events().end(),
+                [](const UiEventRecord &record) { return record.event == "AnimationFinished"; }),
+            "finishing fires AnimationFinished");
+    require(ui.playAnimation(handle, "Fade In", true) && near(opacity(), 1),
+            "reverse starts from the end");
+    ui.update(.25, {1000, 500}, idle);
+    require(near(opacity(), .75f), "reverse runs backward");
+    ui.update(1, {1000, 500}, idle);
+    require(!ui.animationPlaying(handle, "Fade In") && near(opacity(), 0),
+            "reverse finishes at the start");
+    ui.playAnimation(handle, "Fade In");
+    ui.update(.3, {1000, 500}, idle);
+    ui.stopAnimation(handle, "Fade In");
+    ui.update(.5, {1000, 500}, idle);
+    require(!ui.animationPlaying(handle, "Fade In") && near(opacity(), .3f),
+            "stop keeps the pose where it is");
+    require(ui.seekAnimation(handle, "Fade In", .8f) && near(opacity(), .8f) &&
+                !ui.animationPlaying(handle, "Fade In"),
+            "seek sets the pose without playing");
+}
+
 void styleRuntimeTests() {
     UiManager ui;
     ui.setStyleLoader([](const std::string &path) -> std::optional<std::string> {
@@ -1665,6 +1815,7 @@ int main(int argc, char **argv) {
         richTextTests();
         styleTests();
         styleRuntimeTests();
+        animationTests();
         std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";

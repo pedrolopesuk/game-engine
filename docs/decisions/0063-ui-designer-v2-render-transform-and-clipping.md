@@ -234,3 +234,31 @@ designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
   style keeps its values even with a project default set.
 - Not in this part: hover/pressed colours for text, image drawing in the preview, style hot reload
   in open Designers, and the designer's own font family editor.
+
+## Part 11: widget animations and the designer timeline (item 4)
+
+- Data and sampling (`engine/ui/ui-animation.hpp`): an animation is a name, a duration and tracks.
+  A track drives one property of one widget: opacity, translation-x/y, scale-x/y, angle (one value),
+  tint (four values, the widget's `color`), or visibility (0 to 4, held between keys). Keys are
+  time-sorted with unique times. Scalar tracks and tint blend between keys with the easing of the
+  earlier key (linear, ease-in, ease-out, ease-in-out). Pure, with unit tests.
+- Format: `.fpsui` version 4 (identity migration from 3). Animations are written after the widget
+  tree as `animation "<name>" <seconds>`, `key "<widget>" <track> <time> <values...> <easing>` and
+  `endanimation`. Validation rejects unknown widgets, duration outside (0, 3600], keys outside the
+  duration, non-increasing keys, and visibility values outside 0 to 4.
+- Runtime (`UiManager`): `playAnimation` (forward from the start, or resumes; `reverse` runs from
+  the end), `stopAnimation` (keeps the pose), `seekAnimation` (sets the pose without events),
+  `animationPlaying`, `animationTime`. `update` advances playing animations after bindings and
+  before layout, writes the sampled values into the widgets' render fields, and fires
+  `AnimationFinished` (argument: the animation name) when one ends.
+- Script nodes: Play Animation, Reverse Animation, Stop Animation (handle, name). The graph's
+  lifecycle events include `AnimationFinished`.
+- Designer: an Animation tab with an animation list (create, rename on Enter, duration, delete), a
+  play, pause, stop and scrub control that drives the preview, a track picker (widget and track),
+  one lane per track with keys as diamonds (click to select, drag to move, click the lane to scrub),
+  key time, easing and values, Key at Playhead, Delete Key and Remove Track. Edits go through
+  `designerEdit`, so each is one undo step.
+- Tests (`animationTests`): sampling, easing, visibility hold, tint, format parse and round trip, the
+  validation errors, key editing helpers, and runtime play, finish with event, reverse, stop and seek.
+- Not in this part: loops, animation of Button colours and other per-state fields, a curve editor,
+  and one undo step per drag frame in DragFloat fields (keys drag as one step on release).

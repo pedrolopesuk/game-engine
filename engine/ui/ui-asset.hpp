@@ -8,6 +8,7 @@
 // the editor's Details panel (the same reflection as the ADR 0048 assets).
 
 #include "engine/scene/asset-schema.hpp"
+#include "engine/ui/ui-animation.hpp"
 
 #include <array>
 #include <cstdint>
@@ -22,7 +23,7 @@ using scene::Color;
 using scene::FieldMeta;
 using scene::Float2;
 
-inline constexpr std::uint32_t uiFormatVersion = 3;
+inline constexpr std::uint32_t uiFormatVersion = 4;
 inline constexpr const char *uiSignature = "fps-ui";
 inline constexpr const char *uiExtension = ".fpsui";
 inline constexpr std::size_t maxWidgets = 1024;
@@ -609,6 +610,8 @@ struct UiAsset {
     // Reference resolution the DPI scale is measured against (layout units).
     Float2 designSize{1920, 1080};
     Widget root = makeWidget(WidgetType::CanvasPanel, "Root");
+    // Widget animations (ADR 0063, part 11), written after the widget tree.
+    std::vector<WidgetAnimation> animations;
 
     template <typename V> void visit(V &v) {
         v.field("graph", graph, {.label = "Graph", .extension = ".fpsgraph", .category = "Widget"});

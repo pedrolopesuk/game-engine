@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -264,12 +265,53 @@ Widget makePaletteWidget(WidgetType type, std::string name) {
     return widget;
 }
 
+bool hasWidgetNamed(const Widget &widget, std::string_view name) {
+    if (widget.name == name)
+        return true;
+    return std::any_of(widget.children.begin(), widget.children.end(),
+                       [&](const Widget &child) { return hasWidgetNamed(child, name); });
+}
+
+// Animation checks: a name, a duration in (0, 3600] seconds, tracks that name a widget of the
+// tree, keys with increasing times inside the duration and visibility values that exist.
+void validateAnimations(const UiAsset &asset, std::vector<std::string> &errors) {
+    std::set<std::string> names;
+    for (const auto &animation : asset.animations) {
+        const std::string label = "animation '" + animation.name + "'";
+        if (animation.name.empty())
+            errors.push_back("an animation has no name");
+        else if (!names.insert(animation.name).second)
+            errors.push_back(label + " is defined twice");
+        if (!(animation.duration > 0 && animation.duration <= 3600))
+            errors.push_back(label + " needs a duration above 0 and at most 3600 seconds");
+        for (const auto &track : animation.tracks) {
+            if (!hasWidgetNamed(asset.root, track.widget))
+                errors.push_back(label + " animates '" + track.widget +
+                                 "', which is not in the widget tree");
+            if (track.keys.empty())
+                errors.push_back(label + " has a track with no keys");
+            for (std::size_t i = 0; i < track.keys.size(); ++i) {
+                const auto &key = track.keys[i];
+                if (!(key.time >= 0 && key.time <= animation.duration))
+                    errors.push_back(label + " has a key outside its duration");
+                if (i > 0 && !(key.time > track.keys[i - 1].time))
+                    errors.push_back(label + " has keys that are not in increasing time order");
+                if (track.track == AnimTrack::Visibility &&
+                    !(key.value[0] >= 0 && key.value[0] <= 4 &&
+                      key.value[0] == std::floor(key.value[0])))
+                    errors.push_back(label + " has a visibility key that is not 0 to 4");
+            }
+        }
+    }
+}
+
 std::vector<std::string> validate(const UiAsset &asset) {
     auto copy = asset;
     std::vector<std::string> errors = scene::schema::validate(copy);
     std::set<std::string> names;
     std::size_t count = 0;
     validateWidget(asset.root, asset.root.name, 1, names, errors, count);
+    validateAnimations(asset, errors);
     if (count > maxWidgets)
         errors.push_back("the asset has " + std::to_string(count) + " widgets; at most " +
                          std::to_string(maxWidgets) + " are supported");
@@ -296,6 +338,18 @@ std::string serializeUi(const UiAsset &asset) {
     out << uiSignature << ' ' << uiFormatVersion << '\n';
     scene::schema::write(out, copy);
     writeWidget(out, copy.root, 0);
+    for (const auto &animation : copy.animations) {
+        out << "animation " << std::quoted(animation.name) << ' ' << animation.duration << '\n';
+        for (const auto &track : animation.tracks)
+            for (const auto &key : track.keys) {
+                out << "key " << std::quoted(track.widget) << ' ' << animTrackName(track.track)
+                    << ' ' << key.time;
+                for (int j = 0; j < animTrackValueCount(track.track); ++j)
+                    out << ' ' << key.value[static_cast<std::size_t>(j)];
+                out << ' ' << animEasingName(key.easing) << '\n';
+            }
+        out << "endanimation\n";
+    }
     return out.str();
 }
 
@@ -306,7 +360,9 @@ UiAsset parseUi(std::string_view text) {
     // field defaults to the identity or off, so the bodies are unchanged.
     static const std::vector<scene::DocumentMigration> migrations = {
         {1, [](std::string_view body) { return std::string(body); }},
-        {2, [](std::string_view body) { return std::string(body); }}};
+        {2, [](std::string_view body) { return std::string(body); }},
+        // v3 -> v4 added widget animations; a document without them is unchanged.
+        {3, [](std::string_view body) { return std::string(body); }}};
     const auto migrated =
         scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, migrations);
     std::istringstream in(migrated);
@@ -320,6 +376,7 @@ UiAsset parseUi(std::string_view text) {
     std::vector<Widget *> stack;
     std::vector<std::vector<std::string>> seenStack;
     bool haveRoot = false;
+    WidgetAnimation *openAnimation = nullptr;
     while (std::getline(in, line)) {
         ++lineNumber;
         std::istringstream row(line);
@@ -355,6 +412,62 @@ UiAsset parseUi(std::string_view text) {
             seenStack.pop_back();
             continue;
         }
+        if (stack.empty() && (key == "animation" || key == "key" || key == "endanimation")) {
+            try {
+                if (key == "animation") {
+                    if (openAnimation)
+                        fail(lineNumber, "animation inside another animation");
+                    WidgetAnimation animation;
+                    if (!(row >> std::quoted(animation.name) >> animation.duration))
+                        fail(lineNumber, "animation needs a quoted name and a duration");
+                    asset.animations.push_back(std::move(animation));
+                    openAnimation = &asset.animations.back();
+                } else if (key == "endanimation") {
+                    if (!openAnimation)
+                        fail(lineNumber, "endanimation without animation");
+                    openAnimation = nullptr;
+                } else {
+                    if (!openAnimation)
+                        fail(lineNumber, "key outside an animation");
+                    std::string widget;
+                    std::string trackText;
+                    AnimKey keyValue;
+                    if (!(row >> std::quoted(widget) >> trackText >> keyValue.time))
+                        fail(lineNumber, "key needs a quoted widget, a track and a time");
+                    const auto track = parseAnimTrack(trackText);
+                    if (!track)
+                        fail(lineNumber, "unknown animation track '" + trackText + "'");
+                    for (int j = 0; j < animTrackValueCount(*track); ++j)
+                        if (!(row >> keyValue.value[static_cast<std::size_t>(j)]))
+                            fail(lineNumber, "key needs " +
+                                                 std::to_string(animTrackValueCount(*track)) +
+                                                 " value(s)");
+                    std::string easingText;
+                    if (!(row >> easingText))
+                        fail(lineNumber, "key needs an easing");
+                    const auto easing = parseAnimEasing(easingText);
+                    if (!easing)
+                        fail(lineNumber, "unknown easing '" + easingText + "'");
+                    keyValue.easing = *easing;
+                    auto existing =
+                        std::find_if(openAnimation->tracks.begin(), openAnimation->tracks.end(),
+                                     [&](const AnimTrackData &data) {
+                                         return data.widget == widget && data.track == *track;
+                                     });
+                    if (existing == openAnimation->tracks.end()) {
+                        openAnimation->tracks.push_back({widget, *track, {}});
+                        existing = openAnimation->tracks.end() - 1;
+                    }
+                    existing->keys.push_back(keyValue);
+                }
+            } catch (const std::runtime_error &error) {
+                const std::string message = error.what();
+                if (message.rfind("line ", 0) == 0)
+                    throw;
+                fail(lineNumber, message);
+            }
+            continue;
+        }
         try {
             if (stack.empty()) {
                 if (!scene::schema::readRecord(asset, key, row, assetSeen))
@@ -375,6 +488,8 @@ UiAsset parseUi(std::string_view text) {
     }
     if (!stack.empty())
         throw std::runtime_error("missing endwidget at end of file");
+    if (openAnimation)
+        throw std::runtime_error("missing endanimation at end of file");
     if (!haveRoot)
         throw std::runtime_error("UI asset has no root widget");
     const auto errors = validate(asset);

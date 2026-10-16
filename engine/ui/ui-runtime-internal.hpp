@@ -11,6 +11,14 @@ inline constexpr float sliderTrackHeight = 6;
 inline constexpr float comboPopupPadding = 4;
 inline constexpr float comboItemPadding = 12;
 
+// One played or seeked widget animation of an instance (ADR 0063, part 11).
+struct AnimationPlayback {
+    std::string name;
+    float time = 0;      // seconds into the animation
+    float direction = 1; // +1 forward, -1 reverse
+    bool playing = false;
+};
+
 struct UiManager::Instance {
     std::string handle;
     std::string assetPath;
@@ -20,6 +28,7 @@ struct UiManager::Instance {
     Vec2 layoutViewport;
     std::unique_ptr<script::Instance> graph;
     std::size_t logCursor = 0;
+    std::vector<AnimationPlayback> playbacks;
     bool failureReported = false;
     bool inViewport = false;
     int zOrder = 0;

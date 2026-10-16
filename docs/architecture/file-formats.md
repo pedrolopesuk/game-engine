@@ -233,3 +233,19 @@ written only when it is not empty, so existing `.fpsui` files are unchanged.
 A Text widget's `style "<path>.fpsuistyle"` is optional and read only for Text (not Rich Text).
 The style's Normal `foreground` and `font-size` replace the widget's colour and font size. The field
 is written only when it is not empty, so existing `.fpsui` files are unchanged.
+
+### Widget animations (ADR 0063, part 11)
+
+`fps-ui 4` adds animation blocks after the widget tree. Version 3 files load with an identity
+migration.
+
+```
+animation "Fade In" 0.5
+key "Title" opacity 0 0 linear
+key "Title" opacity 0.5 1 ease-out
+key "Panel" tint 0 1 1 1 1 linear
+endanimation
+```
+
+Tracks: `opacity`, `translation-x`, `translation-y`, `scale-x`, `scale-y`, `angle`, `tint` (four
+values), `visibility` (0 to 4). Easings: `linear`, `ease-in`, `ease-out`, `ease-in-out`.

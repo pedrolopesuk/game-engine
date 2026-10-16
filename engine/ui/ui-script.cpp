@@ -160,6 +160,19 @@ const std::vector<Native> &natives() {
          {},
          "Set Visibility (handle, widget, "
          "Visible|Collapsed|Hidden|HitTestInvisible|SelfHitTestInvisible)."},
+        {"PlayAnimation",
+         {Type::String, Type::String},
+         {},
+         "Play Animation (handle, name): plays a widget animation from its start, or resumes it. "
+         "Fires AnimationFinished when it ends."},
+        {"ReverseAnimation",
+         {Type::String, Type::String},
+         {},
+         "Reverse Animation (handle, name): plays a widget animation backward from its end."},
+        {"StopAnimation",
+         {Type::String, Type::String},
+         {},
+         "Stop Animation (handle, name): stops a widget animation where it is."},
         {"SetText",
          {Type::String, Type::String, Type::String},
          {},
@@ -270,6 +283,21 @@ script::Bindings makeUiBindings(UiManager &ui, UiHostCallbacks &host) {
             note("SetVisibility: unknown visibility '" + str(a, 2) + "'");
         else if (!ui.setVisibility(ui.resolveHandle(str(a, 0)), str(a, 1), *visibility))
             note("SetVisibility: no widget '" + str(a, 1) + "'");
+        return std::vector<Value>{};
+    });
+    add("PlayAnimation", [&ui, note](const std::vector<Value> &a) {
+        if (!ui.playAnimation(ui.resolveHandle(str(a, 0)), str(a, 1)))
+            note("PlayAnimation: no animation '" + str(a, 1) + "'");
+        return std::vector<Value>{};
+    });
+    add("ReverseAnimation", [&ui, note](const std::vector<Value> &a) {
+        if (!ui.playAnimation(ui.resolveHandle(str(a, 0)), str(a, 1), true))
+            note("ReverseAnimation: no animation '" + str(a, 1) + "'");
+        return std::vector<Value>{};
+    });
+    add("StopAnimation", [&ui, note](const std::vector<Value> &a) {
+        if (!ui.stopAnimation(ui.resolveHandle(str(a, 0)), str(a, 1)))
+            note("StopAnimation: no animation '" + str(a, 1) + "'");
         return std::vector<Value>{};
     });
     add("SetText", [&ui, note](const std::vector<Value> &a) {

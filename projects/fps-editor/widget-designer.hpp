@@ -594,7 +594,8 @@ class WidgetDocument {
     }
     // Every handler event the graph could use: lifecycle events plus the widgets' events.
     std::vector<std::string> availableEvents() const {
-        std::vector<std::string> events{"Construct", "Destruct", "Tick", "Back"};
+        std::vector<std::string> events{"Construct", "Destruct", "Tick", "Back",
+                                        "AnimationFinished"};
         fps::ui::forEachWidget(asset.root, [&](const fps::ui::Widget &widget) {
             for (const auto &event : eventsFor(widget.type))
                 events.push_back(widget.name + "." + event);
