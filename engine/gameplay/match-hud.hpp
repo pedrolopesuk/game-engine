@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/gameplay/gameplay-framework.hpp"
+#include "engine/gameplay/match-flow.hpp"
 #include "engine/script/script.hpp"
 
 #include <cstddef>
@@ -30,5 +31,35 @@ std::string killFeedLine(const std::string &killer, const std::string &victim);
 // newest kill lines (most recent last), at most matchHudKillFeedRows are shown.
 MatchHudValues matchHudValues(const GameMode &mode, const GameState &state,
                               std::uint64_t localPlayer, std::span<const std::string> feed);
+
+// A game-mode graph event produced by the match flow (ADR 0065): the event name and its payload.
+struct MatchScriptEvent {
+    std::string name;
+    std::vector<script::Value> arguments;
+};
+
+// Converts match flow events into game-mode graph events and keeps the newest kill-feed lines.
+// Sandbox and editor Play share it so both report identical events and HUD values.
+class MatchPresenter {
+  public:
+    // Graph events for `events`, in order. PlayerKilled also appends a kill-feed line.
+    std::vector<MatchScriptEvent> consume(std::span<const MatchEvent> events,
+                                          std::uint64_t localPlayer);
+    // HUD globals for the current match, from the local player's point of view.
+    MatchHudValues hud(const GameMode &mode, const GameState &state,
+                       std::uint64_t localPlayer) const;
+    void clearFeed() noexcept {
+        killFeed_.clear();
+    }
+    const std::vector<std::string> &killFeed() const noexcept {
+        return killFeed_;
+    }
+
+  private:
+    std::vector<std::string> killFeed_;
+};
+
+// The team a player spawns for: its PlayerState team in team modes, -1 (any marker) otherwise.
+int spawnTeamOf(const GameState &state, std::uint64_t playerId) noexcept;
 
 } // namespace fps::gameplay

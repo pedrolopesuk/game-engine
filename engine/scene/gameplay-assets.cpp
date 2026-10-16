@@ -337,7 +337,8 @@ GameModeAsset parseGameMode(std::string_view text) {
         {1, [](std::string_view body) { return std::string(body); }},
         {2, [](std::string_view body) { return std::string(body); }},
         {3, [](std::string_view body) { return std::string(body); }},
-        {4, [](std::string_view body) { return std::string(body); }}};
+        {4, [](std::string_view body) { return std::string(body); }},
+        {5, [](std::string_view body) { return std::string(body); }}};
     readDocument(
         text, "fps-game-mode", gameModeFormatVersion,
         [&](const std::string &key, std::istringstream &rest) {

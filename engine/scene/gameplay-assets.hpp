@@ -1072,7 +1072,9 @@ struct MovementTuningAsset {
 
 enum class ControllerClass : std::uint8_t { Player = 0, AI = 1 };
 inline constexpr EnumName controllerClassNames[]{{"player", 0}, {"ai", 1}};
-inline constexpr std::uint32_t gameModeFormatVersion = 5;
+inline constexpr std::uint32_t gameModeFormatVersion = 6;
+// AI opponents a mode fills in Play (ADR 0065). Zero keeps the legacy starter bot behaviour.
+inline constexpr int maximumBotSlots = 8;
 // Respawn timing (ADR 0065). individual: a defeated player respawns after respawn-delay. wave: a
 // team's dead players respawn together every respawn-wave-seconds while the round is in progress.
 enum class RespawnMode : std::uint8_t { Individual = 0, Wave = 1 };
@@ -1117,6 +1119,7 @@ struct GameModeAsset {
     RespawnMode respawnMode = RespawnMode::Individual;
     float respawnWaveSeconds = 10;
     float spawnProtectionSeconds = 0; // invulnerable time after each spawn; 0 = none
+    int botSlots = 0; // AI bots in Play; they shoot the player and obey team friendly fire
     // AI (issue #78): the behavior tree / blackboard the AI controller runs when this game mode
     // uses an AI default controller. Empty = no authored tree (the AI does nothing).
     std::string defaultBehaviorTree; // optional .fpsbt
@@ -1172,6 +1175,12 @@ struct GameModeAsset {
         v.field(
             "spawn-protection-seconds", spawnProtectionSeconds,
             {.label = "Spawn Protection (s)", .minimum = 0, .maximum = 30, .category = "Respawn"});
+        v.field("bot-slots", botSlots,
+                {.label = "Bot Slots",
+                 .tooltip = "AI bots that fight the player in Play.",
+                 .minimum = 0,
+                 .maximum = maximumBotSlots,
+                 .category = "Match"});
         v.field(
             "win-condition", winCondition,
             {.label = "Win Condition", .enumNames = matchWinConditionNames, .category = "Match"});

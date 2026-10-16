@@ -7,6 +7,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
+#include "gameplay/fps/bot-squad.hpp"
 #include "gameplay/fps/bot.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/graph-runtime.hpp"
@@ -497,6 +498,86 @@ int main(int argc, char **argv) {
                     resetBot.weapon.magazine ==
                         std::get<scene::WeaponComponent>(*botWeaponComponent).magazine,
                 "bot reset must restore idle state, target health and weapon state");
+
+        // Player damage path (ADR 0065): a bot with no training-target line of fire can still
+        // shoot a visible player capsule. Feet are placed in front of the bot at spawn height.
+        gameplay::Bot duelBot(botEntities, starterNavigation, botSpawn, botSettings,
+                              std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+                              botBlackboard);
+        gameplay::BotPlayerTarget duelPlayer;
+        duelPlayer.feet = {botSpawn.x, botSpawn.y, botSpawn.z - 6};
+        duelPlayer.active = true;
+        duelBot.setPlayerTarget(duelPlayer);
+        float duelDamage = 0;
+        int duelHits = 0;
+        for (int tick = 0; tick < 900; ++tick) {
+            const auto frame = duelBot.advance(1.f / 60.f);
+            duelDamage += frame.playerDamage;
+            duelHits += frame.playerHits;
+        }
+        require(duelHits > 0 && duelDamage > 0,
+                "a bot facing a visible player capsule should land shots on it");
+        require(duelDamage ==
+                    duelHits * std::get<scene::WeaponComponent>(*botWeaponComponent).damage,
+                "each player hit should deal the weapon damage once");
+        duelBot.setPlayerTarget({});
+        const auto unseen = duelBot.advance(1.f / 60.f);
+        require(unseen.playerHits == 0 && unseen.playerDamage == 0,
+                "an inactive player target should never be shot");
+        bool rejectedCapsule = false;
+        try {
+            duelPlayer.height = 0.1f;
+            duelBot.setPlayerTarget(duelPlayer);
+        } catch (const std::invalid_argument &) {
+            rejectedCapsule = true;
+        }
+        require(rejectedCapsule, "a player capsule shorter than its diameter should be rejected");
+
+        // Player::applyDamage (ADR 0065): invulnerable players take none; lethal damage defeats.
+        gameplay::Player duelPlayerBody(entities);
+        require(!duelPlayerBody.applyDamage(500, true) && !duelPlayerBody.applyDamage(60) &&
+                    duelPlayerBody.applyDamage(60),
+                "invulnerable damage should be ignored and lethal damage should defeat the player");
+        require(!duelPlayerBody.applyDamage(10), "a defeated player should take no further damage");
+
+        // Bot squad (ADR 0065): hostile bots shoot the player, team-mates never do, a defeated bot
+        // stops, and reset restores every bot.
+        gameplay::BotSquadSettings squadSettings{
+            botSettings, std::get<scene::WeaponComponent>(*botWeaponComponent), botTree,
+            botBlackboard, "ai/bot-combat.fpsbt"};
+        const auto teamMode = scene::parseGameMode(
+            "fps-game-mode 6\nname \"Squad\"\ndefault-pawn \"gameobjects/fps-character.fpsobj\"\n"
+            "team \"Red\" 1 0 0 1 0 0\nteam \"Blue\" 0 0 1 1 0 0\n");
+        const gameplay::GameMode squadMode(teamMode);
+        gameplay::BotSquadPlayer squadPlayer;
+        squadPlayer.playerId = 1;
+        squadPlayer.feet = {botSpawn.x, botSpawn.y, botSpawn.z - 6};
+        squadPlayer.alive = true;
+        const std::vector<gameplay::BotSquadMember> hostileMembers{{7, 0, 9001, botSpawn, 0}};
+        gameplay::BotSquad hostile(botEntities, starterNavigation, squadSettings, hostileMembers);
+        squadPlayer.team = 1;
+        float squadDamage = 0;
+        for (int tick = 0; tick < 900; ++tick)
+            squadDamage += hostile.advance(1.f / 60.f, squadPlayer, {}, &squadMode).playerDamage;
+        require(squadDamage > 0, "a hostile squad member should shoot the visible player");
+        gameplay::BotSquad teammate(botEntities, starterNavigation, squadSettings, hostileMembers);
+        squadPlayer.team = 0;
+        float friendlyDamage = 0;
+        for (int tick = 0; tick < 900; ++tick)
+            friendlyDamage +=
+                teammate.advance(1.f / 60.f, squadPlayer, {}, &squadMode).playerDamage;
+        require(friendlyDamage == 0,
+                "friendly fire is off, so a team-mate must not shoot the player");
+        const std::vector<gameplay::TargetState> dropped{{9001, 0, 100, false}};
+        const auto defeatFrame = hostile.advance(1.f / 60.f, squadPlayer, dropped, &squadMode);
+        require(defeatFrame.defeated == std::vector<std::uint64_t>{7} && hostile.down(0),
+                "a bot whose target the player dropped should be reported defeated");
+        require(hostile.advance(1.f / 60.f, squadPlayer, dropped, &squadMode).playerDamage == 0 &&
+                    hostile.advance(1.f / 60.f, squadPlayer, dropped, &squadMode).defeated.empty(),
+                "a defeated bot should stop firing and not be reported twice");
+        hostile.reset();
+        require(!hostile.down(0) && hostile.member(0).playerId == 7,
+                "reset should restore a defeated bot");
 
         auto occludedConfig = botSettings;
         occludedConfig.reactionSeconds = 0;

@@ -125,4 +125,50 @@ MatchHudValues matchHudValues(const GameMode &mode, const GameState &state,
     return values;
 }
 
+std::vector<MatchScriptEvent> MatchPresenter::consume(std::span<const MatchEvent> events,
+                                                      std::uint64_t localPlayer) {
+    const auto label = [&](std::uint64_t player) {
+        return player == localPlayer ? std::string("You") : "Player " + std::to_string(player);
+    };
+    std::vector<MatchScriptEvent> graphEvents;
+    for (const auto &event : events) {
+        switch (event.kind) {
+        case MatchEventKind::PhaseChanged:
+            graphEvents.push_back(
+                {"OnMatchStateChanged", {script::Value(static_cast<std::int64_t>(event.phase))}});
+            break;
+        case MatchEventKind::PlayerKilled:
+            graphEvents.push_back(
+                {"OnPlayerKilled", {script::Value(event.player), script::Value(event.victim)}});
+            killFeed_.push_back(killFeedLine(
+                event.player == 0 ? std::string() : label(event.player), label(event.victim)));
+            if (killFeed_.size() > matchHudKillFeedRows)
+                killFeed_.erase(killFeed_.begin());
+            break;
+        case MatchEventKind::ScoreChanged:
+            graphEvents.push_back({"OnScoreChanged",
+                                   {script::Value(event.player),
+                                    script::Value(static_cast<std::int64_t>(event.score))}});
+            break;
+        case MatchEventKind::WaveRespawn:
+            break;
+        }
+    }
+    return graphEvents;
+}
+
+MatchHudValues MatchPresenter::hud(const GameMode &mode, const GameState &state,
+                                   std::uint64_t localPlayer) const {
+    return matchHudValues(mode, state, localPlayer, killFeed_);
+}
+
+int spawnTeamOf(const GameState &state, std::uint64_t playerId) noexcept {
+    if (state.teamScores.empty())
+        return -1;
+    const auto found =
+        std::find_if(state.players.begin(), state.players.end(),
+                     [&](const PlayerState &player) { return player.playerId == playerId; });
+    return found == state.players.end() ? -1 : found->team;
+}
+
 } // namespace fps::gameplay

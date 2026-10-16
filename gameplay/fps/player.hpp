@@ -88,6 +88,9 @@ class Player {
     physics::World &physicsWorld() noexcept;
     const physics::World &physicsWorld() const noexcept;
     // Damages destructibles around `center` (explosions; ADR 0047). Returns how many were hit.
+    // Damages the player (ADR 0065). Returns true when this damage defeats it; the next advance
+    // reports alive = false. Invulnerable and already defeated players take no damage.
+    bool applyDamage(float amount, bool invulnerable = false);
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 

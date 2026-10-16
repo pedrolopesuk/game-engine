@@ -390,8 +390,8 @@ void gameModeV2() {
     const auto migrated = scene::parseGameMode(v1);
     require(migrated.defaultBehaviorTree.empty() && migrated.defaultBlackboard.empty(),
             "a v1 game mode should migrate with empty AI fields");
-    require(scene::serializeGameMode(migrated).starts_with("fps-game-mode 5"),
-            "a serialized game mode should declare version 5");
+    require(scene::serializeGameMode(migrated).starts_with("fps-game-mode 6"),
+            "a serialized game mode should declare version 6");
 
     auto authored = migrated;
     authored.defaultBehaviorTree = "ai/bot-combat.fpsbt";

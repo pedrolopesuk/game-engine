@@ -54,8 +54,8 @@ void migrationAndFormat() {
         "default-controller player\n");
     require(v2.teams.empty() && v2.killScore == 1,
             "a v2 game mode should migrate to free-for-all with kill score 1");
-    require(scene::serializeGameMode(v2).starts_with("fps-game-mode 5"),
-            "a serialized game mode should declare version 5");
+    require(scene::serializeGameMode(v2).starts_with("fps-game-mode 6"),
+            "a serialized game mode should declare version 6");
 
     // A v1 document migrates through every step to v5 with free-for-all and open-ended defaults.
     const auto v1 = scene::parseGameMode(

@@ -1,4 +1,4 @@
-fps-game-mode 5
+fps-game-mode 6
 name "Team Deathmatch"
 default-pawn "gameobjects/fps-character.fpsobj"
 default-controller player
@@ -17,5 +17,6 @@ round-end-seconds 5
 score-limit 50
 win-condition most-score
 kill-score 1
+bot-slots 4
 team "Red" 0.85 0.2 0.2 1 0 0
 team "Blue" 0.2 0.4 0.9 1 0 0

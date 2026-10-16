@@ -1,4 +1,4 @@
-fps-game-mode 5
+fps-game-mode 6
 name "Deathmatch"
 default-pawn "gameobjects/fps-character.fpsobj"
 default-controller player
@@ -17,3 +17,4 @@ round-end-seconds 5
 score-limit 25
 win-condition most-score
 kill-score 1
+bot-slots 3

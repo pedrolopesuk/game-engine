@@ -121,7 +121,8 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   <friendly fire 0|1>` records (at most 8, unique names; empty = free-for-all). v4 adds
   `warmup-seconds`, `round-count`, `round-seconds`, `round-end-seconds`, `score-limit` and
   `win-condition` (`most-score` or `last-team-standing`). v5 adds `respawn-mode`
-  (`individual` or `wave`), `respawn-wave-seconds` and `spawn-protection-seconds`. v1-v4 migrate in
+  (`individual` or `wave`), `respawn-wave-seconds` and `spawn-protection-seconds`. v6 adds `bot-slots` (0..8 AI opponents).
+  v1-v5 migrate in
   memory with defaults.
 - Scene **v22** stores `player-start <0|1> <team>` per entity, where team is -1 (any team) or a
   GameMode team index 0-7. v21 migrates in memory with -1.

@@ -24,7 +24,7 @@
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
 #include "engine/ui/game-ui.hpp"
-#include "gameplay/fps/bot.hpp"
+#include "gameplay/fps/bot-squad.hpp"
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
@@ -151,57 +151,22 @@ navigationOverlay(const navigation::NavigationSystem &navigation, const Camera &
 
 } // namespace
 
-// Match events (ADR 0065) reach the game-mode graph as OnMatchStateChanged(phase),
-// OnPlayerKilled(killer, victim) and OnScoreChanged(player, score).
-std::string matchPlayerLabel(std::uint64_t player, std::uint64_t localPlayer) {
-    return player == localPlayer ? std::string("You") : "Player " + std::to_string(player);
-}
-
-void publishMatchEvents(ui::GameUi *gameUi, std::vector<std::string> &killFeed,
+// Match events and HUD values come from the shared MatchPresenter (ADR 0065); the editor uses it
+// too.
+void publishMatchEvents(ui::GameUi *gameUi, gameplay::MatchPresenter &presenter,
                         std::uint64_t localPlayer,
                         const std::vector<gameplay::MatchEvent> &events) {
     if (!gameUi)
         return;
-    for (const auto &event : events) {
-        switch (event.kind) {
-        case gameplay::MatchEventKind::PhaseChanged:
-            gameUi->sendGameModeEvent("OnMatchStateChanged",
-                                      {static_cast<std::int64_t>(event.phase)});
-            break;
-        case gameplay::MatchEventKind::PlayerKilled:
-            gameUi->sendGameModeEvent("OnPlayerKilled", {event.player, event.victim});
-            killFeed.push_back(gameplay::killFeedLine(
-                event.player == 0 ? std::string() : matchPlayerLabel(event.player, localPlayer),
-                matchPlayerLabel(event.victim, localPlayer)));
-            if (killFeed.size() > gameplay::matchHudKillFeedRows)
-                killFeed.erase(killFeed.begin());
-            break;
-        case gameplay::MatchEventKind::ScoreChanged:
-            gameUi->sendGameModeEvent("OnScoreChanged",
-                                      {event.player, static_cast<std::int64_t>(event.score)});
-            break;
-        case gameplay::MatchEventKind::WaveRespawn:
-            break;
-        }
-    }
+    for (const auto &event : presenter.consume(events, localPlayer))
+        gameUi->sendGameModeEvent(event.name, event.arguments);
 }
 
-// Publishes the Match.*, Team.* and KillFeed.* globals the match HUD binds to (ADR 0065).
 void publishMatchHud(ui::GameUi &gameUi, const gameplay::GameMode &mode,
                      const gameplay::GameState &state, std::uint64_t localPlayer,
-                     const std::vector<std::string> &killFeed) {
-    for (const auto &[name, value] : gameplay::matchHudValues(mode, state, localPlayer, killFeed))
+                     const gameplay::MatchPresenter &presenter) {
+    for (const auto &[name, value] : presenter.hud(mode, state, localPlayer))
         gameUi.manager().setGlobal(name, value);
-}
-
-// PlayerState team used for PlayerStart selection; free-for-all has no teams (-1).
-int spawnTeam(const gameplay::GameState &state, std::uint64_t playerId) {
-    if (state.teamScores.empty())
-        return -1;
-    const auto found = std::find_if(
-        state.players.begin(), state.players.end(),
-        [&](const gameplay::PlayerState &player) { return player.playerId == playerId; });
-    return found == state.players.end() ? -1 : found->team;
 }
 
 void runApplication(const ApplicationOptions &options) {
@@ -354,10 +319,10 @@ void runApplication(const ApplicationOptions &options) {
                      : "subsystem=audio event=unavailable detail=" + audio.status().diagnostic);
         std::unique_ptr<renderer::Renderer> renderer;
         std::unique_ptr<navigation::NavigationSystem> navigationDebug;
-        std::unique_ptr<gameplay::Bot> bot;
+        std::unique_ptr<gameplay::BotSquad> squad; // every AI opponent in Play (ADR 0065)
+        std::vector<gameplay::BotSquadMember> squadMembers;
         std::uint64_t botEntityId = 0;
         core::Vec3 botSpawn{};
-        gameplay::BotFrame botFrame;
         bool navigationOverlayReported = false;
         std::unique_ptr<gameplay::Player> player;
         // Player body + rifle presentation (ADR 0044); absent when the project lacks the assets.
@@ -368,7 +333,7 @@ void runApplication(const ApplicationOptions &options) {
         std::unique_ptr<scene::Scene> runtimeWorld;
         std::unique_ptr<gameplay::GameMode> activeGameMode;
         std::unique_ptr<gameplay::MatchFlow> matchFlow; // lives only while Play runs (ADR 0065)
-        std::vector<std::string> killFeed;              // newest match kill lines (ADR 0065)
+        gameplay::MatchPresenter presenter; // match events, kill feed and HUD (ADR 0065)
         std::string activeGameModePath;
         std::unique_ptr<gameplay::Controller> activeController;
         // The player's controller id (ADR 0065); 0 before any controller exists.
@@ -388,6 +353,7 @@ void runApplication(const ApplicationOptions &options) {
         int respawnsUsed = 0;
         double defeatedSeconds = 0;
         bool playerAliveLastFrame = true; // match death detection (ADR 0065)
+        std::uint64_t playerKiller = 0;   // who defeated the player last (bot damage; ADR 0065)
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
@@ -796,8 +762,9 @@ void runApplication(const ApplicationOptions &options) {
                     if (!runtimeWorld)
                         runtimeWorld = std::make_unique<scene::Scene>(authoredScene);
                     gameState = {};
-                    killFeed.clear();
+                    presenter.clearFeed();
                     playerAliveLastFrame = true;
+                    playerKiller = 0;
                     if (activeGameMode) {
                         if (!activeController)
                             throw std::runtime_error(
@@ -807,12 +774,46 @@ void runApplication(const ApplicationOptions &options) {
                                                         activeController->controllerId());
                         const auto spawned = activeGameMode->spawnDefaultPawn(
                             *runtimeWorld, renderer->resourceManager(), *activeController,
-                            spawnTeam(gameState, activeController->controllerId()));
+                            gameplay::spawnTeamOf(gameState, activeController->controllerId()));
                         pawnEntityId = spawned.entity;
                         matchFlow = std::make_unique<gameplay::MatchFlow>(*activeGameMode);
-                        publishMatchEvents(gameUi.get(), killFeed, localId(),
+                        publishMatchEvents(gameUi.get(), presenter, localId(),
                                            matchFlow->start(gameState));
                         respawnsUsed = 0;
+                        squadMembers.clear();
+                        if (activeGameMode->asset().botSlots > 0 &&
+                            runtimeWorld->find(botEntityId)) {
+                            // Match bots (ADR 0065): the scene bot is the template for every slot.
+                            // Each bot gets a player identity, a team and a team-tagged spawn.
+                            const auto templateBot = *runtimeWorld->find(botEntityId);
+                            const auto blueprint = templateBot.gameObject->blueprintResource;
+                            std::uint32_t nextTarget = 0;
+                            for (const auto &entity : runtimeWorld->entities())
+                                nextTarget = std::max(nextTarget, entity.collider.target);
+                            runtimeWorld->destroy(botEntityId);
+                            for (int slot = 0; slot < activeGameMode->asset().botSlots; ++slot) {
+                                const auto botPlayer = 100 + static_cast<std::uint64_t>(slot);
+                                (void)activeGameMode->addPlayer(gameState, botPlayer);
+                                const int team = gameplay::spawnTeamOf(gameState, botPlayer);
+                                core::Vec3 spawnAt = botSpawn;
+                                if (const auto marker =
+                                        gameplay::selectPlayerStart(*runtimeWorld, team))
+                                    spawnAt = runtimeWorld->worldTransform(*marker).position;
+                                scene::Transform transform = templateBot.transform;
+                                transform.position = spawnAt;
+                                ++nextTarget;
+                                const auto id = runtimeWorld->create(
+                                    "Bot " + std::to_string(slot + 1), transform, false,
+                                    {1, 1, 1, 1}, 1, nextTarget, templateBot.collider);
+                                runtimeWorld->setGameObjectInstance(id, blueprint);
+                                squadMembers.push_back({botPlayer, id, nextTarget, spawnAt, team});
+                            }
+                        } else if (botEntityId != 0) {
+                            // Legacy starter bot: one member on the scene's own bot entity.
+                            squadMembers.push_back(
+                                {gameplay::AIController().controllerId(), botEntityId,
+                                 runtimeWorld->find(botEntityId)->collider.target, botSpawn, -1});
+                        }
                         playerTuning.spawn = spawned.position;
                         playerTuning.enableCombat =
                             activeGameMode->asset().cameraMode == scene::CameraMode::FirstPerson;
@@ -869,9 +870,6 @@ void runApplication(const ApplicationOptions &options) {
                     }
                     for (const auto &diagnostic : characterDiagnostics)
                         log.info("subsystem=character event=asset-diagnostic detail=" + diagnostic);
-                    auto botWorld = runtimeEntities;
-                    std::erase_if(botWorld,
-                                  [&](const auto &item) { return item.id == botEntityId; });
                     const auto botWeapon = scene::loadWeaponComponent(
                         renderer->resourceManager(), "gameobjects/starter-bot.fpsobj");
                     const auto table =
@@ -897,9 +895,11 @@ void runApplication(const ApplicationOptions &options) {
                                                  treeSource.info.diagnostic.describe());
                     auto botBlackboard = ai::parseBlackboard(blackboardSource.data->contents);
                     auto botTree = ai::parseBehaviorTree(treeSource.data->contents);
-                    bot = std::make_unique<gameplay::Bot>(
-                        botWorld, *navigationDebug, botSpawn, botConfig, botWeapon,
-                        std::move(botTree), std::move(botBlackboard), botBehaviorTreePath);
+                    gameplay::BotSquadSettings squadSettings{
+                        botConfig, botWeapon, std::move(botTree), std::move(botBlackboard),
+                        botBehaviorTreePath};
+                    squad = std::make_unique<gameplay::BotSquad>(runtimeEntities, *navigationDebug,
+                                                                 squadSettings, squadMembers);
                     gameplayScriptContext = std::make_shared<gameplay::GameplayScriptContext>();
                     gameplayScriptContext->world = runtimeWorld.get();
                     gameplayScriptContext->resources = &renderer->resourceManager();
@@ -930,7 +930,7 @@ void runApplication(const ApplicationOptions &options) {
                         const auto spawned = activeGameMode->respawn(
                             *runtimeWorld, renderer->resourceManager(), *activeController, defeated,
                             respawnsUsed, defeatedSeconds,
-                            spawnTeam(gameState, activeController->controllerId()));
+                            gameplay::spawnTeamOf(gameState, activeController->controllerId()));
                         if (!spawned)
                             return false;
                         ++respawnsUsed;
@@ -1038,7 +1038,8 @@ void runApplication(const ApplicationOptions &options) {
                                                   "third-party/quaternius-ual/mannequin.glb", {});
                         character.reset();
                     }
-                    bot.reset();
+                    squad.reset();
+                    squadMembers.clear();
                     // Simulated bodies return to their authored start pose.
                     runtimeEntities = playStartEntities;
                     renderer->setScenario(runtimeEntities);
@@ -1064,7 +1065,8 @@ void runApplication(const ApplicationOptions &options) {
                     started = false;
                     matchFlow.reset();
                     if (gameUi && activeGameMode)
-                        publishMatchHud(*gameUi, *activeGameMode, gameplay::GameState{}, 0, {});
+                        publishMatchHud(*gameUi, *activeGameMode, gameplay::GameState{}, 0,
+                                        presenter);
                     paused = false;
                     camera = startCamera;
                     window.setMouseCaptured(false);
@@ -1083,25 +1085,45 @@ void runApplication(const ApplicationOptions &options) {
                     std::vector<gameplay::MatchEvent> matchEvents;
                     if (matchFlow)
                         matchEvents = matchFlow->advance(gameState, frame.clampedSeconds);
-                    publishMatchEvents(gameUi.get(), killFeed, localId(), matchEvents);
+                    publishMatchEvents(gameUi.get(), presenter, localId(), matchEvents);
+                    // A new round restores the bots and returns the player to its spawn.
+                    const bool newRound =
+                        std::any_of(matchEvents.begin(), matchEvents.end(), [&](const auto &event) {
+                            return event.kind == gameplay::MatchEventKind::PhaseChanged &&
+                                   event.phase == gameplay::MatchPhase::InProgress &&
+                                   gameState.round > 1;
+                        });
+                    if (newRound && squad) {
+                        squad->reset();
+                        player = std::make_unique<gameplay::Player>(
+                            runtimeEntities, playerTuning, starterWeapon,
+                            authoredScene.world().physics, gameplayContent);
+                        playerAliveLastFrame = true;
+                        playerKiller = 0;
+                        if (matchFlow)
+                            matchFlow->playerSpawned(gameState, localId());
+                    }
                     if (gameUi && matchFlow && activeGameMode)
-                        publishMatchHud(*gameUi, *activeGameMode, gameState, localId(), killFeed);
+                        publishMatchHud(*gameUi, *activeGameMode, gameState, localId(), presenter);
                     const bool waveDue =
                         std::any_of(matchEvents.begin(), matchEvents.end(), [&](const auto &event) {
                             return event.kind == gameplay::MatchEventKind::WaveRespawn &&
                                    (event.team < 0 ||
                                     event.team ==
-                                        spawnTeam(gameState, activeController
-                                                                 ? activeController->controllerId()
-                                                                 : 0));
+                                        gameplay::spawnTeamOf(gameState,
+                                                              activeController
+                                                                  ? activeController->controllerId()
+                                                                  : 0));
                         });
                     if (playerAliveLastFrame && !playerFrame.alive && matchFlow &&
                         activeController) {
                         // The starter runtime has no player-damage path, so every player death
                         // is environmental (a fall out of the arena) and has no killer.
-                        constexpr std::uint64_t killer = 0; // environment
+                        // Bot damage names the bot; a fall out of the arena has no killer.
+                        const std::uint64_t killer = playerKiller;
+                        playerKiller = 0;
                         publishMatchEvents(
-                            gameUi.get(), killFeed, localId(),
+                            gameUi.get(), presenter, localId(),
                             matchFlow->kill(gameState, killer, activeController->controllerId()));
                     }
                     playerAliveLastFrame = playerFrame.alive;
@@ -1180,21 +1202,42 @@ void runApplication(const ApplicationOptions &options) {
                         }
                     }
                 }
-                if (started && !paused && bot) {
-                    if (gameInput.action(InputAction::Reset).pressed) {
-                        bot->reset();
-                        for (auto &entity : runtimeEntities)
-                            if (entity.id == botEntityId)
-                                entity.transform.position = botSpawn;
+                if (started && !paused && squad) {
+                    if (gameInput.action(InputAction::Reset).pressed)
+                        squad->reset();
+                    // Match bots (ADR 0065) fight only in modes that fill bot slots. The legacy
+                    // starter bot keeps its behaviour: it neither shoots the player nor reacts to
+                    // the player's shots.
+                    const bool botsFight = activeGameMode && activeGameMode->asset().botSlots > 0;
+                    gameplay::BotSquadPlayer squadPlayer;
+                    squadPlayer.playerId = localId();
+                    squadPlayer.team = gameplay::spawnTeamOf(gameState, localId());
+                    squadPlayer.feet = playerFrame.state.feet;
+                    squadPlayer.radius = playerTuning.capsuleRadius;
+                    squadPlayer.height = playerTuning.capsuleHeight;
+                    squadPlayer.alive = botsFight && player && playerFrame.alive;
+                    const auto squadFrame = squad->advance(
+                        static_cast<float>(frame.clampedSeconds), squadPlayer,
+                        botsFight ? std::span<const gameplay::TargetState>(playerFrame.targets)
+                                  : std::span<const gameplay::TargetState>{},
+                        activeGameMode.get());
+                    if (squadFrame.playerDamage > 0 && player) {
+                        // Spawn protection (ADR 0065) blocks the damage but not the shots.
+                        const bool shielded =
+                            matchFlow && gameplay::MatchFlow::isProtected(gameState, localId());
+                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                            playerKiller = squadFrame.lastAttacker;
                     }
-                    botFrame = bot->advance(static_cast<float>(frame.clampedSeconds));
-                    for (const auto &hit : botFrame.combat.damageEvents)
+                    for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
-                    const auto actor =
-                        std::find_if(runtimeEntities.begin(), runtimeEntities.end(),
-                                     [&](const auto &item) { return item.id == botEntityId; });
-                    if (actor != runtimeEntities.end())
-                        actor->transform.position = botFrame.position;
+                    if (matchFlow)
+                        for (const auto defeated : squadFrame.defeated)
+                            publishMatchEvents(gameUi.get(), presenter, localId(),
+                                               matchFlow->kill(gameState, localId(), defeated));
+                    for (const auto &[entity, position] : squadFrame.positions)
+                        for (auto &actor : runtimeEntities)
+                            if (actor.id == entity)
+                                actor.transform.position = position;
                     renderer->setScenario(runtimeEntities);
                 }
                 if (started && !paused && !animatedActors.empty()) {
@@ -1242,12 +1285,6 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && player)
                     lastKills += playerFrame.combat.kills;
-                if (started && player && bot && matchFlow && activeController)
-                    for (int kill = 0; kill < playerFrame.combat.kills; ++kill)
-                        publishMatchEvents(
-                            gameUi.get(), killFeed, localId(),
-                            matchFlow->kill(gameState, activeController->controllerId(),
-                                            gameplay::AIController().controllerId()));
                 hitMarker = std::max(0.f, hitMarker - static_cast<float>(frame.realSeconds));
                 for (std::size_t i = 0;
                      started && player && i < targetTints.size() && i < playerFrame.targets.size();
@@ -1491,7 +1528,7 @@ void runApplication(const ApplicationOptions &options) {
             player.reset();
             log.info("subsystem=physics event=shutdown");
         }
-        bot.reset();
+        squad.reset();
     }
     log.info("subsystem=platform event=shutdown");
     log.info("subsystem=core event=shutdown");

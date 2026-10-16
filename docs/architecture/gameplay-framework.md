@@ -41,8 +41,13 @@ enable flag, delay and maximum-respawn count (`-1` means unlimited).
 - **Respawn**: individual mode waits `respawn-delay`; wave mode respawns a team's dead players on each
   `respawn-wave-seconds` event. Spawn protection starts on every spawn. `selectPlayerStart` picks a
   PlayerStart tagged for the team, then an untagged one, then any marker.
-- **HUD**: `gameplay::matchHudValues` builds the `Match.*`, `Team.<n>.*` and `KillFeed.<n>` globals.
-  `ui/match-hud.fpsui` binds them. The editor Play loop does not run the match flow yet.
+- **HUD and events**: `gameplay::MatchPresenter` builds graph events, the kill feed and the `Match.*`,
+  `Team.<n>.*` and `KillFeed.<n>` globals. Sandbox and editor Play both use it; `ui/match-hud.fpsui`
+  binds the globals.
+- **Damage and bots**: `Player::applyDamage` (invulnerable and defeated players take none). A `Bot`
+  perceives the player's capsule through `setPlayerTarget` and reports shots that land. `BotSquad`
+  runs one bot host per `bot-slots` member with team friendly fire; the legacy starter bot is kept
+  unchanged for modes without bot slots.
 
 ## Make a new genre
 

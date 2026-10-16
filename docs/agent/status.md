@@ -11,12 +11,15 @@
   and is driven by the sandbox Play loop.
 - Shipped templates: `game-modes/deathmatch`, `team-deathmatch` and `elimination`
   (`.fpsgamemode`), with `ui/match-hud.fpsui` (round clock, scoreboard, kill feed).
+- Part 2 (same ADR): editor Play runs the match flow, team spawns, HUD and bot damage through the
+  shared `MatchPresenter`; the `.fpsgamemode` editor edits teams and respawn/match fields; Details
+  sets PlayerStart spawn teams; `bot-slots` (v6) runs `BotSquad` bots that shoot the player with team
+  friendly fire; `Player::applyDamage` and spawn protection block damage; legacy bot unchanged.
 - Verification: Debug 57/57, Release 57/57, Release `--gpu-tests` 59/59. Tests in
   `tests/unit/match-rules-tests.cpp`, `gameplay-framework-tests.cpp` (templates) and `ui-tests.cpp`
   (match HUD structure).
-- Not done: bots filling Elimination slots (one bot host), editor authoring and editor Play of match
-  rules, combat consumption of spawn protection (no player-damage path yet). Visual HUD check pending
-  human review. See ADR 0065 for the full list and pending checks.
+- Not done: bot-versus-bot combat, per-bot respawn inside a round, visual checks of the HUD and bot
+  fights. See ADR 0065 for the full list and pending checks.
 
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 
