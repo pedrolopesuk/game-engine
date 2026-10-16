@@ -335,6 +335,44 @@ void drawNode(Frame &f, int index, float opacity) {
     const bool isFocus = f.focusVisible && f.focus == index;
     const float dim = p.enabled ? 1.0f : .45f;
     switch (p.type) {
+    case WidgetType::EditableText:
+    case WidgetType::EditableTextBox: {
+        // Background (box only), selection, caret, then the text. The caret blinks once a second.
+        Rect content = r;
+        if (p.type == WidgetType::EditableTextBox) {
+            painter.fillRounded(r, p.cornerRadius * s, tint(p.brushColor, opacity));
+            content = {r.x + p.padding[0] * s, r.y + p.padding[1] * s,
+                       std::max(0.0f, r.w - (p.padding[0] + p.padding[2]) * s),
+                       std::max(0.0f, r.h - (p.padding[1] + p.padding[3]) * s)};
+        }
+        if (f.focus == index) {
+            const int px = UiFont::clampPixelSize(p.fontSize * s);
+            const float lineHeight = f.font.lineHeight(px);
+            const float y = std::round(content.y + (content.h - lineHeight) * .5f);
+            // The edit state is the caret and selection kept by the runtime for this widget.
+            std::size_t caret = p.text.size(), anchor = p.text.size();
+            if (const auto found = f.instance.textEdits.find(p.name);
+                found != f.instance.textEdits.end() && found->second.text == p.text) {
+                caret = found->second.caret;
+                anchor = found->second.anchor;
+            }
+            const std::size_t first = std::min(caret, anchor), last = std::max(caret, anchor);
+            if (first != last) {
+                const float x1 = content.x + f.font.measure(p.text.substr(0, first), px);
+                const float x2 = content.x + f.font.measure(p.text.substr(0, last), px);
+                painter.fillRounded({x1, y, x2 - x1, lineHeight}, 0,
+                                    tint(p.focusColor, opacity * .35f));
+            }
+            if (std::fmod(f.instance.animationSeconds, 1.0f) < .6f) {
+                const float cx = content.x + f.font.measure(p.text.substr(0, caret), px);
+                painter.fillRounded({cx, y, std::max(1.0f, 2 * s), lineHeight}, 0,
+                                    tint(p.color, opacity));
+            }
+        }
+        drawText(painter, f.font, p.text, p, content, s, tint(p.color, opacity), Justify::Left,
+                 false, 0);
+        break;
+    }
     case WidgetType::Throbber: {
         // A ring of dots; the head dot runs around and the dots behind it fade out.
         const int pieces = std::max(3, p.throbberPieces);

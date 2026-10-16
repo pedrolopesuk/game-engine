@@ -9856,6 +9856,35 @@ int main() {
                     uiInput.pointerY = io.MousePos.y * scale;
                     uiInput.pointerDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
                     uiInput.wheel = io.MouseWheel;
+                    // Text entry for a focused Editable Text: queued characters as UTF-8 plus the
+                    // editing keys ImGui reports this frame.
+                    for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+                        const auto c = static_cast<unsigned int>(io.InputQueueCharacters[i]);
+                        if (c < 0x80) {
+                            uiInput.typed += static_cast<char>(c);
+                        } else if (c < 0x800) {
+                            uiInput.typed += static_cast<char>(0xC0 | (c >> 6));
+                            uiInput.typed += static_cast<char>(0x80 | (c & 0x3F));
+                        } else if (c < 0x10000) {
+                            uiInput.typed += static_cast<char>(0xE0 | (c >> 12));
+                            uiInput.typed += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+                            uiInput.typed += static_cast<char>(0x80 | (c & 0x3F));
+                        } else {
+                            uiInput.typed += static_cast<char>(0xF0 | (c >> 18));
+                            uiInput.typed += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+                            uiInput.typed += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+                            uiInput.typed += static_cast<char>(0x80 | (c & 0x3F));
+                        }
+                    }
+                    uiInput.textBackspace = ImGui::IsKeyPressed(ImGuiKey_Backspace);
+                    uiInput.textDelete = ImGui::IsKeyPressed(ImGuiKey_Delete);
+                    uiInput.textHome = ImGui::IsKeyPressed(ImGuiKey_Home);
+                    uiInput.textEnd = ImGui::IsKeyPressed(ImGuiKey_End);
+                    uiInput.textShift = io.KeyShift;
+                    uiInput.textSelectAll = io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false);
+                    uiInput.textCopy = io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false);
+                    uiInput.textCut = io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X, false);
+                    uiInput.textPaste = io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false);
                     const auto navPressed = [&](const char *name) {
                         return inputManager.action("ui", name).pressed;
                     };

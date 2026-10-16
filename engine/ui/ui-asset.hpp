@@ -49,9 +49,11 @@ enum class WidgetType : int {
     WrapBox,
     WidgetSwitcher,
     Throbber,
-    NamedSlot
+    NamedSlot,
+    EditableText,
+    EditableTextBox
 };
-inline constexpr int widgetTypeCount = 21;
+inline constexpr int widgetTypeCount = 23;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -169,6 +171,10 @@ struct WidgetProps {
     bool checked = false;
     int selectedIndex = 0;
     std::vector<std::string> options;
+
+    // ---- Editable Text / Editable Text Box: `text` is the current content; the caret lives in the
+    // runtime. max-length counts code points (0 = unlimited).
+    int maxLength = 0;
 
     // ---- Wrap Box: children flow left to right and wrap at the box width.
     float horizontalSpacing = 0;
@@ -473,6 +479,38 @@ struct WidgetProps {
                     {.label = "Color", .minimum = 0, .maximum = 1, .category = "Style"});
             break;
         case WidgetType::NamedSlot:
+            break;
+        case WidgetType::EditableText:
+        case WidgetType::EditableTextBox:
+            v.field("text", text, {.label = "Text", .category = "Content", .maxLength = 1024});
+            v.field("max-length", maxLength,
+                    {.label = "Max Length",
+                     .tooltip = "Code points; 0 = unlimited.",
+                     .minimum = 0,
+                     .maximum = 4096,
+                     .category = "Content"});
+            v.field("font-size", fontSize,
+                    {.label = "Font Size", .minimum = 6, .maximum = 256, .category = "Appearance"});
+            v.field("color", color,
+                    {.label = "Text Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+            if (type == WidgetType::EditableTextBox) {
+                v.field(
+                    "brush-color", brushColor,
+                    {.label = "Brush Color", .minimum = 0, .maximum = 1, .category = "Appearance"});
+                v.field("corner-radius", cornerRadius,
+                        {.label = "Corner Radius",
+                         .minimum = 0,
+                         .maximum = 256,
+                         .category = "Appearance"});
+                v.field("padding", padding,
+                        {.label = "Content Padding",
+                         .minimum = 0,
+                         .maximum = 1024,
+                         .category = "Content",
+                         .vector4 = true});
+            }
+            v.field("size", desiredSize,
+                    {.label = "Desired Size", .minimum = 0, .maximum = 16384, .category = "Size"});
             break;
         case WidgetType::UniformGrid:
             v.field("columns", gridColumns,

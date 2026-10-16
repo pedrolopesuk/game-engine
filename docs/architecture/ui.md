@@ -113,7 +113,8 @@ SIL OFL 1.1, `Inter-OFL.txt`); `project.fpssettings` `default-font` selects the 
 
 ## Limits
 
-Scroll Box gamepad input is focus-driven only (no stick scrolling). No wrap box, text input,
-rich text, switcher, throbber, named slot, style assets or animation yet; the UI Designer's preview ignores render
+Scroll Box gamepad input is focus-driven only (no stick scrolling). Editable Text places the caret
+at the end on click, has no IME preedit display and no password mode, and the sandbox does not yet
+deliver text input. No rich text, style assets or animation yet; the UI Designer's preview ignores render
 transforms and clipping (its canvas does not implement `setTransform`/`setClip`); Open Level
 restarts only the sandbox level; see ADR 0055 and ADR 0063.

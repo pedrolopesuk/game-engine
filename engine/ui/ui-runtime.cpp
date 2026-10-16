@@ -574,6 +574,56 @@ void UiManager::selectOption(Instance &instance, int node, int index) {
              {static_cast<std::int64_t>(index), p.options[static_cast<std::size_t>(index)]});
 }
 
+void UiManager::editText(Instance &instance, int node, const UiInputFrame &input) {
+    auto &n = instance.tree.nodes[static_cast<std::size_t>(node)];
+    auto &p = n.props;
+    TextEdit &edit = instance.textEdits[p.name];
+    if (edit.text != p.text) { // changed from outside (setText): caret to the end
+        edit.text = p.text;
+        edit.caret = edit.anchor = p.text.size();
+    }
+    const auto write = [this](const std::string &value) {
+        if (clipboardWrite)
+            clipboardWrite(value);
+        else
+            clipboard = value;
+    };
+    const auto read = [this]() { return clipboardRead ? clipboardRead() : clipboard; };
+    const std::string before = edit.text;
+    if (input.selectAll)
+        edit.selectAll();
+    if (input.copy && edit.hasSelection())
+        write(edit.selectedText());
+    if (input.cut && edit.hasSelection())
+        write(edit.cut());
+    if (input.paste)
+        edit.insert(read(), static_cast<std::size_t>(std::max(0, p.maxLength)));
+    if (!input.typed.empty())
+        edit.insert(input.typed, static_cast<std::size_t>(std::max(0, p.maxLength)));
+    if (input.backspace)
+        edit.backspace();
+    if (input.deleteKey)
+        edit.deleteForward();
+    if (input.left)
+        edit.moveLeft(input.shift);
+    if (input.right)
+        edit.moveRight(input.shift);
+    if (input.home)
+        edit.home(input.shift);
+    if (input.end)
+        edit.end(input.shift);
+    // Graph events run last and may change the widget, so they use copies.
+    const bool changed = edit.text != before;
+    const std::string value = edit.text;
+    if (changed) {
+        p.text = value;
+        n.displayText = value;
+        dispatch(instance, node, "OnTextChanged", {value});
+    }
+    if (input.accept)
+        dispatch(instance, node, "OnTextCommitted", {value});
+}
+
 void UiManager::activate(Instance &instance, int node) {
     auto &p = instance.tree.nodes[static_cast<std::size_t>(node)].props;
     if (!p.enabled)
@@ -782,8 +832,11 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
     }
 
     // ---- Keyboard / gamepad navigation ----
-    const bool anyNav =
-        input.up || input.down || input.left || input.right || input.accept || input.back;
+    const bool textKeys = !input.typed.empty() || input.backspace || input.deleteKey ||
+                          input.home || input.end || input.selectAll || input.copy || input.cut ||
+                          input.paste;
+    const bool anyNav = input.up || input.down || input.left || input.right || input.accept ||
+                        input.back || textKeys;
     if (!anyNav)
         return;
     focusVisible = true;
@@ -833,7 +886,18 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
                 }
         return;
     }
-    const int direction = input.up ? 0 : input.down ? 1 : input.left ? 2 : input.right ? 3 : -1;
+    // While an Editable Text is focused, typing and caret keys go to it; left and right move the
+    // caret instead of the focus. Up, down and the other keys still move focus.
+    const auto &focusedProps = focused->tree.nodes[static_cast<std::size_t>(focusNode)].props;
+    const bool editing = focusedProps.enabled && (focusedProps.type == WidgetType::EditableText ||
+                                                  focusedProps.type == WidgetType::EditableTextBox);
+    if (editing)
+        editText(*focused, focusNode, input);
+    const int direction = input.up                    ? 0
+                          : input.down                ? 1
+                          : (!editing && input.left)  ? 2
+                          : (!editing && input.right) ? 3
+                                                      : -1;
     if (direction >= 0) {
         const auto type = focused->tree.nodes[static_cast<std::size_t>(focusNode)].props.type;
         const auto &p = focused->tree.nodes[static_cast<std::size_t>(focusNode)].props;

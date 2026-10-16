@@ -258,6 +258,8 @@ struct Measurer {
             break;
         }
         case WidgetType::Slider:
+        case WidgetType::EditableText:
+        case WidgetType::EditableTextBox:
         case WidgetType::ProgressBar:
             size = {p.desiredSize[0], p.desiredSize[1]};
             break;

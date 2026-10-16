@@ -41,6 +41,10 @@ struct UiInputFrame {
     bool back = false;
     // Mouse wheel notches this frame, positive = away from the user (scrolls content up).
     float wheel = 0;
+    // Text entry for Editable Text (the host fills these; all default to nothing).
+    std::string typed; // UTF-8 characters typed this frame
+    bool backspace = false, deleteKey = false, home = false, end = false;
+    bool shift = false, selectAll = false, copy = false, cut = false, paste = false;
 };
 
 struct UiVertex {
@@ -125,6 +129,11 @@ class UiManager {
         bindingsFactory = std::move(factory);
     }
     // Multiplies the DPI scale (a user "UI scale" setting).
+    void setClipboard(std::function<std::string()> read,
+                      std::function<void(const std::string &)> write) {
+        clipboardRead = std::move(read);
+        clipboardWrite = std::move(write);
+    }
     void setUserScale(float scale) {
         userScale = scale > 0 ? scale : 1;
     }
@@ -270,6 +279,11 @@ class UiManager {
     bool overUi = false;
     bool design = false;
     bool wasDown = false;
+    // Clipboard for Editable Text: the host may connect the system clipboard; otherwise an
+    // in-process buffer is used.
+    std::function<std::string()> clipboardRead;
+    std::function<void(const std::string &)> clipboardWrite;
+    std::string clipboard;
     bool focusVisible = false;
     float userScale = 1;
     float lastPointerX = -1, lastPointerY = -1;
@@ -297,6 +311,8 @@ class UiManager {
     void applyBindings(Instance &instance);
     void closePopup();
     void activate(Instance &instance, int node);
+    // Applies this frame's text entry to the focused Editable Text (ADR 0063).
+    void editText(Instance &instance, int node, const UiInputFrame &input);
     void changeSlider(Instance &instance, int node, float value);
     void selectOption(Instance &instance, int node, int index);
     void processInput(Vec2 viewport, const UiInputFrame &input);

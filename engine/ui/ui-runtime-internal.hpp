@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/ui/ui-runtime.hpp"
+#include "engine/ui/ui-text-edit.hpp"
 
 namespace fps::ui {
 
@@ -25,6 +26,9 @@ struct UiManager::Instance {
     std::uint64_t stamp = 0;
     // Scroll Box offsets by widget name (runtime state, not authored; ADR 0063).
     std::map<std::string, float> scrollOffsets;
+    // Editable Text state by widget name: the caret and selection (the text itself lives in the
+    // widget's props).
+    std::map<std::string, TextEdit> textEdits;
     // Seconds of UI time (Throbber animation).
     float animationSeconds = 0;
 };

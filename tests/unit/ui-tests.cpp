@@ -6,6 +6,7 @@
 #include "engine/ui/ui-layout.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
 #include "engine/ui/ui-script.hpp"
+#include "engine/ui/ui-text-edit.hpp"
 #include "tests/unit/no-crt-dialogs.hpp"
 
 #include <cmath>
@@ -1026,6 +1027,137 @@ void wrapSwitcherTests() {
     require(near(wrapText.root.horizontalSpacing, 4), "wrap box spacing parses");
 }
 
+// Text editing model (ADR 0063): UTF-8 aware caret and selection, sanitised input, length limit.
+void textEditTests() {
+    TextEdit edit;
+    edit.insert("ab");
+    require(edit.text == "ab" && edit.caret == 2 && !edit.hasSelection(),
+            "typing appends at the caret");
+    edit.insert("\n\x01z");
+    require(edit.text == "abz", "control characters are dropped from input");
+    edit.backspace();
+    require(edit.text == "ab", "backspace removes the previous character");
+
+    // Multi-byte: a 2-byte, 3-byte and 4-byte character each move and delete as one unit.
+    TextEdit wide;
+    wide.insert("\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"); // e-acute, euro sign, grinning face
+    require(codePointCount(wide.text) == 3 && wide.caret == wide.text.size(), "three code points");
+    wide.moveLeft();
+    require(wide.caret == 5, "left steps over a 4-byte character");
+    wide.backspace();
+    require(wide.text == "é😀", "backspace removes a whole 3-byte character");
+    wide.home();
+    wide.deleteForward();
+    require(wide.text == "😀", "delete forward removes a whole 2-byte character");
+
+    // Selection: extend, replace, cut, select all.
+    TextEdit sel;
+    sel.insert("hello world");
+    sel.home();
+    sel.moveRight(true);
+    sel.moveRight(true);
+    sel.moveRight(true);
+    require(sel.hasSelection() && sel.selectedText() == "hel", "shift+right extends the selection");
+    sel.insert("J");
+    require(sel.text == "Jlo world" && sel.caret == 1 && !sel.hasSelection(),
+            "typing replaces the selection");
+    sel.selectAll();
+    require(sel.cut() == "Jlo world" && sel.text.empty(), "cut removes and returns the selection");
+
+    // Moving out of a selection collapses it at the correct end.
+    TextEdit collapse;
+    collapse.insert("abcdef");
+    collapse.home();
+    collapse.moveRight(true);
+    collapse.moveRight(true);
+    collapse.moveRight(); // collapses to the right end
+    require(!collapse.hasSelection() && collapse.caret == 2,
+            "right arrow collapses to the right end");
+
+    // Length limit counts code points, not bytes, and cuts at a boundary.
+    TextEdit limited;
+    limited.insert("\xC3\xA9\xC3\xA9", 3);
+    require(codePointCount(limited.text) == 2, "limit counts code points");
+    limited.insert("ab", 3);
+    require(limited.text == "\xC3\xA9\xC3\xA9" + std::string("a"), "input is cut at the limit");
+
+    // Malformed input is dropped; validity check agrees.
+    require(!validUtf8("\xC3") && !validUtf8("\xED\xA0\x80") && validUtf8("\xE2\x82\xAC"),
+            "truncated sequences and surrogates are invalid, valid text is accepted");
+    require(sanitizeTextInput("a\xFF"
+                              "b") == "ab",
+            "a stray byte is skipped");
+
+    // normalize repairs a caret that landed inside a character after an external edit.
+    TextEdit repair;
+    repair.text = "\xC3\xA9";
+    repair.caret = repair.anchor = 1;
+    repair.normalize();
+    require(repair.caret == 0, "normalize moves the caret to a code point boundary");
+}
+
+// Editable Text at runtime (ADR 0063): typing goes to the focused field, the caret keys edit
+// rather than move focus, the length limit holds, clipboard round-trips, and the text is readable.
+void editableTextRuntimeTests() {
+    const auto asset = parseUi("fps-ui 3\nwidget CanvasPanel\nname \"Root\"\n"
+                               "widget EditableTextBox\nname \"Field\"\ntext \"ab\"\n"
+                               "max-length 4\nendwidget\nendwidget\n");
+    UiManager ui;
+    std::string clip;
+    ui.setClipboard([&] { return clip; }, [&](const std::string &value) { clip = value; });
+    const auto handle = ui.create(asset, "ui/edit.fpsui");
+    ui.addToViewport(handle);
+    ui.setInputMode(InputMode::UiOnly);
+    UiInputFrame idle;
+    ui.update(.016, {1000, 500}, idle);
+    UiInputFrame focus;
+    focus.down = true;
+    ui.update(.016, {1000, 500}, focus);
+    require(ui.focusedWidget() == "Field", "the text field takes focus");
+
+    UiInputFrame typed;
+    typed.typed = "c";
+    ui.update(.016, {1000, 500}, typed);
+    require(*ui.text(handle, "Field") == "abc", "typed text appends at the caret: got [" +
+                                                    *ui.text(handle, "Field") + "] focus " +
+                                                    ui.focusedWidget());
+
+    UiInputFrame left;
+    left.left = true;
+    ui.update(.016, {1000, 500}, left);
+    require(ui.focusedWidget() == "Field", "left moves the caret, not the focus");
+    UiInputFrame back;
+    back.backspace = true;
+    ui.update(.016, {1000, 500}, back);
+    require(*ui.text(handle, "Field") == "ac", "backspace removes the character before the caret");
+
+    UiInputFrame more;
+    more.typed = "xyz";
+    ui.update(.016, {1000, 500}, more);
+    require(*ui.text(handle, "Field") == "axyc", "the length limit cuts input");
+
+    UiInputFrame all;
+    all.selectAll = true;
+    all.copy = true;
+    ui.update(.016, {1000, 500}, all);
+    require(clip == "axyc", "copy writes the selection to the clipboard");
+    UiInputFrame cut;
+    cut.cut = true;
+    ui.update(.016, {1000, 500}, cut);
+    require(*ui.text(handle, "Field") == "" && clip == "axyc", "cut removes the selection");
+    UiInputFrame paste;
+    paste.paste = true;
+    ui.update(.016, {1000, 500}, paste);
+    require(*ui.text(handle, "Field") == "axyc", "paste inserts the clipboard");
+
+    ui.setText(handle, "Field", "res");
+    ui.update(.016, {1000, 500}, idle);
+    UiInputFrame more2;
+    more2.typed = "!";
+    ui.update(.016, {1000, 500}, more2);
+    require(*ui.text(handle, "Field") == "res!", "text set from outside is edited at the end");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1267,6 +1399,8 @@ int main(int argc, char **argv) {
         scrollBoxTests();
         gridTests();
         wrapSwitcherTests();
+        textEditTests();
+        editableTextRuntimeTests();
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";
         runtimeTests();

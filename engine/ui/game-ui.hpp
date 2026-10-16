@@ -48,6 +48,11 @@ struct GameUiInput {
     bool navAccept = false;
     bool navBack = false;
     float wheel = 0; // mouse-wheel notches this frame (positive = away from the user)
+    // Text entry for a focused Editable Text (see UiInputFrame).
+    std::string typed;
+    bool textBackspace = false, textDelete = false, textHome = false, textEnd = false;
+    bool textShift = false, textSelectAll = false, textCopy = false, textCut = false,
+         textPaste = false;
     // Gameplay input actions that changed this frame (names from the .fpsinput action map).
     std::vector<std::string> pressedActions;
     std::vector<std::string> releasedActions;

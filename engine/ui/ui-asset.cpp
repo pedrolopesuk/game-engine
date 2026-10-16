@@ -13,10 +13,10 @@ namespace fps::ui {
 namespace {
 
 constexpr std::string_view typeNames[widgetTypeCount] = {
-    "CanvasPanel",    "VerticalBox", "HorizontalBox", "Overlay",     "Border", "SizeBox",
-    "Spacer",         "Text",        "Image",         "Button",      "Slider", "CheckBox",
-    "ComboBox",       "ProgressBar", "ScrollBox",     "UniformGrid", "Grid",   "WrapBox",
-    "WidgetSwitcher", "Throbber",    "NamedSlot"};
+    "CanvasPanel",    "VerticalBox", "HorizontalBox", "Overlay",      "Border",         "SizeBox",
+    "Spacer",         "Text",        "Image",         "Button",       "Slider",         "CheckBox",
+    "ComboBox",       "ProgressBar", "ScrollBox",     "UniformGrid",  "Grid",           "WrapBox",
+    "WidgetSwitcher", "Throbber",    "NamedSlot",     "EditableText", "EditableTextBox"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -151,7 +151,8 @@ std::size_t maxChildren(WidgetType type) noexcept {
 
 bool isInteractive(WidgetType type) noexcept {
     return type == WidgetType::Button || type == WidgetType::Slider ||
-           type == WidgetType::CheckBox || type == WidgetType::ComboBox;
+           type == WidgetType::CheckBox || type == WidgetType::ComboBox ||
+           type == WidgetType::EditableText || type == WidgetType::EditableTextBox;
 }
 
 std::string_view visibilityName(Visibility value) noexcept {
@@ -228,6 +229,12 @@ Widget makeWidget(WidgetType type, std::string name) {
         break;
     case WidgetType::Throbber:
         widget.desiredSize = {48, 48};
+        break;
+    case WidgetType::EditableText:
+    case WidgetType::EditableTextBox:
+        widget.text = "";
+        widget.desiredSize = {220, 36};
+        widget.cornerRadius = 4;
         break;
     case WidgetType::ProgressBar:
         widget.desiredSize = {220, 16};

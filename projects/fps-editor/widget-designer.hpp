@@ -73,6 +73,10 @@ inline constexpr PaletteEntry palette[] = {
      "Shows one child at a time, by active index."},
     {fps::ui::WidgetType::NamedSlot, "Panel", "Named Slot", "One child inset by its padding."},
     {fps::ui::WidgetType::Throbber, "Common", "Throbber", "An animated ring of dots."},
+    {fps::ui::WidgetType::EditableText, "Common", "Editable Text",
+     "A single line the player types into; fires OnTextChanged and OnTextCommitted."},
+    {fps::ui::WidgetType::EditableTextBox, "Common", "Editable Text Box",
+     "An Editable Text on a background with padding."},
     {fps::ui::WidgetType::Text, "Common", "Text", "A line or paragraph of text."},
     {fps::ui::WidgetType::Image, "Common", "Image", "A texture with a tint."},
     {fps::ui::WidgetType::Button, "Common", "Button", "Clickable; holds one child (usually Text)."},
@@ -119,6 +123,9 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
         return {300, 200};
     case fps::ui::WidgetType::Throbber:
         return {48, 48};
+    case fps::ui::WidgetType::EditableText:
+    case fps::ui::WidgetType::EditableTextBox:
+        return {220, 36};
     }
     return {200, 40};
 }

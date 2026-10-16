@@ -60,7 +60,32 @@ render transform (item 8). The other items are not started (see Limits).
   child grows the last track it spans). Slot fields `row`, `column`, `row-span`, `column-span`.
   Grid content is not stretched to a larger rectangle; it stays top-left.
 - Tests: uniform cell placement, grid track sizing with a column span, asset parse.
-- Remaining in item 1: Editable Text, Rich Text.
+- Remaining in item 1: Rich Text.
+
+## Part 5: Editable Text and Editable Text Box
+
+- `ui-text-edit.*`: a pure UTF-8 model (caret, selection anchor, insert, backspace, delete,
+  cut, move with shift-extend, home/end, select all, length limit in code points). Input is
+  sanitised (malformed bytes and control characters are dropped), so IME or clipboard strings
+  cannot corrupt the text. Unit tested on 2/3/4-byte characters and invalid input.
+- `EditableText` (single line) and `EditableTextBox` (with background, corner radius and padding).
+  Both are interactive: they take focus. Authored: `text`, `max-length` (0 = unlimited), font
+  size, text colour; the box also brush, corner radius and padding.
+- Runtime: while an Editable Text is focused, typed characters, Backspace, Delete, Home, End,
+  Shift selection, Ctrl+A/C/X/V and left/right go to the field (left/right move the caret, not
+  focus). Up and down still move focus; Enter commits. Clipboard is a host hook
+  (`UiManager::setClipboard`), in-process by default.
+- Events: `<Name>.OnTextChanged` (string) on every change, `<Name>.OnTextCommitted` (string) on
+  Enter.
+- Caret and selection drawn with a blink once per second; the focus colour tints the selection.
+- Host: the editor Play viewport feeds typed characters and the editing keys from ImGui. The
+  sandbox does not yet deliver text input (the window layer exposes no text events).
+- Not in this part: click-to-place caret (a click puts the caret at the end), IME composition
+  (preedit) display, password masking, hint text, and commit on focus loss.
+- Tests: the text model; runtime typing, caret keys keeping focus, length limit, copy/cut/paste,
+  external setText.
+
+## Part 6 (Rich Text) and item 3 (styles): not started
 
 ## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber
 

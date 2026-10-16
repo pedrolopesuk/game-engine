@@ -267,6 +267,18 @@ void GameUi::update(double deltaSeconds, GameUiViewport viewport, const GameUiIn
         frame.back = input.navBack;
     }
     frame.wheel = frame.pointerValid ? input.wheel : 0;
+    if (ui->inputMode() != InputMode::GameOnly) {
+        frame.typed = input.typed;
+        frame.backspace = input.textBackspace;
+        frame.deleteKey = input.textDelete;
+        frame.home = input.textHome;
+        frame.end = input.textEnd;
+        frame.shift = input.textShift;
+        frame.selectAll = input.textSelectAll;
+        frame.copy = input.textCopy;
+        frame.cut = input.textCut;
+        frame.paste = input.textPaste;
+    }
     {
         static const bool trace = environmentFlag("FPS_ENGINE_UI_TRACE");
         if (trace && (frame.up || frame.down || frame.left || frame.right || frame.accept ||
