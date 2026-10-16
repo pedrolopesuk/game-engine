@@ -42,9 +42,10 @@ enum class WidgetType : int {
     Slider,
     CheckBox,
     ComboBox,
-    ProgressBar
+    ProgressBar,
+    ScrollBox
 };
-inline constexpr int widgetTypeCount = 14;
+inline constexpr int widgetTypeCount = 15;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -157,6 +158,14 @@ struct WidgetProps {
     bool checked = false;
     int selectedIndex = 0;
     std::vector<std::string> options;
+
+    // ---- Scroll Box: children stacked along one axis and scrolled (ADR 0063). The offset is
+    // runtime state kept per instance, not authored. The box always clips its children.
+    bool scrollVertical = true;
+    float scrollStep = 48;        // layout units per wheel notch
+    float scrollBarThickness = 6; // layout units
+    Color scrollBarColor{1, 1, 1, .35f};
+    Color scrollTrackColor{0, 0, 0, .25f};
 
     // `bind <property> <variable>` entries, stored as "property=variable".
     std::vector<std::string> bindings;
@@ -403,6 +412,23 @@ struct WidgetProps {
                     {.label = "Focus Ring", .minimum = 0, .maximum = 1, .category = "Style"});
             v.field("corner-radius", cornerRadius,
                     {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            break;
+        case WidgetType::ScrollBox:
+            v.field("vertical", scrollVertical,
+                    {.label = "Vertical",
+                     .tooltip = "Off scrolls horizontally.",
+                     .category = "Scroll"});
+            v.field("scroll-step", scrollStep,
+                    {.label = "Wheel Step", .minimum = 1, .maximum = 4096, .category = "Scroll"});
+            v.field("scrollbar-thickness", scrollBarThickness,
+                    {.label = "Scrollbar Thickness",
+                     .minimum = 0,
+                     .maximum = 64,
+                     .category = "Scroll"});
+            v.field("scrollbar-color", scrollBarColor,
+                    {.label = "Scrollbar Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            v.field("scrollbar-track-color", scrollTrackColor,
+                    {.label = "Track Color", .minimum = 0, .maximum = 1, .category = "Style"});
             break;
         case WidgetType::ProgressBar:
             v.field("value", value,

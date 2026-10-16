@@ -9855,6 +9855,7 @@ int main() {
                     uiInput.pointerX = io.MousePos.x * scale;
                     uiInput.pointerY = io.MousePos.y * scale;
                     uiInput.pointerDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                    uiInput.wheel = io.MouseWheel;
                     const auto navPressed = [&](const char *name) {
                         return inputManager.action("ui", name).pressed;
                     };

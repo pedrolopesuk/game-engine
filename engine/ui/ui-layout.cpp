@@ -68,6 +68,19 @@ struct Measurer {
                 size.y = std::max(size.y, s.y);
             }
             break;
+        case WidgetType::ScrollBox:
+            // Content size: the scroll axis adds up, the other takes the largest child.
+            for (const int child : node.children) {
+                const auto s = childSize(child);
+                if (p.scrollVertical) {
+                    size.x = std::max(size.x, s.x);
+                    size.y += s.y;
+                } else {
+                    size.x += s.x;
+                    size.y = std::max(size.y, s.y);
+                }
+            }
+            break;
         case WidgetType::Overlay:
             for (const int child : node.children) {
                 const auto s = childSize(child);
@@ -313,6 +326,32 @@ struct Measurer {
                 arrange(child, inside(content, tree.nodes[static_cast<std::size_t>(child)]));
             break;
         }
+        case WidgetType::ScrollBox: {
+            // Children are laid out at their content size, filling the box across. The offset is
+            // clamped to the content, and the result is stored back for the runtime.
+            const bool vertical = p.scrollVertical;
+            const float viewport = vertical ? rect.h : rect.w;
+            float extent = 0;
+            for (const int child : node.children) {
+                const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+                if (c.shown)
+                    extent += vertical ? c.desired.y : c.desired.x;
+            }
+            node.scrollExtent = extent;
+            node.scrollOffset =
+                std::clamp(node.scrollOffset, 0.0f, std::max(0.0f, extent - viewport));
+            float cursor = (vertical ? rect.y : rect.x) - node.scrollOffset;
+            for (const int child : node.children) {
+                const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+                const float length = vertical ? c.desired.y : c.desired.x;
+                const Rect childRect = vertical ? Rect{rect.x, cursor, rect.w, length}
+                                                : Rect{cursor, rect.y, length, rect.h};
+                if (c.shown)
+                    cursor += length;
+                arrange(child, childRect);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -366,6 +405,8 @@ void buildRecursive(LayoutTree &tree, const Widget &widget, int parent) {
     const int index = static_cast<int>(tree.nodes.size());
     LayoutNode node;
     node.props = widget;
+    if (widget.type == WidgetType::ScrollBox)
+        node.props.clipToBounds = true; // a scroll box always clips its content
     node.parent = parent;
     node.displayText = widget.text;
     tree.nodes.push_back(std::move(node));

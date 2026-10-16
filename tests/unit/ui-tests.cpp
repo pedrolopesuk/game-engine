@@ -852,6 +852,67 @@ void clippingTests() {
             "a triangle outside the rectangle is removed");
 }
 
+// Scroll Box (ADR 0063): content stacks along the scroll axis at its offset, the offset clamps to
+// the content, children outside the box cannot be hit, and the asset round-trips.
+void scrollBoxTests() {
+    const auto services = fakeServices();
+    const auto makeList = [](bool vertical) {
+        auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+        auto box = canvasChild(WidgetType::ScrollBox, "List", {0, 0, 0, 0}, {0, 0, 200, 100});
+        box.scrollVertical = vertical;
+        for (int i = 0; i < 5; ++i) {
+            auto item = makeWidget(WidgetType::Image, "Item" + std::to_string(i));
+            item.desiredSize = {50, 40};
+            box.children.push_back(item);
+        }
+        root.children.push_back(box);
+        return root;
+    };
+
+    auto root = makeList(true);
+    auto tree = buildTree(root);
+    const int list = tree.find("List");
+    const int first = tree.find("Item0"), third = tree.find("Item2");
+    computeLayout(tree, {1000, 800}, services);
+    require(tree.nodes[list].scrollExtent == 200, "content length is the sum of the children");
+    require(near(tree.nodes[first].rect.y, 0) && near(tree.nodes[third].rect.y, 80),
+            "children stack along the axis at offset 0");
+    require(near(tree.nodes[first].rect.w, 200), "children fill the box across");
+
+    tree.nodes[list].scrollOffset = 30;
+    computeLayout(tree, {1000, 800}, services);
+    require(near(tree.nodes[first].rect.y, -30) && near(tree.nodes[list].scrollOffset, 30),
+            "offset moves the content");
+    require(hitTest(tree, 10, 5) == first, "the visible part of a scrolled child is hit");
+    require(hitTest(tree, 10, -5) == -1, "scrolled-out content is not hit");
+
+    tree.nodes[list].scrollOffset = 500;
+    computeLayout(tree, {1000, 800}, services);
+    require(near(tree.nodes[list].scrollOffset, 100) && near(tree.nodes[first].rect.y, -100),
+            "offset clamps to the content end");
+    tree.nodes[list].scrollOffset = -40;
+    computeLayout(tree, {1000, 800}, services);
+    require(near(tree.nodes[list].scrollOffset, 0), "offset clamps at the top");
+
+    auto horizontal = makeList(false);
+    auto htree = buildTree(horizontal);
+    htree.nodes[htree.find("List")].scrollOffset = 30;
+    computeLayout(htree, {1000, 800}, services);
+    require(near(htree.nodes[htree.find("Item0")].rect.x, -30) &&
+                near(htree.nodes[htree.find("Item0")].rect.h, 100),
+            "a horizontal box scrolls along x");
+
+    // A scroll box always clips its content, so children outside it are not hit.
+    require(tree.nodes[list].props.clipToBounds, "a scroll box clips its children");
+
+    // Asset round-trip with the authored fields.
+    const auto parsed = parseUi("fps-ui 3\nwidget ScrollBox\nname \"List\"\nvertical 0\n"
+                                "scroll-step 30\nendwidget\n");
+    require(parsed.root.type == WidgetType::ScrollBox && !parsed.root.scrollVertical &&
+                near(parsed.root.scrollStep, 30),
+            "scroll box fields parse");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1090,6 +1151,7 @@ int main(int argc, char **argv) {
         std::cerr << "hit ok\n";
         renderTransformTests();
         clippingTests();
+        scrollBoxTests();
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";
         runtimeTests();

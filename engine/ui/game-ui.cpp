@@ -266,6 +266,7 @@ void GameUi::update(double deltaSeconds, GameUiViewport viewport, const GameUiIn
         frame.accept = input.navAccept;
         frame.back = input.navBack;
     }
+    frame.wheel = frame.pointerValid ? input.wheel : 0;
     {
         static const bool trace = environmentFlag("FPS_ENGINE_UI_TRACE");
         if (trace && (frame.up || frame.down || frame.left || frame.right || frame.accept ||

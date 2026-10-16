@@ -193,6 +193,50 @@ LayoutNode *nodeNamed(UiManager::Instance *instance, const std::string &widget) 
     const int index = instance->tree.find(widget);
     return index < 0 ? nullptr : &instance->tree.nodes[static_cast<std::size_t>(index)];
 }
+
+// Scroll Box offsets live in the instance (by name) so they survive relayout; the layout clamps
+// them and the clamped value is stored back every frame.
+void applyScrollOffsets(UiManager::Instance &instance) {
+    for (auto &node : instance.tree.nodes)
+        if (node.props.type == WidgetType::ScrollBox) {
+            const auto it = instance.scrollOffsets.find(node.props.name);
+            node.scrollOffset = it == instance.scrollOffsets.end() ? 0 : it->second;
+        }
+}
+
+void storeScrollOffsets(UiManager::Instance &instance) {
+    for (const auto &node : instance.tree.nodes)
+        if (node.props.type == WidgetType::ScrollBox)
+            instance.scrollOffsets[node.props.name] = node.scrollOffset;
+}
+
+// Moves the nearest Scroll Box ancestor of `node` just far enough to show it (focus navigation).
+void scrollIntoView(UiManager::Instance &instance, int node) {
+    const auto &nodes = instance.tree.nodes;
+    int child = node;
+    for (int parent = nodes[static_cast<std::size_t>(child)].parent; parent >= 0;
+         child = parent, parent = nodes[static_cast<std::size_t>(child)].parent) {
+        const auto &box = nodes[static_cast<std::size_t>(parent)];
+        if (box.props.type != WidgetType::ScrollBox)
+            continue;
+        const Rect &item = nodes[static_cast<std::size_t>(child)].rect;
+        float delta = 0;
+        if (box.props.scrollVertical) {
+            if (item.y < box.rect.y)
+                delta = item.y - box.rect.y;
+            else if (item.bottom() > box.rect.bottom())
+                delta = item.bottom() - box.rect.bottom();
+        } else {
+            if (item.x < box.rect.x)
+                delta = item.x - box.rect.x;
+            else if (item.right() > box.rect.right())
+                delta = item.right() - box.rect.right();
+        }
+        if (delta != 0)
+            instance.scrollOffsets[box.props.name] = box.scrollOffset + delta;
+        return;
+    }
+}
 } // namespace
 
 bool UiManager::setText(const std::string &handle, const std::string &widget,
@@ -540,6 +584,29 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
         lastPointerY = input.pointerY;
     }
 
+    // ---- Mouse wheel scrolls the Scroll Box under the pointer (the topmost widget decides) ----
+    if (input.wheel != 0 && input.pointerValid) {
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            auto *instance = find(*it);
+            if (!instance || !instance->inViewport)
+                continue;
+            const int hit = pickWidget(instance->tree, input.pointerX / instance->scale,
+                                       input.pointerY / instance->scale);
+            if (hit < 0)
+                continue;
+            for (int n = hit; n >= 0;
+                 n = instance->tree.nodes[static_cast<std::size_t>(n)].parent) {
+                const auto &box = instance->tree.nodes[static_cast<std::size_t>(n)];
+                if (box.props.type == WidgetType::ScrollBox) {
+                    instance->scrollOffsets[box.props.name] =
+                        box.scrollOffset - input.wheel * box.props.scrollStep;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
     // ---- Pointer target ----
     std::string targetHandle;
     int targetNode = -1;
@@ -703,6 +770,8 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
             selectOption(*focused, focusNode, p.selectedIndex + (direction == 3 ? 1 : -1));
         } else {
             focusNode = navigate(focused->tree, focusNode, direction);
+            if (focusNode >= 0)
+                scrollIntoView(*focused, focusNode);
         }
     }
     if (input.accept)
@@ -756,7 +825,9 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
             return {static_cast<float>(entry.width), static_cast<float>(entry.height)};
         };
         instance->layoutViewport = {viewportPixels.x / scale, viewportPixels.y / scale};
+        applyScrollOffsets(*instance);
         computeLayout(instance->tree, instance->layoutViewport, services);
+        storeScrollOffsets(*instance);
     }
     if (!design)
         processInput(viewportPixels, input);

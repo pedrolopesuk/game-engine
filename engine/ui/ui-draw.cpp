@@ -335,6 +335,27 @@ void drawNode(Frame &f, int index, float opacity) {
     const bool isFocus = f.focusVisible && f.focus == index;
     const float dim = p.enabled ? 1.0f : .45f;
     switch (p.type) {
+    case WidgetType::ScrollBox: {
+        // Scrollbar along the scroll axis, shown only when the content overflows.
+        const bool vertical = p.scrollVertical;
+        const float viewport = vertical ? node.rect.h : node.rect.w;
+        const float maxOffset = node.scrollExtent - viewport;
+        const float thickness = p.scrollBarThickness * s;
+        if (maxOffset > 0 && thickness > 0) {
+            const float length = vertical ? r.h : r.w;
+            const Rect track = vertical ? Rect{r.right() - thickness, r.y, thickness, r.h}
+                                        : Rect{r.x, r.bottom() - thickness, r.w, thickness};
+            const float thumbLength =
+                std::clamp(length * viewport / node.scrollExtent, std::min(length, 24 * s), length);
+            const float position =
+                (length - thumbLength) * std::clamp(node.scrollOffset / maxOffset, 0.0f, 1.0f);
+            const Rect thumb = vertical ? Rect{track.x, track.y + position, thickness, thumbLength}
+                                        : Rect{track.x + position, track.y, thumbLength, thickness};
+            painter.fillRounded(track, thickness * .5f, tint(p.scrollTrackColor, opacity));
+            painter.fillRounded(thumb, thickness * .5f, tint(p.scrollBarColor, opacity));
+        }
+        break;
+    }
     case WidgetType::Border:
         painter.fillRounded(r, p.cornerRadius * s, tint(p.brushColor, opacity));
         if (p.outlineThickness > 0)

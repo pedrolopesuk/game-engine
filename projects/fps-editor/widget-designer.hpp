@@ -62,6 +62,8 @@ inline constexpr PaletteEntry palette[] = {
      "One child with a background, outline and padding."},
     {fps::ui::WidgetType::SizeBox, "Panel", "Size Box", "One child with a forced or limited size."},
     {fps::ui::WidgetType::Spacer, "Panel", "Spacer", "Empty space of a fixed size."},
+    {fps::ui::WidgetType::ScrollBox, "Panel", "Scroll Box",
+     "Scrolls its children along one axis; wheel or focus moves it."},
     {fps::ui::WidgetType::Text, "Common", "Text", "A line or paragraph of text."},
     {fps::ui::WidgetType::Image, "Common", "Image", "A texture with a tint."},
     {fps::ui::WidgetType::Button, "Common", "Button", "Clickable; holds one child (usually Text)."},
@@ -97,6 +99,8 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
         return {96, 96};
     case fps::ui::WidgetType::Spacer:
         return {32, 32};
+    case fps::ui::WidgetType::ScrollBox:
+        return {300, 200};
     }
     return {200, 40};
 }

@@ -8,8 +8,10 @@
 - `.fpsui` version 3 with identity migrations from v1 and v2. Tests in `tests/unit/ui-tests.cpp`.
 - Gates: Debug 56/56, Release 56/56, format check and `git diff --check` pass. Release
   `--gpu-tests` not run. Status: Proposed - needs human review.
-- Not started: Scroll Box, grids, Wrap Box, editable text, rich text, switcher, throbber, named
-  slot, styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
+- Scroll Box (item 1, first widget): offset clamp, wheel (editor Play), focus scrolling, scrollbar
+  drawing, clipping. Debug 56/56, Release 56/56, format pass.
+- Not started: Grid/Uniform Grid, Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber,
+  Named Slot, styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
 
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 

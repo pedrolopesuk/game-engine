@@ -13,9 +13,9 @@ namespace fps::ui {
 namespace {
 
 constexpr std::string_view typeNames[widgetTypeCount] = {
-    "CanvasPanel", "VerticalBox", "HorizontalBox", "Overlay",    "Border",
-    "SizeBox",     "Spacer",      "Text",          "Image",      "Button",
-    "Slider",      "CheckBox",    "ComboBox",      "ProgressBar"};
+    "CanvasPanel", "VerticalBox", "HorizontalBox", "Overlay",     "Border",
+    "SizeBox",     "Spacer",      "Text",          "Image",       "Button",
+    "Slider",      "CheckBox",    "ComboBox",      "ProgressBar", "ScrollBox"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -133,7 +133,8 @@ std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept {
 
 bool isPanel(WidgetType type) noexcept {
     return type == WidgetType::CanvasPanel || type == WidgetType::VerticalBox ||
-           type == WidgetType::HorizontalBox || type == WidgetType::Overlay;
+           type == WidgetType::HorizontalBox || type == WidgetType::Overlay ||
+           type == WidgetType::ScrollBox;
 }
 
 std::size_t maxChildren(WidgetType type) noexcept {
@@ -210,6 +211,9 @@ Widget makeWidget(WidgetType type, std::string name) {
     case WidgetType::ComboBox:
         widget.desiredSize = {200, 38};
         widget.cornerRadius = 6;
+        break;
+    case WidgetType::ScrollBox:
+        widget.desiredSize = {300, 200};
         break;
     case WidgetType::ProgressBar:
         widget.desiredSize = {220, 16};

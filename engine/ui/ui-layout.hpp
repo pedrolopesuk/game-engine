@@ -83,6 +83,10 @@ struct LayoutNode {
     Vec2 desired;
     Rect rect;         // arranged rectangle in layout units, absolute within the viewport
     bool shown = true; // not Collapsed (itself or through an ancestor)
+    // Scroll Box: `scrollOffset` is the input (set by the runtime) and the clamped result after
+    // arrange; `scrollExtent` is the content length along the box's axis.
+    float scrollOffset = 0;
+    float scrollExtent = 0;
     // Render transform composed with the ancestors' (absolute, layout units). Hit testing maps
     // the point through `worldInverse`; drawing applies `world`.
     RenderTransform world;

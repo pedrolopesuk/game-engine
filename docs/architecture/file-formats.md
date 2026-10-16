@@ -39,7 +39,7 @@ asset type here has its own extension. Format details and migrations live in the
 `fps-ui 3`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
 1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
 parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
-Image Button Slider CheckBox ComboBox ProgressBar`. Inside a block each line is `key value`
+Image Button Slider CheckBox ComboBox ProgressBar ScrollBox`. Inside a block each line is `key value`
 (numbers, `0`/`1` bools, quoted strings, enum names, space-separated vectors); only fields that
 differ from the type's defaults are written, `name "<Unique_Name>"` always. Repeated keys: `option
 "<text>"` (Combo Box) and `bind "<property>=<Variable>"` (properties: `visibility percent value
@@ -51,7 +51,8 @@ in its parent. Version 3 adds, to every widget, `clip-to-bounds` (0/1: children 
 rectangle when drawn and hit tested) and the render transform: `render-translation <x> <y>`
 (layout units), `render-scale <x> <y>` (default 1 1), `render-shear <x> <y>` (default 0 0),
 `render-angle <degrees>` (clockwise), `render-pivot <x> <y>` (0..1 of the rectangle, default 0.5
-0.5). Migrations: v1 and v2 files load unchanged (every new field defaults to off or identity)
+0.5). Scroll Box adds `vertical 0|1`, `scroll-step`, `scrollbar-thickness`, `scrollbar-color` and
+`scrollbar-track-color`; its scroll offset is runtime state and is not written. Migrations: v1 and v2 files load unchanged (every new field defaults to off or identity)
 and are written as v3 on the next save. `project.fpssettings` (still version 1, additive) gains `default-font` (`.ttf`) and
 `game-mode-graph` (`.fpsgraph`). `.fpsgraph` **v2** adds, per node line, an argument list
 (`lit <type> "<value>"`, `var "<name>"`, `event <index>`) and a result variable name (v1 files get

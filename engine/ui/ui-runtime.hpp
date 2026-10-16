@@ -39,6 +39,8 @@ struct UiInputFrame {
     bool right = false;
     bool accept = false;
     bool back = false;
+    // Mouse wheel notches this frame, positive = away from the user (scrolls content up).
+    float wheel = 0;
 };
 
 struct UiVertex {

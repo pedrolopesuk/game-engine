@@ -23,6 +23,8 @@ struct UiManager::Instance {
     bool inViewport = false;
     int zOrder = 0;
     std::uint64_t stamp = 0;
+    // Scroll Box offsets by widget name (runtime state, not authored; ADR 0063).
+    std::map<std::string, float> scrollOffsets;
 };
 
 // Clips a polygon (a triangle in the geometry canvas) to an axis-aligned rectangle in pixels,

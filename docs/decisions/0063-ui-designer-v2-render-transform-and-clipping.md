@@ -33,6 +33,24 @@ render transform (item 8). The other items are not started (see Limits).
   field defaults to identity or off). The writer keeps writing only fields that differ from
   defaults.
 
+## Part 2: Scroll Box (item 1, first widget)
+
+- New widget `ScrollBox` (type 14, appended so existing values hold). Children stack along one
+  axis (`scroll-vertical` 1 by default, 0 = horizontal), fill the box across, and are clipped to
+  it. The box's measured size is the sum of its children along the axis and the largest across.
+- Authored: `scroll-step` (layout units per wheel notch, 48), `scrollbar-thickness`,
+  `scrollbar-color`, `scrollbar-track-color`. The offset is runtime state keyed by widget name
+  (`UiManager::Instance::scrollOffsets`), applied before layout and stored back clamped each frame.
+- Input: mouse wheel over the box (`UiInputFrame::wheel`, `GameUiInput::wheel`; the editor Play
+  viewport feeds it from ImGui). Focus navigation scrolls the nearest Scroll Box just enough to
+  show the focused widget.
+- Draw: a track and thumb along the scroll axis, shown only when the content overflows.
+- Tests: content stacking, offset clamp at both ends, scrolled-out content not hit, horizontal
+  axis, forced clipping, asset parse.
+- Not in this part: scrollbar thumb dragging, gamepad stick scrolling (focus scrolling covers
+  d-pad), the sandbox wheel (the sandbox input router does not expose wheel yet), runtime tests of
+  wheel and focus scrolling (only the layout is unit tested).
+
 ## Consequences
 
 - Scroll Box (item 1) can build on `clipToBounds` and the transforms.
