@@ -1,5 +1,6 @@
 #include "engine/core/timing.hpp"
 #include "engine/gameplay/gameplay-framework.hpp"
+#include "engine/gameplay/match-flow.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -307,6 +308,35 @@ int main(int argc, char **argv) {
             fps::scene::loadGameObjectBlueprint(resources, "gameobjects/fps-character.fpsobj");
         require(pawn.components.size() == 4,
                 "Pawn Blueprint should provide Character, Camera and Movement components");
+        // Ship templates (ADR 0065): data-only modes that load, validate and run a match.
+        struct Template {
+            const char *path;
+            std::size_t teams;
+            fps::scene::MatchWinCondition win;
+            int rounds;
+        };
+        for (const auto &shipped : {Template{"game-modes/deathmatch.fpsgamemode", 0,
+                                             fps::scene::MatchWinCondition::MostScore, 1},
+                                    Template{"game-modes/team-deathmatch.fpsgamemode", 2,
+                                             fps::scene::MatchWinCondition::MostScore, 1},
+                                    Template{"game-modes/elimination.fpsgamemode", 2,
+                                             fps::scene::MatchWinCondition::LastTeamStanding, 5}}) {
+            const auto asset = fps::gameplay::loadGameMode(resources, shipped.path);
+            require(asset.teams.size() == shipped.teams && asset.winCondition == shipped.win &&
+                        asset.roundCount == shipped.rounds && fps::scene::validate(asset).empty(),
+                    "every shipped game-mode template should load with its authored rules");
+            const fps::gameplay::GameMode templateMode(asset);
+            fps::gameplay::GameState templateState;
+            templateMode.initializeState(templateState);
+            for (std::uint64_t player = 1; player <= 4; ++player)
+                (void)templateMode.addPlayer(templateState, player);
+            fps::gameplay::MatchFlow templateFlow(templateMode);
+            templateFlow.start(templateState);
+            require(templateState.phase == fps::gameplay::MatchPhase::Warmup ||
+                        templateState.phase == fps::gameplay::MatchPhase::InProgress,
+                    "a shipped template should enter its match flow");
+        }
+
         std::cout << "gameplay framework assets, possession, PlayerStart spawning and both "
                      "movement modes passed\n";
         return 0;

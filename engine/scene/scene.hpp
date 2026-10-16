@@ -50,6 +50,8 @@ struct Entity {
     std::optional<AudioEmitterComponent> audio;
     std::optional<PostProcessVolumeComponent> postProcessVolume;
     bool playerStart = false; // spawn marker created by the level editor
+    // Team tag for a PlayerStart (ADR 0065): -1 = any team, otherwise a GameMode team index.
+    int playerStartTeam = -1;
 };
 
 // Level-wide physics (ADR 0039). gravity is vertical acceleration in m/s^2 (-100..100);
@@ -120,7 +122,7 @@ class Scene {
     // v20 (ADR 0057) adds optional `world-game-mode` and one `player-start` record per entity.
     // v21 (ADR 0058) adds a per-entity post-process-volume record and migrates legacy world-post
     // settings into an Unbound volume. Anti-aliasing migrates to project settings.
-    static constexpr std::uint32_t formatVersion = 21;
+    static constexpr std::uint32_t formatVersion = 22;
 
     // Concrete startup arena (floor, objects, walls and targets) as editable entities.
     static Scene defaultArena();

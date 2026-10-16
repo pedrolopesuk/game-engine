@@ -5,6 +5,8 @@
 #include "engine/core/log.hpp"
 #include "engine/gameplay/gameplay-content.hpp"
 #include "engine/gameplay/gameplay-framework.hpp"
+#include "engine/gameplay/match-flow.hpp"
+#include "engine/gameplay/match-hud.hpp"
 #include "engine/input/input-manager.hpp"
 #include "engine/navigation/navigation-system.hpp"
 #include "engine/physics/body-sync.hpp"
@@ -21,7 +23,7 @@
 #include "engine/scene/scene.hpp"
 #include "engine/script/script.hpp"
 #include "engine/ui/game-ui.hpp"
-#include "gameplay/fps/bot.hpp"
+#include "gameplay/fps/bot-squad.hpp"
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
@@ -3112,9 +3114,16 @@ int main() {
         fps::audio::SoundCuePlayer cuePlayer;
         std::shared_ptr<const fps::gameplay::GameplayContent> playContent;
         fps::editor::ResolvedInstanceCache resolvedInstanceCache;
-        std::unique_ptr<fps::gameplay::Bot> bot;
+        std::unique_ptr<fps::gameplay::BotSquad> bot; // every AI opponent in Play (ADR 0065)
         std::unique_ptr<fps::navigation::NavigationSystem> runtimeNavigation;
         std::uint64_t botEntityId = 0;
+        // Match rules in Play (ADR 0065): flow, presenter/kill feed, queued events and the
+        // bookkeeping that attributes player deaths.
+        std::unique_ptr<fps::gameplay::MatchFlow> playMatchFlow;
+        fps::gameplay::MatchPresenter playPresenter;
+        std::vector<fps::gameplay::MatchEvent> matchEventQueue;
+        bool playAliveLastFrame = true;
+        std::uint64_t playKiller = 0;
         std::array<std::array<float, 4>, 3> targetTints{};
         float hitMarker = 0;
         std::string status = "Ready";
@@ -4122,6 +4131,9 @@ int main() {
                 playRespawnsUsed = 0;
                 playDefeatedSeconds = 0;
                 playDefeated = false;
+                playMatchFlow.reset();
+                playPresenter.clearFeed();
+                matchEventQueue.clear();
                 playGameState = {};
                 playPawnCamera = {};
                 playPawnCharacter = {};
@@ -4549,6 +4561,7 @@ int main() {
                     fps::scene::CharacterComponent candidatePawnCharacter;
                     fps::scene::CharacterAsset candidatePawnCharacterAsset;
                     std::uint64_t candidatePawnId = 0;
+                    fps::gameplay::GameState candidateGameState;
                     const auto modePath = candidateScene.world().gameModeOverride.empty()
                                               ? candidateContent->settings().defaultGameMode
                                               : candidateScene.world().gameModeOverride;
@@ -4562,8 +4575,13 @@ int main() {
                                       std::make_unique<fps::gameplay::AIController>())
                                 : std::unique_ptr<fps::gameplay::Controller>(
                                       std::make_unique<fps::gameplay::PlayerController>());
+                        candidateMode->initializeState(candidateGameState);
+                        (void)candidateMode->addPlayer(candidateGameState,
+                                                       candidateController->controllerId());
                         const auto spawned = candidateMode->spawnDefaultPawn(
-                            candidateScene, renderer.resourceManager(), *candidateController);
+                            candidateScene, renderer.resourceManager(), *candidateController,
+                            fps::gameplay::spawnTeamOf(candidateGameState,
+                                                       candidateController->controllerId()));
                         if (const auto weaponComponent = std::find_if(
                                 spawned.composition.components.begin(),
                                 spawned.composition.components.end(),
@@ -4661,6 +4679,43 @@ int main() {
                         {static_cast<std::uint32_t>(candidateContent->settings().maxShadowedLights),
                          static_cast<std::uint32_t>(candidateContent->settings().shadowResolution),
                          static_cast<std::uint32_t>(candidateContent->settings().shadowLayers)});
+                    // Match bots (ADR 0065): every slot is a copy of the scene bot with its own
+                    // team and team-tagged spawn. Without bot slots the scene bot is the single
+                    // member.
+                    std::vector<fps::gameplay::BotSquadMember> candidateSquadMembers;
+                    if (candidateBotId != 0 && candidateMode &&
+                        candidateMode->asset().botSlots > 0) {
+                        const auto templateBot = *candidateScene.find(candidateBotId);
+                        const auto blueprint = templateBot.gameObject->blueprintResource;
+                        std::uint32_t nextTarget = 0;
+                        for (const auto &entity : candidateScene.entities())
+                            nextTarget = std::max(nextTarget, entity.collider.target);
+                        candidateScene.destroy(candidateBotId);
+                        for (int slot = 0; slot < candidateMode->asset().botSlots; ++slot) {
+                            const auto botPlayer = 100 + static_cast<std::uint64_t>(slot);
+                            (void)candidateMode->addPlayer(candidateGameState, botPlayer);
+                            const int team =
+                                fps::gameplay::spawnTeamOf(candidateGameState, botPlayer);
+                            fps::core::Vec3 spawnAt = templateBot.transform.position;
+                            if (const auto marker =
+                                    fps::gameplay::selectPlayerStart(candidateScene, team))
+                                spawnAt = candidateScene.worldTransform(*marker).position;
+                            fps::scene::Transform transform = templateBot.transform;
+                            transform.position = spawnAt;
+                            ++nextTarget;
+                            const auto id = candidateScene.create("Bot " + std::to_string(slot + 1),
+                                                                  transform, false, {1, 1, 1, 1}, 1,
+                                                                  nextTarget, templateBot.collider);
+                            candidateScene.setGameObjectInstance(id, blueprint);
+                            candidateSquadMembers.push_back(
+                                {botPlayer, id, nextTarget, spawnAt, team});
+                        }
+                    } else if (candidateBotId != 0) {
+                        candidateSquadMembers.push_back(
+                            {fps::gameplay::AIController().controllerId(), candidateBotId,
+                             candidateScene.find(candidateBotId)->collider.target,
+                             candidateScene.worldTransform(candidateBotId).position, -1});
+                    }
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
                         candidateScene.world().physics, candidateContent);
@@ -4675,17 +4730,13 @@ int main() {
                         if (!loadout.empty())
                             candidatePlayer->setWeaponLoadout(std::move(loadout));
                     }
-                    std::unique_ptr<fps::gameplay::Bot> candidateBot;
+                    std::unique_ptr<fps::gameplay::BotSquad> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
                     if (candidateBotId != 0) {
                         const auto baked =
                             fps::navigation::NavigationSystem::bake(candidateScene.worldEntities());
                         candidateNavigation =
                             std::make_unique<fps::navigation::NavigationSystem>(baked);
-                        auto botEntities = candidateScene.worldEntities();
-                        const auto spawn = candidateScene.worldTransform(candidateBotId).position;
-                        std::erase_if(botEntities,
-                                      [&](const auto &item) { return item.id == candidateBotId; });
                         const auto botWeapon = fps::scene::loadWeaponComponent(
                             renderer.resourceManager(), "gameobjects/starter-bot.fpsobj");
                         // Same source as the packaged game: the project's bot tuning data table.
@@ -4714,9 +4765,12 @@ int main() {
                         auto botBlackboard =
                             fps::ai::parseBlackboard(blackboardSource.data->contents);
                         auto botTree = fps::ai::parseBehaviorTree(treeSource.data->contents);
-                        candidateBot = std::make_unique<fps::gameplay::Bot>(
-                            botEntities, *candidateNavigation, spawn, botConfig, botWeapon,
-                            std::move(botTree), std::move(botBlackboard), botBehaviorTreePath);
+                        candidateBot = std::make_unique<fps::gameplay::BotSquad>(
+                            candidateScene.worldEntities(), *candidateNavigation,
+                            fps::gameplay::BotSquadSettings{
+                                botConfig, botWeapon, std::move(botTree), std::move(botBlackboard),
+                                botBehaviorTreePath},
+                            candidateSquadMembers);
                     }
                     auto initialFrame =
                         candidatePlayer->advance(inputManager.buildInputState("gameplay"), 0);
@@ -4753,7 +4807,18 @@ int main() {
                     playRespawnsUsed = 0;
                     playDefeatedSeconds = 0;
                     playDefeated = false;
-                    playGameState = {};
+                    playGameState = std::move(candidateGameState);
+                    playMatchFlow.reset();
+                    playPresenter.clearFeed();
+                    matchEventQueue.clear();
+                    playAliveLastFrame = true;
+                    playKiller = 0;
+                    if (playGameMode) {
+                        playMatchFlow = std::make_unique<fps::gameplay::MatchFlow>(*playGameMode);
+                        const auto started = playMatchFlow->start(playGameState);
+                        matchEventQueue.insert(matchEventQueue.end(), started.begin(),
+                                               started.end());
+                    }
                     playScriptContext = std::make_shared<fps::gameplay::GameplayScriptContext>();
                     playScriptContext->world = &runtimeScene;
                     playScriptContext->resources = &renderer.resourceManager();
@@ -4773,10 +4838,15 @@ int main() {
                         const auto defeated = playPawnId;
                         const auto spawned = playGameMode->respawn(
                             runtimeScene, renderer.resourceManager(), *playController, defeated,
-                            playRespawnsUsed, playDefeatedSeconds);
+                            playRespawnsUsed, playDefeatedSeconds,
+                            fps::gameplay::spawnTeamOf(playGameState,
+                                                       playController->controllerId()));
                         if (!spawned)
                             return false;
                         ++playRespawnsUsed;
+                        if (playMatchFlow)
+                            playMatchFlow->playerSpawned(playGameState,
+                                                         playController->controllerId());
                         playDefeatedSeconds = 0;
                         playPawnId = spawned->entity;
                         playTuning.spawn = spawned->position;
@@ -7793,6 +7863,22 @@ int main() {
                             ImGui::PopStyleColor();
                         }
                     }
+                    if (!multi && entity->playerStart &&
+                        (!inspectorFilter.IsActive() || inspectorFilter.PassFilter("Spawn") ||
+                         inspectorFilter.PassFilter("Team"))) {
+                        // Team tag for spawn selection (ADR 0065): index into the Game Mode teams.
+                        fieldLabel("Spawn Team");
+                        int teamChoice = entity->playerStartTeam + 1;
+                        if (ImGui::Combo("##player-start-team", &teamChoice,
+                                         "Any team\0Team 1\0Team 2\0Team 3\0Team 4\0Team 5\0"
+                                         "Team 6\0Team 7\0Team 8\0")) {
+                            entity->playerStartTeam = teamChoice - 1;
+                            inspectorChanged = true;
+                        }
+                        ImGui::SetItemTooltip(
+                            "Team 1 is the Game Mode's first team. The marker is preferred by that "
+                            "team; Any team markers serve every team.");
+                    }
                     if ((!inspectorFilter.IsActive() || inspectorFilter.PassFilter("Advanced") ||
                          inspectorFilter.PassFilter("Id") || inspectorFilter.PassFilter("Solid")) &&
                         ui::section("Advanced", false)) {
@@ -9630,14 +9716,54 @@ int main() {
                 fps::gameplay::PlayerFrame frame;
                 frame = player->advance(playInput, deltaSeconds);
                 playGameState.elapsedSeconds += deltaSeconds;
+                bool waveDue = false;
+                if (playMatchFlow) {
+                    const auto advanced = playMatchFlow->advance(playGameState, deltaSeconds);
+                    const auto team = fps::gameplay::spawnTeamOf(
+                        playGameState, playController ? playController->controllerId() : 0);
+                    waveDue = std::any_of(advanced.begin(), advanced.end(), [&](const auto &event) {
+                        return event.kind == fps::gameplay::MatchEventKind::WaveRespawn &&
+                               (event.team < 0 || event.team == team);
+                    });
+                    matchEventQueue.insert(matchEventQueue.end(), advanced.begin(), advanced.end());
+                    const bool newRound =
+                        playGameState.round > 1 &&
+                        std::any_of(advanced.begin(), advanced.end(), [](const auto &event) {
+                            return event.kind == fps::gameplay::MatchEventKind::PhaseChanged &&
+                                   event.phase == fps::gameplay::MatchPhase::InProgress;
+                        });
+                    if (newRound && bot && playController) {
+                        bot->reset();
+                        player = std::make_unique<fps::gameplay::Player>(
+                            runtimeScene.worldEntities(), playTuning, weapon,
+                            runtimeScene.world().physics, playContent);
+                        frame.alive = true;
+                        playAliveLastFrame = true;
+                        playKiller = 0;
+                        playMatchFlow->playerSpawned(playGameState, playController->controllerId());
+                    }
+                }
                 if (frame.alive)
                     playDefeatedSeconds = 0;
                 else
                     playDefeatedSeconds += deltaSeconds;
+                if (playAliveLastFrame && !frame.alive && playMatchFlow && playController) {
+                    // Bot damage names the bot; a fall out of the arena has no killer.
+                    const auto killer = playKiller;
+                    playKiller = 0;
+                    const auto killed =
+                        playMatchFlow->kill(playGameState, killer, playController->controllerId());
+                    matchEventQueue.insert(matchEventQueue.end(), killed.begin(), killed.end());
+                }
+                playAliveLastFrame = frame.alive;
                 playDefeated = !frame.alive;
+                const bool respawnDue =
+                    playGameMode &&
+                    (playGameMode->asset().respawnMode == fps::scene::RespawnMode::Wave
+                         ? waveDue
+                         : playDefeatedSeconds >= playGameMode->asset().respawnDelay);
                 if (playDefeated && playGameMode && playGameMode->asset().respawnEnabled &&
-                    playDefeatedSeconds >= playGameMode->asset().respawnDelay &&
-                    playScriptContext && playScriptContext->respawn)
+                    respawnDue && playScriptContext && playScriptContext->respawn)
                     (void)playScriptContext->respawn();
                 if (playGameMode && playPawnCamera.mode != fps::scene::CameraMode::FirstPerson) {
                     auto target = frame.state.feet;
@@ -9687,17 +9813,45 @@ int main() {
                 if (bot) {
                     if (playInput.action(fps::core::InputAction::Reset).pressed)
                         bot->reset();
-                    const auto botFrame = bot->advance(static_cast<float>(deltaSeconds));
-                    for (const auto &hit : botFrame.combat.damageEvents)
-                        graphRuntime.hit(hit.target, hit.damage);
-                    if (const auto *actor = runtimeScene.find(botEntityId)) {
-                        auto transform = runtimeScene.worldTransform(botEntityId);
-                        transform.position = botFrame.position;
-                        runtimeScene.setWorldTransform(botEntityId, transform);
+                    // Match bots fight only where the Game Mode fills bot slots (ADR 0065); the
+                    // legacy starter bot keeps its behaviour.
+                    const bool botsFight = playGameMode && playGameMode->asset().botSlots > 0;
+                    fps::gameplay::BotSquadPlayer squadPlayer;
+                    squadPlayer.playerId = playController ? playController->controllerId() : 0;
+                    squadPlayer.team =
+                        fps::gameplay::spawnTeamOf(playGameState, squadPlayer.playerId);
+                    squadPlayer.feet = frame.state.feet;
+                    squadPlayer.radius = playTuning.capsuleRadius;
+                    squadPlayer.height = playTuning.capsuleHeight;
+                    squadPlayer.alive = botsFight && frame.alive;
+                    const auto squadFrame = bot->advance(
+                        static_cast<float>(deltaSeconds), squadPlayer,
+                        botsFight ? std::span<const fps::gameplay::TargetState>(frame.targets)
+                                  : std::span<const fps::gameplay::TargetState>{},
+                        playGameMode.get());
+                    if (squadFrame.playerDamage > 0) {
+                        // Spawn protection (ADR 0065) blocks the damage but not the shots.
+                        const bool shielded =
+                            playMatchFlow && fps::gameplay::MatchFlow::isProtected(
+                                                 playGameState, squadPlayer.playerId);
+                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                            playKiller = squadFrame.lastAttacker;
                     }
-                    if (botFrame.combat.hits > 0)
-                        std::cout << "editor: bot hit target " << botFrame.target << '\n'
-                                  << std::flush;
+                    for (const auto &hit : squadFrame.hits)
+                        graphRuntime.hit(hit.target, hit.damage);
+                    if (playMatchFlow)
+                        for (const auto defeated : squadFrame.defeated) {
+                            const auto killed =
+                                playMatchFlow->kill(playGameState, squadPlayer.playerId, defeated);
+                            matchEventQueue.insert(matchEventQueue.end(), killed.begin(),
+                                                   killed.end());
+                        }
+                    for (const auto &[entity, position] : squadFrame.positions)
+                        if (runtimeScene.find(entity)) {
+                            auto transform = runtimeScene.worldTransform(entity);
+                            transform.position = position;
+                            runtimeScene.setWorldTransform(entity, transform);
+                        }
                 }
                 if (frame.combat.shots > 0 && firingClip && playContent &&
                     !cuePlayer.loaded(playContent->cueHandle(weapon.fireSound))) {
@@ -9872,6 +10026,15 @@ int main() {
                     uiCursorWasVisible = false;
                 }
                 gameUi->setHud(lastHud, true);
+                for (const auto &event : playPresenter.consume(
+                         matchEventQueue, playController ? playController->controllerId() : 0))
+                    gameUi->sendGameModeEvent(event.name, event.arguments);
+                matchEventQueue.clear();
+                if (playMatchFlow && playGameMode)
+                    for (const auto &[name, value] :
+                         playPresenter.hud(*playGameMode, playGameState,
+                                           playController ? playController->controllerId() : 0))
+                        gameUi->manager().setGlobal(name, value);
                 fps::ui::GameUiInput uiInput;
                 const float scale =
                     io.DisplaySize.x > 0

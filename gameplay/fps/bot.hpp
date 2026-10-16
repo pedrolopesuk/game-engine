@@ -27,6 +27,15 @@ BotConfig botConfigFromTableRow(const resources::BotTuningRow &row);
 
 enum class BotState : std::uint8_t { Idle, Navigate, Engage, Defeated };
 
+// The player as a shot target (ADR 0065). While `active`, the bot perceives the capsule at `feet`
+// and fires at it. Shots that enter the capsule before any blocking surface are reported.
+struct BotPlayerTarget {
+    core::Vec3 feet{};
+    float radius = .4f;
+    float height = 1.8f;
+    bool active = false;
+};
+
 struct BotFrame {
     core::Vec3 position{};
     BotState state = BotState::Idle;
@@ -35,6 +44,9 @@ struct BotFrame {
     WeaponState weapon;
     std::vector<TargetState> targets;
     CombatEvents combat;
+    // Shots from this advance that reached the player target, and their total damage.
+    int playerHits = 0;
+    float playerDamage = 0;
 };
 
 // Data-driven single-agent host. The decision logic lives in the supplied behavior tree and
@@ -50,6 +62,7 @@ class Bot {
     Bot(const Bot &) = delete;
     Bot &operator=(const Bot &) = delete;
 
+    void setPlayerTarget(BotPlayerTarget target);
     BotFrame advance(float seconds);
     void reset();
 

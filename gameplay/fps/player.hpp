@@ -110,6 +110,10 @@ class Player {
     // is reinstalled on Reset. Throws std::invalid_argument for empty, duplicate or invalid
     // entries.
     void setWeaponLoadout(std::vector<WeaponLoadoutEntry> entries);
+
+    // Damages the player (ADR 0065). Returns true when this damage defeats it; the next advance
+    // reports alive = false. Invulnerable and already defeated players take no damage.
+    bool applyDamage(float amount, bool invulnerable = false);
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 

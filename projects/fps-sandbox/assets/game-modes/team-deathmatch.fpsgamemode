@@ -1,0 +1,22 @@
+fps-game-mode 6
+name "Team Deathmatch"
+default-pawn "gameobjects/fps-character.fpsobj"
+default-controller player
+hud-widget "ui/match-hud.fpsui"
+camera-mode first-person
+respawn-enabled 1
+respawn-delay 3
+maximum-respawns -1
+respawn-mode wave
+respawn-wave-seconds 10
+spawn-protection-seconds 2
+warmup-seconds 5
+round-count 1
+round-seconds 600
+round-end-seconds 5
+score-limit 50
+win-condition most-score
+kill-score 1
+bot-slots 4
+team "Red" 0.85 0.2 0.2 1 0 0
+team "Blue" 0.2 0.4 0.9 1 0 0

@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -111,16 +112,42 @@ struct Pawn {
 };
 struct Character : Pawn {};
 
+// Per-controller match record (ADR 0065). `team` indexes GameModeAsset::teams; free-for-all uses 0.
 struct PlayerState {
     std::uint64_t playerId = 0;
     int score = 0;
     int team = 0;
+    int kills = 0;
+    int deaths = 0;
+    int assists = 0;
+    int roundWins = 0;
+    bool alive = true;
+    double protectionRemaining = 0; // spawn protection seconds left (ADR 0065)
 };
 
+// Match phases (ADR 0065). Warmup and RoundEnd are timed; InProgress ends by time limit or win
+// condition; MatchEnd is terminal.
+enum class MatchPhase : std::uint8_t { WaitingToStart, Warmup, InProgress, RoundEnd, MatchEnd };
+
+// Runtime-only match state. Team scores and round wins are indexed like GameModeAsset::teams and
+// are empty in free-for-all. Nothing here is serialized into a level.
 struct GameState {
     double elapsedSeconds = 0;
     bool paused = false;
     std::vector<PlayerState> players;
+    std::vector<int> teamScores;
+    std::vector<int> teamRoundWins;
+    std::vector<double>
+        waveRemaining; // wave respawn countdown per team (one entry in free-for-all)
+    MatchPhase phase = MatchPhase::WaitingToStart;
+    int round = 0;             // 1-based while a match is running
+    double phaseRemaining = 0; // Warmup or RoundEnd countdown
+    double roundRemaining = 0; // round time limit; 0 when the round is unlimited
+    int roundWinnerTeam = -1;  // -1 = draw, or free-for-all
+    std::uint64_t roundWinnerPlayer = 0;
+    bool matchDecided = false;
+    int matchWinnerTeam = -1; // -1 with matchDecided = draw, or free-for-all
+    std::uint64_t matchWinnerPlayer = 0;
 };
 
 struct SpawnedPawn {
@@ -141,12 +168,32 @@ class GameMode {
     }
     // Spawn at the lowest-id PlayerStart (or the engine origin when no marker exists), then
     // establish controller possession. Failure leaves both the scene and controller unchanged.
+    // `team` selects PlayerStart markers tagged for it (or untagged ones); -1 uses every marker.
     SpawnedPawn spawnDefaultPawn(scene::Scene &world, resources::ResourceManager &resources,
-                                 Controller &controller) const;
+                                 Controller &controller, int team = -1) const;
+    // Team rules (ADR 0065). Free-for-all keeps every player on team 0.
+    const std::vector<scene::GameTeamAsset> &teams() const noexcept {
+        return definition.teams;
+    }
+    // Fills `state.teamScores` to the authored team count. Call once before players join.
+    void initializeState(GameState &state) const;
+    // Registers a player on the team with the fewest players that still has room (lowest index
+    // breaks ties). Returns the team, or nullopt when every team is full. Re-adding is a no-op
+    // that returns the existing team.
+    std::optional<int> addPlayer(GameState &state, std::uint64_t playerId) const;
+    // Friendly fire is off unless the team enables it; free-for-all always allows damage.
+    bool allowsDamage(int attackerTeam, int victimTeam) const noexcept;
+    // Records a kill. Killer and victim are added on demand. Returns false (no change) for a
+    // blocked friendly kill; a self-kill only counts a death. Each assist counts once.
+    bool recordKill(GameState &state, std::uint64_t killer, std::uint64_t victim,
+                    std::span<const std::uint64_t> assists = {}) const;
     bool canRespawn(int respawnsUsed) const noexcept;
+    // Individual mode waits respawn-delay; wave mode respawns on the team's wave, so the delay is
+    // not checked there and `secondsSinceDefeat` only has to be finite.
     std::optional<SpawnedPawn> respawn(scene::Scene &world, resources::ResourceManager &resources,
                                        Controller &controller, std::uint64_t defeatedPawn,
-                                       int respawnsUsed, double secondsSinceDefeat) const;
+                                       int respawnsUsed, double secondsSinceDefeat,
+                                       int team = -1) const;
 
   private:
     scene::GameModeAsset definition;
@@ -165,6 +212,10 @@ class CameraManager {
   private:
     float orbitAngle = 0;
 };
+
+// Chooses the lowest-id PlayerStart for `team`: markers tagged for it or untagged, falling back to
+// any marker when none fit. team -1 accepts every marker. Empty when the level has no marker.
+std::optional<std::uint64_t> selectPlayerStart(const scene::Scene &world, int team);
 
 scene::GameModeAsset loadGameMode(resources::ResourceManager &resources,
                                   const std::filesystem::path &relativePath);

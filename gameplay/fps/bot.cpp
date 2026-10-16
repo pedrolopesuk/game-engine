@@ -178,6 +178,12 @@ struct Bot::Impl {
     float accumulator = 0;
     std::uint32_t shotSequence = 0;
     CombatEvents events;
+    // Reserved candidate id for the player target (never a scene collider target id).
+    static constexpr std::uint32_t playerTargetId = 0xFFFFFFFEu;
+    BotPlayerTarget playerTarget;
+    float weaponDamage = 0;
+    int frameHits = 0;
+    float frameDamage = 0;
 
     Impl(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
@@ -187,6 +193,7 @@ struct Bot::Impl {
           navigation(navigation), world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
           combat(weapon, targetStates(entities)) {
         validate(config);
+        weaponDamage = weapon.damage;
         if (!finite(spawn))
             throw std::invalid_argument("bot spawn must be finite");
         for (const auto &entity : entities)
@@ -215,13 +222,47 @@ struct Bot::Impl {
         (void)blackboard->setFloat("ReactionSeconds", config.reactionSeconds);
     }
 
+    void setPlayerTarget(BotPlayerTarget target) {
+        if (!finite(target.feet) || !std::isfinite(target.radius) ||
+            !std::isfinite(target.height) || target.radius <= 0 ||
+            target.height < target.radius * 2)
+            throw std::invalid_argument("bot player target capsule must be finite and valid");
+        playerTarget = target;
+    }
+
+    core::Vec3 playerCenter() const {
+        return {playerTarget.feet.x, playerTarget.feet.y + playerTarget.height * .5f,
+                playerTarget.feet.z};
+    }
+
+    std::optional<Candidate> findCandidate(std::uint32_t id) const {
+        if (id == playerTargetId) {
+            if (!playerTarget.active)
+                return std::nullopt;
+            return Candidate{id, playerCenter()};
+        }
+        const auto found = std::find_if(candidates.begin(), candidates.end(),
+                                        [id](const auto &item) { return item.id == id; });
+        if (found == candidates.end())
+            return std::nullopt;
+        return *found;
+    }
+
     bool isAliveTarget(std::uint32_t id) const {
+        if (id == playerTargetId)
+            return playerTarget.active;
         const auto found = std::find_if(combat.targets().begin(), combat.targets().end(),
                                         [id](const auto &target) { return target.id == id; });
         return found != combat.targets().end() && found->alive;
     }
 
     bool canSee(core::Vec3 eye, const Candidate &candidate) const {
+        if (candidate.id == playerTargetId) {
+            // The player has no physics body here, so only blocking geometry prevents sight.
+            const float range = distance(eye, candidate.position);
+            return range <= config.perceptionRange && range > .001f &&
+                   lineOfSight(eye, candidate.position);
+        }
         const auto offset = core::Vec3{candidate.position.x - eye.x, candidate.position.y - eye.y,
                                        candidate.position.z - eye.z};
         const float range = distance(eye, candidate.position);
@@ -244,10 +285,8 @@ struct Bot::Impl {
     }
 
     bool visibleStillTarget(core::Vec3 eye) const {
-        const auto candidate =
-            std::find_if(candidates.begin(), candidates.end(),
-                         [&](const auto &item) { return item.id == currentTarget; });
-        if (candidate == candidates.end() || !isAliveTarget(currentTarget))
+        const auto candidate = findCandidate(currentTarget);
+        if (!candidate || !isAliveTarget(currentTarget))
             return false;
         return canSee(eye, *candidate);
     }
@@ -282,11 +321,54 @@ struct Bot::Impl {
         return {false, 0, {}};
     }
 
+    // Shots end at the first blocking surface or at weapon range (`hit` false). A shot damages the
+    // player when the ray enters the player capsule before that end point (ADR 0065).
+    void resolvePlayerShots(const CombatEvents &result, core::Vec3 origin, core::Vec3 direction) {
+        // Closest approach between the shot ray and the capsule axis, then the entry distance on
+        // a cylinder of the capsule radius.
+        const core::Vec3 a{playerTarget.feet.x, playerTarget.feet.y + playerTarget.radius,
+                           playerTarget.feet.z};
+        const core::Vec3 b{playerTarget.feet.x,
+                           playerTarget.feet.y + playerTarget.height - playerTarget.radius,
+                           playerTarget.feet.z};
+        const core::Vec3 axis{b.x - a.x, b.y - a.y, b.z - a.z};
+        const core::Vec3 offset{origin.x - a.x, origin.y - a.y, origin.z - a.z};
+        const float c = axis.x * axis.x + axis.y * axis.y + axis.z * axis.z;
+        const float bb = direction.x * axis.x + direction.y * axis.y + direction.z * axis.z;
+        const float d = direction.x * offset.x + direction.y * offset.y + direction.z * offset.z;
+        const float e = axis.x * offset.x + axis.y * offset.y + axis.z * offset.z;
+        const float denominator = c - bb * bb;
+        if (c <= 0 || std::abs(denominator) < 1e-6f)
+            return;
+        const float s = std::clamp((bb * d - e) / denominator, 0.f, 1.f);
+        const core::Vec3 segmentPoint{a.x + axis.x * s, a.y + axis.y * s, a.z + axis.z * s};
+        const core::Vec3 toSegment{segmentPoint.x - origin.x, segmentPoint.y - origin.y,
+                                   segmentPoint.z - origin.z};
+        for (const auto &shot : result.shotEnds) {
+            if (shot.continued)
+                continue;
+            const float reach = distance(origin, shot.end);
+            const float t = std::clamp(direction.x * toSegment.x + direction.y * toSegment.y +
+                                           direction.z * toSegment.z,
+                                       0.f, reach);
+            const core::Vec3 rayPoint{origin.x + direction.x * t, origin.y + direction.y * t,
+                                      origin.z + direction.z * t};
+            const float miss = distance(rayPoint, segmentPoint);
+            if (miss > playerTarget.radius)
+                continue;
+            const float entry =
+                t -
+                std::sqrt(std::max(0.f, playerTarget.radius * playerTarget.radius - miss * miss));
+            if (entry <= reach + .05f) {
+                frameHits += 1;
+                frameDamage += weaponDamage;
+            }
+        }
+    }
+
     CombatEvents fireAt(core::Vec3 origin) {
-        const auto candidate =
-            std::find_if(candidates.begin(), candidates.end(),
-                         [&](const auto &item) { return item.id == currentTarget; });
-        if (candidate == candidates.end())
+        const auto candidate = findCandidate(currentTarget);
+        if (!candidate)
             return combat.tick(world, origin, {0, 0, -1}, false, false, tickSeconds);
         const auto delta =
             core::Vec3{candidate->position.x - origin.x, candidate->position.y - origin.y,
@@ -301,8 +383,11 @@ struct Bot::Impl {
                              delta.y / length + std::cos(phase) * std::sin(radians),
                              delta.z / length};
         const float aimLength = std::sqrt(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z);
-        return combat.tick(world, origin, {aim.x / aimLength, aim.y / aimLength, aim.z / aimLength},
-                           true, false, tickSeconds);
+        const core::Vec3 direction{aim.x / aimLength, aim.y / aimLength, aim.z / aimLength};
+        auto result = combat.tick(world, origin, direction, true, false, tickSeconds);
+        if (currentTarget == playerTargetId)
+            resolvePlayerShots(result, origin, direction);
+        return result;
     }
 
     ai::BehaviorTreeContext makeContext() {
@@ -354,6 +439,8 @@ struct Bot::Impl {
         for (const auto &candidate : candidates)
             if (isAliveTarget(candidate.id))
                 observables.push_back({candidate.id, candidate.position, 1});
+        if (playerTarget.active)
+            observables.push_back({playerTargetId, playerCenter(), 1});
         perceptionComponent->tick(
             tickSeconds, observables,
             [this](core::Vec3 from, core::Vec3 to) { return lineOfSight(from, to); }, eye, facing);
@@ -395,6 +482,8 @@ struct Bot::Impl {
         if (accumulator > .25f)
             accumulator = .25f;
         events = {};
+        frameHits = 0;
+        frameDamage = 0;
         while (accumulator >= tickSeconds) {
             tick();
             accumulator -= tickSeconds;
@@ -407,7 +496,9 @@ struct Bot::Impl {
                 reactionRemaining,
                 combat.weapon(),
                 combat.targets(),
-                events};
+                events,
+                frameHits,
+                frameDamage};
     }
 
     void reset() {
@@ -439,6 +530,10 @@ Bot::Bot(std::span<const scene::Entity> entities, const navigation::NavigationSy
                                   std::move(blackboard), std::move(behaviorTreeAssetPath));
 }
 Bot::~Bot() = default;
+void Bot::setPlayerTarget(BotPlayerTarget target) {
+    impl->setPlayerTarget(target);
+}
+
 BotFrame Bot::advance(float seconds) {
     return impl->advance(seconds);
 }

@@ -1194,7 +1194,29 @@ struct MovementTuningAsset {
 
 enum class ControllerClass : std::uint8_t { Player = 0, AI = 1 };
 inline constexpr EnumName controllerClassNames[]{{"player", 0}, {"ai", 1}};
-inline constexpr std::uint32_t gameModeFormatVersion = 2;
+inline constexpr std::uint32_t gameModeFormatVersion = 6;
+// AI opponents a mode fills in Play (ADR 0065). Zero keeps the legacy starter bot behaviour.
+inline constexpr int maximumBotSlots = 8;
+// Respawn timing (ADR 0065). individual: a defeated player respawns after respawn-delay. wave: a
+// team's dead players respawn together every respawn-wave-seconds while the round is in progress.
+enum class RespawnMode : std::uint8_t { Individual = 0, Wave = 1 };
+inline constexpr EnumName respawnModeNames[]{{"individual", 0}, {"wave", 1}};
+// Match flow (ADR 0065). most-score ends a round at its time limit with the highest score;
+// last-team-standing ends it as soon as one team (or one free-for-all player) is left alive.
+enum class MatchWinCondition : std::uint8_t { MostScore = 0, LastTeamStanding = 1 };
+inline constexpr EnumName matchWinConditionNames[]{{"most-score", 0}, {"last-team-standing", 1}};
+inline constexpr int maximumMatchRounds = 100;
+inline constexpr std::size_t maximumGameTeams = 8;
+inline constexpr int maximumTeamPlayers = 64;
+// A team is one repeated `team` record in .fpsgamemode (ADR 0065). Its position in the list is its
+// team id, used by PlayerState, PlayerStart team tags and friendly-fire checks.
+struct GameTeamAsset {
+    std::string name = "Team";
+    Color colour{1, 1, 1, 1};
+    int maxPlayers = 0; // 0 = unlimited
+    bool friendlyFire = false;
+    bool operator==(const GameTeamAsset &) const = default;
+};
 struct GameModeAsset {
     std::string name = "Game Mode";
     std::string defaultPawn; // required .fpsobj
@@ -1204,6 +1226,22 @@ struct GameModeAsset {
     bool respawnEnabled = false;
     float respawnDelay = 3;
     int maximumRespawns = 0; // -1 = unlimited when respawn is enabled
+    // Team rules (ADR 0065). An empty list is free-for-all: every player is team 0 and scores
+    // individually. Teams are serialized as repeated `team` records, not visit() fields.
+    std::vector<GameTeamAsset> teams;
+    int killScore = 1; // score added to the killer per kill; assists add none
+    // Match flow (ADR 0065). A round lasts roundSeconds (0 = no limit); the match ends after
+    // roundCount rounds or when a score reaches scoreLimit (0 = no score limit).
+    float warmupSeconds = 0;
+    int roundCount = 1;
+    float roundSeconds = 0;
+    float roundEndSeconds = 5;
+    int scoreLimit = 0;
+    MatchWinCondition winCondition = MatchWinCondition::MostScore;
+    RespawnMode respawnMode = RespawnMode::Individual;
+    float respawnWaveSeconds = 10;
+    float spawnProtectionSeconds = 0; // invulnerable time after each spawn; 0 = none
+    int botSlots = 0; // AI bots in Play; they shoot the player and obey team friendly fire
     // AI (issue #78): the behavior tree / blackboard the AI controller runs when this game mode
     // uses an AI default controller. Empty = no authored tree (the AI does nothing).
     std::string defaultBehaviorTree; // optional .fpsbt
@@ -1229,6 +1267,52 @@ struct GameModeAsset {
         v.field(
             "maximum-respawns", maximumRespawns,
             {.label = "Maximum Respawns", .minimum = -1, .maximum = 100000, .category = "Respawn"});
+        v.field("warmup-seconds", warmupSeconds,
+                {.label = "Warmup (s)", .minimum = 0, .maximum = 600, .category = "Match"});
+        v.field(
+            "round-count", roundCount,
+            {.label = "Rounds", .minimum = 1, .maximum = maximumMatchRounds, .category = "Match"});
+        v.field("round-seconds", roundSeconds,
+                {.label = "Round Time Limit (s)",
+                 .tooltip = "0 = no time limit; the round then ends only by win condition.",
+                 .minimum = 0,
+                 .maximum = 3600,
+                 .category = "Match"});
+        v.field("round-end-seconds", roundEndSeconds,
+                {.label = "Round End Delay (s)", .minimum = 0, .maximum = 60, .category = "Match"});
+        v.field("score-limit", scoreLimit,
+                {.label = "Score Limit",
+                 .tooltip = "0 = no score limit. Reaching it ends the match.",
+                 .minimum = 0,
+                 .maximum = 100000,
+                 .category = "Match"});
+        v.field("respawn-mode", respawnMode,
+                {.label = "Respawn Mode", .enumNames = respawnModeNames, .category = "Respawn"});
+        v.field("respawn-wave-seconds", respawnWaveSeconds,
+                {.label = "Wave Interval (s)",
+                 .tooltip = "Used by wave respawn; the team respawns together on each wave.",
+                 .minimum = 0,
+                 .maximum = 300,
+                 .category = "Respawn"});
+        v.field(
+            "spawn-protection-seconds", spawnProtectionSeconds,
+            {.label = "Spawn Protection (s)", .minimum = 0, .maximum = 30, .category = "Respawn"});
+        v.field("bot-slots", botSlots,
+                {.label = "Bot Slots",
+                 .tooltip = "AI bots that fight the player in Play.",
+                 .minimum = 0,
+                 .maximum = maximumBotSlots,
+                 .category = "Match"});
+        v.field(
+            "win-condition", winCondition,
+            {.label = "Win Condition", .enumNames = matchWinConditionNames, .category = "Match"});
+        v.field(
+            "kill-score", killScore,
+            {.label = "Kill Score",
+             .tooltip = "Score added to the killer. Teams (team records) are listed in the file.",
+             .minimum = 0,
+             .maximum = 1000,
+             .category = "Scoring"});
         v.field("default-behavior-tree", defaultBehaviorTree,
                 {.label = "Default Behavior Tree",
                  .tooltip = "Behavior tree (.fpsbt) the AI controller runs.",

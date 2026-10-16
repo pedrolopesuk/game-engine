@@ -221,6 +221,8 @@ std::string migrateSceneBody(std::string_view body, std::uint32_t fromVersion) {
                 output << "post-process-volume 0\n"; // Component record (ADR 0058).
             meshLine.clear();
         }
+        if (fromVersion == 21 && line.rfind("player-start ", 0) == 0)
+            line += " -1"; // Any team (ADR 0065).
         output << line << '\n';
         if (fromVersion == 18 && line.rfind("texture ", 0) == 0)
             output << "material \"\"\n"; // Engine default material (ADR 0054).
@@ -588,7 +590,7 @@ bool Scene::sameContent(const Scene &other) const {
             a.gameObject != b.gameObject || a.solidInEditor != b.solidInEditor ||
             a.destructible != b.destructible || a.explosive != b.explosive || a.light != b.light ||
             a.audio != b.audio || a.postProcessVolume != b.postProcessVolume ||
-            a.playerStart != b.playerStart ||
+            a.playerStart != b.playerStart || a.playerStartTeam != b.playerStartTeam ||
             a.collider.physicalMaterial != b.collider.physicalMaterial ||
             a.collider.shape != b.collider.shape || a.collider.motion != b.collider.motion ||
             a.collider.collisionEnabled != b.collider.collisionEnabled ||
@@ -915,7 +917,8 @@ void Scene::save(const std::filesystem::path &path) const {
                  << ' ' << a->priority;
         }
         text << '\n';
-        text << "player-start " << (entity.playerStart ? 1 : 0) << '\n';
+        text << "player-start " << (entity.playerStart ? 1 : 0) << ' ' << entity.playerStartTeam
+             << '\n';
         text << "post-process-volume " << static_cast<bool>(entity.postProcessVolume);
         if (const auto &volume = entity.postProcessVolume) {
             if (const char *field = postProcessVolumeError(*volume))
@@ -1300,11 +1303,13 @@ Scene Scene::load(const std::filesystem::path &path) {
         std::istringstream playerStartStream(playerStartLine);
         std::string playerStartKeyword;
         int playerStart = 0;
-        if (!(playerStartStream >> playerStartKeyword >> playerStart) ||
+        int playerStartTeam = -1;
+        if (!(playerStartStream >> playerStartKeyword >> playerStart >> playerStartTeam) ||
             playerStartKeyword != "player-start" || (playerStart != 0 && playerStart != 1) ||
-            !(playerStartStream >> std::ws).eof())
-            fail("malformed player-start line: expected 'player-start 0' or 'player-start 1'");
+            playerStartTeam < -1 || playerStartTeam > 7 || !(playerStartStream >> std::ws).eof())
+            fail("malformed player-start line: expected 'player-start <0|1> <-1..7>'");
         instance->playerStart = playerStart == 1;
+        instance->playerStartTeam = playerStartTeam;
         instance->postProcessVolume = parsePostProcessVolume(postProcessVolumeLine);
         lastId = id;
         scene.nextId = id + 1;

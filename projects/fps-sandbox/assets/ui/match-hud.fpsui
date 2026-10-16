@@ -1,0 +1,351 @@
+fps-ui 1
+design-size 1920 1080
+widget CanvasPanel
+  name "Root"
+  anchors 0 0 1 1
+  offsets 0 0 0 0
+  visibility SelfHitTestInvisible
+  widget CanvasPanel
+    name "CrosshairNormal"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 0 0 0
+    bind "visibility=Crosshair.Normal"
+    widget Border
+      name "CrosshairNormalLeft"
+      offsets -20 -1.5 14 3
+      brush-color 0.9 0.95 0.9 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairNormalRight"
+      offsets 6 -1.5 14 3
+      brush-color 0.9 0.95 0.9 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairNormalTop"
+      offsets -1.5 -20 3 14
+      brush-color 0.9 0.95 0.9 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairNormalBottom"
+      offsets -1.5 6 3 14
+      brush-color 0.9 0.95 0.9 1
+      corner-radius 1
+    endwidget
+  endwidget
+  widget CanvasPanel
+    name "CrosshairHit"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 0 0 0
+    bind "visibility=Crosshair.Hit"
+    widget Border
+      name "CrosshairHitLeft"
+      offsets -30 -3 26 6
+      brush-color 1 0.25 0.2 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairHitRight"
+      offsets 4 -3 26 6
+      brush-color 1 0.25 0.2 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairHitTop"
+      offsets -3 -30 6 26
+      brush-color 1 0.25 0.2 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairHitBottom"
+      offsets -3 4 6 26
+      brush-color 1 0.25 0.2 1
+      corner-radius 1
+    endwidget
+  endwidget
+  widget CanvasPanel
+    name "CrosshairEmpty"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 0 0 0
+    bind "visibility=Crosshair.Empty"
+    widget Border
+      name "CrosshairEmptyLeft"
+      offsets -20 -1.5 14 3
+      brush-color 1 0.65 0.15 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairEmptyRight"
+      offsets 6 -1.5 14 3
+      brush-color 1 0.65 0.15 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairEmptyTop"
+      offsets -1.5 -20 3 14
+      brush-color 1 0.65 0.15 1
+      corner-radius 1
+    endwidget
+    widget Border
+      name "CrosshairEmptyBottom"
+      offsets -1.5 6 3 14
+      brush-color 1 0.65 0.15 1
+      corner-radius 1
+    endwidget
+  endwidget
+  widget ProgressBar
+    name "ReloadBar"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 54 170 8
+    alignment 0.5 0
+    size 170 8
+    fill-color 0.95 0.9 0.55 1
+    track-color 0.1 0.1 0.1 0.85
+    corner-radius 4
+    bind "visibility=Weapon.Reloading"
+    bind "percent=Weapon.ReloadProgress"
+  endwidget
+  widget Border
+    name "AmmoPanel"
+    anchors 1 1 1 1
+    offsets -56 -56 0 0
+    alignment 1 1
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.62
+    corner-radius 12
+    padding 22 10 22 12
+    bind "visibility=Weapon.Visible"
+    widget HorizontalBox
+      name "AmmoRow"
+      widget Text
+        name "AmmoMagazine"
+        text "{Weapon.Magazine}"
+        font-size 46
+        color 0.95 0.97 0.95 1
+      endwidget
+      widget Text
+        name "AmmoReserve"
+        text " / {Weapon.Reserve}"
+        font-size 24
+        color 0.72 0.77 0.86 1
+        v-align Bottom
+        slot-padding 4 0 0 6
+      endwidget
+    endwidget
+  endwidget
+  widget Text
+    name "OutOfAmmo"
+    text "OUT OF AMMO"
+    font-size 22
+    color 1 0.65 0.15 1
+    justification Right
+    anchors 1 1 1 1
+    offsets -56 -132 0 0
+    alignment 1 1
+    auto-size 1
+    bind "visibility=Weapon.OutOfAmmo"
+  endwidget
+  widget Border
+    name "HealthPanel"
+    anchors 0 1 0 1
+    offsets 56 -56 0 0
+    alignment 0 1
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.62
+    corner-radius 12
+    padding 22 10 22 12
+    bind "visibility=Player.Visible"
+    widget HorizontalBox
+      name "HealthRow"
+      widget Text
+        name "HealthLabel"
+        text "HEALTH "
+        font-size 17
+        color 0.72 0.77 0.86 1
+        v-align Bottom
+        slot-padding 0 0 8 8
+      endwidget
+      widget Text
+        name "HealthValue"
+        text "{Player.Health}"
+        font-size 46
+        color 0.95 0.97 0.95 1
+      endwidget
+    endwidget
+  endwidget
+  widget Border
+    name "TargetPanel"
+    anchors 0 0 0 0
+    offsets 56 56 0 0
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.62
+    corner-radius 10
+    padding 16 8 16 8
+    bind "visibility=Target.Visible"
+    widget Text
+      name "TargetLabel"
+      text "TARGETS  {Target.Health}"
+      font-size 20
+      color 0.9 0.93 0.97 1
+    endwidget
+  endwidget
+  widget Border
+    name "MatchRoundPanel"
+    anchors 0.5 0 0.5 0
+    offsets -110 14 0 0
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.62
+    corner-radius 10
+    padding 16 8 16 8
+    bind "visibility=Match.Active"
+    widget VerticalBox
+      name "MatchRoundStack"
+      widget Text
+        name "MatchPhase"
+        text "{Match.Phase}"
+        font-size 16
+        color 0.85 0.9 0.95 1
+      endwidget
+      widget Text
+        name "MatchClock"
+        text "{Match.Clock}"
+        font-size 34
+        color 1 1 1 1
+      endwidget
+      widget Text
+        name "MatchRoundLabel"
+        text "{Match.RoundLabel}"
+        font-size 16
+        color 0.85 0.9 0.95 1
+      endwidget
+    endwidget
+  endwidget
+  widget Border
+    name "MatchScoreboard"
+    anchors 1 0 1 0
+    offsets -320 14 0 0
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.62
+    corner-radius 10
+    padding 14 8 14 8
+    bind "visibility=Match.Active"
+    widget VerticalBox
+      name "MatchScoreRows"
+      widget Text
+        name "Team0Row"
+        text "{Team.0.Name}   {Team.0.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.0.Visible"
+      endwidget
+      widget Text
+        name "Team1Row"
+        text "{Team.1.Name}   {Team.1.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.1.Visible"
+      endwidget
+      widget Text
+        name "Team2Row"
+        text "{Team.2.Name}   {Team.2.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.2.Visible"
+      endwidget
+      widget Text
+        name "Team3Row"
+        text "{Team.3.Name}   {Team.3.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.3.Visible"
+      endwidget
+      widget Text
+        name "Team4Row"
+        text "{Team.4.Name}   {Team.4.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.4.Visible"
+      endwidget
+      widget Text
+        name "Team5Row"
+        text "{Team.5.Name}   {Team.5.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.5.Visible"
+      endwidget
+      widget Text
+        name "Team6Row"
+        text "{Team.6.Name}   {Team.6.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.6.Visible"
+      endwidget
+      widget Text
+        name "Team7Row"
+        text "{Team.7.Name}   {Team.7.Score}"
+        font-size 20
+        color 0.92 0.95 1 1
+        bind "visibility=Team.7.Visible"
+      endwidget
+      widget Text
+        name "PlayerScoreRow"
+        text "You   {Match.PlayerScore}   K {Match.Kills}   D {Match.Deaths}"
+        font-size 18
+        color 0.92 0.95 1 1
+        bind "visibility=Match.FreeForAll"
+      endwidget
+      widget Text
+        name "MatchWinnerRow"
+        text "{Match.Winner}"
+        font-size 22
+        color 1 0.85 0.3 1
+        bind "visibility=Match.Ended"
+      endwidget
+    endwidget
+  endwidget
+  widget Border
+    name "MatchKillFeed"
+    anchors 0 0 0 0
+    offsets 56 140 0 0
+    auto-size 1
+    brush-color 0.02 0.03 0.05 0.5
+    corner-radius 8
+    padding 12 6 12 6
+    bind "visibility=Match.KillFeed"
+    widget VerticalBox
+      name "KillFeedRows"
+      widget Text
+        name "KillFeedRow0"
+        text "{KillFeed.0}"
+        font-size 16
+        color 0.92 0.95 1 1
+      endwidget
+      widget Text
+        name "KillFeedRow1"
+        text "{KillFeed.1}"
+        font-size 16
+        color 0.92 0.95 1 1
+      endwidget
+      widget Text
+        name "KillFeedRow2"
+        text "{KillFeed.2}"
+        font-size 16
+        color 0.92 0.95 1 1
+      endwidget
+      widget Text
+        name "KillFeedRow3"
+        text "{KillFeed.3}"
+        font-size 16
+        color 0.92 0.95 1 1
+      endwidget
+      widget Text
+        name "KillFeedRow4"
+        text "{KillFeed.4}"
+        font-size 16
+        color 0.92 0.95 1 1
+      endwidget
+    endwidget
+  endwidget
+endwidget

@@ -180,7 +180,14 @@ void sceneMaterialSlot() {
             }
         };
         eraseLine(text, "post-process-volume ");
-        text.replace(0, std::string("fps-scene 21").size(), "fps-scene 20");
+        // Version 20 has no PlayerStart team tag; strip the v22 " -1" suffix from each record.
+        for (auto at = text.find("player-start "); at != std::string::npos;
+             at = text.find("player-start ", at + 1)) {
+            const auto end = text.find('\n', at);
+            if (text.compare(end - 3, 3, " -1") == 0)
+                text.erase(end - 3, 3);
+        }
+        text.replace(0, std::string("fps-scene 22").size(), "fps-scene 20");
         write("v20.fps", text);
         require(text.rfind("fps-scene 20\n", 0) == 0 &&
                     text.find("texture \"\"\nmaterial \"materials/polished-metal.fpsmat\"\n") !=

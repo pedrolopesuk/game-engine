@@ -924,6 +924,14 @@ void shippedAssetTests(const std::filesystem::path &assets) {
         }
     }
     require(count >= 2, "the project ships a pause menu and a HUD widget");
+    // The match HUD (ADR 0065) keeps the starter HUD and adds bound scoreboard, round and kill
+    // feed.
+    const auto matchHud = parseUi(readFile(assets / "ui/match-hud.fpsui"));
+    require(validate(matchHud).empty(), "the shipped match HUD should validate");
+    for (const char *name :
+         {"CrosshairNormal", "MatchRoundPanel", "MatchScoreboard", "MatchKillFeed", "Team0Row",
+          "Team7Row", "PlayerScoreRow", "MatchWinnerRow", "KillFeedRow0", "KillFeedRow4"})
+        require(findWidget(matchHud.root, name) != nullptr, std::string("match HUD has ") + name);
     const auto pause = parseUi(readFile(assets / "ui/pause-menu.fpsui"));
     for (const char *name : {"PresetCombo", "ResumeButton", "QuitButton", "ScreenPercentCombo",
                              "MaxFpsCombo", "VSyncCheck", "WindowModeCombo", "FovSlider"})
