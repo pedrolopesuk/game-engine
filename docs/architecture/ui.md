@@ -38,6 +38,23 @@ Bounds** on a widget to clip its children to its rectangle for drawing (polygon 
 geometry canvas, so no renderer change) and for hit testing. Rotated clip regions use the bounding
 box of the rotated rectangle.
 
+## User Widgets (ADR 0063, part 12)
+
+Place one Widget Blueprint inside another:
+
+1. Create the inner widget (for example `ui/pause-title.fpsui`). Give it a widget you want to
+   expose, then add `expose "Label=Widget.property"` (property text, value or checked) in the
+   asset's Details under Exposed Properties, for example `Title=Title.text`.
+2. Open the outer widget, add a *User Widget* from the Palette and set its Widget field to the
+   inner asset. Under Exposed Values add `Title=Pause` to override the exposed property for this
+   instance only.
+3. The outer graph addresses the nested widgets as `<instance>.<name>`, for example
+   `Pane.Title`. The nested graph does not run.
+
+A widget that places itself, directly or through other assets, is reported as a cycle and the
+instance stays empty. A missing asset or a bad override is reported the same way. Check the
+Diagnostics in the Designer or the runtime log.
+
 ## Build a menu, step by step (the Unreal workflow)
 
 1. **Create it.** Content > Create > User Interface > Widget Blueprint. It opens in the

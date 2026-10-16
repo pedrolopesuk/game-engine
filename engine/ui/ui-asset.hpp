@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,7 +24,7 @@ using scene::Color;
 using scene::FieldMeta;
 using scene::Float2;
 
-inline constexpr std::uint32_t uiFormatVersion = 4;
+inline constexpr std::uint32_t uiFormatVersion = 5;
 inline constexpr const char *uiSignature = "fps-ui";
 inline constexpr const char *uiExtension = ".fpsui";
 inline constexpr std::size_t maxWidgets = 1024;
@@ -53,9 +54,10 @@ enum class WidgetType : int {
     NamedSlot,
     EditableText,
     EditableTextBox,
-    RichText
+    RichText,
+    UserWidget
 };
-inline constexpr int widgetTypeCount = 24;
+inline constexpr int widgetTypeCount = 25;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -198,6 +200,12 @@ struct WidgetProps {
     float scrollBarThickness = 6; // layout units
     Color scrollBarColor{1, 1, 1, .35f};
     Color scrollTrackColor{0, 0, 0, .25f};
+
+    // ---- User Widget (ADR 0063, part 12): a placed .fpsui. `userAsset` is its project path.
+    // `exposedValues` are instance overrides, "Label=value", for the nested asset's `expose`
+    // entries; the instance keeps them, the nested asset is never changed by them.
+    std::string userAsset;
+    std::vector<std::string> exposedValues;
 
     // `bind <property> <variable>` entries, stored as "property=variable".
     std::vector<std::string> bindings;
@@ -503,6 +511,19 @@ struct WidgetProps {
             break;
         case WidgetType::NamedSlot:
             break;
+        case WidgetType::UserWidget:
+            v.field("asset", userAsset,
+                    {.label = "Widget",
+                     .tooltip = "The Widget Blueprint placed here (its root is shown inside "
+                                "this widget).",
+                     .extension = ".fpsui",
+                     .category = "Widget"});
+            v.field("exposed-value", exposedValues,
+                    {.label = "Exposed Values",
+                     .tooltip = "Label=value for each property the widget exposes, for example "
+                                "Title=Pause.",
+                     .category = "Widget"});
+            break;
         case WidgetType::EditableText:
         case WidgetType::EditableTextBox:
             v.field("text", text, {.label = "Text", .category = "Content", .maxLength = 1024});
@@ -612,12 +633,20 @@ struct UiAsset {
     Widget root = makeWidget(WidgetType::CanvasPanel, "Root");
     // Widget animations (ADR 0063, part 11), written after the widget tree.
     std::vector<WidgetAnimation> animations;
+    // Properties this widget exposes to the widgets that place it (ADR 0063, part 12): "Label=
+    // Widget.property" with property text, value or checked. Instances override them by label.
+    std::vector<std::string> exposed;
 
     template <typename V> void visit(V &v) {
         v.field("graph", graph, {.label = "Graph", .extension = ".fpsgraph", .category = "Widget"});
         v.field(
             "design-size", designSize,
             {.label = "Design Resolution", .minimum = 320, .maximum = 16384, .category = "Widget"});
+        v.field("expose", exposed,
+                {.label = "Exposed Properties",
+                 .tooltip = "Label=Widget.property (text, value or checked). Placed User Widgets "
+                            "can override them.",
+                 .category = "Widget"});
     }
     bool operator==(const UiAsset &) const = default;
 };
@@ -663,5 +692,22 @@ bool moveWidget(Widget &root, std::string_view name, std::string_view newParent,
 bool renameWidget(Widget &root, std::string_view from, std::string_view to);
 // Wraps `name` in a new panel/border of `type` (right-click "Wrap With").
 bool wrapWidget(Widget &root, std::string_view name, WidgetType type);
+
+// ---- User Widgets (ADR 0063, part 12) -------------------------------------------------------
+
+// Loads a placed .fpsui by its project path; nullopt when it cannot be read or parsed.
+using UserWidgetLoader = std::function<std::optional<UiAsset>(const std::string &path)>;
+// A copy of `root` where every User Widget is replaced by an Overlay holding the nested asset's
+// root. Nested names are prefixed with "<instance>." so they stay unique, and the instance's
+// exposed overrides are applied to the nested widgets. A missing asset, a cycle (an asset that
+// places itself, directly or not; `ownerPath` is the asset being expanded) or nesting deeper
+// than maxDepth adds a message to `errors` and the instance expands to an empty Overlay.
+Widget expandUserWidgets(const Widget &root, const UserWidgetLoader &load,
+                         const std::string &ownerPath, std::vector<std::string> &errors);
+// Applies one "Label=value" override to a widget of an expanded tree; false when the label or
+// value is not valid for the exposed property.
+bool applyExposedValue(Widget &widget, std::string_view property, std::string_view value);
+// Exposure targets accepted by `expose`: text, value or checked of a matching widget type.
+bool exposable(WidgetType type, std::string_view property) noexcept;
 
 } // namespace fps::ui

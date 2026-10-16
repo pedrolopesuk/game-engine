@@ -262,3 +262,35 @@ designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
   validation errors, key editing helpers, and runtime play, finish with event, reverse, stop and seek.
 - Not in this part: loops, animation of Button colours and other per-state fields, a curve editor,
   and one undo step per drag frame in DragFloat fields (keys drag as one step on release).
+
+## Part 12: User Widgets (item 5)
+
+- A `UserWidget` widget places another `.fpsui` (its `asset` path). Its nested root is shown inside
+  it. The build expands each User Widget into an Overlay that holds the nested root, so layout,
+  hit testing, clipping and drawing need no new code. Nested names are prefixed `<instance>.`
+  (for example `Pane.Title`), so the outer graph routes events with those names.
+- Exposed properties: the nested asset declares `expose "Label=Widget.property"` (property text,
+  value or checked, on a matching widget type). A placed instance sets `exposed-value
+  "Label=value"`; the override is applied to the expanded copy, never to the nested asset.
+- Cycles: an asset that places itself, directly or through other assets, is reported with the
+  chain and the instance stays empty. Nesting is capped at maxDepth. A missing asset is reported.
+- Format: `.fpsui` version 5 (identity migration from 4). Validation: a User Widget needs an
+  asset, takes no children, and overrides must be Label=value.
+- Runtime: `UiManager::setUserWidgetLoader`; the game host and the designer preview load the
+  nested `.fpsui` from the project. Problems are diagnostics.
+- Tests: format round trip and migration, validation, expansion with overrides, direct and
+  indirect cycles, missing asset, bad override, runtime instancing and diagnostics.
+
+### Limits
+
+- The nested graph does not run; only the outer graph handles events, with nested widgets
+  addressed as `<instance>.<name>`.
+- Exposed properties cover text, value and checked. Bindings on the instance are not forwarded.
+- The designer does not refuse a self-placement before saving; validation and the runtime report
+  it, and the preview shows the diagnostic.
+- Not started here: List View / Tile View (item 6) and designer UX (item 7).
+
+### Pending human verification
+
+- Place a User Widget in the designer preview, change an exposed value in Details, and check the
+  preview updates. Then place the widget inside itself and check the diagnostic.

@@ -19,7 +19,8 @@ constexpr std::string_view typeNames[widgetTypeCount] = {
     "Image",       "Button",       "Slider",          "CheckBox",
     "ComboBox",    "ProgressBar",  "ScrollBox",       "UniformGrid",
     "Grid",        "WrapBox",      "WidgetSwitcher",  "Throbber",
-    "NamedSlot",   "EditableText", "EditableTextBox", "RichText"};
+    "NamedSlot",   "EditableText", "EditableTextBox", "RichText",
+    "UserWidget"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -115,6 +116,19 @@ void validateWidget(const Widget &widget, const std::string &path, std::size_t d
             !bindableProperty(std::string_view(binding).substr(0, equals)))
             errors.push_back(path + ": binding '" + binding +
                              "' must be property=Variable with a bindable property");
+    }
+    if (widget.type == WidgetType::UserWidget) {
+        if (widget.userAsset.empty())
+            errors.push_back(path + ": User Widget needs a Widget asset");
+        if (!widget.children.empty())
+            errors.push_back(path + ": User Widget takes its content from its asset");
+        for (const auto &value : widget.exposedValues) {
+            const auto equals = value.find('=');
+            if (equals == std::string::npos || equals == 0 || !validName(value.substr(0, equals)))
+                errors.push_back(path + ": exposed value '" + value +
+                                 "' must be Label=value with a label of letters, digits or "
+                                 "underscores");
+        }
     }
     for (std::size_t i = 0; i < widget.children.size(); ++i)
         validateWidget(widget.children[i], path + "/" + widget.children[i].name, depth + 1, names,
@@ -243,6 +257,9 @@ Widget makeWidget(WidgetType type, std::string name) {
         widget.text = "<b>Rich</b> <color=#ffcc33>Text</color>";
         widget.desiredSize = {220, 36};
         break;
+    case WidgetType::UserWidget:
+        widget.desiredSize = {300, 200};
+        break;
     case WidgetType::ProgressBar:
         widget.desiredSize = {220, 16};
         widget.value = 0.5f;
@@ -325,8 +342,146 @@ std::vector<std::pair<std::string, std::string>> references(const UiAsset &asset
     forEachWidget(asset.root, [&](const Widget &widget) {
         if (widget.type == WidgetType::Image && !widget.texture.empty())
             result.emplace_back(widget.texture, "image");
+        if (widget.type == WidgetType::UserWidget && !widget.userAsset.empty())
+            result.emplace_back(widget.userAsset, ".fpsui");
     });
     return result;
+}
+
+// ---- User Widgets (ADR 0063, part 12) ---------------------------------------------------------
+
+bool exposable(WidgetType type, std::string_view property) noexcept {
+    if (property == "text")
+        return type == WidgetType::Text || type == WidgetType::RichText ||
+               type == WidgetType::EditableText || type == WidgetType::EditableTextBox;
+    if (property == "value")
+        return type == WidgetType::Slider || type == WidgetType::ProgressBar;
+    if (property == "checked")
+        return type == WidgetType::CheckBox;
+    return false;
+}
+
+bool applyExposedValue(Widget &widget, std::string_view property, std::string_view value) {
+    if (!exposable(widget.type, property))
+        return false;
+    if (property == "text") {
+        widget.text = std::string(value);
+        return true;
+    }
+    if (property == "checked") {
+        if (value != "true" && value != "false")
+            return false;
+        widget.checked = value == "true";
+        return true;
+    }
+    try {
+        std::size_t used = 0;
+        const float number = std::stof(std::string(value), &used);
+        if (used != value.size())
+            return false;
+        widget.value = number;
+        return true;
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+namespace {
+
+// An "expose" entry, "Label=Widget.property", split into its parts.
+struct Exposure {
+    std::string label, widget, property;
+};
+
+std::optional<Exposure> parseExposure(std::string_view entry) {
+    const auto equals = entry.find('=');
+    if (equals == std::string_view::npos || equals == 0)
+        return std::nullopt;
+    const auto dot = entry.find('.', equals);
+    if (dot == std::string_view::npos || dot <= equals + 1 || dot + 1 >= entry.size())
+        return std::nullopt;
+    return Exposure{std::string(entry.substr(0, equals)),
+                    std::string(entry.substr(equals + 1, dot - equals - 1)),
+                    std::string(entry.substr(dot + 1))};
+}
+
+void prefixNames(Widget &widget, const std::string &prefix) {
+    widget.name = prefix + widget.name;
+    for (auto &child : widget.children)
+        prefixNames(child, prefix);
+}
+
+void expandInto(Widget &widget, const UserWidgetLoader &load, std::vector<std::string> &chain,
+                std::vector<std::string> &errors, std::size_t depth) {
+    if (widget.type != WidgetType::UserWidget) {
+        for (auto &child : widget.children)
+            expandInto(child, load, chain, errors, depth);
+        return;
+    }
+    const std::string instance = widget.name;
+    const std::string path = widget.userAsset;
+    // Every User Widget becomes an Overlay, so layout, input and drawing need no new code.
+    widget.type = WidgetType::Overlay;
+    widget.children.clear();
+    const auto fail = [&](const std::string &reason) {
+        errors.push_back(instance + " (" + path + "): " + reason);
+    };
+    if (path.empty())
+        return;
+    if (depth >= maxDepth) {
+        fail("nesting is deeper than " + std::to_string(maxDepth));
+        return;
+    }
+    if (std::find(chain.begin(), chain.end(), path) != chain.end()) {
+        std::string cycle;
+        for (const auto &step : chain)
+            cycle += step + " -> ";
+        fail("cycle: " + cycle + path);
+        return;
+    }
+    auto nested = load(path);
+    if (!nested) {
+        fail("the widget asset cannot be loaded");
+        return;
+    }
+    Widget content = nested->root;
+    // Overrides apply before the names gain the instance prefix.
+    for (const auto &entry : widget.exposedValues) {
+        const auto equals = entry.find('=');
+        if (equals == std::string::npos)
+            continue;
+        const std::string label = entry.substr(0, equals);
+        const std::string text = entry.substr(equals + 1);
+        bool matched = false;
+        for (const auto &declared : nested->exposed) {
+            const auto exposure = parseExposure(declared);
+            if (!exposure || exposure->label != label)
+                continue;
+            matched = true;
+            auto *target = findWidget(content, exposure->widget);
+            if (!target || !applyExposedValue(*target, exposure->property, text))
+                fail("exposed value " + label + " does not fit " + exposure->widget + "." +
+                     exposure->property);
+            break;
+        }
+        if (!matched)
+            fail("'" + label + "' is not an exposed property of " + path);
+    }
+    prefixNames(content, instance + ".");
+    chain.push_back(path);
+    expandInto(content, load, chain, errors, depth + 1);
+    chain.pop_back();
+    widget.children.push_back(std::move(content));
+}
+
+} // namespace
+
+Widget expandUserWidgets(const Widget &root, const UserWidgetLoader &load,
+                         const std::string &ownerPath, std::vector<std::string> &errors) {
+    Widget copy = root;
+    std::vector<std::string> chain{ownerPath};
+    expandInto(copy, load, chain, errors, 0);
+    return copy;
 }
 
 std::string serializeUi(const UiAsset &asset) {
@@ -362,7 +517,9 @@ UiAsset parseUi(std::string_view text) {
         {1, [](std::string_view body) { return std::string(body); }},
         {2, [](std::string_view body) { return std::string(body); }},
         // v3 -> v4 added widget animations; a document without them is unchanged.
-        {3, [](std::string_view body) { return std::string(body); }}};
+        {3, [](std::string_view body) { return std::string(body); }},
+        // v4 -> v5 added User Widgets and the exposed properties; old documents are unchanged.
+        {4, [](std::string_view body) { return std::string(body); }}};
     const auto migrated =
         scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, migrations);
     std::istringstream in(migrated);

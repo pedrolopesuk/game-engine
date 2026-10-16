@@ -72,6 +72,8 @@ inline constexpr PaletteEntry palette[] = {
     {fps::ui::WidgetType::WidgetSwitcher, "Panel", "Widget Switcher",
      "Shows one child at a time, by active index."},
     {fps::ui::WidgetType::NamedSlot, "Panel", "Named Slot", "One child inset by its padding."},
+    {fps::ui::WidgetType::UserWidget, "Panel", "User Widget",
+     "A placed Widget Blueprint, with the properties it exposes."},
     {fps::ui::WidgetType::Throbber, "Common", "Throbber", "An animated ring of dots."},
     {fps::ui::WidgetType::EditableText, "Common", "Editable Text",
      "A single line the player types into; fires OnTextChanged and OnTextCommitted."},
@@ -124,6 +126,8 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
     case fps::ui::WidgetType::WrapBox:
     case fps::ui::WidgetType::WidgetSwitcher:
     case fps::ui::WidgetType::NamedSlot:
+        return {300, 200};
+    case fps::ui::WidgetType::UserWidget:
         return {300, 200};
     case fps::ui::WidgetType::Throbber:
         return {48, 48};

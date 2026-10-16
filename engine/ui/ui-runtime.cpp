@@ -127,12 +127,25 @@ void UiManager::applyStyles(LayoutTree &tree) {
 
 // ---- Widgets --------------------------------------------------------------------------------
 
+Widget UiManager::expandedRoot(const UiAsset &asset, const std::string &assetPath) {
+    // Without a loader every User Widget reports a missing asset and stays empty.
+    const UserWidgetLoader load =
+        userWidgetLoader
+            ? userWidgetLoader
+            : UserWidgetLoader([](const std::string &) { return std::optional<UiAsset>{}; });
+    std::vector<std::string> errors;
+    auto root = expandUserWidgets(asset.root, load, assetPath, errors);
+    for (const auto &error : errors)
+        note(error);
+    return root;
+}
+
 std::string UiManager::create(const UiAsset &asset, const std::string &assetPath) {
     auto instance = std::make_unique<Instance>();
     instance->handle = "W" + std::to_string(nextHandle++);
     instance->assetPath = assetPath;
     instance->asset = asset;
-    instance->tree = buildTree(asset.root);
+    instance->tree = buildTree(expandedRoot(asset, assetPath));
     applyStyles(instance->tree);
     if (!asset.graph.empty()) {
         if (!graphLoader) {
@@ -171,7 +184,7 @@ bool UiManager::replaceAsset(const std::string &handle, const UiAsset &asset) {
     if (!instance)
         return false;
     instance->asset = asset;
-    instance->tree = buildTree(asset.root);
+    instance->tree = buildTree(expandedRoot(asset, instance->assetPath));
     applyStyles(instance->tree);
     return true;
 }

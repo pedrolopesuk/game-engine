@@ -134,6 +134,10 @@ class UiManager {
     void setGraphLoader(GraphLoader loader) {
         graphLoader = std::move(loader);
     }
+    // Loads a placed User Widget's .fpsui (ADR 0063, part 12); nullopt when it cannot be read.
+    void setUserWidgetLoader(UserWidgetLoader loader) {
+        userWidgetLoader = std::move(loader);
+    }
     void setStyleLoader(StyleLoader loader) {
         styleLoader = std::move(loader);
         styleCache.clear();
@@ -299,6 +303,7 @@ class UiManager {
     ImageLoader imageLoader;
     GraphLoader graphLoader;
     StyleLoader styleLoader;
+    UserWidgetLoader userWidgetLoader;
     std::string defaultStyle;
     std::map<std::string, std::optional<UiStyle>> styleCache;
     BindingsFactory bindingsFactory;
@@ -339,6 +344,8 @@ class UiManager {
     Instance *find(const std::string &handle) const;
     void note(const std::string &message);
     // Parsed style for `path`, cached (a failed path is cached too, so it is reported once).
+    // The tree to build: User Widgets expanded from their assets (errors are diagnostics).
+    Widget expandedRoot(const UiAsset &asset, const std::string &assetPath);
     const std::optional<UiStyle> &styleFor(const std::string &path);
     // Applies the Button styles of a freshly built tree: state colours, corner radius, padding.
     void applyStyles(LayoutTree &tree);

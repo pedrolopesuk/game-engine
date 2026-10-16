@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -101,7 +102,7 @@ void assetTests() {
     asset.root.children = {panel};
 
     const auto text = serializeUi(asset);
-    require(text.rfind("fps-ui 4\n", 0) == 0, "serialized assets carry signature and version");
+    require(text.rfind("fps-ui 5\n", 0) == 0, "serialized assets carry signature and version");
     require(text.find("fill-color") == std::string::npos &&
                 text.find("font-size 32") != std::string::npos,
             "only fields that differ from the widget defaults are written");
@@ -121,7 +122,7 @@ void assetTests() {
     // Rejections.
     require(throwsContaining([&] { parseUi("fps-scene 1\n"); }, "fps-ui"), "wrong signature");
     require(
-        throwsContaining([&] { parseUi("fps-ui 5\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
+        throwsContaining([&] { parseUi("fps-ui 6\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
                          "unsupported version"),
         "future version is rejected");
     require(throwsContaining([&] { parseUi("fps-ui 1\n"); }, "no root"), "no root widget");
@@ -1796,6 +1797,142 @@ void shippedAssetTests(const std::filesystem::path &assets) {
 
 } // namespace
 
+// ---- User Widgets (ADR 0063, part 12) ---------------------------------------------------------
+
+namespace {
+
+// inner.fpsui: a Root canvas holding a Text named Title, exposed as "Title=Title.text", and a
+// CheckBox exposed as "Enabled=Toggle.checked".
+UiAsset userInnerAsset() {
+    UiAsset inner;
+    Widget title = makeWidget(WidgetType::Text, "Title");
+    title.text = "Menu";
+    Widget toggle = makeWidget(WidgetType::CheckBox, "Toggle");
+    require(addChild(inner.root, "Root", title) && addChild(inner.root, "Root", toggle),
+            "inner asset builds");
+    inner.exposed = {"Title=Title.text", "Enabled=Toggle.checked"};
+    return inner;
+}
+
+// outer.fpsui: a Root canvas placing inner.fpsui as "Pane" with two overrides.
+UiAsset userOuterAsset(const std::string &innerPath) {
+    UiAsset outer;
+    Widget pane = makeWidget(WidgetType::UserWidget, "Pane");
+    pane.userAsset = innerPath;
+    pane.exposedValues = {"Title=Hello", "Enabled=true"};
+    require(addChild(outer.root, "Root", pane), "outer asset builds");
+    return outer;
+}
+
+UserWidgetLoader userLoader(std::map<std::string, UiAsset> assets) {
+    return [assets = std::move(assets)](const std::string &path) -> std::optional<UiAsset> {
+        const auto found = assets.find(path);
+        if (found == assets.end())
+            return std::nullopt;
+        return found->second;
+    };
+}
+
+} // namespace
+
+void userWidgetTests() {
+    // Format: the new type and fields round-trip; a v4 document still parses.
+    const auto outer = userOuterAsset("ui/inner.fpsui");
+    const auto text = serializeUi(outer);
+    require(text.find("fps-ui 5") == 0, "the format is version 5");
+    require(text.find("asset \"ui/inner.fpsui\"") != std::string::npos,
+            "the asset path is written");
+    require(text.find("exposed-value \"Title=Hello\"") != std::string::npos,
+            "instance overrides are written");
+    require(parseUi(text) == outer, "a User Widget document round-trips");
+    const auto legacy = parseUi("fps-ui 4\nwidget CanvasPanel\nname \"Root\"\nendwidget\n");
+    require(legacy.root.type == WidgetType::CanvasPanel, "a v4 document migrates");
+    require(references(outer).size() == 1 && references(outer)[0].first == "ui/inner.fpsui" &&
+                references(outer)[0].second == ".fpsui",
+            "references name the nested asset");
+
+    // Validation: a User Widget needs an asset, takes no children, and overrides are Label=value.
+    UiAsset bad;
+    Widget empty = makeWidget(WidgetType::UserWidget, "Empty");
+    empty.exposedValues = {"no equals sign"};
+    require(addChild(bad.root, "Root", empty), "bad asset builds");
+    const auto errors = validate(bad);
+    require(errors.size() >= 2, "missing asset and bad override are validation errors");
+    bool sawAsset = false, sawOverride = false;
+    for (const auto &error : errors) {
+        sawAsset = sawAsset || error.find("needs a Widget asset") != std::string::npos;
+        sawOverride = sawOverride || error.find("Label=value") != std::string::npos;
+    }
+    require(sawAsset && sawOverride, "validation names both problems");
+
+    // Expansion: the nested root is inlined under an Overlay named after the instance, its names
+    // are prefixed, and the overrides reach the nested widgets.
+    const auto loader =
+        userLoader({{"ui/inner.fpsui", userInnerAsset()}, {"ui/outer.fpsui", outer}});
+    std::vector<std::string> errors1;
+    const auto expanded = expandUserWidgets(outer.root, loader, "ui/outer.fpsui", errors1);
+    require(errors1.empty(), "a valid nest expands without errors");
+    const auto *pane = findWidget(expanded, "Pane");
+    require(pane && pane->type == WidgetType::Overlay && pane->children.size() == 1 &&
+                pane->children[0].name == "Pane.Root",
+            "a User Widget expands to an Overlay holding the nested root");
+    const auto *title = findWidget(expanded, "Pane.Title");
+    require(title && title->text == "Hello", "a text override reaches the nested widget");
+    const auto *toggle = findWidget(expanded, "Pane.Toggle");
+    require(toggle && toggle->checked, "a checkbox override reaches the nested widget");
+    require(findWidget(expanded, "Title") == nullptr, "nested names are prefixed");
+
+    // Cycle: an asset that places itself, directly or through another asset, is reported and
+    // the instance is left empty.
+    UiAsset selfPlacing = userOuterAsset("ui/self.fpsui");
+    findWidget(selfPlacing.root, "Pane")->exposedValues.clear();
+    const auto selfLoader = userLoader({{"ui/self.fpsui", selfPlacing}});
+    std::vector<std::string> cycle;
+    const auto selfExpanded =
+        expandUserWidgets(selfPlacing.root, selfLoader, "ui/self.fpsui", cycle);
+    require(cycle.size() == 1 && cycle[0].find("cycle") != std::string::npos,
+            "placing an asset inside itself is a cycle");
+    require(findWidget(selfExpanded, "Pane") && findWidget(selfExpanded, "Pane")->children.empty(),
+            "a cyclic instance is left empty");
+
+    UiAsset first = userOuterAsset("ui/second.fpsui");
+    UiAsset second = userOuterAsset("ui/first.fpsui");
+    findWidget(first.root, "Pane")->exposedValues.clear();
+    findWidget(second.root, "Pane")->exposedValues.clear();
+    const auto indirectLoader =
+        userLoader({{"ui/second.fpsui", second}, {"ui/first.fpsui", first}});
+    std::vector<std::string> indirect;
+    expandUserWidgets(first.root, indirectLoader, "ui/first.fpsui", indirect);
+    require(indirect.size() == 1 && indirect[0].find("cycle") != std::string::npos,
+            "an indirect cycle is reported");
+
+    // A missing nested asset and a bad override are reported, the rest of the tree still builds.
+    std::vector<std::string> missing;
+    expandUserWidgets(outer.root, userLoader({}), "ui/outer.fpsui", missing);
+    require(missing.size() == 1 && missing[0].find("cannot be loaded") != std::string::npos,
+            "a missing asset is reported");
+    UiAsset wrongOverride = userOuterAsset("ui/inner.fpsui");
+    findWidget(wrongOverride.root, "Pane")->exposedValues = {"Enabled=maybe", "Missing=1"};
+    std::vector<std::string> overrides;
+    expandUserWidgets(wrongOverride.root, loader, "ui/x.fpsui", overrides);
+    require(overrides.size() == 2, "a bad checkbox value and an unknown label are reported");
+
+    // Runtime: an instance shows the nested content; a cyclic asset is a diagnostic.
+    UiManager ui;
+    ui.setUserWidgetLoader(loader);
+    const auto handle = ui.create(outer, "ui/outer.fpsui");
+    require(ui.text(handle, "Pane.Title") == std::optional<std::string>("Hello"),
+            "the runtime builds the nested widget with its override");
+    require(ui.diagnostics().empty(), "a valid nest reports nothing at runtime");
+    UiManager cyclic;
+    cyclic.setUserWidgetLoader(selfLoader);
+    cyclic.create(selfPlacing, "ui/self.fpsui");
+    require(!cyclic.diagnostics().empty(), "a cyclic asset reports a diagnostic at runtime");
+    UiManager noLoader;
+    noLoader.create(outer, "ui/outer.fpsui");
+    require(!noLoader.diagnostics().empty(), "without a loader the nest reports a missing asset");
+}
+
 int main(int argc, char **argv) {
     try {
         const std::filesystem::path assets = argc > 1 ? argv[1] : "";
@@ -1816,6 +1953,7 @@ int main(int argc, char **argv) {
         styleTests();
         styleRuntimeTests();
         animationTests();
+        userWidgetTests();
         std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";

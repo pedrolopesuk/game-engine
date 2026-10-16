@@ -585,6 +585,20 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
                 text << in.rdbuf();
                 return text.str();
             });
+        designer.preview->setUserWidgetLoader(
+            [root =
+                 services.assetRoot](const std::string &path) -> std::optional<fps::ui::UiAsset> {
+                std::ifstream in(root / path, std::ios::binary);
+                if (!in)
+                    return std::nullopt;
+                std::ostringstream text;
+                text << in.rdbuf();
+                try {
+                    return fps::ui::parseUi(text.str());
+                } catch (const std::exception &) {
+                    return std::nullopt;
+                }
+            });
         designer.styleLoaderSet = true;
     }
     refreshPreview(designer, resolution);

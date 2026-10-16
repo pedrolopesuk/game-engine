@@ -1,3 +1,7 @@
+## UI Designer v2, part 12: User Widgets (ADR 0063)
+
+- Nested `.fpsui` placement (UserWidget expands to an Overlay), exposed properties as instance overrides, cycle and missing-asset diagnostics, `.fpsui` v5. Debug 57/57, Release 57/57, format pass. Not started: List/Tile views (6), designer UX (7). Pending: designer check of exposed values and self-placement.
+
 # Current implementation status
 
 ## UI Designer v2, part 11: widget animations and timeline (ADR 0063)

@@ -106,6 +106,16 @@ void GameUi::begin() {
         return style.data->contents;
     });
     ui->setDefaultStyle(settings.defaultUiStyle);
+    ui->setUserWidgetLoader([&resources](const std::string &path) -> std::optional<UiAsset> {
+        const auto text = resources.loadText(resources::ResourceKind::Widget, path);
+        if (!text)
+            return std::nullopt;
+        try {
+            return parseUi(text.data->contents);
+        } catch (const std::exception &) {
+            return std::nullopt;
+        }
+    });
 
     host = {};
     host.video = config.video;

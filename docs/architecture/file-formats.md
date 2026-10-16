@@ -34,12 +34,12 @@ asset type here has its own extension. Format details and migrations live in the
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
-### `.fpsui` Widget Blueprint (ADR 0055, version 3 per ADR 0063)
+### `.fpsui` Widget Blueprint (ADR 0055, version 5 per ADR 0063)
 
-`fps-ui 3`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
+`fps-ui 5`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
 1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
 parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
-Image Button Slider CheckBox ComboBox ProgressBar ScrollBox UniformGrid Grid WrapBox
+Image Button Slider CheckBox ComboBox ProgressBar ScrollBox UniformGrid Grid WrapBox UserWidget
 WidgetSwitcher Throbber NamedSlot EditableText EditableTextBox RichText`. Rich Text uses `text`
 (inline markup: `<b>`, `<i>`, `<color=#RGB|#RRGGBB|#RRGGBBAA>` and their close tags; `\<` is a
 literal `<`), `font-size`, `color`, `justification`, `wrap`, `wrap-width`. Editable Text adds `text`,
