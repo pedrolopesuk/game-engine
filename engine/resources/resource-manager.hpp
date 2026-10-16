@@ -34,6 +34,9 @@ enum class ResourceKind : std::uint8_t {
     // ADR 0052 player presentation: Character (.fpschar) and Weapon (.fpsweapon) assets.
     Character,
     Weapon,
+    // ADR 0064 generic weapons: ammunition (.fpsammo) and projectile (.fpsprojectile) assets.
+    Ammo,
+    Projectile,
     // ADR 0055: Widget Blueprint (.fpsui) text documents parsed by engine/ui.
     Widget,
     // Issue #15: data-driven game modes and character movement tuning.
@@ -43,7 +46,10 @@ enum class ResourceKind : std::uint8_t {
     Blackboard,
     BehaviorTree,
     // ADR 0063 part 8: UI styles (.fpsuistyle) referenced by widgets and the project default.
-    UiStyle
+    UiStyle,
+    // ADR 0064: inventory item definitions (.fpsitem) and damage type multipliers (.fpsdamage).
+    Item,
+    DamageTable
 };
 
 // True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
@@ -52,10 +58,11 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::PhysicalMaterial || kind == ResourceKind::Effect ||
            kind == ResourceKind::SoundCue || kind == ResourceKind::DestructionPreset ||
            kind == ResourceKind::ProjectSettings || kind == ResourceKind::Character ||
-           kind == ResourceKind::Weapon || kind == ResourceKind::Widget ||
+           kind == ResourceKind::Weapon || kind == ResourceKind::Ammo ||
+           kind == ResourceKind::Projectile || kind == ResourceKind::Widget ||
            kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning ||
            kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree ||
-           kind == ResourceKind::UiStyle;
+           kind == ResourceKind::UiStyle || kind == ResourceKind::Item || kind == ResourceKind::DamageTable;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };

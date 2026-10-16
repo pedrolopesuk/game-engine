@@ -29,9 +29,10 @@ struct FeedbackView {
     core::Vec3 muzzle;   // world muzzle socket
     // World ejection port (Weapon asset socket); casings spawn here, at the muzzle when unset.
     std::optional<core::Vec3> ejection;
-    WeaponState weapon;      // weapon state after this frame's ticks
-    CombatEvents combat;     // events produced by this frame's ticks
-    float reloadSeconds = 2; // configured reload time
+    WeaponState weapon;              // weapon state after this frame's ticks
+    CombatEvents combat;             // events produced by this frame's ticks
+    float reloadSeconds = 2;         // configured reload time
+    std::span<const WeaponCue> cues; // equip/holster/throw/impact audio requested this advance
 };
 
 // Camera offsets (radians) and FOV scale to add on top of the presentation camera.

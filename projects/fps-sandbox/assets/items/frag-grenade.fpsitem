@@ -1,0 +1,7 @@
+fps-item 1
+name "Frag Grenade"
+max-stack 4
+weapon-slot 3
+equip-seconds 0.3
+holster-seconds 0.2
+world-object "gameobjects/frag-grenade-pickup.fpsobj"

@@ -26,6 +26,14 @@ class GameplayContent {
   public:
     explicit GameplayContent(scene::ProjectSettingsAsset settings = {});
 
+    // ADR 0064 damage types: the .fpsdamage multipliers this session applies (defaults to 1).
+    void setDamageTable(scene::DamageTableAsset table) {
+        damages = std::move(table);
+    }
+    const scene::DamageTableAsset &damageTable() const noexcept {
+        return damages;
+    }
+
     const scene::ProjectSettingsAsset &settings() const noexcept {
         return projectSettings;
     }
@@ -41,16 +49,19 @@ class GameplayContent {
     std::uint32_t addEffect(const std::string &path, scene::EffectAsset asset);
     std::uint32_t addCue(const std::string &path, scene::SoundCueAsset asset);
     std::uint32_t addPreset(const std::string &path, scene::DestructionPresetAsset asset);
+    std::uint32_t addProjectile(const std::string &path, scene::ProjectileAsset asset);
 
     std::uint32_t materialHandle(std::string_view path) const;
     std::uint32_t effectHandle(std::string_view path) const;
     std::uint32_t cueHandle(std::string_view path) const;
     std::uint32_t presetHandle(std::string_view path) const;
+    std::uint32_t projectileHandle(std::string_view path) const;
 
     const scene::PhysicalMaterialAsset *material(std::uint32_t handle) const;
     const scene::EffectAsset *effect(std::uint32_t handle) const;
     const scene::SoundCueAsset *cue(std::uint32_t handle) const;
     const scene::DestructionPresetAsset *preset(std::uint32_t handle) const;
+    const scene::ProjectileAsset *projectile(std::uint32_t handle) const;
     const std::string &cuePath(std::uint32_t handle) const;
     std::size_t cueCount() const noexcept {
         return cues.assets.size();
@@ -95,11 +106,13 @@ class GameplayContent {
     void relink();
 
     scene::ProjectSettingsAsset projectSettings;
+    scene::DamageTableAsset damages;
     std::optional<scene::ProjectSettingsAsset> effectPoolBaseline;
     Table<scene::PhysicalMaterialAsset> materials;
     Table<scene::EffectAsset> effects;
     Table<scene::SoundCueAsset> cues;
     Table<scene::DestructionPresetAsset> presets;
+    Table<scene::ProjectileAsset> projectiles;
     std::vector<MaterialLinks> materialLinkTable;
     std::vector<PresetLinks> presetLinkTable;
     std::vector<std::uint32_t> effectSoundTable;

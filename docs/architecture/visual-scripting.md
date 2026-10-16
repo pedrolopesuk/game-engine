@@ -25,7 +25,9 @@ Compilation is required when runtime instances are created.
 `gameplay::GameplayGraphRuntime` is shared by sandbox and editor Play. It resolves scripted Blueprint
 instances, owns one bounded `script::Instance` per stable entity id, fires `OnBegin` on Play start,
 advances `OnTick(delta)` at a 60 Hz fixed step (up to eight catch-up steps per frame), and routes
-Combat's per-target `OnHit(damage)` events to that entity only. VM/compiler failures and graph logs are
+Combat's per-target `OnHit(damage)` events to that entity only. ADR 0064 adds `OnDamaged(amount, type)`
+and `OnDefeated` for every damage source. `gameplayGraphEvents()` is the catalog of these names; no
+graph palette ships in the editor yet. VM/compiler failures and graph logs are
 surfaced through engine logs and editor status. The starter target Blueprint assigns
 `gameobjects/training-target-hit.fpsgraph`; the former sandbox-only graph consumer is removed.
 

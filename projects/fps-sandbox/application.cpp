@@ -28,6 +28,8 @@
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
+#include "gameplay/fps/weapon-loadout.hpp"
+#include "gameplay/fps/world-markers.hpp"
 #include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
@@ -274,6 +276,31 @@ void runApplication(const ApplicationOptions &options) {
                     return "pause";
                 case core::InputAction::ReturnToMenu:
                     return "return-to-menu";
+                case core::InputAction::WeaponNext:
+                    return "weapon-next";
+                case core::InputAction::WeaponPrevious:
+                    return "weapon-previous";
+                case core::InputAction::WeaponSlot1:
+                    return "weapon-slot-1";
+                case core::InputAction::WeaponSlot2:
+                    return "weapon-slot-2";
+                case core::InputAction::WeaponSlot3:
+                    return "weapon-slot-3";
+                case core::InputAction::WeaponSlot4:
+                    return "weapon-slot-4";
+                case core::InputAction::WeaponSlot5:
+                    return "weapon-slot-5";
+                case core::InputAction::WeaponSlot6:
+                    return "weapon-slot-6";
+                case core::InputAction::WeaponSlot7:
+                    return "weapon-slot-7";
+                case core::InputAction::WeaponSlot8:
+                    return "weapon-slot-8";
+                case core::InputAction::WeaponSlot9:
+                    return "weapon-slot-9";
+                case core::InputAction::Drop:
+                    return "drop";
+
                 default:
                     return "";
                 }
@@ -863,6 +890,24 @@ void runApplication(const ApplicationOptions &options) {
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
                         gameplayContent);
+                    {
+                        std::vector<std::string> loadoutDiagnostics;
+                        auto loadout = gameplay::loadWeaponLoadout(
+                            renderer->resourceManager(), gameplayContent->settings().defaultLoadout,
+                            loadoutDiagnostics);
+                        for (const auto &diagnostic : loadoutDiagnostics)
+                            log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                     diagnostic);
+                        if (!loadout.empty())
+                            player->setWeaponLoadout(std::move(loadout));
+                        std::vector<std::string> pickupDiagnostics;
+                        fps::gameplay::spawnScenePickups(*player, runtimeEntities,
+                                                         renderer->resourceManager(),
+                                                         pickupDiagnostics);
+                        for (const auto &diagnostic : pickupDiagnostics)
+                            log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                     diagnostic);
+                    }
                     std::vector<std::string> characterDiagnostics;
                     if (!activeGameMode ||
                         activePawnCamera.mode == scene::CameraMode::FirstPerson) {
@@ -1016,6 +1061,25 @@ void runApplication(const ApplicationOptions &options) {
                         player = std::make_unique<gameplay::Player>(
                             runtimeEntities, playerTuning, starterWeapon,
                             authoredScene.world().physics, gameplayContent);
+                        {
+                            std::vector<std::string> loadoutDiagnostics;
+                            auto loadout = gameplay::loadWeaponLoadout(
+                                renderer->resourceManager(),
+                                gameplayContent->settings().defaultLoadout, loadoutDiagnostics);
+                            for (const auto &diagnostic : loadoutDiagnostics)
+                                log.info(
+                                    "subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                    diagnostic);
+                            if (!loadout.empty())
+                                player->setWeaponLoadout(std::move(loadout));
+                            std::vector<std::string> pickupDiagnostics;
+                            fps::gameplay::spawnScenePickups(*player, runtimeEntities,
+                                                             renderer->resourceManager(),
+                                                             pickupDiagnostics);
+                            for (const auto &diagnostic : pickupDiagnostics)
+                                log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                         diagnostic);
+                        }
                         renderer->setScenario(runtimeEntities);
                         cameraManager.reset();
                         return true;
@@ -1264,8 +1328,16 @@ void runApplication(const ApplicationOptions &options) {
                         // Spawn protection (ADR 0065) blocks the damage but not the shots.
                         const bool shielded =
                             matchFlow && gameplay::MatchFlow::isProtected(gameState, localId());
-                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                        if (squadFrame.playerDamage > 0)
+                            graphRuntime.damaged(
+                                localId(),
+                                squadFrame.playerDamage *
+                                    player->incomingScale(scene::DamageType::Bullet),
+                                scene::DamageType::Bullet);
+                        if (player->applyDamage(squadFrame.playerDamage, shielded)) {
+                            graphRuntime.defeated(localId());
                             playerKiller = squadFrame.lastAttacker;
+                        }
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
@@ -1355,7 +1427,10 @@ void runApplication(const ApplicationOptions &options) {
                     .magazine = started && player ? playerFrame.weapon.magazine : -1,
                     .reserve = started && player ? playerFrame.weapon.reserve : -1,
                     .targetHealth = started && player ? targetHealth : -1,
-                    .playerHealth = started && player ? playerFrame.health : -1};
+                    .playerHealth = started && player ? playerFrame.health : -1,
+                    .weaponName =
+                        started && player ? playerFrame.equippedWeaponName : std::string{},
+                    .crosshairSpread = started && player ? playerFrame.weapon.spread : 0.f};
                 if (gameUi) {
                     gameUi->setHud(hudState, started && player);
                     ui::GameUiInput uiInput;
@@ -1460,10 +1535,18 @@ void runApplication(const ApplicationOptions &options) {
                     if (!paused)
                         feedbackView.combat = playerFrame.combat;
                     feedbackView.reloadSeconds = weaponReloadSeconds;
+                    feedbackView.cues = playerFrame.weaponCues;
+                    for (const auto &hit : playerFrame.targetDamage) {
+                        graphRuntime.damaged(hit.entity, hit.damage, hit.type);
+                        if (hit.killed)
+                            graphRuntime.defeated(hit.entity);
+                    }
                     weaponFeedback.advance(feedbackView,
                                            paused ? 0.f : static_cast<float>(frame.clampedSeconds));
                     const auto &effects = weaponFeedback.entities();
                     characterScene.insert(characterScene.end(), effects.begin(), effects.end());
+                    const auto markers = gameplay::worldMarkers(playerFrame);
+                    characterScene.insert(characterScene.end(), markers.begin(), markers.end());
                     characterScene.insert(characterScene.end(),
                                           playerFrame.destruction.debris.begin(),
                                           playerFrame.destruction.debris.end());

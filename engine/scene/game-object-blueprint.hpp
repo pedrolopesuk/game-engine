@@ -22,8 +22,10 @@ namespace fps::scene {
 // cascade-distribution-exponent and cascade-transition-fraction; v5 documents migrate unchanged.
 // v7 (ADR 0054) adds the mesh `material` field; v6 migrates unchanged. v8 (ADR 0057) adds
 // CharacterComponent, CameraComponent and MovementComponent; v7 files migrate unchanged. v9
-// (ADR 0058) adds PostProcessVolumeComponent; v8 files migrate unchanged.
-inline constexpr std::uint32_t gameObjectFormatVersion = 9;
+// (ADR 0058) adds PostProcessVolumeComponent; v8 files migrate unchanged. v10 (ADR 0064) extends
+// WeaponComponent with fire modes, ammo/projectile references, reload modes and spread/recoil;
+// v9 files migrate unchanged (the new weapon fields keep their behavior-preserving defaults).
+inline constexpr std::uint32_t gameObjectFormatVersion = 12;
 
 struct GameObjectBlueprint {
     std::string displayName;

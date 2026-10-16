@@ -11,7 +11,7 @@ asset type here has its own extension. Format details and migrations live in the
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057, 0058 (scene v21: Post Process Volume actor and migrated World Settings grade) |
-| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058 (v9: Post Process Volume composition) |
+| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058, 0064 (v10: extended WeaponComponent fire modes, ammo/projectile, reload, spread/recoil) |
 | `.fpsgraph` | Visual script graph (v3: array type and ForEach, ADR 0066; v2 adds call arguments, result variables, event payloads; v1 and v2 migrate) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1), ADR 0063 (v3) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
@@ -21,6 +21,10 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpschar` | Character (body mesh, clips, IK joints, first-person camera) | Character Blueprint + Animation Blueprint inputs | ADR 0052 |
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
+| `.fpsammo` | Ammunition type (name, reserve stack, damage multiplier, penetration depth) | Ammo Data Asset | ADR 0064 (v1) |
+| `.fpsprojectile` | Simulated projectile (ballistics, bounces, penetration, fuse, direct/radial damage, impact effect/sound) | Projectile Data Asset | ADR 0064 (v1) |
+| `.fpsitem` | Inventory item (name, max stack, weapon slot 0-9, equip/holster seconds, optional world `.fpsobj`) | Item Data Asset | ADR 0064 (v1) |
+| `.fpsdamage` | Damage type multipliers per type: `target` (damage to damageable targets) and `player` (damage the player takes) | Damage Type Table | ADR 0064 (v1) |
 | `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
 | `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
 | `.fpsbb` | AI Blackboard: typed keys (bool, int, float, vector, entity, name) | Blackboard Data Asset | ADR 0059 (v1) |
@@ -192,6 +196,37 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   category. v1/v2 add the FXAA default in memory. TAA and TSR enum IDs are reserved and rejected until
   implemented. `sg.AntiAliasingQuality` remains in `user.fpsvideo`; Low disables FXAA, while higher
   levels allow the project method to take effect. Project `none` always disables it.
+
+### Generic ammunition and projectiles (ADR 0064)
+
+- `.fpsitem` (`fps-item 1`) declares `name`, `max-stack` (1..1000), `weapon-slot` (0 = not a weapon,
+  1..9 bucket), `equip-seconds`, `holster-seconds` and `world-object` (`.fpsobj`, project-relative,
+  optional). Weapon items must name a world object carrying a weapon component; sandbox starter
+  loadout items are `items/rifle-a.fpsitem` and `items/rifle-b.fpsitem`.
+- `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are schema-driven `key value`
+  text assets like the other ADR 0048/0052 documents. `.fpsammo` declares `name`, `max-stack`,
+  `damage-multiplier` and `penetration-depth`. `.fpsprojectile` declares `name`, `speed`,
+  `gravity-scale`, `drag`, `lifetime`, `radius`, `bounces`, `penetration-depth`, `damage`,
+  `damage-type` (`bullet`/`high-calibre`/`explosive`/`melee`/`impact`), `radial-radius`,
+  `radial-falloff`, `fuse`, `impulse`, `impact-effect` (`.fpsfx`) and `impact-sound` (`.fpscue`).
+  Unknown/duplicate fields, out-of-range values and unknown versions are rejected with a line number.
+- `.fpsobj` **v10** extends the `weapon` component with `trigger-mode` (`semi`/`burst`/`auto`),
+  `burst-count`, `rounds-per-minute` (0 = the legacy `fire-interval`), `ammo-type` (`.fpsammo`),
+  `projectile` (`.fpsprojectile`), `reload-cancel`, `tactical-reload-seconds`,
+  `empty-reload-seconds`, `spread-base`, `spread-bloom-per-shot`, `spread-recovery`, `recoil-pitch`
+  and `recoil-yaw`. v9 files migrate unchanged; every new field defaults to the previous full-auto,
+  straight-shot hitscan behavior. `fire-mode` now accepts `projectile` in addition to `hitscan`.
+- `.fpsobj` **v11** adds the `weapon` sounds `equip-sound` (raised), `holster-sound` (lowered) and
+  `throw-sound` (grenade thrown), all `.fpscue`. v10 files migrate unchanged with no sounds.
+- `.fpsdamage` (`fps-damage-table 1`): one `target <type>` or `player <type>` record per damage type
+  (`bullet`, `high-calibre`, `explosive`, `melee`, `impact`) with a multiplier in 0..10. Missing
+  records keep 1; a grenade/explosion's radial damage uses the target multiplier of its type.
+- `project.fpssettings` **v4** adds repeated `loadout-item <.fpsitem>` records, the default loadout
+  Play gives the player in order (replacing the old hardcoded starter list). v3 migrates empty.
+- `project.fpssettings` **v5** adds `damage-table <.fpsdamage>`. v4 migrates with the default table.
+- `.fpsobj` **v12** adds the `pickup` component: `item` (`.fpsitem`), `count` (1..1000) and `radius`
+  (0.1..10 m). Play spawns a collectable weapon pickup at each entity carrying one; placed pickups
+  return after Reset. v11 files migrate unchanged.
 
 ## Generated / editor-state files (do not hand-edit)
 

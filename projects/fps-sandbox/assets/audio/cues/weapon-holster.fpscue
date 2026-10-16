@@ -1,0 +1,13 @@
+fps-sound-cue 1
+name "Weapon Holster"
+clip "audio/weapons/holster-01.wav"
+selection random
+volume 1 1
+pitch 0.97 1.03
+min-distance 2
+max-distance 60
+attenuation inverse-distance
+bus sfx
+priority 1
+spatial 1
+distance-delay 0

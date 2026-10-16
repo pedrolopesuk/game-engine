@@ -62,6 +62,60 @@
   Release 56/56, format pass. Needs manual sandbox check.
 - Not started: Rich Text, styles/fonts assets, animations, User Widgets, list/tile views, designer
   UX.
+## Weapons part 3: grenades, damage types, feedback audio, pickups (ADR 0064, 2026-10-16)
+
+- Projectiles run in `Player` (pool of 64): a projectile weapon spawns a round through `Combat`'s
+  delivery hook. A projectile with a fuse is a grenade: holding fire cooks the fuse, releasing throws
+  with the remaining fuse, and a cook that reaches the fuse throws with a minimal fuse. Fused rounds
+  bounce harmlessly and rest on surfaces with no bounces left; unfused rounds detonate on impact.
+  `throwArcPreview` predicts the cooking arc (stops at the first surface).
+- Damage: `.fpsdamage` multipliers (target and player per type) apply to hitscan, projectile and radial
+  damage through `Combat::setTargetDamageScale`; player damage goes through one typed
+  `Player::applyDamage(amount, type)`; `Player::incomingScale` reports the player multiplier.
+- Graph events: `OnDamaged(amount, type)` and `OnDefeated` on the target or player entity graph.
+- Feedback audio: `.fpsobj` v11 `equip-sound`, `holster-sound`, `throw-sound`; projectile
+  `impact-sound` plays on impact and detonation. Routed through `WeaponCue`s in `PlayerFrame` and
+  `WeaponFeedback`.
+- Pickups: generic `PickupSystem` (radius and delay). Player drops the equipped weapon, collects
+  weapons back (or any known weapon), auto-raises a weapon collected with an empty hand.
+- Project settings v4 `loadout-item` replaces the hardcoded starter loadout; v5 `damage-table`.
+- Visible and usable (part 4): projectiles, the cooking throw arc and world pickups render as
+  built-in cubes in sandbox and editor Play (`gameplay/fps/world-markers`). Drop is bound to G / pad
+  east (`drop` action). `.fpsobj` v12 `pickup` component places a collectable weapon from any
+  blueprint (`gameobjects/rifle-b-pickup.fpsobj`, `gameobjects/frag-grenade-pickup.fpsobj`); placed
+  pickups return after Reset. Procedural CC0-style equip, holster and throw cues ship under
+  `audio/cues/weapon-*.fpscue`. A frag grenade (`items/frag-grenade.fpsitem`) is available from its
+  pickup and is not in the default loadout. The asset validator reports 0 issues on the sandbox
+  (it previously skipped items, projectiles and ammo). `gameplayGraphEvents()` catalogs graph events.
+- Not done: no graph palette exists in the editor, so the catalog is documentation only; pickup
+  placement is through the blueprint (no dedicated Create-menu entry); project settings repeated
+  fields draw through the existing picker list (checked in code, not visually).
+- Pending human verification: grenade throw and cook feel, arc readability, marker and pickup
+  visibility in Play, equip/holster/throw audio levels, drop key feel, and the Project Settings panel.
+
+## Generic weapons, damage and projectiles (ADR 0064, 2026-10-16)
+
+- `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are new schema-driven text
+  assets with round-trip/rejection tests, ResourceManager identity, AssetRegistry validation and
+  editor Create/Details/Content Drawer authoring through the existing generic gameplay-asset windows.
+- `engine/gameplay/damage.*` adds generic point/radial damage application with
+  `(1 - d/radius)^falloff` radial falloff and deterministic damage events.
+- `engine/gameplay/projectiles.*` adds a fixed-capacity pool of point ballistic states advanced over
+  `physics::World` raycasts: gravity, drag, lifetime, bounce, one-shot physical-material penetration
+  and fuse. Impacts are reported as events so consumers apply damage and reuse `.fpsfx`/`.fpscue`/
+  destruction.
+- `WeaponComponent` (`.fpsobj` **v10**) gains `trigger-mode` (`semi`/`burst`/`auto`), `burst-count`,
+  `rounds-per-minute`, `ammo-type` (`.fpsammo`), `projectile` (`.fpsprojectile`), `reload-cancel`,
+  `tactical-reload-seconds`, `empty-reload-seconds`, `spread-base`, `spread-bloom-per-shot`,
+  `spread-recovery`, `recoil-pitch` and `recoil-yaw`; `fire-mode` gains `projectile`. v9 files migrate
+  unchanged and every new field defaults to the prior full-auto hitscan behavior.
+- `Combat` now drives semi/burst/auto fire, RPM cadence, tactical/empty reload with optional tactical
+  cancel, deterministic spread/recoil, and hands projectile rounds to an injectable spawn callback.
+  Existing weapons and tests keep their previous cadence/reload/straight-shot behavior.
+- Tests: `gameplay.weapons` (asset round-trip, v9→v10 migration, fire timing, reload state machine,
+  recoil determinism, projectile ballistics/penetration/bounce/fuse, radial falloff and damage).
+- **Pending human verification:** author an `.fpsammo`/`.fpsprojectile` in `fps_editor`, inspect the
+  Details forms and Content validation, and review ADR 0064. No native GUI/visual check is claimed.
 ## Generic match rules, teams, respawn and match HUD (ADR 0065, 2026-10-16)
 
 - `.fpsgamemode` v5: teams (repeated `team` records, friendly fire per team), kill score, match flow
@@ -1507,3 +1561,6 @@ and gameplay are unchanged. Details and intentional limits: `docs/agent/validati
 - **M7 — Production Rendering & Content:** measured visual quality, performance, and content scale.
 - **M8 — Production / Competitive Readiness:** deployment, operations, accessibility, validation,
   and release criteria. See the specification for full deliverables and exit criteria.
+- Inventory core (`engine/gameplay/inventory.*`, test `gameplay.inventory`): stacks, drop, weapon
+  cycling/bucket selection and holster/equip timing. `.fpsitem` assets, pickups, input bindings and
+  animation hooks are not implemented yet.

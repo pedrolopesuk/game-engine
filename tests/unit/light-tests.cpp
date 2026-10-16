@@ -172,7 +172,7 @@ void blueprintFormat(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint lamp{"Lamp", {light}};
     scene::saveGameObjectBlueprint(root.path / "lamp.fpsobj", lamp);
     const auto text = read(root.path / "lamp.fpsobj");
-    require(text.rfind("fps-game-object 9\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 12\n", 0) == 0 &&
                 text.find("component light\ntype 1\nenabled 1\ncolor 1 ") != std::string::npos,
             "v5 Blueprints write the light component");
     require(scene::loadGameObjectBlueprint(resources, "lamp.fpsobj") == lamp,
@@ -927,7 +927,7 @@ void blueprintFormatV5(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint skyBlueprint{"Sky", {sky}};
     scene::saveGameObjectBlueprint(root.path / "sky.fpsobj", skyBlueprint);
     const auto text = read(root.path / "sky.fpsobj");
-    require(text.rfind("fps-game-object 9\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 12\n", 0) == 0 &&
                 text.find("type 3\n") != std::string::npos &&
                 text.find("sky-source 1\n") != std::string::npos &&
                 text.find("lower-color 0.0625 0.125 0.25 1\n") != std::string::npos &&
@@ -1201,7 +1201,7 @@ void cascadeFields(const TemporaryRoot &root) {
     const scene::GameObjectBlueprint blueprint{"Sun", {sun}};
     scene::saveGameObjectBlueprint(root.path / "sun6.fpsobj", blueprint);
     const auto blueprintText = read(root.path / "sun6.fpsobj");
-    require(blueprintText.rfind("fps-game-object 9\n", 0) == 0 &&
+    require(blueprintText.rfind("fps-game-object 12\n", 0) == 0 &&
                 blueprintText.find("dynamic-shadow-distance 150.5\n") != std::string::npos &&
                 blueprintText.find("num-cascades 4\n") != std::string::npos &&
                 blueprintText.find("cascade-distribution-exponent 2.5\n") != std::string::npos &&
@@ -1225,9 +1225,9 @@ void cascadeFields(const TemporaryRoot &root) {
                                              "dynamic-shadow-distance 99999\nendcomponent\n");
     rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "bad-distance.fpsobj"); },
             "light.dynamic-shadow-distance");
-    write(root.path / "future.fpsobj", "fps-game-object 10\nname \"Future\"\n");
+    write(root.path / "future.fpsobj", "fps-game-object 13\nname \"Future\"\n");
     rejects([&] { (void)scene::loadGameObjectBlueprint(resources, "future.fpsobj"); },
-            "expected 1..9");
+            "expected 1..12");
 
     // The primary sun's fields reach the renderer through scene-lights.
     scene::Entity entity;

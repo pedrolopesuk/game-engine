@@ -877,9 +877,131 @@ struct WeaponPresentationAsset {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Ammunition and projectiles (ADR 0064). Both are generic engine gameplay data: a `.fpsammo`
+// names a round type and its reserve/ballistics tuning; a `.fpsprojectile` describes a simulated
+// (not hitscan) round. FPS weapons are the first consumer.
+
+inline constexpr std::uint32_t ammoFormatVersion = 1;
+inline constexpr std::uint32_t projectileFormatVersion = 1;
+
+struct AmmoAsset {
+    std::string name = "5.56x45mm";
+    int maxStack = 90;          // rounds in one full reserve stack (1..100000)
+    float damageMultiplier = 1; // per-round damage multiplier (0.01..100)
+    float penetrationDepth = 0; // metres of material a round passes through (0..10)
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("max-stack", maxStack,
+                {.label = "Max Stack", .minimum = 1, .maximum = 100000, .category = "Ammo"});
+        v.field(
+            "damage-multiplier", damageMultiplier,
+            {.label = "Damage Multiplier", .minimum = .01f, .maximum = 100, .category = "Ammo"});
+        v.field("penetration-depth", penetrationDepth,
+                {.label = "Penetration Depth (m)",
+                 .tooltip = "Material thickness this round passes through; 0 = no penetration.",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Ammo"});
+    }
+    bool operator==(const AmmoAsset &) const = default;
+};
+
+// Inventory item definition (ADR 0064). Mirrors engine/gameplay/inventory.hpp ItemDefinition and
+// adds an optional world representation (.fpsobj) used when the item is dropped or picked up.
+inline constexpr std::uint32_t itemFormatVersion = 1;
+
+struct ItemAsset {
+    std::string name = "Item";
+    int maxStack = 1;            // items per inventory slot (1..1000)
+    int weaponSlot = 0;          // weapon bucket 1..9; 0 = not a weapon
+    float equipSeconds = .35f;   // raise time once selected (0..10)
+    float holsterSeconds = .25f; // lower time before a switch (0..10)
+    std::string worldObject;     // .fpsobj spawned for drops and pickups; empty = none
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("max-stack", maxStack,
+                {.label = "Max Stack", .minimum = 1, .maximum = 1000, .category = "Item"});
+        v.field("weapon-slot", weaponSlot,
+                {.label = "Weapon Slot",
+                 .tooltip = "Weapon bucket for number keys and cycling; 0 = not a weapon.",
+                 .minimum = 0,
+                 .maximum = 9,
+                 .category = "Item"});
+        v.field("equip-seconds", equipSeconds,
+                {.label = "Equip Time (s)", .minimum = 0, .maximum = 10, .category = "Timing"});
+        v.field("holster-seconds", holsterSeconds,
+                {.label = "Holster Time (s)", .minimum = 0, .maximum = 10, .category = "Timing"});
+        v.field("world-object", worldObject,
+                {.label = "World Object", .extension = ".fpsobj", .category = "Item"});
+    }
+    bool operator==(const ItemAsset &) const = default;
+};
+
+struct ProjectileAsset {
+    std::string name = "Rifle Round";
+    float speed = 420;          // initial speed (m/s, 1..10000)
+    float gravityScale = 1;     // fraction of world gravity (0..4)
+    float drag = 0;             // exponential drag coefficient (1/s, 0..10)
+    float lifetime = 5;         // seconds before the round expires (0.01..60)
+    float radius = .05f;        // collision radius for swept traces (0.001..1)
+    int bounces = 0;            // surface bounces before the round is spent (0..16)
+    float penetrationDepth = 0; // metres of material passed per surface (0..10)
+    float damage = 25;          // direct hit damage (0..100000)
+    DamageType damageType = DamageType::Bullet;
+    float radialRadius = 0;   // > 0 enables radial damage on impact (0..100)
+    float radialFalloff = 1;  // radial falloff exponent (0..8; 0 = constant)
+    float fuse = 0;           // > 0 detonates after this many seconds (0..60)
+    float impulse = 0;        // kg m/s applied to dynamic bodies at impact (0..1e6)
+    std::string impactEffect; // .fpsfx spawned on impact (empty = none)
+    std::string impactSound;  // .fpscue played on impact (empty = none)
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("speed", speed,
+                {.label = "Speed (m/s)", .minimum = 1, .maximum = 10000, .category = "Ballistics"});
+        v.field("gravity-scale", gravityScale,
+                {.label = "Gravity Scale", .minimum = 0, .maximum = 4, .category = "Ballistics"});
+        v.field("drag", drag,
+                {.label = "Drag (1/s)", .minimum = 0, .maximum = 10, .category = "Ballistics"});
+        v.field(
+            "lifetime", lifetime,
+            {.label = "Lifetime (s)", .minimum = .01f, .maximum = 60, .category = "Ballistics"});
+        v.field("radius", radius,
+                {.label = "Radius (m)", .minimum = .001f, .maximum = 1, .category = "Ballistics"});
+        v.field("bounces", bounces,
+                {.label = "Bounces", .minimum = 0, .maximum = 16, .category = "Ballistics"});
+        v.field("penetration-depth", penetrationDepth,
+                {.label = "Penetration Depth (m)",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Ballistics"});
+        v.field("damage", damage,
+                {.label = "Damage", .minimum = 0, .maximum = 100000, .category = "Damage"});
+        v.field("damage-type", damageType,
+                {.label = "Damage Type", .enumNames = damageTypeNames, .category = "Damage"});
+        v.field("radial-radius", radialRadius,
+                {.label = "Radial Radius (m)", .minimum = 0, .maximum = 100, .category = "Damage"});
+        v.field("radial-falloff", radialFalloff,
+                {.label = "Radial Falloff", .minimum = 0, .maximum = 8, .category = "Damage"});
+        v.field("fuse", fuse,
+                {.label = "Fuse (s)", .minimum = 0, .maximum = 60, .category = "Damage"});
+        v.field(
+            "impulse", impulse,
+            {.label = "Impulse (kg m/s)", .minimum = 0, .maximum = 1000000, .category = "Damage"});
+        v.field("impact-effect", impactEffect,
+                {.label = "Impact Effect", .extension = ".fpsfx", .category = "Effects"});
+        v.field("impact-sound", impactSound,
+                {.label = "Impact Sound", .extension = ".fpscue", .category = "Effects"});
+    }
+    bool operator==(const ProjectileAsset &) const = default;
+};
+
+// ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
-inline constexpr std::uint32_t projectSettingsFormatVersion = 4;
+inline constexpr std::uint32_t projectSettingsFormatVersion = 6;
 inline constexpr const char *projectSettingsFile = "project.fpssettings";
 
 enum class ProjectAntiAliasingMethod : std::uint8_t {
@@ -896,6 +1018,11 @@ struct ProjectSettingsAsset {
     // the engine defaults, which equal the shipped mannequin.fpschar / m4.fpsweapon.
     std::string defaultCharacter;
     std::string defaultWeapon;
+    // ADR 0064 default loadout: the .fpsitem weapons Play gives the player, in order. Empty = the
+    // legacy single-weapon path (the default weapon above).
+    std::vector<std::string> defaultLoadout;
+    // ADR 0064 damage types: the .fpsdamage multipliers Play applies per damage type.
+    std::string damageTable;
     // UI (ADR 0055): the TrueType font the game UI draws with (empty = built-in bitmap font) and
     // the graph that acts as the game mode / player controller: it receives BeginPlay and the
     // input actions as `Input.<action>.Pressed` events and creates the HUD and menus.
@@ -936,6 +1063,17 @@ struct ProjectSettingsAsset {
                  .tooltip = "Weapon presentation asset (.fpsweapon) the player holds in Play.",
                  .extension = ".fpsweapon",
                  .category = "Player"});
+        v.field("loadout-item", defaultLoadout,
+                {.label = "Default Loadout",
+                 .tooltip = "Weapon items (.fpsitem) the player carries in Play, in order. Empty "
+                            "uses the single default weapon.",
+                 .extension = ".fpsitem",
+                 .category = "Player"});
+        v.field("damage-table", damageTable,
+                {.label = "Damage Table",
+                 .tooltip = "Damage type multipliers (.fpsdamage) for targets and the player.",
+                 .extension = ".fpsdamage",
+                 .category = "Gameplay"});
         v.field("default-font", defaultFont,
                 {.label = "Default Font",
                  .tooltip = "Font (.ttf, .otf) or family (.fpsfont) the game UI draws with.",
@@ -1006,6 +1144,7 @@ struct ProjectSettingsAsset {
     bool operator==(const ProjectSettingsAsset &other) const {
         return defaultPhysicalMaterial == other.defaultPhysicalMaterial &&
                defaultCharacter == other.defaultCharacter && defaultWeapon == other.defaultWeapon &&
+               defaultLoadout == other.defaultLoadout && damageTable == other.damageTable &&
                defaultFont == other.defaultFont && defaultUiStyle == other.defaultUiStyle &&
                gameModeGraph == other.gameModeGraph && defaultGameMode == other.defaultGameMode &&
                antiAliasingMethod == other.antiAliasingMethod && maxTracers == other.maxTracers &&
@@ -1214,6 +1353,18 @@ struct GameModeAsset {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Damage types (ADR 0064). Per-type multipliers over scene::DamageType: `target` scales the damage
+// a damageable target takes from that type and `player` the damage the player takes. Index =
+// DamageType value. Every multiplier defaults to 1, so a missing table changes nothing.
+inline constexpr std::uint32_t damageTableFormatVersion = 1;
+inline constexpr std::size_t damageTypeCount = static_cast<std::size_t>(DamageType::Count);
+
+struct DamageTableAsset {
+    std::array<float, damageTypeCount> targetScale{1, 1, 1, 1, 1};
+    std::array<float, damageTypeCount> playerScale{1, 1, 1, 1, 1};
+    bool operator==(const DamageTableAsset &) const = default;
+};
+
 // Text IO. parse* throw std::runtime_error naming the field; serialize* validate first and
 // throw std::invalid_argument for out-of-range data. Documents migrate through
 // migrateVersionedDocument before parsing.
@@ -1230,6 +1381,15 @@ CharacterAsset parseCharacter(std::string_view text);
 std::string serializeCharacter(const CharacterAsset &asset);
 WeaponPresentationAsset parseWeaponPresentation(std::string_view text);
 std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset);
+AmmoAsset parseAmmo(std::string_view text);
+ItemAsset parseItem(std::string_view text);
+std::string serializeItem(const ItemAsset &asset);
+std::string serializeAmmo(const AmmoAsset &asset);
+DamageTableAsset parseDamageTable(std::string_view text);
+std::string serializeDamageTable(const DamageTableAsset &asset);
+std::vector<std::string> validate(const DamageTableAsset &asset);
+ProjectileAsset parseProjectile(std::string_view text);
+std::string serializeProjectile(const ProjectileAsset &asset);
 ProjectSettingsAsset parseProjectSettings(std::string_view text);
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset);
 MovementTuningAsset parseMovementTuning(std::string_view text);
@@ -1243,6 +1403,9 @@ std::vector<std::string> validate(const EffectAsset &asset);
 std::vector<std::string> validate(const DestructionPresetAsset &asset);
 std::vector<std::string> validate(const CharacterAsset &asset);
 std::vector<std::string> validate(const WeaponPresentationAsset &asset);
+std::vector<std::string> validate(const AmmoAsset &asset);
+std::vector<std::string> validate(const ItemAsset &asset);
+std::vector<std::string> validate(const ProjectileAsset &asset);
 std::vector<std::string> validate(const ProjectSettingsAsset &asset);
 std::vector<std::string> validate(const MovementTuningAsset &asset);
 std::vector<std::string> validate(const GameModeAsset &asset);
@@ -1254,6 +1417,9 @@ std::vector<std::pair<std::string, std::string>> references(const DestructionPre
 std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const ItemAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const MovementTuningAsset &asset);

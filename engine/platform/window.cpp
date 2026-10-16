@@ -395,6 +395,10 @@ std::optional<WindowEvent> Window::pollEvent() {
 
         if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id) {
             const float direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
+            if (impl->eventSink)
+                impl->eventSink(
+                    impl->eventContext,
+                    input::MouseWheelEvent{event.wheel.x * direction, event.wheel.y * direction});
             return WindowEvent{WindowEventType::MouseWheel, 0, 0, event.wheel.x * direction,
                                event.wheel.y * direction};
         }

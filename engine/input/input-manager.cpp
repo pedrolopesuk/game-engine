@@ -39,6 +39,10 @@ void DeviceState::apply(const MouseMotionEvent &e) {
         addMouseMotion(e.deltaX, e.deltaY);
 }
 
+void DeviceState::apply(const MouseWheelEvent &e) {
+    wheelY_ += e.y;
+}
+
 void DeviceState::apply(const GamepadButtonEvent &e) {
     setGamepadButton(e.deviceId, e.button, e.down);
 }
@@ -232,6 +236,7 @@ void DeviceState::beginFrame() {
     mouseButtonWasReleased.fill(false);
     mouseDeltaX_ = 0;
     mouseDeltaY_ = 0;
+    wheelY_ = 0;
     for (auto &[_, gp] : gamepads_)
         gp.buttonTransitions.fill(false);
 }
@@ -248,6 +253,7 @@ bool bindingsEqual(const std::vector<Binding> &a, const std::vector<Binding> &b)
         const auto &y = b[i];
         if (x.target.kind != y.target.kind || x.target.keyCode != y.target.keyCode ||
             x.target.mouseButton != y.target.mouseButton || x.target.motionX != y.target.motionX ||
+            x.target.wheelDirection != y.target.wheelDirection ||
             x.target.gamepadButton != y.target.gamepadButton ||
             x.target.gamepadAxis != y.target.gamepadAxis ||
             x.target.axisDirection != y.target.axisDirection || x.modifiers != y.modifiers ||
@@ -365,6 +371,8 @@ void InputManager::pushEvent(const InputEvent &event) {
             } else if constexpr (std::is_same_v<EventType, MouseButtonEvent>) {
                 devices_.apply(e);
             } else if constexpr (std::is_same_v<EventType, MouseMotionEvent>) {
+                devices_.apply(e);
+            } else if constexpr (std::is_same_v<EventType, MouseWheelEvent>) {
                 devices_.apply(e);
             } else if constexpr (std::is_same_v<EventType, GamepadButtonEvent>) {
                 devices_.apply(e);
@@ -501,6 +509,14 @@ void InputManager::evaluateBinding(const Binding &binding, ResolvedAction &out) 
         out.state.pressed = devices_.mouseButtonPressed(target.mouseButton);
         out.state.released = devices_.mouseButtonReleased(target.mouseButton);
         out.state.value = held ? 1.0f : 0.0f;
+        break;
+    }
+    case BindingTarget::Kind::MouseWheel: {
+        const float notches =
+            devices_.mouseWheelDelta() * static_cast<float>(target.wheelDirection);
+        out.state.held = notches > 0;
+        out.state.pressed = out.state.held;
+        out.state.value = notches > 0 ? notches : 0.0f;
         break;
     }
     case BindingTarget::Kind::MouseMotion: {
@@ -730,6 +746,9 @@ std::string InputManager::bindingToString(const Binding &b) const {
     case BindingTarget::Kind::MouseMotion:
         oss << "mouse-motion-" << (t.motionX ? "x" : "y");
         break;
+    case BindingTarget::Kind::MouseWheel:
+        oss << (t.wheelDirection > 0 ? "mouse-wheel-up" : "mouse-wheel-down");
+        break;
     case BindingTarget::Kind::GamepadButton:
         oss << "gamepad-button " << gamepadButtonToName(t.gamepadButton);
         break;
@@ -782,6 +801,10 @@ std::string InputManager::bindingToString(const Binding &b) const {
 const char *InputManager::keyCodeToName(int keyCode) const {
     if (keyCode >= 4 && keyCode <= 29)
         return keyCodeToLetter(keyCode);
+    if (keyCode >= 30 && keyCode <= 38) {
+        static constexpr const char *digits[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
+        return digits[keyCode - 30];
+    }
     switch (keyCode) {
     case 44:
         return "space";
@@ -910,6 +933,31 @@ int InputManager::bridgeAction(const std::string &name) {
         return static_cast<int>(core::InputAction::Fire);
     if (name == "reload")
         return static_cast<int>(core::InputAction::Reload);
+    if (name == "weapon-next")
+        return static_cast<int>(core::InputAction::WeaponNext);
+    if (name == "weapon-previous")
+        return static_cast<int>(core::InputAction::WeaponPrevious);
+    if (name == "weapon-slot-1")
+        return static_cast<int>(core::InputAction::WeaponSlot1);
+    if (name == "weapon-slot-2")
+        return static_cast<int>(core::InputAction::WeaponSlot2);
+    if (name == "weapon-slot-3")
+        return static_cast<int>(core::InputAction::WeaponSlot3);
+    if (name == "weapon-slot-4")
+        return static_cast<int>(core::InputAction::WeaponSlot4);
+    if (name == "weapon-slot-5")
+        return static_cast<int>(core::InputAction::WeaponSlot5);
+    if (name == "weapon-slot-6")
+        return static_cast<int>(core::InputAction::WeaponSlot6);
+    if (name == "weapon-slot-7")
+        return static_cast<int>(core::InputAction::WeaponSlot7);
+    if (name == "weapon-slot-8")
+        return static_cast<int>(core::InputAction::WeaponSlot8);
+    if (name == "weapon-slot-9")
+        return static_cast<int>(core::InputAction::WeaponSlot9);
+    if (name == "drop")
+        return static_cast<int>(core::InputAction::Drop);
+
     if (name == "reset")
         return static_cast<int>(core::InputAction::Reset);
     if (name == "pause")

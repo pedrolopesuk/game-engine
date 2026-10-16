@@ -3,6 +3,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fps::gameplay {
@@ -80,6 +81,15 @@ void GameplayGraphRuntime::advance(double deltaSeconds) {
 
 void GameplayGraphRuntime::hit(std::uint64_t entity, float damage) {
     emit(entity, "OnHit", {static_cast<double>(damage)});
+}
+
+void GameplayGraphRuntime::damaged(std::uint64_t entity, float amount, scene::DamageType type) {
+    emit(entity, "OnDamaged",
+         {static_cast<double>(amount), std::string(scene::damageTypeName(type))});
+}
+
+void GameplayGraphRuntime::defeated(std::uint64_t entity) {
+    emit(entity, "OnDefeated");
 }
 
 void GameplayGraphRuntime::stop() {

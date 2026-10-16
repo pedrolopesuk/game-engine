@@ -19,6 +19,20 @@ enum class InputAction {
     Reset,
     Pause,
     ReturnToMenu,
+    // ADR 0064 weapon switching: cycle and number-row bucket selection (appended; indices stable).
+    WeaponNext,
+    WeaponPrevious,
+    WeaponSlot1,
+    WeaponSlot2,
+    WeaponSlot3,
+    WeaponSlot4,
+    WeaponSlot5,
+    WeaponSlot6,
+    WeaponSlot7,
+    WeaponSlot8,
+    WeaponSlot9,
+    // ADR 0064: drop the equipped weapon at the feet (appended; indices stable).
+    Drop,
     Count
 };
 enum class InputButton {
@@ -54,6 +68,8 @@ enum class InputButton {
     MouseLeft,
     MouseRight,
     MouseMiddle,
+    // Placeholder for actions with no legacy default binding (ActionMap files bind them).
+    Unbound,
     Count
 };
 

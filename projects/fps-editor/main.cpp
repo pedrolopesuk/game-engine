@@ -27,6 +27,8 @@
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
+#include "gameplay/fps/weapon-loadout.hpp"
+#include "gameplay/fps/world-markers.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/ai-editor-ui.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -2006,7 +2008,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
               fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon,
               fps::editor::GameplayAssetKind::GameMode,
               fps::editor::GameplayAssetKind::MovementTuning,
-              fps::editor::GameplayAssetKind::Material})
+              fps::editor::GameplayAssetKind::Material, fps::editor::GameplayAssetKind::Ammo,
+              fps::editor::GameplayAssetKind::Projectile, fps::editor::GameplayAssetKind::Item})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
@@ -4720,6 +4723,24 @@ int main() {
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
                         candidateScene.world().physics, candidateContent);
+                    {
+                        std::vector<std::string> loadoutDiagnostics;
+                        auto loadout = fps::gameplay::loadWeaponLoadout(
+                            renderer.resourceManager(), candidateContent->settings().defaultLoadout,
+                            loadoutDiagnostics);
+                        for (const auto &diagnostic : loadoutDiagnostics)
+                            log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                     diagnostic);
+                        if (!loadout.empty())
+                            candidatePlayer->setWeaponLoadout(std::move(loadout));
+                        std::vector<std::string> pickupDiagnostics;
+                        fps::gameplay::spawnScenePickups(
+                            *candidatePlayer, candidateScene.worldEntities(),
+                            renderer.resourceManager(), pickupDiagnostics);
+                        for (const auto &diagnostic : pickupDiagnostics)
+                            log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                     diagnostic);
+                    }
                     std::unique_ptr<fps::gameplay::BotSquad> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
                     if (candidateBotId != 0) {
@@ -4843,6 +4864,25 @@ int main() {
                         player = std::make_unique<fps::gameplay::Player>(
                             runtimeScene.worldEntities(), playTuning, weapon,
                             runtimeScene.world().physics, playContent);
+                        {
+                            std::vector<std::string> loadoutDiagnostics;
+                            auto loadout = fps::gameplay::loadWeaponLoadout(
+                                renderer.resourceManager(), playContent->settings().defaultLoadout,
+                                loadoutDiagnostics);
+                            for (const auto &diagnostic : loadoutDiagnostics)
+                                log.info(
+                                    "subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                    diagnostic);
+                            if (!loadout.empty())
+                                player->setWeaponLoadout(std::move(loadout));
+                            std::vector<std::string> pickupDiagnostics;
+                            fps::gameplay::spawnScenePickups(*player, runtimeScene.worldEntities(),
+                                                             renderer.resourceManager(),
+                                                             pickupDiagnostics);
+                            for (const auto &diagnostic : pickupDiagnostics)
+                                log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                         diagnostic);
+                        }
                         playCameraManager.reset();
                         return true;
                     };
@@ -9827,8 +9867,16 @@ int main() {
                         const bool shielded =
                             playMatchFlow && fps::gameplay::MatchFlow::isProtected(
                                                  playGameState, squadPlayer.playerId);
-                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                        if (squadFrame.playerDamage > 0)
+                            graphRuntime.damaged(
+                                squadPlayer.playerId,
+                                squadFrame.playerDamage *
+                                    player->incomingScale(fps::scene::DamageType::Bullet),
+                                fps::scene::DamageType::Bullet);
+                        if (player->applyDamage(squadFrame.playerDamage, shielded)) {
+                            graphRuntime.defeated(squadPlayer.playerId);
                             playKiller = squadFrame.lastAttacker;
+                        }
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
@@ -9918,10 +9966,19 @@ int main() {
                     feedbackView.weapon = frame.weapon;
                     feedbackView.combat = frame.combat;
                     feedbackView.reloadSeconds = weapon.reloadSeconds;
+                    feedbackView.cues = frame.weaponCues;
+                    for (const auto &hit : frame.targetDamage) {
+                        graphRuntime.damaged(hit.entity, hit.damage, hit.type);
+                        if (hit.killed)
+                            graphRuntime.defeated(hit.entity);
+                    }
                     playFeedback.advance(feedbackView, deltaSeconds);
                     const auto &effects = playFeedback.entities();
                     characterEntities.insert(characterEntities.end(), effects.begin(),
                                              effects.end());
+                    const auto markers = fps::gameplay::worldMarkers(frame);
+                    characterEntities.insert(characterEntities.end(), markers.begin(),
+                                             markers.end());
                     cuePlayer.play(audio, playFeedback.sounds(), oneShotPlayback);
                     characterEntities.insert(characterEntities.end(),
                                              frame.destruction.debris.begin(),
@@ -9966,7 +10023,9 @@ int main() {
                            .reloadProgress = reloadProgress,
                            .magazine = combatEnabled ? frame.weapon.magazine : -1,
                            .reserve = combatEnabled ? frame.weapon.reserve : -1,
-                           .targetHealth = combatEnabled ? targetHealth : -1};
+                           .targetHealth = combatEnabled ? targetHealth : -1,
+                           .weaponName = combatEnabled ? frame.equippedWeaponName : std::string{},
+                           .crosshairSpread = combatEnabled ? frame.weapon.spread : 0.f};
                 if (frame.combat.startedReload) {
                     std::cout << "editor: reload started (mag=" << frame.weapon.magazine
                               << " reserve=" << frame.weapon.reserve << ")\n"

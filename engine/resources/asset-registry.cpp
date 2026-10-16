@@ -79,6 +79,14 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Character;
     if (extension == ".fpsweapon")
         return ResourceKind::Weapon;
+    if (extension == ".fpsammo")
+        return ResourceKind::Ammo;
+    if (extension == ".fpsprojectile")
+        return ResourceKind::Projectile;
+    if (extension == ".fpsitem")
+        return ResourceKind::Item;
+    if (extension == ".fpsdamage")
+        return ResourceKind::DamageTable;
     if (extension == ".fpsui")
         return ResourceKind::Widget;
     if (extension == ".fpsgamemode")
@@ -240,6 +248,10 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::Blackboard:
         case ResourceKind::BehaviorTree:
         case ResourceKind::UiStyle:
+        case ResourceKind::Ammo:
+        case ResourceKind::Projectile:
+        case ResourceKind::Item:
+        case ResourceKind::DamageTable:
         case ResourceKind::ProjectSettings: {
             // ADR 0048 content: parse + range-validate the document, then check that every
             // asset it references exists in the inventory.
@@ -262,6 +274,14 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseCharacter(contents));
                 else if (asset.kind == ResourceKind::Weapon)
                     referenced = scene::references(scene::parseWeaponPresentation(contents));
+                else if (asset.kind == ResourceKind::Ammo)
+                    referenced = scene::references(scene::parseAmmo(contents));
+                else if (asset.kind == ResourceKind::Projectile)
+                    referenced = scene::references(scene::parseProjectile(contents));
+                else if (asset.kind == ResourceKind::DamageTable)
+                    (void)scene::parseDamageTable(contents);
+                else if (asset.kind == ResourceKind::Item)
+                    referenced = scene::references(scene::parseItem(contents));
                 else if (asset.kind == ResourceKind::Widget)
                     referenced = ui::references(ui::parseUi(contents));
                 else if (asset.kind == ResourceKind::UiStyle)
@@ -373,7 +393,8 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
             if (extension != ".fpsobj" && extension != ".fps" && extension != ".fpstable" &&
                 extension != ".fpsphysmat" && extension != ".fpsfx" && extension != ".fpscue" &&
                 extension != ".fpsdestruct" && extension != ".fpssettings" &&
-                extension != ".fpschar" && extension != ".fpsweapon" && extension != ".fpsui" &&
+                extension != ".fpschar" && extension != ".fpsweapon" && extension != ".fpsammo" &&
+                extension != ".fpsprojectile" && extension != ".fpsitem" && extension != ".fpsui" &&
                 extension != ".fpsgamemode" && extension != ".fpsmove" && extension != ".fpsbb" &&
                 extension != ".fpsbt")
                 continue;
@@ -430,6 +451,12 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 (void)scene::parseCharacter(readText(edit.staged));
             else if (extension == ".fpsweapon")
                 (void)scene::parseWeaponPresentation(readText(edit.staged));
+            else if (extension == ".fpsammo")
+                (void)scene::parseAmmo(readText(edit.staged));
+            else if (extension == ".fpsprojectile")
+                (void)scene::parseProjectile(readText(edit.staged));
+            else if (extension == ".fpsitem")
+                (void)scene::parseItem(readText(edit.staged));
             else if (extension == ".fpsui")
                 (void)ui::parseUi(readText(edit.staged));
             else if (extension == ".fpsgamemode")

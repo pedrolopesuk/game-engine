@@ -123,7 +123,8 @@ inline AssetEditorHostKind assetEditorForExtension(std::string_view extension) {
     if (extension == ".fpsbb")
         return AssetEditorHostKind::Blackboard;
     for (const char *gameplay : {".fpsphysmat", ".fpsfx", ".fpscue", ".fpsdestruct", ".fpssettings",
-                                 ".fpschar", ".fpsweapon", ".fpsgamemode", ".fpsmove", ".fpsmat"})
+                                 ".fpschar", ".fpsweapon", ".fpsgamemode", ".fpsmove", ".fpsmat",
+                                 ".fpsammo", ".fpsprojectile", ".fpsitem"})
         if (extension == gameplay)
             return AssetEditorHostKind::GameplayAsset;
     return AssetEditorHostKind::None;

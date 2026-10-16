@@ -117,21 +117,30 @@ widget CanvasPanel
     corner-radius 12
     padding 22 10 22 12
     bind "visibility=Weapon.Visible"
-    widget HorizontalBox
-      name "AmmoRow"
-      widget Text
-        name "AmmoMagazine"
-        text "{Weapon.Magazine}"
-        font-size 46
-        color 0.95 0.97 0.95 1
+    widget VerticalBox
+      name "AmmoStack"
+      widget HorizontalBox
+        name "AmmoRow"
+        widget Text
+          name "AmmoMagazine"
+          text "{Weapon.Magazine}"
+          font-size 46
+          color 0.95 0.97 0.95 1
+        endwidget
+        widget Text
+          name "AmmoReserve"
+          text " / {Weapon.Reserve}"
+          font-size 24
+          color 0.72 0.77 0.86 1
+          v-align Bottom
+          slot-padding 4 0 0 6
+        endwidget
       endwidget
       widget Text
-        name "AmmoReserve"
-        text " / {Weapon.Reserve}"
-        font-size 24
+        name "WeaponName"
+        text "{Weapon.Name}"
+        font-size 16
         color 0.72 0.77 0.86 1
-        v-align Bottom
-        slot-padding 4 0 0 6
       endwidget
     endwidget
   endwidget

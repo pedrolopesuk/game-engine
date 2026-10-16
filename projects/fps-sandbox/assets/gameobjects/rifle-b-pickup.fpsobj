@@ -1,0 +1,30 @@
+fps-game-object 12
+name "Rifle B Pickup"
+component weapon
+id "rifle-b"
+name "Rifle B"
+fire-mode 0
+damage 50
+fire-interval 0.25
+magazine 12
+reserve 48
+reload-seconds 1.5
+range 100
+damage-type 1
+muzzle-effect "fx/muzzle-flash.fpsfx"
+tracer-effect "fx/rifle-tracer.fpsfx"
+tracer-every 1
+casing-effect "fx/rifle-casing.fpsfx"
+fire-sound "audio/cues/rifle-shot.fpscue"
+dry-fire-sound "audio/cues/dry-fire.fpscue"
+reload-out-sound "audio/cues/reload-mag-out.fpscue"
+reload-in-sound "audio/cues/reload-mag-in.fpscue"
+reload-bolt-sound "audio/cues/reload-bolt.fpscue"
+shake 0.55
+fov-kick 0.008
+endcomponent
+component pickup
+item "items/rifle-b.fpsitem"
+count 1
+radius 1.25
+endcomponent

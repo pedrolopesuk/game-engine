@@ -211,6 +211,32 @@ std::vector<std::string> validate(const WeaponPresentationAsset &asset) {
     return errors;
 }
 
+std::vector<std::string> validate(const AmmoAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    return errors;
+}
+
+std::vector<std::string> validate(const ItemAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    if (!asset.worldObject.empty() && !validAssetReference(asset.worldObject, ".fpsobj"))
+        errors.push_back("world-object: must be a project-relative .fpsobj");
+    return errors;
+}
+
+std::vector<std::string> validate(const ProjectileAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    return errors;
+}
+
 std::vector<std::string> validate(const ProjectSettingsAsset &asset) {
     auto copy = asset;
     return schema::validate(copy);
@@ -306,8 +332,12 @@ ProjectSettingsAsset parseProjectSettings(std::string_view text) {
              migrated += "\nanti-aliasing-method fxaa\n";
              return migrated;
          }},
-        // Version 4 added default-ui-style (absent = none): nothing to rewrite.
-        {3, [](std::string_view body) { return std::string(body); }}};
+        // v4 adds repeated loadout-item records; older documents have none (empty loadout).
+        {3, [](std::string_view body) { return std::string(body); }},
+        // v5 adds the damage-table reference; older documents use the default multipliers.
+        {4, [](std::string_view body) { return std::string(body); }},
+        // v6 adds default-ui-style (absent = none): nothing to rewrite.
+        {5, [](std::string_view body) { return std::string(body); }}};
     asset.antiAliasingMethodMigrated = sourceVersion < projectSettingsFormatVersion;
     readDocument(
         text, "fps-project-settings", projectSettingsFormatVersion,
@@ -454,6 +484,87 @@ std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset) {
     return text.str();
 }
 
+AmmoAsset parseAmmo(std::string_view text) {
+    return parseFlat<AmmoAsset>(text, "fps-ammo", ammoFormatVersion);
+}
+std::string serializeAmmo(const AmmoAsset &asset) {
+    return serializeFlat(asset, "fps-ammo", ammoFormatVersion);
+}
+
+std::vector<std::string> validate(const DamageTableAsset &asset) {
+    std::vector<std::string> errors;
+    const auto check = [&](const std::array<float, damageTypeCount> &scales, const char *label) {
+        for (std::size_t index = 0; index < damageTypeCount; ++index)
+            if (!std::isfinite(scales[index]) || scales[index] < 0 || scales[index] > 10)
+                errors.push_back(std::string(label) + " " +
+                                 damageTypeName(static_cast<DamageType>(index)) +
+                                 ": multiplier must be finite and within 0..10");
+    };
+    check(asset.targetScale, "target");
+    check(asset.playerScale, "player");
+    return errors;
+}
+
+DamageTableAsset parseDamageTable(std::string_view text) {
+    DamageTableAsset asset;
+    readDocument(text, "fps-damage-table", damageTableFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     if (key != "target" && key != "player")
+                         return false;
+                     std::string name;
+                     float scale = 0;
+                     if (!(rest >> name >> scale))
+                         assetFail("'" + key + "' expects a damage type name and a multiplier");
+                     int index = -1;
+                     for (const auto &entry : damageTypeNames)
+                         if (name == entry.name)
+                             index = entry.value;
+                     if (index < 0)
+                         assetFail("unknown damage type '" + name + "'");
+                     if (!(rest >> std::ws).eof())
+                         assetFail("unexpected trailing data after '" + key + "'");
+                     (key == "target" ? asset.targetScale : asset.playerScale)[index] = scale;
+                     return true;
+                 });
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-damage-table invalid: " + errors.front());
+    return asset;
+}
+
+std::string serializeDamageTable(const DamageTableAsset &asset) {
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::invalid_argument("fps-damage-table invalid: " + errors.front());
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out.precision(9);
+    out << "fps-damage-table " << damageTableFormatVersion << '\n';
+    for (const auto *label : {"target", "player"}) {
+        const auto &scales =
+            std::string_view(label) == "target" ? asset.targetScale : asset.playerScale;
+        for (std::size_t index = 0; index < damageTypeCount; ++index)
+            out << label << ' ' << damageTypeName(static_cast<DamageType>(index)) << ' '
+                << scales[index] << '\n';
+    }
+    return out.str();
+}
+
+ItemAsset parseItem(std::string_view text) {
+    return parseFlat<ItemAsset>(text, "fps-item", itemFormatVersion);
+}
+
+std::string serializeItem(const ItemAsset &asset) {
+    return serializeFlat(asset, "fps-item", itemFormatVersion);
+}
+
+ProjectileAsset parseProjectile(std::string_view text) {
+    return parseFlat<ProjectileAsset>(text, "fps-projectile", projectileFormatVersion);
+}
+std::string serializeProjectile(const ProjectileAsset &asset) {
+    return serializeFlat(asset, "fps-projectile", projectileFormatVersion);
+}
+
 // Effects nest emitter blocks: `emitter` opens one, `endemitter` closes it.
 EffectAsset parseEffect(std::string_view text) {
     EffectAsset asset;
@@ -531,6 +642,15 @@ std::vector<std::pair<std::string, std::string>> references(const CharacterAsset
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const ItemAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset) {
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset) {

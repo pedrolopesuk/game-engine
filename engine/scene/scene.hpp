@@ -42,6 +42,8 @@ struct Entity {
     std::optional<DestructibleComponent> destructible;
     // Explosion settings (ADR 0048), with the same inherit/override rule as `destructible`.
     std::optional<ExplosiveComponent> explosive;
+    // Resolved from the Blueprint's pickup component on load (not stored per entity in scenes).
+    std::optional<PickupComponent> pickup;
     // Light source (ADR 0050), with the same inherit/override rule as `destructible`. Plain
     // actors created from Create > Light carry their light here.
     std::optional<LightComponent> light;

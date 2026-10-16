@@ -161,7 +161,11 @@ struct ColliderComponent {
     bool operator==(const ColliderComponent &) const = default;
 };
 
-enum class WeaponFireMode : std::uint8_t { Hitscan = 0 };
+enum class WeaponFireMode : std::uint8_t { Hitscan = 0, Projectile = 1 };
+
+// Trigger behavior (ADR 0064): Semi = one shot per press, Burst = a fixed burst per press,
+// Auto = fires while the trigger is held. Independent of the hitscan/projectile delivery mode.
+enum class WeaponTriggerMode : std::uint8_t { Semi = 0, Burst = 1, Auto = 2 };
 
 // Weapon configuration only. Combat owns firing, ammunition, reload and damage behavior.
 struct WeaponComponent {
@@ -185,8 +189,27 @@ struct WeaponComponent {
     std::string reloadOutSound;
     std::string reloadInSound;
     std::string reloadBoltSound;
+    // ADR 0064 per-weapon feedback audio: raised / lowered by the inventory and thrown grenades.
+    std::string equipSound;
+    std::string holsterSound;
+    std::string throwSound;
     float shake = .55f;    // camera shake energy added per shot (0..1)
     float fovKick = .008f; // FOV punch per shot (0..0.05)
+    // ADR 0064 generic weapon tuning. Every new field defaults to the previous hitscan/auto
+    // behavior so existing `.fpsobj` v9 documents and authored weapons load unchanged.
+    WeaponTriggerMode triggerMode = WeaponTriggerMode::Auto;
+    int burstCount = 3;        // rounds per burst when triggerMode is Burst (1..100)
+    float roundsPerMinute = 0; // 0 = use `fireInterval`; otherwise the fire cadence in rounds/min
+    std::string ammoType;      // .fpsammo; empty = the weapon owns a plain round reserve
+    std::string projectile;    // .fpsprojectile; required when fireMode is Projectile
+    bool reloadCancelAllowed = false; // a fresh trigger press aborts a tactical reload
+    float tacticalReloadSeconds = 0;  // 0 = use `reloadSeconds` for a non-empty reload
+    float emptyReloadSeconds = 0;     // 0 = use `reloadSeconds` for an empty reload
+    float spreadBase = 0;             // radians; resting spread at full recovery
+    float spreadBloomPerShot = 0;     // radians added per shot
+    float spreadRecovery = 4;         // radians/second the bloom decays toward `spreadBase`
+    float recoilPitch = 0;            // radians up added to the aim per shot (deterministic)
+    float recoilYaw = 0;              // radians sideways added per shot (deterministic)
     bool operator==(const WeaponComponent &) const = default;
 };
 
@@ -577,11 +600,20 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
+// ADR 0064 pickup: a world weapon/item a collector takes within `radius` metres (Play spawns it at
+// the entity's position). `item` is a project-relative .fpsitem.
+struct PickupComponent {
+    std::string item;
+    int count = 1;        // items per pickup (1..1000)
+    float radius = 1.25f; // collection radius in metres (0.1..10)
+    bool operator==(const PickupComponent &) const = default;
+};
+
 using GameObjectComponent =
     std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
                  AudioEmitterComponent, ScriptComponent, DestructibleComponent, ExplosiveComponent,
                  LightComponent, CharacterComponent, CameraComponent, MovementComponent,
-                 PostProcessVolumeComponent>;
+                 PostProcessVolumeComponent, PickupComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

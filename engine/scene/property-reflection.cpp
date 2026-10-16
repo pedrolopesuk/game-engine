@@ -77,7 +77,8 @@ bool setMember(GameObjectComponent &component, const PropertyValue &input) {
 
 constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
 constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
-constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}, {"projectile", 1}};
+constexpr EnumValueDescriptor triggerModeValues[]{{"semi", 0}, {"burst", 1}, {"auto", 2}};
 constexpr EnumValueDescriptor damageTypeValues[]{
     {"bullet", 0}, {"high-calibre", 1}, {"explosive", 2}, {"melee", 3}, {"impact", 4}};
 constexpr EnumValueDescriptor audioBusValues[]{{"sfx", 0}, {"ambient", 1}};
@@ -164,8 +165,30 @@ constexpr PropertyFieldDescriptor weaponFields[]{
           std::nullopt),
     FIELD(WeaponComponent, reloadBoltSound, "reload-bolt-sound", Resource, "Sounds", std::nullopt,
           std::nullopt),
+    FIELD(WeaponComponent, equipSound, "equip-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, holsterSound, "holster-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, throwSound, "throw-sound", Resource, "Sounds", std::nullopt,
+          std::nullopt),
     FIELD(WeaponComponent, shake, "shake", Number, "Effects", 0.0, 1.0),
-    FIELD(WeaponComponent, fovKick, "fov-kick", Number, "Effects", 0.0, 0.05)};
+    FIELD(WeaponComponent, fovKick, "fov-kick", Number, "Effects", 0.0, 0.05),
+    ENUM_FIELD(WeaponComponent, triggerMode, "trigger-mode", "Weapon", triggerModeValues),
+    FIELD(WeaponComponent, burstCount, "burst-count", Integer, "Weapon", 1.0, 100.0),
+    FIELD(WeaponComponent, roundsPerMinute, "rounds-per-minute", Number, "Weapon", 0.0, 100000.0),
+    FIELD(WeaponComponent, ammoType, "ammo-type", Resource, "Weapon", std::nullopt, std::nullopt),
+    FIELD(WeaponComponent, projectile, "projectile", Resource, "Weapon", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, reloadCancelAllowed, "reload-cancel", Boolean, "Reload", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, tacticalReloadSeconds, "tactical-reload-seconds", Number, "Reload", 0.0,
+          60.0),
+    FIELD(WeaponComponent, emptyReloadSeconds, "empty-reload-seconds", Number, "Reload", 0.0, 60.0),
+    FIELD(WeaponComponent, spreadBase, "spread-base", Number, "Spread", 0.0, 1.0),
+    FIELD(WeaponComponent, spreadBloomPerShot, "spread-bloom-per-shot", Number, "Spread", 0.0, 1.0),
+    FIELD(WeaponComponent, spreadRecovery, "spread-recovery", Number, "Spread", 0.0, 100.0),
+    FIELD(WeaponComponent, recoilPitch, "recoil-pitch", Number, "Recoil", -3.2, 3.2),
+    FIELD(WeaponComponent, recoilYaw, "recoil-yaw", Number, "Recoil", -3.2, 3.2)};
 constexpr PropertyFieldDescriptor animationFields[]{
     FIELD(AnimationComponent, clip, "clip", String, "Animation", std::nullopt, std::nullopt),
     FIELD(AnimationComponent, playbackSpeed, "playback-speed", Number, "Animation", 0.0, 16.0),
@@ -270,6 +293,11 @@ constexpr PropertyFieldDescriptor postProcessVolumeFields[]{
     FIELD(PostProcessVolumeComponent, saturation, "saturation", Number, "Post Process", 0.0, 4.0),
     FIELD(PostProcessVolumeComponent, vignette, "vignette", Number, "Post Process", 0.0, 1.0)};
 
+constexpr PropertyFieldDescriptor pickupFields[]{
+    FIELD(PickupComponent, item, "item", Resource, "Pickup", std::nullopt, std::nullopt),
+    FIELD(PickupComponent, count, "count", Integer, "Pickup", 1.0, 1000.0),
+    FIELD(PickupComponent, radius, "radius", Number, "Pickup", 0.1, 10.0)};
+
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
     {"collider", "Collision", colliderFields, std::size(colliderFields)},
@@ -284,7 +312,8 @@ constexpr PropertyTypeDescriptor types[]{
     {"camera", "Camera", cameraFields, std::size(cameraFields)},
     {"movement", "Movement", movementFields, std::size(movementFields)},
     {"post-process-volume", "Post Process Volume", postProcessVolumeFields,
-     std::size(postProcessVolumeFields)}};
+     std::size(postProcessVolumeFields)},
+    {"pickup", "Pickup", pickupFields, std::size(pickupFields)}};
 
 } // namespace
 
@@ -317,6 +346,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "movement";
             else if constexpr (std::is_same_v<T, PostProcessVolumeComponent>)
                 name = "post-process-volume";
+            else if constexpr (std::is_same_v<T, PickupComponent>)
+                name = "pickup";
             else
                 name = "script";
             return propertyType(name);

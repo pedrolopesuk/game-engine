@@ -145,6 +145,10 @@ struct HudState {
     int reserve = -1;
     int targetHealth = -1;
     int playerHealth = -1;
+    // ADR 0064 HUD bindings: the equipped weapon's display name (empty hides it) and the live
+    // crosshair spread in radians (bloom plus recoil).
+    std::string weaponName;
+    float crosshairSpread = 0;
 };
 
 // Single main-thread Vulkan backend. Window and log must outlive this owner. Constructor

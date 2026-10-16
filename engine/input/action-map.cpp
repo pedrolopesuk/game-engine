@@ -14,6 +14,8 @@ namespace {
 // existing SDL event translation and this parser agree without the input module
 // depending on SDL headers.
 int keyNameToCode(std::string_view name) {
+    if (name.size() == 1 && name[0] >= '1' && name[0] <= '9')
+        return 30 + (name[0] - '1'); // SDL_SCANCODE_1 = 30 .. SDL_SCANCODE_9 = 38
     if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z')
         return 4 + (name[0] - 'a'); // SDL_SCANCODE_A = 4
     if (name == "space")
@@ -229,6 +231,9 @@ static Binding parseBindingLine(std::string_view spec, std::vector<ActionMapErro
             return binding;
         }
         binding.target.mouseButton = code;
+    } else if (kind == "mouse-wheel-up" || kind == "mouse-wheel-down") {
+        binding.target.kind = BindingTarget::Kind::MouseWheel;
+        binding.target.wheelDirection = (kind == "mouse-wheel-up") ? 1 : -1;
     } else if (kind == "mouse-motion-x" || kind == "mouse-motion-y") {
         binding.target.kind = BindingTarget::Kind::MouseMotion;
         binding.target.motionX = (kind == "mouse-motion-x");
@@ -386,7 +391,8 @@ ActionMap parseActionMap(std::istream &input, std::vector<ActionMapError> &error
             currentContext->actions.push_back({name, {}});
             currentAction = &currentContext->actions.back();
         } else if (keyword == "keyboard" || keyword == "mouse" || keyword == "mouse-motion-x" ||
-                   keyword == "mouse-motion-y" || keyword == "gamepad-button" ||
+                   keyword == "mouse-motion-y" || keyword == "mouse-wheel-up" ||
+                   keyword == "mouse-wheel-down" || keyword == "gamepad-button" ||
                    keyword == "gamepad-axis") {
             if (!currentAction) {
                 errors.push_back({"binding outside action at line " + std::to_string(lineNumber)});
@@ -458,7 +464,8 @@ RebindSet parseRebindSet(std::istream &input, std::vector<ActionMapError> &error
             }
             currentAction = name;
         } else if (keyword == "keyboard" || keyword == "mouse" || keyword == "mouse-motion-x" ||
-                   keyword == "mouse-motion-y" || keyword == "gamepad-button" ||
+                   keyword == "mouse-motion-y" || keyword == "mouse-wheel-up" ||
+                   keyword == "mouse-wheel-down" || keyword == "gamepad-button" ||
                    keyword == "gamepad-axis") {
             if (currentAction.empty()) {
                 errors.push_back(
