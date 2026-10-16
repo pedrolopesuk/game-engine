@@ -87,6 +87,11 @@ action drop
   keyboard g
   gamepad-button east
 
+# ADR 0067: asks for a respawn on the death screen when the game mode respawns manually.
+action respawn
+  keyboard f
+  gamepad-button north
+
 action look-x
   mouse-motion-x
   gamepad-axis right-x deadzone 0.1

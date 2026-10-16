@@ -69,6 +69,13 @@ class Bot {
     Bot &operator=(const Bot &) = delete;
 
     void setPlayerTarget(BotPlayerTarget target);
+    // The bot's own health this frame (ADR 0067). A drop is damage: the bot learns where the player
+    // is (damage sense) and `SecondsSinceDamage` restarts. `max` <= 0 means unknown.
+    void setSelfStatus(float health, float max);
+    // A noise at `location` (the player's shot). Bots in hearing range remember the position.
+    void hearNoise(core::Vec3 location, float loudness = 1);
+    // Seeds the bot's deterministic random choices (roaming destinations).
+    void setSeed(std::uint64_t seed);
     BotFrame advance(float seconds);
     void reset();
 

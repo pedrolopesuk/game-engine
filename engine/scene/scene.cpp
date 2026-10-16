@@ -626,6 +626,11 @@ Transform Scene::worldTransform(std::uint64_t id) const {
     if (!entity) {
         fail("hierarchy entity does not exist");
     }
+    // A root entity's world transform is its own transform. Re-decomposing the matrix would
+    // return an equivalent but different Euler triple (e.g. yaw -2.2 becomes x=pi, y=-0.9, z=pi),
+    // and a caller that read it, changed one angle and wrote it back flipped the orientation.
+    if (entity->parent == 0)
+        return entity->transform;
     auto matrix = core::modelMatrix(entity->transform.position, entity->transform.scale,
                                     entity->transform.rotation);
     std::size_t depth = 0;

@@ -1,4 +1,4 @@
-fps-character 1
+fps-character 2
 name "Mannequin"
 body-mesh "third-party/quaternius-ual/mannequin.glb"
 body-texture "materials/white.png"
@@ -36,3 +36,8 @@ right-elbow-pole 0 0.35 -0.6
 left-elbow-pole 0 -0.15 -0.7
 third-person-body-forward 0
 third-person-stance-twist 0
+held-weapon ""
+weapon-socket "DEF-hand.R"
+weapon-socket-mode aim
+weapon-socket-offset 0 0 0
+weapon-socket-rotation 0 0 0

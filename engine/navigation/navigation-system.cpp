@@ -442,6 +442,61 @@ PathResult NavigationSystem::findPath(core::Vec3 start, core::Vec3 goal) const {
     return result;
 }
 
+std::optional<core::Vec3> NavigationSystem::nearestPoint(core::Vec3 point,
+                                                         float horizontalExtent) const {
+    if (!finite(point) || !std::isfinite(horizontalExtent) || horizontalExtent <= 0)
+        return std::nullopt;
+    const float position[]{point.x, point.y, point.z};
+    const float extents[]{horizontalExtent, 4.f, horizontalExtent};
+    dtQueryFilter filter;
+    filter.setIncludeFlags(1);
+    filter.setExcludeFlags(0);
+    dtPolyRef reference = 0;
+    float nearest[3]{};
+    const auto status =
+        impl->query->findNearestPoly(position, extents, &filter, &reference, nearest);
+    if (dtStatusFailed(status) || reference == 0)
+        return std::nullopt;
+    return core::Vec3{nearest[0], nearest[1], nearest[2]};
+}
+
+namespace {
+// Detour takes a plain function pointer for its random source, so the caller's generator is parked
+// in a thread-local while the query runs.
+thread_local const std::function<float()> *activeUniform = nullptr;
+float detourRandom() {
+    return activeUniform ? std::clamp((*activeUniform)(), 0.f, .99999994f) : 0.f;
+}
+} // namespace
+
+std::optional<core::Vec3>
+NavigationSystem::randomPoint(const std::function<float()> &uniform) const {
+    if (!uniform)
+        return std::nullopt;
+    dtQueryFilter filter;
+    filter.setIncludeFlags(1);
+    filter.setExcludeFlags(0);
+    dtPolyRef reference = 0;
+    float point[3]{};
+    activeUniform = &uniform;
+    const auto status = impl->query->findRandomPoint(&filter, detourRandom, &reference, point);
+    activeUniform = nullptr;
+    if (dtStatusFailed(status) || reference == 0)
+        return std::nullopt;
+    return core::Vec3{point[0], point[1], point[2]};
+}
+
+float NavigationSystem::walkableArea() const {
+    double area = 0;
+    for (const auto &triangle : impl->debugTriangles) {
+        const auto &a = triangle.vertices[0];
+        const auto &b = triangle.vertices[1];
+        const auto &c = triangle.vertices[2];
+        area += std::abs((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) * .5;
+    }
+    return static_cast<float>(area);
+}
+
 std::span<const NavTriangle> NavigationSystem::debugTriangles() const {
     return impl->debugTriangles;
 }

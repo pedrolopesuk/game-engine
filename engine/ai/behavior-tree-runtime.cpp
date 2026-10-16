@@ -138,6 +138,12 @@ struct BehaviorTreeRunner::Impl {
         bool loopStarted = false;
         std::vector<core::Vec3> path;
         std::size_t nextPoint = 1;
+        // MoveTo: where the cached path leads, and progress tracking for stuck detection.
+        core::Vec3 pathGoal{};
+        core::Vec3 progressPosition{};
+        float progressTimer = 0;
+        // FindStrafeLocation: the side the last strafe used (alternates).
+        float strafeSide = 1;
     };
 
     BehaviorTreeAsset definition;
@@ -174,6 +180,22 @@ struct BehaviorTreeRunner::Impl {
 
     void resetState(int index) {
         state[index] = NodeState{};
+    }
+    // Aborts a running subtree because a higher-priority sibling took over: like resetSubtree, but
+    // a Cooldown decorator keeps counting (the lock belongs to the AI, not to the branch).
+    void abortSubtree(int index) {
+        std::vector<std::pair<int, float>> cooldowns;
+        collectCooldowns(index, cooldowns);
+        resetSubtree(index);
+        for (const auto &[node, remaining] : cooldowns)
+            state[node].cooldownRemaining = remaining;
+    }
+    void collectCooldowns(int index, std::vector<std::pair<int, float>> &out) {
+        for (const int decorator : flat[index].decorators)
+            if (flat[decorator].node->type == NodeType::Cooldown)
+                out.emplace_back(decorator, state[decorator].cooldownRemaining);
+        for (const int child : flat[index].children)
+            collectCooldowns(child, out);
     }
     void resetSubtree(int index) {
         resetState(index);
@@ -263,7 +285,7 @@ struct BehaviorTreeRunner::Impl {
         case NodeType::SimpleParallel:
             return executeComposite(index, delta);
         case NodeType::MoveTo:
-            return executeMoveTo(index);
+            return executeMoveTo(index, delta);
         case NodeType::Wait:
             return executeWait(st, delta, node->numberA);
         case NodeType::WaitBlackboardTime:
@@ -278,6 +300,14 @@ struct BehaviorTreeRunner::Impl {
             return executePlayAnimation(node);
         case NodeType::FireWeapon:
             return executeFireWeapon();
+        case NodeType::FindRandomLocation:
+            return executeFindRandom(node);
+        case NodeType::FindCoverLocation:
+            return executeFindCover(node);
+        case NodeType::FindStrafeLocation:
+            return executeFindStrafe(index);
+        case NodeType::ReloadWeapon:
+            return context.reload ? context.reload() : TaskStatus::Failure;
         case NodeType::FinishWithResult:
             return node->result == TaskResult::Success ? TaskStatus::Success : TaskStatus::Failure;
         default:
@@ -306,21 +336,37 @@ struct BehaviorTreeRunner::Impl {
             return TaskStatus::Success;
         }
 
+        const int previous = st.activeChild;
+        const auto abortPrevious = [&](int taken) {
+            // A higher-priority child took over from a running one: clean the old branch.
+            if (previous >= 0 && previous != taken &&
+                static_cast<std::size_t>(previous) < flat[index].children.size())
+                abortSubtree(flat[index].children[static_cast<std::size_t>(previous)]);
+        };
         if (node->type == NodeType::Selector) {
             for (std::size_t i = 0; i < flat[index].children.size(); ++i) {
                 const auto result = tick(flat[index].children[i], delta);
                 if (result != TaskStatus::Failure) {
-                    st.activeChild = static_cast<int>(i);
+                    abortPrevious(static_cast<int>(i));
+                    st.activeChild = result == TaskStatus::Running ? static_cast<int>(i) : -1;
                     return result;
                 }
             }
+            abortPrevious(-1);
             st.activeChild = -1;
             return TaskStatus::Failure;
         }
-        for (std::size_t i = 0; i < flat[index].children.size(); ++i) {
+        // Sequence. With memory it resumes at the child that was running; without it every tick
+        // re-checks from the first child (so a failing early child interrupts the later ones).
+        std::size_t first = 0;
+        if (node->memory && previous >= 0 &&
+            static_cast<std::size_t>(previous) < flat[index].children.size())
+            first = static_cast<std::size_t>(previous);
+        for (std::size_t i = first; i < flat[index].children.size(); ++i) {
             const auto result = tick(flat[index].children[i], delta);
             if (result != TaskStatus::Success) {
-                st.activeChild = static_cast<int>(i);
+                st.activeChild =
+                    node->memory && result != TaskStatus::Running ? -1 : static_cast<int>(i);
                 return result;
             }
         }
@@ -328,7 +374,7 @@ struct BehaviorTreeRunner::Impl {
         return TaskStatus::Success;
     }
 
-    TaskStatus executeMoveTo(int index) {
+    TaskStatus executeMoveTo(int index, float delta) {
         auto &st = state[index];
         const auto *node = flat[index].node;
         if (!context.position || !blackboard.has(node->key))
@@ -338,23 +384,42 @@ struct BehaviorTreeRunner::Impl {
         const float acceptance = node->numberA > 0 ? node->numberA : 0.15f;
         if (distance(position, destination) <= acceptance) {
             st.path.clear();
+            st.progressTimer = 0;
             return TaskStatus::Success;
+        }
+        // Stuck detection (ADR 0067): a mover that gains less than a third of a metre in 1.5 s is
+        // blocked; the task fails so the tree can choose another action.
+        if (st.progressTimer == 0)
+            st.progressPosition = position;
+        st.progressTimer += delta;
+        if (st.progressTimer >= 1.5f) {
+            const bool progressed = distance(position, st.progressPosition) >= .33f;
+            st.progressTimer = 0;
+            if (!progressed) {
+                st.path.clear();
+                return TaskStatus::Failure;
+            }
         }
         core::Vec3 target = destination;
         if (context.findPath) {
+            // A cached path is replaced when the destination moved (a chased target), when it has
+            // been walked to its end without arriving, or when it never existed.
+            const float repath = node->numberB > 0 ? node->numberB : .75f;
+            if (!st.path.empty() &&
+                (distance(st.pathGoal, destination) > repath || st.nextPoint >= st.path.size()))
+                st.path.clear();
             if (st.path.empty()) {
                 const auto route = context.findPath(position, destination);
-                if (route && route->size() >= 2) {
-                    st.path = *route;
-                    st.nextPoint = 1;
-                }
+                if (!route || route->size() < 2)
+                    return TaskStatus::Failure; // unreachable: let the tree pick something else
+                st.path = *route;
+                st.nextPoint = 1;
+                st.pathGoal = destination;
             }
-            if (!st.path.empty()) {
-                while (st.nextPoint < st.path.size() &&
-                       distance(position, st.path[st.nextPoint]) < 0.3f)
-                    ++st.nextPoint;
-                target = st.nextPoint < st.path.size() ? st.path[st.nextPoint] : destination;
-            }
+            while (st.nextPoint < st.path.size() &&
+                   distance(position, st.path[st.nextPoint]) < 0.3f)
+                ++st.nextPoint;
+            target = st.nextPoint < st.path.size() ? st.path[st.nextPoint] : destination;
         }
         if (context.move) {
             const auto direction =
@@ -363,6 +428,76 @@ struct BehaviorTreeRunner::Impl {
                 context.move(direction);
         }
         return TaskStatus::Running;
+    }
+
+    TaskStatus executeFindRandom(const BehaviorTreeNode *node) {
+        if (!context.randomLocation)
+            return TaskStatus::Failure;
+        const auto point = context.randomLocation(node->numberA, node->numberB);
+        if (!point || !blackboard.setVector(node->key, *point))
+            return TaskStatus::Failure;
+        return TaskStatus::Success;
+    }
+
+    TaskStatus executeFindCover(const BehaviorTreeNode *node) {
+        if (!context.coverLocation || !blackboard.has(node->sourceKey))
+            return TaskStatus::Failure;
+        const auto point =
+            context.coverLocation(blackboard.getVector(node->sourceKey), node->numberA);
+        if (!point || !blackboard.setVector(node->key, *point))
+            return TaskStatus::Failure;
+        return TaskStatus::Success;
+    }
+
+    // Picks a point beside the target (alternating sides) and, when a keep distance is set, nudged
+    // toward or away from it so the agent settles at that range.
+    TaskStatus executeFindStrafe(int index) {
+        const auto *node = flat[index].node;
+        auto &st = state[index];
+        if (!context.position || !blackboard.has(node->key))
+            return TaskStatus::Failure;
+        const auto position = context.position();
+        const auto target = blackboard.getVector(node->key);
+        core::Vec3 toTarget{target.x - position.x, 0, target.z - position.z};
+        const float range = std::sqrt(toTarget.x * toTarget.x + toTarget.z * toTarget.z);
+        if (range < 1e-3f)
+            return TaskStatus::Failure;
+        const core::Vec3 forward{toTarget.x / range, 0, toTarget.z / range};
+        const core::Vec3 side{-forward.z, 0, forward.x};
+        float desired = node->numberB;
+        if (!node->sourceKey.empty() && blackboard.has(node->sourceKey))
+            desired = blackboard.getFloat(node->sourceKey, desired);
+        const float step = node->numberA;
+        // The keep distance is a preferred range: the agent only corrects when it is more than 30%
+        // off, so it does not ping-pong on the edge of the ring (or walk behind cover to keep it).
+        float radial = 0;
+        if (desired > 0) {
+            const float error = range - desired;
+            const float band = desired * .3f;
+            if (std::abs(error) > band)
+                radial = std::clamp(error - (error > 0 ? band : -band), -step, step);
+        }
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const float sign = attempt == 0 ? st.strafeSide : -st.strafeSide;
+            core::Vec3 point{position.x + side.x * sign * step + forward.x * radial, position.y,
+                             position.z + side.z * sign * step + forward.z * radial};
+            if (context.navigablePoint) {
+                const auto walkable = context.navigablePoint(point);
+                if (!walkable)
+                    continue;
+                point = *walkable;
+            }
+            // Never sidestep out of the target's view (behind a pane, a crate): the agent would
+            // lose it and walk back, then strafe away again.
+            if (context.lineOfSight && !context.lineOfSight(point, target))
+                continue;
+            st.strafeSide = -sign; // the next strafe goes the other way
+            if (!blackboard.setVector(node->resultKey, point))
+                return TaskStatus::Failure;
+            return TaskStatus::Success;
+        }
+        st.strafeSide = -st.strafeSide;
+        return TaskStatus::Failure;
     }
 
     TaskStatus executeWait(NodeState &st, float delta, float duration) {
@@ -421,6 +556,7 @@ struct BehaviorTreeRunner::Impl {
 
     TaskStatus tick(int index, float delta) {
         auto &st = state[index];
+        const auto *node = flat[index].node;
         tickServices(index, delta);
 
         // Condition decorators gate this node.
@@ -430,7 +566,8 @@ struct BehaviorTreeRunner::Impl {
             const bool met = evaluateCondition(decorator, delta);
             if (met)
                 continue;
-            if (st.status == TaskStatus::Running && abortsSelf(flat[decorator].node->abort))
+            if (st.status == TaskStatus::Running &&
+                (abortsSelf(flat[decorator].node->abort) || node->memory))
                 resetSubtree(index);
             st.status = TaskStatus::Failure;
             return TaskStatus::Failure;

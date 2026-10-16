@@ -6,7 +6,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -59,6 +61,14 @@ class NavigationSystem {
                                          const BakeSettings &settings = {});
 
     PathResult findPath(core::Vec3 start, core::Vec3 goal) const;
+    // The walkable surface point nearest to `point` within `horizontalExtent` metres (and 4 m
+    // vertically); nothing when the point is not near the navigation mesh.
+    std::optional<core::Vec3> nearestPoint(core::Vec3 point, float horizontalExtent = 2.f) const;
+    // A uniformly random point on the walkable surface (area weighted). `uniform` returns values in
+    // [0, 1); nothing when the mesh is empty.
+    std::optional<core::Vec3> randomPoint(const std::function<float()> &uniform) const;
+    // Total walkable area in square metres (ground projected), for coverage checks and tests.
+    float walkableArea() const;
     std::span<const NavTriangle> debugTriangles() const;
 
     // Moves at most speed*delta toward the next straight-path corner; state can be retained

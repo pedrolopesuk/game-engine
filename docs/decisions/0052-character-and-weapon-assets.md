@@ -74,6 +74,12 @@ offsets, procedural animation values).
   remove); the hidden-joint list is editable text. Project Settings shows the Default Character /
   Weapon pickers. Edits apply the next time Play starts (assets are reloaded at every Play).
 
+## Addendum (ADR 0067)
+
+`.fpschar` is `fps-character 2`: `held-weapon`, `weapon-socket`, `weapon-socket-mode`,
+`weapon-socket-offset`, `weapon-socket-rotation` describe the weapon a bot holds and where it is
+attached. v1 migrates with the defaults (the project's default weapon on `DEF-hand.R`).
+
 ## Consequences
 
 - No clip, joint, socket, mesh or feel constant remains in `character-presentation.cpp`; only maths

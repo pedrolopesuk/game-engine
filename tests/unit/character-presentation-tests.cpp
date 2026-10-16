@@ -228,7 +228,7 @@ void assetFormats(const std::filesystem::path &assets) {
 
     // Version/signature and field rejection.
     rejects([&] { (void)parseCharacter("fps-weapon 1\n"); }, "expected fps-character header");
-    rejects([&] { (void)parseCharacter("fps-character 2\n"); }, "unsupported version 2");
+    rejects([&] { (void)parseCharacter("fps-character 3\n"); }, "unsupported version 3");
     rejects([&] { (void)parseWeaponPresentation("fps-character 1\n"); },
             "expected fps-weapon header");
     rejects([&] { (void)parseCharacter("fps-character 1\nbogus 1\n"); }, "unknown field 'bogus'");

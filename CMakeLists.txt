@@ -317,7 +317,7 @@ add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
     engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
     engine/gameplay/gameplay-framework.cpp engine/gameplay/damage.cpp
     engine/gameplay/projectiles.cpp engine/gameplay/inventory.cpp engine/gameplay/pickups.cpp
-    engine/gameplay/match-flow.cpp engine/gameplay/match-hud.cpp)
+    engine/gameplay/match-flow.cpp engine/gameplay/match-hud.cpp engine/gameplay/death-flow.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)
 target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene fps_game_objects
@@ -340,9 +340,9 @@ set_target_properties(fps_audio_cues PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_audio_cues)
 
 add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
-    gameplay/fps/weapon-loadout.cpp gameplay/fps/bot-squad.cpp)
+    gameplay/fps/weapon-loadout.cpp gameplay/fps/bot-squad.cpp gameplay/fps/held-weapon.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_gameplay fps_game_objects
-    fps_navigation PRIVATE fps_frame_graph)
+    fps_navigation fps_animation PRIVATE fps_frame_graph)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_player)
 
@@ -566,6 +566,12 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_character_tests)
     add_test(NAME gameplay.character-presentation COMMAND fps_character_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    add_executable(fps_held_weapon_tests tests/unit/held-weapon-tests.cpp)
+    target_link_libraries(fps_held_weapon_tests PRIVATE fps_character)
+    fps_target_warnings(fps_held_weapon_tests)
+    add_test(NAME gameplay.held-weapon COMMAND fps_held_weapon_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.held-weapon PROPERTIES TIMEOUT 60)
     add_executable(fps_weapon_feedback_tests tests/unit/weapon-feedback-tests.cpp)
     target_link_libraries(fps_weapon_feedback_tests PRIVATE fps_audio_cues fps_character)
     fps_target_warnings(fps_weapon_feedback_tests)
@@ -690,6 +696,12 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_match_rules_tests)
     add_test(NAME gameplay.match-rules COMMAND fps_match_rules_tests)
     set_tests_properties(gameplay.match-rules PROPERTIES TIMEOUT 30)
+    add_executable(fps_death_flow_tests tests/unit/death-flow-tests.cpp)
+    target_link_libraries(fps_death_flow_tests PRIVATE fps_gameplay fps_ui)
+    fps_target_warnings(fps_death_flow_tests)
+    add_test(NAME gameplay.death-flow COMMAND fps_death_flow_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
+    set_tests_properties(gameplay.death-flow PROPERTIES TIMEOUT 30)
     add_executable(fps_ai_tests tests/unit/ai-tests.cpp)
     target_link_libraries(fps_ai_tests PRIVATE fps_ai)
     add_dependencies(fps_ai_tests fps_starter_project)
@@ -735,6 +747,13 @@ if(BUILD_TESTING)
     fps_target_warnings(fps_player_tests)
     add_test(NAME integration.player COMMAND fps_player_tests "${CMAKE_BINARY_DIR}/assets")
     set_tests_properties(integration.player PROPERTIES TIMEOUT 30)
+    add_executable(fps_bot_behavior_tests tests/integration/bot-behavior-tests.cpp)
+    target_link_libraries(fps_bot_behavior_tests PRIVATE fps_player fps_animation fps_navigation
+        fps_game_objects fps_gameplay)
+    fps_target_warnings(fps_bot_behavior_tests)
+    add_test(NAME gameplay.bot-behavior COMMAND fps_bot_behavior_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox")
+    set_tests_properties(gameplay.bot-behavior PROPERTIES TIMEOUT 120)
     add_executable(fps_starter_project_tests tests/integration/starter-project-tests.cpp)
     target_link_libraries(fps_starter_project_tests PRIVATE fps_player fps_animation fps_audio
         fps_navigation fps_game_objects fps_script fps_gameplay_graphs)

@@ -302,4 +302,15 @@ std::vector<resources::MeshVertex> AnimationSystem::deform(std::uint64_t entity)
                       playback.state.time);
 }
 
+std::optional<Pose> AnimationSystem::pose(std::uint64_t entity) const {
+    const auto found = active.find(entity);
+    if (found == active.end())
+        return std::nullopt;
+    const auto &playback = found->second;
+    if (playback.graph)
+        return playback.graphResult.pose;
+    return samplePose(*playback.mesh, playback.mesh->animations[playback.clip],
+                      playback.state.time);
+}
+
 } // namespace fps::animation

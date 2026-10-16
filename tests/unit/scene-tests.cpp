@@ -50,6 +50,21 @@ struct TemporaryRoot {
 int main() {
     try {
         using namespace fps;
+        {
+            // A root entity's world transform is its own transform. Re-decomposing the matrix
+            // returned (pi, -0.9, pi) for yaw -2.2, so read-modify-write of one angle flipped a
+            // bot's orientation every other frame (flicker, ADR 0067).
+            scene::Scene yawScene;
+            const auto id = yawScene.create("YawActor", {}, false, {1, 1, 1, 1}, 1, 0);
+            for (int frame = 0; frame < 6; ++frame) {
+                auto transform = yawScene.worldTransform(id);
+                transform.rotation.y = -2.2455f;
+                yawScene.setWorldTransform(id, transform);
+                const auto after = yawScene.worldTransform(id).rotation;
+                require(after.x == 0 && after.z == 0 && after.y == -2.2455f,
+                        "root world transform must keep the authored Euler rotation");
+            }
+        }
         auto transformed =
             editor::applyDrag({}, editor::TransformTool::Rotate, 2, {0, 0, 1}, 1.5707963f, 1);
         const auto rotatedX = editor::transformDirection(

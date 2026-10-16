@@ -54,7 +54,7 @@ adds `columns`; children of a Uniform Grid or Grid take `row`, `column`, and Gri
 (numbers, `0`/`1` bools, quoted strings, enum names, space-separated vectors); only fields that
 differ from the type's defaults are written, `name "<Unique_Name>"` always. Repeated keys: `option
 "<text>"` (Combo Box) and `bind "<property>=<Variable>"` (properties: `visibility percent value
-checked selected enabled`). Unknown keys for the widget type, duplicate keys or names, leaf
+checked selected enabled opacity`; `opacity` drives the render opacity 0..1). Unknown keys for the widget type, duplicate keys or names, leaf
 widgets with children, more than 1024 widgets or depth 32, bad references and out-of-range values
 are rejected with a line number. Slot fields (`anchors`, `offsets`, `alignment`, `z-order`,
 `auto-size`, `slot-padding`, `h-align`, `v-align`, `fill`, `fill-weight`) describe how a widget sits
@@ -93,6 +93,10 @@ are rejected with the line number. No migration yet (version 1 is the first). Us
 - Files omitting a field keep the engine default (equal to the shipped `mannequin.fpschar` /
   `m4.fpsweapon`); the hidden-joint list and reload keyframes are taken from the file as written.
 - `project.fpssettings` (still version 1, additive): `default-character`, `default-weapon`.
+- `.fpschar` is **`fps-character 2`** (ADR 0067): `held-weapon "<.fpsweapon>"` (empty = the project's
+  default weapon), `weapon-socket "<joint>"` (default `DEF-hand.R`), `weapon-socket-mode aim|joint`,
+  `weapon-socket-offset x y z` (weapon axes, metres) and `weapon-socket-rotation x y z` (degrees). A
+  non-player body (a bot) holds that weapon on that joint. v1 migrates in memory with the defaults.
 
 ### Light versions (ADRs 0050, 0051)
 
@@ -156,6 +160,17 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   (`individual` or `wave`), `respawn-wave-seconds` and `spawn-protection-seconds`. v6 adds `bot-slots` (0..8 AI opponents).
   v1-v5 migrate in
   memory with defaults.
+- `.fpsgamemode` is **v7** (ADR 0067), the death flow: `respawn-trigger auto|manual`,
+  `death-screen-widget "<.fpsui>"` (empty = no screen), `death-fade-seconds`,
+  `death-camera still|orbit-killer`, `death-camera-distance`, `death-camera-orbit-speed`. v1-v6
+  migrate in memory with `auto`, no screen, a 1 s fade and a still camera. (`respawn-mode
+  individual|wave` is unchanged and still means when a team respawns; `respawn-trigger` means who
+  asks for it.)
+- `ui/death-screen.fpsui` is a normal `fps-ui` file. It binds to runtime globals `Death.Layer`
+  (visibility name), `Death.Fade`, `Death.KilledBy`, `Death.Seconds`, `Death.Countdown`,
+  `Death.Manual`, `Death.Prompt` and `Death.Waiting`.
+- `.fpsinput`: the `respawn` action (default `keyboard f`, `gamepad-button north`) belongs to the
+  `gameplay` context; it is a separate action, so it may share F with `reset`.
 - Scene **v22** stores `player-start <0|1> <team>` per entity, where team is -1 (any team) or a
   GameMode team index 0-7. v21 migrates in memory with -1.
 - `ui/match-hud.fpsui` is a normal `fps-ui 1` file. Its match widgets bind to runtime globals
@@ -166,13 +181,19 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
 - `.fpsbb` (`fps-blackboard 1`) declares a `name` and repeated `key <type> "<name>"` records with
   types `bool`, `int`, `float`, `vector`, `entity` and `name`. Duplicate keys, empty names, unknown
   types and unknown versions are rejected.
-- `.fpsbt` (`fps-behavior-tree 1`) declares a `name` and one `node <Type> "<name>"` root. Child
+- `.fpsbt` (`fps-behavior-tree 2`, v1 files migrate unchanged; ADR 0067) declares a `name` and one `node <Type> "<name>"` root. Child
   nodes are `node`, attached decorators are `decorator`, attached services are `service`; every block
   closes with `endnode`. Properties are `key value` lines (`key`, `source-key`, `result-key`,
   `comparison`, `bool-value`, `int-value`, `float-value`, `vector-value`, `name-value`,
   `entity-value`, `cooldown`, `time-limit`, `tick-interval`, `acceptance-radius`, `wait-seconds`,
   `loop-count`, `abort`, `finish-mode`, `result`, `graph`, `animation`). Unknown types/properties,
   malformed nesting and out-of-range values are rejected with a line number.
+- `.fpsbt` v2 adds the node types `FindRandomLocation` (`key`, `min-distance`, `max-distance`),
+  `FindCoverLocation` (`key`, `source-key` = threat, `search-radius`), `FindStrafeLocation` (`key` =
+  target, `result-key`, optional `source-key` = float key holding the preferred range,
+  `strafe-step`, `keep-distance`) and `ReloadWeapon`; the property `memory 1` on a `Sequence` (it
+  resumes at the child that was running) and `repath-distance` on `MoveTo`. Shipped:
+  `ai/bot-deathmatch.fpsbt` with `ai/bot-deathmatch.fpsbb`.
 - `.fpsgamemode` **v2** adds `default-behavior-tree` (`.fpsbt`) and `default-blackboard` (`.fpsbb`);
   v1 migrates in memory with empty values (an AI controller without a tree does nothing).
 

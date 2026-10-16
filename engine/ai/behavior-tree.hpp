@@ -15,7 +15,7 @@
 
 namespace fps::ai {
 
-inline constexpr std::uint32_t behaviorTreeFormatVersion = 1;
+inline constexpr std::uint32_t behaviorTreeFormatVersion = 2;
 
 enum class NodeType : std::uint8_t {
     // Composites
@@ -42,7 +42,12 @@ enum class NodeType : std::uint8_t {
     RunGraph = 17,
     PlayAnimation = 18,
     FireWeapon = 19,
-    FinishWithResult = 20
+    FinishWithResult = 20,
+    // fps-behavior-tree 2 (ADR 0067): navigation-aware tasks and a host reload task.
+    FindRandomLocation = 21, // key <- a random walkable point (min/max distance from the agent)
+    FindCoverLocation = 22,  // key <- a walkable point hidden from the threat at source-key
+    FindStrafeLocation = 23, // result-key <- a point beside/behind the target at key
+    ReloadWeapon = 24        // reloads the held weapon; running until the reload completes
 };
 
 const char *nodeTypeName(NodeType type) noexcept;
@@ -101,10 +106,16 @@ struct BehaviorTreeNode {
     Comparison comparison = Comparison::Equal;
 
     // Cooldown (seconds), Time Limit (seconds), service Tick Interval (seconds), MoveTo
-    // Acceptance Radius (metres), Wait (seconds).
+    // Acceptance Radius (metres), Wait (seconds), FindRandomLocation minimum distance,
+    // FindCoverLocation search radius, FindStrafeLocation strafe step (metres).
     float numberA = 0;
-    // Reserved: secondary numeric value (unused by the current node set).
+    // Secondary number: MoveTo re-path distance (0 = 0.75 m), FindRandomLocation maximum distance
+    // (0 = anywhere on the navigation mesh), FindStrafeLocation preferred range (0 = keep the
+    // current distance; the agent corrects only when more than 30% off it).
     float numberB = 0;
+    // Sequence: resume at the child that was running instead of re-checking from the first child
+    // every tick (Unreal's behavior). Needed for ordered multi-step actions.
+    bool memory = false;
     // Loop count (-1 = infinite).
     int integerA = 1;
     AbortMode abort = AbortMode::None;

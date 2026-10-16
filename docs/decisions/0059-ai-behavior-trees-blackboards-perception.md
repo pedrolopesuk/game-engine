@@ -48,6 +48,12 @@ the FPS bot becomes the first consumer, not the owner, of the decision logic.
 - Gameplay script nodes expose typed blackboard access for every key kind: `SetBlackboardBool` /
   `GetBlackboardBool`, plus `Int`, `Float`, `Vector`, `Entity` and `Name` variants.
 
+## Addendum (ADR 0067)
+
+`.fpsbt` is v2: `FindRandomLocation`, `FindCoverLocation`, `FindStrafeLocation`, `ReloadWeapon`,
+Sequence `memory` and `MoveTo` `repath-distance`. The runner aborts a branch a Selector leaves, MoveTo
+fails on unreachable or stuck movers, and the Deathmatch tree `ai/bot-deathmatch.fpsbt` uses all of it.
+
 ## Serialization and migration
 
 - `.fpsbb` is `fps-blackboard 1`: a header, `name`, then repeated `key <type> "<name>"` records.

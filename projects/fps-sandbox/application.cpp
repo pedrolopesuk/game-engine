@@ -7,6 +7,7 @@
 #include "engine/core/command-line.hpp"
 #include "engine/core/log.hpp"
 #include "engine/core/timing.hpp"
+#include "engine/gameplay/death-flow.hpp"
 #include "engine/gameplay/gameplay-content.hpp"
 #include "engine/gameplay/gameplay-framework.hpp"
 #include "engine/gameplay/gameplay-tags.hpp"
@@ -26,6 +27,7 @@
 #include "engine/ui/game-ui.hpp"
 #include "gameplay/fps/bot-squad.hpp"
 #include "gameplay/fps/character-presentation.hpp"
+#include "gameplay/fps/held-weapon.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/fps/weapon-loadout.hpp"
@@ -39,6 +41,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -300,6 +303,8 @@ void runApplication(const ApplicationOptions &options) {
                     return "weapon-slot-9";
                 case core::InputAction::Drop:
                     return "drop";
+                case core::InputAction::Respawn:
+                    return "respawn";
 
                 default:
                     return "";
@@ -348,8 +353,10 @@ void runApplication(const ApplicationOptions &options) {
         std::unique_ptr<navigation::NavigationSystem> navigationDebug;
         std::unique_ptr<gameplay::BotSquad> squad; // every AI opponent in Play (ADR 0065)
         std::vector<gameplay::BotSquadMember> squadMembers;
-        gameplay::BotClips squadClips;      // idle/walk clips of the match bots (ADR 0065)
-        scene::WeaponComponent squadWeapon; // their weapon, for tracers and fire sound
+        gameplay::BotClips squadClips;        // idle/walk clips of the match bots (ADR 0065)
+        scene::WeaponComponent squadWeapon;   // their weapon, for tracers and fire sound
+        gameplay::HeldWeaponSet squadWeapons; // the weapon each bot holds (ADR 0067)
+        std::vector<gameplay::HeldWeaponOwner> squadOwners;
         std::uint64_t botEntityId = 0;
         core::Vec3 botSpawn{};
         bool navigationOverlayReported = false;
@@ -383,6 +390,11 @@ void runApplication(const ApplicationOptions &options) {
         double defeatedSeconds = 0;
         bool playerAliveLastFrame = true; // match death detection (ADR 0065)
         std::uint64_t playerKiller = 0;   // who defeated the player last (bot damage; ADR 0065)
+        // Death flow (ADR 0067): the defeated player's screen, camera and respawn input.
+        gameplay::DeathFlow deathFlow;
+        core::Camera fallenCamera;
+        std::uint64_t deathKiller = 0;
+        std::map<std::uint64_t, core::Vec3> squadFeet; // bot id -> feet, for the orbit camera
         struct AnimatedActor {
             std::uint64_t id = 0;
             std::string mesh;
@@ -836,6 +848,8 @@ void runApplication(const ApplicationOptions &options) {
                     presenter.clearFeed();
                     playerAliveLastFrame = true;
                     playerKiller = 0;
+                    deathKiller = 0;
+                    squadFeet.clear();
                     if (activeGameMode) {
                         if (!activeController)
                             throw std::runtime_error(
@@ -847,6 +861,7 @@ void runApplication(const ApplicationOptions &options) {
                             *runtimeWorld, renderer->resourceManager(), *activeController,
                             gameplay::spawnTeamOf(gameState, activeController->controllerId()));
                         pawnEntityId = spawned.entity;
+                        deathFlow.configure(gameplay::deathFlowRules(activeGameMode->asset()));
                         matchFlow = std::make_unique<gameplay::MatchFlow>(*activeGameMode);
                         publishMatchEvents(gameUi.get(), presenter, localId(),
                                            matchFlow->start(gameState));
@@ -863,12 +878,22 @@ void runApplication(const ApplicationOptions &options) {
                                 *runtimeWorld, *activeGameMode, gameState, botEntityId);
                             for (const auto &member : squadMembers)
                                 registerAnimatedActor(*runtimeWorld->find(member.entity));
+                            std::vector<std::string> rigDiagnostics;
+                            squadWeapons.setRig(gameplay::loadHeldWeaponRig(
+                                                    renderer->resourceManager(),
+                                                    squadClips.characterResource,
+                                                    gameplayContent->settings(), rigDiagnostics),
+                                                0xFFFF'FF00'0000'1000ull);
+                            for (const auto &diagnostic : rigDiagnostics)
+                                log.info("subsystem=bot event=weapon-unavailable detail=" +
+                                         diagnostic);
                         } else if (botEntityId != 0) {
                             // Legacy starter bot: one member on the scene's own bot entity.
                             squadMembers.push_back(
                                 {gameplay::AIController().controllerId(), botEntityId,
                                  runtimeWorld->find(botEntityId)->collider.target, botSpawn, -1});
                             squadClips = {};
+                            squadWeapons.setRig(std::nullopt, 0);
                         }
                         playerTuning.spawn = spawned.position;
                         playerTuning.enableCombat =
@@ -957,11 +982,21 @@ void runApplication(const ApplicationOptions &options) {
                             "starter bot tuning table is missing row StarterBot");
                     const auto botConfig = gameplay::botConfigFromTableRow(*botRow);
                     const auto blackboardSource = renderer->resourceManager().loadText(
-                        resources::ResourceKind::Blackboard, "ai/bot.fpsbb");
+                        resources::ResourceKind::Blackboard,
+                        activeGameMode && activeGameMode->asset().botSlots > 0 &&
+                                !activeGameMode->asset().defaultBlackboard.empty()
+                            ? activeGameMode->asset().defaultBlackboard
+                            : std::string("ai/bot.fpsbb"));
                     if (!blackboardSource)
                         throw std::runtime_error("starter bot blackboard failed to load: " +
                                                  blackboardSource.info.diagnostic.describe());
-                    const std::string botBehaviorTreePath = "ai/bot-combat.fpsbt";
+                    // The Game Mode names the bots' tree and blackboard (ADR 0059); the starter
+                    // bot's own assets are the fallback for modes that do not.
+                    const std::string botBehaviorTreePath =
+                        activeGameMode && activeGameMode->asset().botSlots > 0 &&
+                                !activeGameMode->asset().defaultBehaviorTree.empty()
+                            ? activeGameMode->asset().defaultBehaviorTree
+                            : "ai/bot-combat.fpsbt";
                     const auto treeSource = renderer->resourceManager().loadText(
                         resources::ResourceKind::BehaviorTree, botBehaviorTreePath);
                     if (!treeSource)
@@ -1178,6 +1213,8 @@ void runApplication(const ApplicationOptions &options) {
                         playerTuning.spawn = {0, 0, 3};
                     }
                     started = false;
+                    deathFlow.reset();
+                    deathKiller = 0;
                     matchFlow.reset();
                     if (gameUi && activeGameMode)
                         publishMatchHud(*gameUi, *activeGameMode, gameplay::GameState{}, 0,
@@ -1192,6 +1229,13 @@ void runApplication(const ApplicationOptions &options) {
                 }
                 if (started && !paused && player) {
                     gameState.elapsedSeconds += frame.clampedSeconds;
+                    // While a defeat is on screen the death flow owns F: the respawn action
+                    // respawns (or the delay does), and the legacy Reset restart must not skip it.
+                    const bool deathFlowOwnsRespawn =
+                        activeGameMode && (activeGameMode->asset().respawnEnabled ||
+                                           !activeGameMode->asset().deathScreenWidget.empty());
+                    if (deathFlowOwnsRespawn && deathFlow.state().active)
+                        gameInput.setAction(InputAction::Reset, {});
                     playerFrame = player->advance(gameInput, frame.clampedSeconds);
                     if (playerFrame.alive)
                         defeatedSeconds = 0;
@@ -1215,6 +1259,8 @@ void runApplication(const ApplicationOptions &options) {
                             authoredScene.world().physics, gameplayContent);
                         playerAliveLastFrame = true;
                         playerKiller = 0;
+                        deathKiller = 0;
+                        deathFlow.reset();
                         if (matchFlow)
                             matchFlow->playerSpawned(gameState, localId());
                     }
@@ -1230,6 +1276,10 @@ void runApplication(const ApplicationOptions &options) {
                                                                   ? activeController->controllerId()
                                                                   : 0));
                         });
+                    if (playerAliveLastFrame && !playerFrame.alive) {
+                        deathKiller = playerKiller;
+                        fallenCamera = playerFrame.camera;
+                    }
                     if (playerAliveLastFrame && !playerFrame.alive && matchFlow &&
                         activeController) {
                         // The starter runtime has no player-damage path, so every player death
@@ -1242,14 +1292,19 @@ void runApplication(const ApplicationOptions &options) {
                             matchFlow->kill(gameState, killer, activeController->controllerId()));
                     }
                     playerAliveLastFrame = playerFrame.alive;
-                    const bool respawnDue =
-                        activeGameMode &&
-                        (activeGameMode->asset().respawnMode == scene::RespawnMode::Wave
-                             ? waveDue
-                             : defeatedSeconds >= activeGameMode->asset().respawnDelay);
-                    if (!playerFrame.alive && activeGameMode &&
-                        activeGameMode->asset().respawnEnabled && respawnDue &&
-                        gameplayScriptContext && gameplayScriptContext->respawn)
+                    // The death flow decides when the defeated player spawns again: after the delay
+                    // (auto) or when the respawn action is pressed after it (manual).
+                    gameplay::DeathFlowInput deathInput;
+                    deathInput.seconds = static_cast<float>(frame.clampedSeconds);
+                    deathInput.alive = playerFrame.alive;
+                    deathInput.killer = deathKiller;
+                    deathInput.canRespawn =
+                        activeGameMode && activeGameMode->canRespawn(respawnsUsed);
+                    deathInput.waveDue = waveDue;
+                    deathInput.respawnPressed = gameInput.action(InputAction::Respawn).pressed;
+                    const auto deathState = deathFlow.advance(deathInput);
+                    if (deathState.respawn && gameplayScriptContext &&
+                        gameplayScriptContext->respawn)
                         (void)gameplayScriptContext->respawn();
                     if (activeGameMode && activePawnCamera.mode != scene::CameraMode::FirstPerson) {
                         auto cameraTarget = playerFrame.state.feet;
@@ -1295,6 +1350,14 @@ void runApplication(const ApplicationOptions &options) {
                         weaponFeedback.addShake(explosion.position, explosion.shake,
                                                 explosion.radius);
                     cuePlayer.play(audio, playerFrame.destruction.sounds, activeAudio);
+                    // Defeated: the camera stays where the player fell or circles the killer.
+                    if (deathState.active) {
+                        const auto killerFeet = squadFeet.find(deathState.killer);
+                        const core::Vec3 *killerAt =
+                            killerFeet != squadFeet.end() ? &killerFeet->second : nullptr;
+                        playerFrame.camera = gameplay::deathCamera(deathFlow.rules(), fallenCamera,
+                                                                   killerAt, deathState.elapsed);
+                    }
                     camera = playerFrame.camera;
                     graphRuntime.advance(frame.clampedSeconds);
                     for (const auto &hit : playerFrame.combat.damageEvents)
@@ -1330,7 +1393,12 @@ void runApplication(const ApplicationOptions &options) {
                     squadPlayer.feet = playerFrame.state.feet;
                     squadPlayer.radius = playerTuning.capsuleRadius;
                     squadPlayer.height = playerTuning.capsuleHeight;
-                    squadPlayer.alive = botsFight && player && playerFrame.alive;
+                    // Bots fight only while the match is live: in warmup, between rounds and after
+                    // the match they roam (ADR 0067).
+                    const bool matchLive =
+                        !matchFlow || gameState.phase == gameplay::MatchPhase::InProgress;
+                    squadPlayer.alive = botsFight && player && playerFrame.alive && matchLive;
+                    squadPlayer.firedShot = playerFrame.combat.shots > 0;
                     const auto squadFrame = squad->advance(
                         static_cast<float>(frame.clampedSeconds), squadPlayer,
                         botsFight ? std::span<const gameplay::TargetState>(playerFrame.targets)
@@ -1359,14 +1427,20 @@ void runApplication(const ApplicationOptions &options) {
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
+                    squadOwners.clear();
                     for (const auto &pose : squadFrame.poses) {
+                        squadFeet[pose.playerId] = pose.feet;
+                        squadOwners.push_back(
+                            {pose.entity,
+                             {pose.feet, gameplay::botMeshYaw(pose), pose.yaw, pose.aimPitch},
+                             pose.visible});
                         for (auto &actor : runtimeEntities) {
                             if (actor.id == pose.entity) {
                                 // The character at the bot's feet, hidden while it is defeated.
                                 actor.transform.position =
                                     pose.visible ? pose.feet
                                                  : core::Vec3{pose.feet.x, -1000.f, pose.feet.z};
-                                actor.transform.rotation.y = pose.yaw;
+                                actor.transform.rotation = {0, gameplay::botMeshYaw(pose), 0};
                             } else if (pose.body != 0 && actor.id == pose.body && botsFight &&
                                        player) {
                                 // The player's shots hit the bot where it stands; the volume is
@@ -1378,7 +1452,7 @@ void runApplication(const ApplicationOptions &options) {
                         const auto actor = std::find_if(
                             animatedActors.begin(), animatedActors.end(),
                             [&](const auto &candidate) { return candidate.id == pose.entity; });
-                        const auto &wanted = pose.moving ? squadClips.walk : squadClips.idle;
+                        const auto &wanted = gameplay::botClipFor(squadClips, pose);
                         if (actor != animatedActors.end() && !actor->graph && !wanted.empty() &&
                             actor->settings.clip != wanted) {
                             actor->settings.clip = wanted;
@@ -1389,8 +1463,12 @@ void runApplication(const ApplicationOptions &options) {
                         log.info("subsystem=bot event=respawned bot=" +
                                  std::to_string(respawn.playerId));
                     std::vector<gameplay::WeaponFeedback::RemoteShot> botShots;
-                    for (const auto &shot : squadFrame.shots)
-                        botShots.push_back({shot.origin, shot.end, shot.direction});
+                    for (const auto &shot : squadFrame.shots) {
+                        // Shots leave the held weapon's muzzle (ADR 0067).
+                        const auto muzzle = squadWeapons.muzzle(shot.entity);
+                        botShots.push_back(
+                            {muzzle ? *muzzle : shot.origin, shot.end, shot.direction});
+                    }
                     weaponFeedback.playRemoteShots(squadWeapon, botShots);
                     renderer->setScenario(runtimeEntities);
                 }
@@ -1510,6 +1588,19 @@ void runApplication(const ApplicationOptions &options) {
                         if (state.released)
                             uiInput.releasedActions.push_back(name);
                     }
+                    // Death screen (ADR 0067): the widget the mode names, driven by the death flow.
+                    if (activeGameMode) {
+                        gameUi->setDeathScreen(started ? activeGameMode->asset().deathScreenWidget
+                                                       : std::string());
+                        const auto &deathShown = deathFlow.state();
+                        const auto killedBy =
+                            deathShown.killer == 0
+                                ? std::string("the environment")
+                                : gameplay::matchPlayerLabel(deathShown.killer, localId());
+                        for (const auto &[name, value] :
+                             gameplay::deathScreenValues(deathShown, killedBy))
+                            gameUi->manager().setGlobal(name, value);
+                    }
                     const auto [windowWidth, windowHeight] = window.pixelSize();
                     gameUi->update(frame.clampedSeconds, {0, 0, windowWidth, windowHeight},
                                    uiInput);
@@ -1593,6 +1684,11 @@ void runApplication(const ApplicationOptions &options) {
                     characterScene.insert(characterScene.end(),
                                           playerFrame.destruction.debris.begin(),
                                           playerFrame.destruction.debris.end());
+                    if (squadWeapons.active()) {
+                        // Bot weapons follow this frame's animation pose.
+                        const auto held = squadWeapons.place(squadOwners, animationSystem);
+                        characterScene.insert(characterScene.end(), held.begin(), held.end());
+                    }
                     renderer->setScenario(characterScene);
                     cuePlayer.play(audio, weaponFeedback.sounds(), activeAudio);
                     const auto shake = weaponFeedback.shake();

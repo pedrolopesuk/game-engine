@@ -957,6 +957,8 @@ int InputManager::bridgeAction(const std::string &name) {
         return static_cast<int>(core::InputAction::WeaponSlot9);
     if (name == "drop")
         return static_cast<int>(core::InputAction::Drop);
+    if (name == "respawn")
+        return static_cast<int>(core::InputAction::Respawn);
 
     if (name == "reset")
         return static_cast<int>(core::InputAction::Reset);

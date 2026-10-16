@@ -33,7 +33,7 @@ inline bool nodeTypeCombo(const char *id, ai::NodeType &type) {
     namespace ui = fps::editor::ui;
     bool changed = false;
     if (ui::beginCombo(id, ai::nodeTypeName(type))) {
-        for (int value = 0; value <= static_cast<int>(ai::NodeType::FinishWithResult); ++value) {
+        for (int value = 0; value <= static_cast<int>(ai::NodeType::ReloadWeapon); ++value) {
             const auto candidate = static_cast<ai::NodeType>(value);
             if (ImGui::Selectable(ai::nodeTypeName(candidate), candidate == type)) {
                 type = candidate;
@@ -314,6 +314,26 @@ const char *numberALabel(ai::NodeType type) {
         return "Acceptance Radius (m)";
     case ai::NodeType::Wait:
         return "Wait (s)";
+    case ai::NodeType::FindRandomLocation:
+        return "Min Distance (m)";
+    case ai::NodeType::FindCoverLocation:
+        return "Search Radius (m)";
+    case ai::NodeType::FindStrafeLocation:
+        return "Strafe Step (m)";
+    default:
+        return nullptr;
+    }
+}
+
+// The numeric property a node exposes in its `numberB` slot, if any.
+const char *numberBLabel(ai::NodeType type) {
+    switch (type) {
+    case ai::NodeType::MoveTo:
+        return "Re-path Distance (m)";
+    case ai::NodeType::FindRandomLocation:
+        return "Max Distance (m, 0 = anywhere)";
+    case ai::NodeType::FindStrafeLocation:
+        return "Keep Distance (m)";
     default:
         return nullptr;
     }
@@ -323,7 +343,9 @@ bool nodeNeedsKey(ai::NodeType type) {
     return type == ai::NodeType::BlackboardCondition || type == ai::NodeType::IsAtLocation ||
            type == ai::NodeType::UpdateTarget || type == ai::NodeType::DefaultFocus ||
            type == ai::NodeType::RotateToFace || type == ai::NodeType::WaitBlackboardTime ||
-           type == ai::NodeType::MoveTo || type == ai::NodeType::SetBlackboardValue;
+           type == ai::NodeType::MoveTo || type == ai::NodeType::SetBlackboardValue ||
+           type == ai::NodeType::FindRandomLocation || type == ai::NodeType::FindCoverLocation ||
+           type == ai::NodeType::FindStrafeLocation;
 }
 
 void renderTree(const ai::BehaviorTreeNode &node, const NodePath &path, NodePath &selected,
@@ -523,6 +545,8 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         }
         ui::propertyLabel("Type", labelWidth);
         (void)nodeTypeCombo("##node-type", node->type);
+        if (node->type != ai::NodeType::Sequence)
+            node->memory = false; // only a Sequence can have memory
 
         // Structural edits.
         ImGui::Dummy({0, 4});
@@ -618,9 +642,12 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         ImGui::Separator();
         if (nodeNeedsKey(node->type))
             (void)editString("Key", node->key, labelWidth, "##node-key");
-        if (node->type == ai::NodeType::SetBlackboardValue)
+        if (node->type == ai::NodeType::SetBlackboardValue ||
+            node->type == ai::NodeType::FindCoverLocation ||
+            node->type == ai::NodeType::FindStrafeLocation)
             (void)editString("Source Key", node->sourceKey, labelWidth, "##node-source-key");
-        if (node->type == ai::NodeType::UpdateTarget)
+        if (node->type == ai::NodeType::UpdateTarget ||
+            node->type == ai::NodeType::FindStrafeLocation)
             (void)editString("Result Key", node->resultKey, labelWidth, "##node-result-key");
         if (node->type == ai::NodeType::BlackboardCondition) {
             ui::propertyLabel("Comparison", labelWidth);
@@ -632,6 +659,14 @@ inline bool drawBehaviorTreeEditor(BehaviorTreeEditor &editor, std::string &stat
         if (const char *numberLabel = numberALabel(node->type)) {
             ui::propertyLabel(numberLabel, labelWidth);
             (void)ui::dragFloat("##node-number", &node->numberA, 0, .1f, -1e6f, 1e6f);
+        }
+        if (const char *numberLabel = numberBLabel(node->type)) {
+            ui::propertyLabel(numberLabel, labelWidth);
+            (void)ui::dragFloat("##node-number-b", &node->numberB, 0, .1f, -1e6f, 1e6f);
+        }
+        if (node->type == ai::NodeType::Sequence) {
+            ui::propertyLabel("Memory", labelWidth);
+            (void)ImGui::Checkbox("##node-memory", &node->memory);
         }
         if (node->type == ai::NodeType::Loop) {
             ui::propertyLabel("Loop Count", labelWidth);

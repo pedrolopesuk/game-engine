@@ -24,6 +24,11 @@ node Selector "Root"
         endnode
     endnode
     node Sequence "Seek"
+        decorator BlackboardCondition "Known target"
+            key "HasTarget"
+            comparison equals
+            bool-value 1
+        endnode
         node MoveTo "Approach last seen"
             key "TargetLocation"
             acceptance-radius 0.5

@@ -86,6 +86,7 @@ ai::PerceptionSettings perceptionSettings(const BotConfig &config) {
     ai::PerceptionSettings settings;
     settings.sightRadius = config.perceptionRange;
     settings.loseSightRadius = config.perceptionRange;
+    settings.hearingRange = config.perceptionRange;
     // The FPS starter bot sees in all directions, matching the M4.7 behavior.
     settings.peripheralHalfAngleDegrees = 180;
     return settings;
@@ -185,6 +186,22 @@ struct Bot::Impl {
     float weaponDamage = 0;
     int frameHits = 0;
     float frameDamage = 0;
+    // ADR 0067 behavior state: own health, damage timer, reload request, roaming memory.
+    float health = 100, maxHealth = 100, lastHealth = 100;
+    float secondsSinceDamage = 60;
+    int magazineSize = 1;
+    bool reloadRequested = false, reloadPending = false;
+    bool couldSeePlayer = false;
+    float sightHold = 0; // seconds the player still counts as seen after the line of sight breaks
+    std::uint64_t rng = 0x9E3779B97F4A7C15ull;
+    std::vector<core::Vec3> recentDestinations;
+
+    float uniform() {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return static_cast<float>((rng >> 40) & 0xFFFFFF) / 16777216.f;
+    }
 
     Impl(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
@@ -197,6 +214,7 @@ struct Bot::Impl {
           combat(weapon, targetStates(entities)) {
         validate(config);
         weaponDamage = weapon.damage;
+        magazineSize = std::max(1, weapon.magazine);
         if (!finite(spawn))
             throw std::invalid_argument("bot spawn must be finite");
         // Match bots (ADR 0065) fight only the player: scene targets are never perceived or aimed
@@ -225,6 +243,62 @@ struct Bot::Impl {
         (void)blackboard->setFloat("MoveSpeed", config.speed);
         (void)blackboard->setFloat("EngageDistance", config.engageDistance);
         (void)blackboard->setFloat("ReactionSeconds", config.reactionSeconds);
+    }
+
+    void setSelfStatus(float current, float max) {
+        if (max > 0)
+            maxHealth = max;
+        health = std::clamp(current, 0.f, maxHealth);
+        if (health < lastHealth - .01f) {
+            secondsSinceDamage = 0;
+            // The damage sense reveals the attacker: the bot learns where the player is.
+            if (playerTarget.active)
+                perceptionComponent->reportDamage(playerTargetId, playerCenter(),
+                                                  lastHealth - health);
+        }
+        lastHealth = health;
+    }
+
+    void hearNoise(core::Vec3 location, float loudness) {
+        if (!playerTarget.active)
+            return;
+        perceptionComponent->reportNoise({location, loudness, 0, playerTargetId},
+                                         world.state().feet);
+    }
+
+    // Keys the behavior tree reads (ADR 0067). Absent keys are skipped, so older blackboards work.
+    void updateBlackboard(core::Vec3 eye) {
+        // A line of sight that flickers (a bot grazing a pane's edge) must not flip the tree
+        // between engaging and investigating every tick: sight is held for the bot's reaction time.
+        const bool seenNow =
+            playerTarget.active && canSee(eye, Candidate{playerTargetId, playerCenter()});
+        sightHold = seenNow ? config.reactionSeconds : std::max(0.f, sightHold - tickSeconds);
+        const bool visible = playerTarget.active && (seenNow || sightHold > 0);
+        (void)blackboard->setBool("CanSeeTarget", visible);
+        (void)blackboard->setFloat("TargetDistance",
+                                   playerTarget.active ? distance(eye, playerCenter()) : 1000.f);
+        (void)blackboard->setFloat("HealthRatio", maxHealth > 0 ? health / maxHealth : 1.f);
+        (void)blackboard->setFloat("SecondsSinceDamage", secondsSinceDamage);
+        (void)blackboard->setFloat("AmmoRatio", static_cast<float>(combat.weapon().magazine) /
+                                                    static_cast<float>(magazineSize));
+        (void)blackboard->setBool("Reloading", combat.weapon().reloading);
+        // Last known position: where the player was when it left sight, or where a noise or a hit
+        // just revealed it. The tree clears HasLastKnown once it has looked there.
+        if (visible) {
+            // Only a real sighting updates the position; the sight hold must not teleport it.
+            if (seenNow)
+                (void)blackboard->setVector("LastKnownLocation", playerCenter());
+            (void)blackboard->setBool("HasLastKnown", false);
+        } else if (couldSeePlayer) {
+            (void)blackboard->setBool("HasLastKnown", true);
+        } else {
+            for (const auto &stimulus : perceptionComponent->stimuli())
+                if (stimulus.source == playerTargetId && stimulus.age < tickSeconds * 1.5f) {
+                    (void)blackboard->setVector("LastKnownLocation", stimulus.location);
+                    (void)blackboard->setBool("HasLastKnown", true);
+                }
+        }
+        couldSeePlayer = visible;
     }
 
     void setPlayerTarget(BotPlayerTarget target) {
@@ -400,10 +474,6 @@ struct Bot::Impl {
         context.position = [this] { return world.state().feet; };
         context.forward = [this] { return facing; };
         context.move = [this](core::Vec3 direction) {
-            if (currentTarget == 0) {
-                velocity = {};
-                return;
-            }
             const float horizontal =
                 std::sqrt(direction.x * direction.x + direction.z * direction.z);
             if (horizontal > .001f)
@@ -422,6 +492,105 @@ struct Bot::Impl {
             return route.points;
         };
         context.acquireTarget = [this] { return acquire(); };
+        context.randomLocation = [this](float minDistance,
+                                        float maxDistance) -> std::optional<core::Vec3> {
+            const auto feet = world.state().feet;
+            const std::function<float()> source = [this] { return uniform(); };
+            std::optional<core::Vec3> best;
+            float bestScore = -1;
+            // Prefer the candidate farthest from where the bot has just been, so successive trips
+            // spread across the map instead of repeating one corner.
+            for (int sample = 0; sample < 16; ++sample) {
+                const auto point = navigation.randomPoint(source);
+                if (!point)
+                    continue;
+                const float away = distance({point->x, feet.y, point->z}, feet);
+                if (away < minDistance || (maxDistance > 0 && away > maxDistance))
+                    continue;
+                float score = away;
+                for (const auto &recent : recentDestinations)
+                    score =
+                        std::min(score, distance({point->x, 0, point->z}, {recent.x, 0, recent.z}));
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = *point;
+                }
+            }
+            if (best) {
+                recentDestinations.push_back(*best);
+                if (recentDestinations.size() > 6)
+                    recentDestinations.erase(recentDestinations.begin());
+            }
+            return best;
+        };
+        context.navigablePoint = [this](core::Vec3 point) -> std::optional<core::Vec3> {
+            // A short hop must really be short on foot: a point behind a wall or glass pane that
+            // needs a long detour is not a strafe.
+            const auto walkable = navigation.nearestPoint(point, 1.5f);
+            if (!walkable)
+                return std::nullopt;
+            const auto feet = world.state().feet;
+            const auto route = navigation.findPath(feet, *walkable);
+            if (!route)
+                return std::nullopt;
+            float length = 0;
+            for (std::size_t index = 1; index < route.points.size(); ++index)
+                length += distance(route.points[index - 1], route.points[index]);
+            if (length > distance(feet, *walkable) * 1.5f + .6f)
+                return std::nullopt;
+            return walkable;
+        };
+        context.lineOfSight = [this](core::Vec3 from, core::Vec3 to) {
+            return lineOfSight({from.x, from.y + 1.6f, from.z}, to);
+        };
+        context.coverLocation = [this](core::Vec3 threat,
+                                       float radius) -> std::optional<core::Vec3> {
+            // Nearest walkable point within `radius` that the threat has no line of sight to.
+            const auto feet = world.state().feet;
+            std::vector<std::pair<float, core::Vec3>> hidden;
+            const auto consider = [&](core::Vec3 candidate) {
+                const auto walkable = navigation.nearestPoint(candidate, 1.f);
+                if (!walkable)
+                    return;
+                const float away = distance(*walkable, feet);
+                if (away > radius ||
+                    lineOfSight({walkable->x, walkable->y + 1.4f, walkable->z}, threat))
+                    return;
+                hidden.emplace_back(away, *walkable);
+            };
+            for (int ring = 1; ring <= 3; ++ring)
+                for (int direction = 0; direction < 16; ++direction) {
+                    const float angle = static_cast<float>(direction) * .39269908f;
+                    const float reach = radius * static_cast<float>(ring) / 3.f;
+                    consider({feet.x + std::sin(angle) * reach, feet.y,
+                              feet.z + std::cos(angle) * reach});
+                }
+            if (hidden.empty())
+                return std::nullopt;
+            // One of the nearest few, so a squad does not pile into a single hiding spot.
+            std::sort(hidden.begin(), hidden.end(),
+                      [](const auto &a, const auto &b) { return a.first < b.first; });
+            const auto pool = std::min<std::size_t>(hidden.size(), 4);
+            return hidden[std::min(pool - 1, static_cast<std::size_t>(uniform() * pool))].second;
+        };
+        context.reload = [this]() -> ai::TaskStatus {
+            const auto &state = combat.weapon();
+            if (state.reloading) {
+                reloadPending = true;
+                return ai::TaskStatus::Running;
+            }
+            if (reloadPending) {
+                reloadPending = false;
+                return ai::TaskStatus::Success;
+            }
+            if (state.magazine >= magazineSize)
+                return ai::TaskStatus::Success;
+            if (state.reserve <= 0)
+                return ai::TaskStatus::Failure;
+            reloadRequested = true;
+            reloadPending = true;
+            return ai::TaskStatus::Running;
+        };
         context.fire = [this] {
             if (currentTarget == 0 || reactionRemaining > 0) {
                 fireRequested = false;
@@ -451,8 +620,11 @@ struct Bot::Impl {
             [this](core::Vec3 from, core::Vec3 to) { return lineOfSight(from, to); }, eye, facing);
 
         reactionRemaining = std::max(0.f, reactionRemaining - tickSeconds);
+        secondsSinceDamage = std::min(60.f, secondsSinceDamage + tickSeconds);
         velocity = {};
         fireRequested = false;
+        reloadRequested = false;
+        updateBlackboard(eye);
 
         (void)runner->tick(tickSeconds);
 
@@ -463,7 +635,7 @@ struct Bot::Impl {
         if (fireRequested && currentTarget != 0 && isAliveTarget(currentTarget))
             events = fireAt(movedEye);
         else
-            events = combat.tick(world, movedEye, {0, 0, -1}, false, false, tickSeconds);
+            events = combat.tick(world, movedEye, {0, 0, -1}, false, reloadRequested, tickSeconds);
     }
 
     BotState deriveState(core::Vec3 eye) const {
@@ -547,6 +719,12 @@ struct Bot::Impl {
         accumulator = 0;
         shotSequence = 0;
         events = {};
+        health = lastHealth = maxHealth;
+        secondsSinceDamage = 60;
+        reloadRequested = reloadPending = false;
+        couldSeePlayer = false;
+        sightHold = 0;
+        recentDestinations.clear();
     }
 };
 
@@ -561,6 +739,17 @@ Bot::Bot(std::span<const scene::Entity> entities, const navigation::NavigationSy
 Bot::~Bot() = default;
 void Bot::setPlayerTarget(BotPlayerTarget target) {
     impl->setPlayerTarget(target);
+}
+void Bot::setSelfStatus(float health, float max) {
+    impl->setSelfStatus(health, max);
+}
+void Bot::hearNoise(core::Vec3 location, float loudness) {
+    impl->hearNoise(location, loudness);
+}
+void Bot::setSeed(std::uint64_t seed) {
+    impl->rng = seed * 0x9E3779B97F4A7C15ull + 0xD1B54A32D192ED03ull;
+    if (impl->rng == 0)
+        impl->rng = 1;
 }
 
 BotFrame Bot::advance(float seconds) {

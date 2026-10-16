@@ -96,8 +96,8 @@ inline constexpr scene::EnumName justifyNames[] = {{"Left", 0}, {"Center", 1}, {
 
 // Properties a widget property binding may drive from a variable (`bind <property> "<variable>"`).
 // text properties interpolate `{Variable}` instead and need no binding.
-inline constexpr std::string_view bindableProperties[] = {"visibility", "percent",  "value",
-                                                          "checked",    "selected", "enabled"};
+inline constexpr std::string_view bindableProperties[] = {
+    "visibility", "percent", "value", "checked", "selected", "enabled", "opacity"};
 bool bindableProperty(std::string_view name) noexcept;
 
 // Everything one widget authors except its children. A single flat struct keeps the runtime

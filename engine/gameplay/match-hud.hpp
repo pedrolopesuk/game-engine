@@ -20,6 +20,9 @@ using MatchHudValues = std::vector<std::pair<std::string, script::Value>>;
 inline constexpr std::size_t matchHudTeamRows = 8;
 inline constexpr std::size_t matchHudKillFeedRows = 5;
 
+// How a player is named on screen: "You" for the local player, otherwise "Player <id>".
+std::string matchPlayerLabel(std::uint64_t player, std::uint64_t localPlayer);
+
 // "m:ss" for a countdown, rounded up so the last second reads 0:01; negative input reads 0:00 and
 // non-finite input (an unlimited round) reads "--:--".
 std::string formatMatchClock(double seconds);

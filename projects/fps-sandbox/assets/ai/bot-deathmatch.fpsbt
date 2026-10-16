@@ -1,0 +1,200 @@
+fps-behavior-tree 2
+name "Deathmatch Bot"
+# Priorities, highest first: reload in cover, retreat when hurt, dodge when hit, engage (strafe and
+# keep distance), investigate the last known position (a lost target, a noise, a hit), roam.
+# Every distance, time and threshold below is data; the host only supplies the blackboard values
+# (CanSeeTarget, HealthRatio, AmmoRatio, SecondsSinceDamage, HasLastKnown) and the navigation
+# queries behind FindRandomLocation / FindCoverLocation / FindStrafeLocation.
+node Selector "Root"
+    service UpdateTarget "Perceive"
+        tick-interval 0.01
+        key "Target"
+        source-key "TargetLocation"
+        result-key "HasTarget"
+    endnode
+    node Sequence "Reload in cover"
+        memory 1
+        decorator BlackboardCondition "Low ammo"
+            key "AmmoRatio"
+            comparison less
+            float-value 0.25
+        endnode
+        node Selector "Take cover if seen"
+            node Sequence "Seek cover"
+                decorator BlackboardCondition "Enemy in sight"
+                    key "CanSeeTarget"
+                    comparison equals
+                    bool-value 1
+                endnode
+                node FindCoverLocation "Find cover"
+                    key "CoverLocation"
+                    source-key "LastKnownLocation"
+                    search-radius 10
+                endnode
+                node MoveTo "Run to cover"
+                    decorator TimeLimit "Cover timeout"
+                        time-limit 5
+                    endnode
+                    key "CoverLocation"
+                    acceptance-radius 0.6
+                endnode
+            endnode
+            node FinishWithResult "Reload here"
+            endnode
+        endnode
+        node ReloadWeapon "Reload"
+        endnode
+    endnode
+    node Sequence "Retreat when hurt"
+        memory 1
+        decorator BlackboardCondition "Low health"
+            key "HealthRatio"
+            comparison less
+            float-value 0.35
+        endnode
+        decorator BlackboardCondition "Recently hit"
+            key "SecondsSinceDamage"
+            comparison less
+            float-value 6
+        endnode
+        node FindCoverLocation "Find cover"
+            key "CoverLocation"
+            source-key "LastKnownLocation"
+            search-radius 12
+        endnode
+        node MoveTo "Run to cover"
+            decorator TimeLimit "Cover timeout"
+                time-limit 6
+            endnode
+            key "CoverLocation"
+            acceptance-radius 0.6
+        endnode
+        node Wait "Hold cover"
+            wait-seconds 2.5
+        endnode
+    endnode
+    node SimpleParallel "Dodge when hit"
+        decorator BlackboardCondition "Just hit"
+            key "SecondsSinceDamage"
+            comparison less
+            float-value 0.8
+        endnode
+        decorator BlackboardCondition "Enemy in sight"
+            key "CanSeeTarget"
+            comparison equals
+            bool-value 1
+        endnode
+        node Sequence "Sidestep"
+            memory 1
+            node FindStrafeLocation "Pick sidestep"
+                key "TargetLocation"
+                result-key "StrafeLocation"
+                source-key "EngageDistance"
+                strafe-step 4.5
+            endnode
+            node MoveTo "Sidestep"
+                decorator TimeLimit "Sidestep timeout"
+                    time-limit 1.5
+                endnode
+                key "StrafeLocation"
+                acceptance-radius 0.4
+            endnode
+        endnode
+        node Sequence "Aim and fire"
+            node RotateToFace "Aim"
+                key "TargetLocation"
+            endnode
+            node FireWeapon "Fire"
+            endnode
+        endnode
+    endnode
+    node SimpleParallel "Engage"
+        decorator BlackboardCondition "Enemy in sight"
+            key "CanSeeTarget"
+            comparison equals
+            bool-value 1
+        endnode
+        node Sequence "Strafe and keep distance"
+            decorator ForceSuccess "Keep firing when no strafe point"
+            endnode
+            memory 1
+            node FindStrafeLocation "Pick strafe point"
+                key "TargetLocation"
+                result-key "StrafeLocation"
+                source-key "EngageDistance"
+                strafe-step 2.5
+                keep-distance 7
+            endnode
+            node MoveTo "Strafe"
+                decorator TimeLimit "Strafe timeout"
+                    time-limit 2.5
+                endnode
+                key "StrafeLocation"
+                acceptance-radius 0.4
+            endnode
+            node Wait "Settle"
+                wait-seconds 0.2
+            endnode
+        endnode
+        node Sequence "Aim and fire"
+            node RotateToFace "Aim"
+                key "TargetLocation"
+            endnode
+            node FireWeapon "Fire"
+            endnode
+        endnode
+    endnode
+    node Selector "Investigate"
+        node Sequence "Check last known position"
+            memory 1
+            decorator BlackboardCondition "Has last known position"
+                key "HasLastKnown"
+                comparison equals
+                bool-value 1
+            endnode
+            node MoveTo "Go to last known position"
+                decorator TimeLimit "Give up"
+                    time-limit 12
+                endnode
+                key "LastKnownLocation"
+                acceptance-radius 1.5
+                repath-distance 1.5
+            endnode
+            node Wait "Look around"
+                wait-seconds 1.2
+            endnode
+            node SetBlackboardValue "Nothing here"
+                key "HasLastKnown"
+                bool-value 0
+            endnode
+        endnode
+        node Sequence "Forget unreachable position"
+            decorator BlackboardCondition "Has last known position"
+                key "HasLastKnown"
+                comparison equals
+                bool-value 1
+            endnode
+            node SetBlackboardValue "Forget"
+                key "HasLastKnown"
+                bool-value 0
+            endnode
+        endnode
+    endnode
+    node Sequence "Roam"
+        memory 1
+        node FindRandomLocation "Pick destination"
+            key "PatrolLocation"
+            min-distance 8
+        endnode
+        node MoveTo "Walk there"
+            decorator TimeLimit "Roam timeout"
+                time-limit 30
+            endnode
+            key "PatrolLocation"
+            acceptance-radius 1
+        endnode
+        node Wait "Look around"
+            wait-seconds 1
+        endnode
+    endnode
+endnode

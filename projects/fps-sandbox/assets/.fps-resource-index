@@ -1,5 +1,6 @@
 fps-resource-index 1
 dependency "gamemode://game-modes/deathmatch.fpsgamemode" "gameobject://gameobjects/fps-character.fpsobj"
+dependency "gamemode://game-modes/deathmatch.fpsgamemode" "ui://ui/death-screen.fpsui"
 dependency "gamemode://game-modes/deathmatch.fpsgamemode" "ui://ui/match-hud.fpsui"
 dependency "gamemode://game-modes/fps.fpsgamemode" "gameobject://gameobjects/fps-character.fpsobj"
 dependency "gamemode://game-modes/fps.fpsgamemode" "ui://ui/hud.fpsui"

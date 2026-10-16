@@ -104,6 +104,13 @@ class GameUi {
     const UiManager &manager() const {
         return *ui;
     }
+    // Death screen (ADR 0067): puts the game mode's death-screen widget on top of the HUD (empty
+    // path removes it). The widget reads the Death.* globals; the host publishes them each frame
+    // (`manager().setGlobal`). Returns false when the widget cannot be loaded (logged).
+    bool setDeathScreen(const std::string &path);
+    const std::string &deathScreen() const noexcept {
+        return deathPath;
+    }
     // Game-mode graph events (ADR 0065); ignored when the project has no game-mode graph.
     void sendGameModeEvent(const std::string &event, const std::vector<script::Value> &arguments) {
         emitGameMode(event, arguments);
@@ -129,6 +136,8 @@ class GameUi {
     UiDrawList list;
     std::vector<renderer::UiVertex> vertices;
     GameUiViewport lastViewport;
+    std::string deathPath;   // death-screen widget asset, empty when none
+    std::string deathHandle; // its live instance
 
     void forward(const std::string &message);
     void emitGameMode(const std::string &event, const std::vector<script::Value> &arguments);

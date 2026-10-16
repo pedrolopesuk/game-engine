@@ -51,16 +51,24 @@ struct BotSquadPlayer {
     float radius = .3f;
     float height = 1.8f;
     bool alive = false;
+    // The player fired a weapon this advance: bots in hearing range learn where it was (ADR 0067).
+    bool firedShot = false;
 };
 
 // Where one member is this advance, for rendering and for the player's hit volume.
 struct BotSquadPose {
+    std::uint64_t playerId =
+        0;                    // the bot's match identity (the killer id when it defeats the player)
     std::uint64_t entity = 0; // visual entity (feet position)
     std::uint64_t body = 0;   // hit-volume entity (0 = none); `bodyPosition` is its center
     core::Vec3 feet{};
     core::Vec3 bodyPosition{};
     float yaw = 0;       // radians, same convention as a Pawn (forward = -sin, -cos)
     bool moving = false; // walking this advance (pick the walk clip)
+    // Engaging the player this advance (line of sight and weapon in range): play the aim clip
+    // when standing and point the held weapon at `aimPitch` (radians, up > 0).
+    bool aiming = false;
+    float aimPitch = 0;
     bool visible = true; // false while defeated (hidden until it respawns)
     bool hittable =
         true; // false while defeated or spawn-protected (no body for the player's shots)
@@ -72,6 +80,7 @@ struct BotSquadShot {
     core::Vec3 end{};
     core::Vec3 direction{0, 0, -1};
     std::uint64_t playerId = 0;
+    std::uint64_t entity = 0; // the shooter's visual entity (its held weapon's muzzle)
 };
 
 struct BotSquadFrame {
@@ -104,6 +113,8 @@ struct BotSquadFrame {
         int playerHits = 0;
         float playerDistance = 0;
         std::string reason;
+        core::Vec3 position{};
+        std::vector<std::string> activeBranch; // behavior tree path (root first)
     };
     std::vector<Status> status;
 };
@@ -140,9 +151,18 @@ core::Vec3 pickBotSpawn(const scene::Scene &world, int team, int index, core::Ve
 
 // Bot visuals: idle and walk clips from the Blueprint's Character asset (empty when it has none).
 struct BotClips {
-    std::string idle, walk;
+    std::string idle, walk, aim;
+    std::string characterResource; // the Blueprint's .fpschar (held weapon and socket, ADR 0067)
 };
 BotClips loadBotClips(resources::ResourceManager &resources, const std::string &blueprint);
+// The clip a bot plays: walk while moving, the aim clip while it engages standing still, else idle.
+// An empty aim clip falls back to idle.
+const std::string &botClipFor(const BotClips &clips, const BotSquadPose &pose);
+// Rotation about Y for the character mesh of a pose (the mesh's rest forward is +Z, a pose's yaw is
+// a Pawn yaw, so the mesh turns by yaw + pi).
+inline float botMeshYaw(const BotSquadPose &pose) {
+    return pose.yaw + 3.14159265f;
+}
 
 // The player's physics world holds each bot's collider where it was built. Moves the collider of
 // `entity` to `position` so the player's shots hit the bot where it is drawn. No-op when it is

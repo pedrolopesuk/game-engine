@@ -16,6 +16,26 @@
 
 # Current implementation status
 
+## Death flow, bot weapons, flicker fix, Deathmatch bot AI (ADR 0067, 2026-10-16)
+
+- Flicker root cause: `Scene::worldTransform` re-decomposed a root entity's matrix, so the editor's
+  read-modify-write of `rotation.y` flipped the Euler triple (`(pi, y, pi)`) every other frame; bots
+  also faced away (mesh forward +Z). Fixed in the scene (root = own transform) and in Play (whole
+  rotation, `yaw + pi`). Test in `scene-tests`.
+- Bots hold the character's weapon on its socket joint (`.fpschar` v2: `held-weapon`, `weapon-socket`,
+  mode `aim|joint`, offset, rotation), shoot from the muzzle and use the aim clip when engaging
+  (`gameplay/fps/held-weapon.*`, `AnimationSystem::pose`). Test `gameplay.held-weapon`.
+- Death flow: `.fpsgamemode` v7 (`respawn-trigger auto|manual`, `death-screen-widget`,
+  `death-fade-seconds`, `death-camera still|orbit-killer`, distance, speed), `DeathFlow`, shipped
+  `ui/death-screen.fpsui` (`.fpsui` `opacity` binding), input action `respawn` (F / gamepad North),
+  editor Play and sandbox. Test `gameplay.death-flow`.
+- Deathmatch bots: `.fpsbt` v2 (`FindRandomLocation`, `FindCoverLocation`, `FindStrafeLocation`,
+  `ReloadWeapon`, Sequence `memory`), `ai/bot-deathmatch.fpsbt` + `.fpsbb`, navmesh queries, hearing,
+  damage sense, last known position, cover, reload, roaming (also during warmup). Tests
+  `gameplay.ai` and `gameplay.bot-behavior`.
+- Gate: Release 62/62 (see HANDOFF for Debug), format and diff check pass. Not run: `--gpu-tests`.
+- Pending human verification: see ADR 0067 (long Deathmatch, death screen look, F and gamepad, sandbox).
+
 ## UI Designer v2, parts 14-15: lists, ForEach, hot reload, guides (ADR 0063, 2026-10-16)
 
 - List View / Tile View: pure virtualization math (`ui-list`), `.fpsui` v6 fields, layout of the

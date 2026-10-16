@@ -170,6 +170,7 @@ std::vector<std::string> validate(const CharacterAsset &asset) {
     requireText("sprint-clip", asset.sprintClip);
     requireText("jump-clip", asset.jumpClip);
     requireText("aim-clip", asset.aimClip);
+    requireText("weapon-socket", asset.weaponSocket);
     requireText("upper-body-root", asset.upperBodyRoot);
     requireText("right-upper-arm", asset.rightUpperArm);
     requireText("right-forearm", asset.rightForearm);
@@ -371,7 +372,10 @@ GameModeAsset parseGameMode(std::string_view text) {
         {2, [](std::string_view body) { return std::string(body); }},
         {3, [](std::string_view body) { return std::string(body); }},
         {4, [](std::string_view body) { return std::string(body); }},
-        {5, [](std::string_view body) { return std::string(body); }}};
+        {5, [](std::string_view body) { return std::string(body); }},
+        // v7 adds the death flow fields (ADR 0067); older modes respawn automatically, show no
+        // death screen and keep the camera where it was.
+        {6, [](std::string_view body) { return std::string(body); }}};
     readDocument(
         text, "fps-game-mode", gameModeFormatVersion,
         [&](const std::string &key, std::istringstream &rest) {
@@ -417,10 +421,15 @@ CharacterAsset parseCharacter(std::string_view text) {
     CharacterAsset asset;
     asset.hiddenJoints.clear(); // the file lists them; defaults only apply without a file
     std::vector<std::string> seen;
-    readDocument(text, "fps-character", characterFormatVersion,
-                 [&](const std::string &key, std::istringstream &rest) {
-                     return schema::readRecord(asset, key, rest, seen);
-                 });
+    // v2 adds the held weapon and its socket; a v1 character keeps the defaults (no change).
+    static const std::vector<DocumentMigration> migrations{
+        {1, [](std::string_view body) { return std::string(body); }}};
+    readDocument(
+        text, "fps-character", characterFormatVersion,
+        [&](const std::string &key, std::istringstream &rest) {
+            return schema::readRecord(asset, key, rest, seen);
+        },
+        migrations);
     const auto errors = validate(asset);
     if (!errors.empty())
         assetFail("fps-character invalid: " + errors.front());

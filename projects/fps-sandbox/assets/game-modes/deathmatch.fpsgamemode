@@ -1,4 +1,4 @@
-fps-game-mode 6
+fps-game-mode 7
 name "Deathmatch"
 default-pawn "gameobjects/fps-character.fpsobj"
 default-controller player
@@ -7,6 +7,12 @@ camera-mode first-person
 respawn-enabled 1
 respawn-delay 3
 maximum-respawns -1
+respawn-trigger auto
+death-screen-widget "ui/death-screen.fpsui"
+death-fade-seconds 1
+death-camera orbit-killer
+death-camera-distance 4
+death-camera-orbit-speed 30
 respawn-mode individual
 respawn-wave-seconds 10
 spawn-protection-seconds 2
@@ -18,3 +24,5 @@ score-limit 25
 win-condition most-score
 kill-score 1
 bot-slots 3
+default-behavior-tree "ai/bot-deathmatch.fpsbt"
+default-blackboard "ai/bot-deathmatch.fpsbb"

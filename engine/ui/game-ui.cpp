@@ -202,6 +202,8 @@ void GameUi::end() {
     if (!started)
         return;
     gameMode.reset();
+    deathPath.clear();
+    deathHandle.clear();
     gameModeLogCursor = 0;
     gameModeFailureReported = false;
     ui = std::make_unique<UiManager>();
@@ -365,6 +367,34 @@ void GameUi::render(int windowWidth, int windowHeight) {
                             (static_cast<float>(lastViewport.y) + v.y) / height * 2 - 1, v.u, v.v,
                             v.r, v.g, v.b, v.a});
     config.renderer->drawGameUi(vertices, list.indices);
+}
+
+bool GameUi::setDeathScreen(const std::string &path) {
+    if (!started || !ui)
+        return false;
+    if (path == deathPath && (path.empty() || ui->exists(deathHandle)))
+        return true;
+    if (!deathHandle.empty()) {
+        ui->removeFromParent(deathHandle);
+        ui->destroy(deathHandle);
+        deathHandle.clear();
+    }
+    deathPath = path;
+    if (path.empty())
+        return true;
+    std::string diagnostic;
+    const auto asset = host.loadWidget ? host.loadWidget(path, diagnostic) : std::nullopt;
+    if (!asset) {
+        forward("subsystem=ui event=death-screen-unavailable path=" + path +
+                " detail=" + diagnostic);
+        deathPath.clear();
+        return false;
+    }
+    deathHandle = ui->create(*asset, path);
+    // Above the HUD and the pause menu's backdrop so the fade covers the whole view.
+    ui->addToViewport(deathHandle, 50);
+    collectMessages();
+    return true;
 }
 
 void GameUi::clearRender() {

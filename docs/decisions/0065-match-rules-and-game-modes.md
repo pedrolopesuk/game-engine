@@ -70,6 +70,13 @@ this may be hard-coded to FPS.
   hysteresis, and a 540 degrees/s turn limit, so the Mannequin neither flickers nor spins. The editor
   HUD now shows player health. Editor Play logs `subsystem=bot event=state` (state, target,
   line of sight, distance, shots, hits, reason-not-firing) about twice a second per bot.
+- **Follow-up (ADR 0067).** Bot visuals flickered because a root entity's world transform was
+  re-decomposed into a different Euler triple (and faced away from the player); that is fixed at the
+  source. Bots now hold the character's weapon on its socket joint and shoot from its muzzle, roam the
+  navmesh, investigate noises and last known positions, take cover, reload and strafe through the data
+  tree `ai/bot-deathmatch.fpsbt` (named by `default-behavior-tree`). `.fpsgamemode` is v7 (death flow:
+  `respawn-trigger`, death screen widget, fade, death camera). Bots roam while the match is not
+  `InProgress`.
 - **Legacy.** `bot-slots 0` (every legacy mode and the FPS and Third Person starters) keeps the single
   starter bot exactly as before: it never shoots the player and is not defeated by the player's shots.
 - **Editor.** The `.fpsgamemode` editor lists teams (name, colour, max players, friendly fire, reorder,
@@ -82,7 +89,7 @@ this may be hard-coded to FPS.
 
 ## Serialization and migration
 
-- `.fpsgamemode` is now `fps-game-mode 6`. v2 adds AI fields. v3 adds `kill-score` and `team` records. v4
+- `.fpsgamemode` was `fps-game-mode 6` here and is now v7 (ADR 0067, death flow fields). v2 adds AI fields. v3 adds `kill-score` and `team` records. v4
   adds the match flow fields. v5 adds respawn mode, wave interval and spawn protection. v6 adds
   `bot-slots`. Every older version migrates in memory with omitted fields at their defaults: v1 and v2
   modes are free-for-all, open-ended, individual respawn, no protection, no bots.
@@ -101,7 +108,7 @@ this may be hard-coded to FPS.
 
 ## Limitations (not in this slice)
 
-- Bots do not fight each other. Team Deathmatch and Elimination are player-versus-bot only.
+- Bots do not fight each other (still true after ADR 0067). Team Deathmatch and Elimination are player-versus-bot only.
 - Bot-versus-bot, and wave respawn is approximated per bot (one wave length after its defeat).
 - Spawn-team positions are chosen once per Play session per bot; markers are not re-picked each round.
 - Editor authoring of wave and team values is through the schema form and the team list; there is no

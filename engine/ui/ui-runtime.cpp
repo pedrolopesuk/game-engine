@@ -692,6 +692,10 @@ void UiManager::applyBindings(Instance &instance) {
                         script::toBool(*value) ? Visibility::Visible : Visibility::Collapsed;
             } else if (property == "enabled") {
                 p.enabled = script::toBool(*value);
+            } else if (property == "opacity") {
+                // Render opacity 0..1 (ADR 0067: the death screen's fade to black).
+                p.renderOpacity =
+                    std::clamp(static_cast<float>(script::toDouble(*value)), 0.f, 1.f);
             } else if (property == "checked" && p.type == WidgetType::CheckBox) {
                 if (!interacting)
                     p.checked = script::toBool(*value);

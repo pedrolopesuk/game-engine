@@ -40,6 +40,20 @@ struct BehaviorTreeContext {
     std::function<bool()> fire;
     std::function<bool(std::string_view)> runGraph;
     std::function<bool(std::string_view)> playAnimation;
+    // Navigation-aware queries (ADR 0067). Each returns a walkable point or nothing.
+    // A random walkable point at least `minDistance` (and at most `maxDistance`, 0 = unlimited)
+    // from the agent.
+    std::function<std::optional<core::Vec3>(float minDistance, float maxDistance)> randomLocation;
+    // A walkable point within `radius` of the agent that `threat` cannot see.
+    std::function<std::optional<core::Vec3>(core::Vec3 threat, float radius)> coverLocation;
+    // The walkable point nearest to an arbitrary point.
+    std::function<std::optional<core::Vec3>(core::Vec3 point)> navigablePoint;
+    // Whether nothing blocks the view from a standing agent at `from` (feet) to `to`. Strafing only
+    // picks points that keep the target in view.
+    std::function<bool(core::Vec3 from, core::Vec3 to)> lineOfSight;
+    // Reloads the held weapon: Running while it reloads, Success when done, Failure when the weapon
+    // cannot reload.
+    std::function<TaskStatus()> reload;
 };
 
 struct BehaviorTreeDebugState {

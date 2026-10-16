@@ -1,0 +1,80 @@
+fps-ui 1
+design-size 1920 1080
+widget CanvasPanel
+  name "Root"
+  anchors 0 0 1 1
+  offsets 0 0 0 0
+  visibility Collapsed
+  bind "visibility=Death.Layer"
+  widget Border
+    name "FadeToBlack"
+    anchors 0 0 1 1
+    offsets 0 0 0 0
+    visibility SelfHitTestInvisible
+    brush-color 0 0 0 1
+    corner-radius 0
+    bind "opacity=Death.Fade"
+  endwidget
+  widget Border
+    name "Message"
+    anchors 0.5 0.5 0.5 0.5
+    offsets 0 0 0 0
+    alignment 0.5 0.5
+    auto-size 1
+    visibility SelfHitTestInvisible
+    brush-color 0 0 0 0
+    corner-radius 0
+    padding 40 24 40 24
+    bind "opacity=Death.Fade"
+    widget VerticalBox
+      name "Stack"
+      widget Text
+        name "Title"
+        text "ELIMINATED"
+        font-size 84
+        color 0.95 0.2 0.18 1
+        justification Center
+      endwidget
+      widget Text
+        name "KilledBy"
+        text "Killed by {Death.KilledBy}"
+        font-size 30
+        color 0.92 0.94 0.98 1
+        justification Center
+        slot-padding 0 6 0 28
+      endwidget
+      widget Text
+        name "Countdown"
+        text "Respawning in {Death.Seconds}"
+        font-size 26
+        color 0.78 0.82 0.9 1
+        justification Center
+        bind "visibility=Death.Countdown"
+      endwidget
+      widget Text
+        name "ManualWait"
+        text "Respawn available in {Death.Seconds}"
+        font-size 26
+        color 0.78 0.82 0.9 1
+        justification Center
+        bind "visibility=Death.Manual"
+      endwidget
+      widget Text
+        name "Prompt"
+        text "Press F to respawn"
+        font-size 30
+        color 1 0.85 0.3 1
+        justification Center
+        bind "visibility=Death.Prompt"
+      endwidget
+      widget Text
+        name "WaitingForRound"
+        text "Waiting for the next round"
+        font-size 26
+        color 0.78 0.82 0.9 1
+        justification Center
+        bind "visibility=Death.Waiting"
+      endwidget
+    endwidget
+  endwidget
+endwidget

@@ -52,9 +52,13 @@ std::unique_ptr<Bot> BotSquad::makeBot(const Slot &slot, core::Vec3 spawn) const
     }
     std::erase_if(world,
                   [&](const scene::Entity &entity) { return ownedBy(slot.member, entity.id); });
-    return std::make_unique<Bot>(world, *navigation_, spawn, settings_.config, settings_.weapon,
-                                 settings_.tree, settings_.blackboard, settings_.treePath,
-                                 settings_.engageSceneTargets);
+    auto bot = std::make_unique<Bot>(world, *navigation_, spawn, settings_.config, settings_.weapon,
+                                     settings_.tree, settings_.blackboard, settings_.treePath,
+                                     settings_.engageSceneTargets);
+    // Deterministic per bot and per life: the same match replays the same roaming.
+    bot->setSeed(slot.member.playerId * 7919ull +
+                 static_cast<std::uint64_t>(slot.respawns) * 104729ull);
+    return bot;
 }
 
 std::vector<BotSquadMember> spawnBotSquadMembers(scene::Scene &world, const GameMode &mode,
@@ -172,9 +176,17 @@ BotClips loadBotClips(resources::ResourceManager &resources, const std::string &
                 const auto asset = scene::parseCharacter(text.data->contents);
                 clips.idle = asset.idleClip;
                 clips.walk = asset.walkClip;
+                clips.aim = asset.aimClip;
+                clips.characterResource = character->characterResource;
             }
         }
     return clips;
+}
+
+const std::string &botClipFor(const BotClips &clips, const BotSquadPose &pose) {
+    if (pose.moving)
+        return clips.walk;
+    return pose.aiming && !clips.aim.empty() ? clips.aim : clips.idle;
 }
 
 void moveSquadBody(physics::World &world, scene::Entity entity, core::Vec3 position, bool present) {
@@ -242,13 +254,23 @@ BotSquadFrame BotSquad::advance(float seconds, const BotSquadPlayer &player,
             const bool hostile = !mode || mode->allowsDamage(slot.member.team, player.team);
             slot.bot->setPlayerTarget(
                 {player.feet, player.radius, player.height, player.alive && hostile});
+            // Own health (damage taken teaches the bot where the player is) and the player's shots
+            // (noise) feed the behavior tree through the bot's blackboard and perception.
+            const auto self = std::find_if(
+                playerTargets.begin(), playerTargets.end(),
+                [&](const TargetState &state) { return state.id == slot.member.target; });
+            if (self != playerTargets.end())
+                slot.bot->setSelfStatus(self->health, self->maxHealth);
+            if (player.firedShot && player.alive && hostile)
+                slot.bot->hearNoise(player.feet);
             result = slot.bot->advance(seconds);
             ran = true;
             slot.position = result.position;
             slot.protectionSeconds = std::max(0., slot.protectionSeconds - seconds);
             frame.status.push_back({slot.member.playerId, false, result.state, result.target,
                                     result.playerVisible, result.shots, result.playerHits,
-                                    result.playerDistance, result.notFiring});
+                                    result.playerDistance, result.notFiring, result.position,
+                                    slot.bot->debug().activePath});
             if (result.playerDamage > 0) {
                 frame.playerDamage += result.playerDamage;
                 frame.lastAttacker = slot.member.playerId;
@@ -258,10 +280,20 @@ BotSquadFrame BotSquad::advance(float seconds, const BotSquadPlayer &player,
             const core::Vec3 muzzle{result.position.x, result.position.y + 1.6f, result.position.z};
             for (const auto &shot : result.combat.shotEnds)
                 if (!shot.continued)
-                    frame.shots.push_back({muzzle, shot.end, shot.direction, slot.member.playerId});
+                    frame.shots.push_back({muzzle, shot.end, shot.direction, slot.member.playerId,
+                                           slot.member.entity});
         } else {
-            frame.status.push_back(
-                {slot.member.playerId, true, BotState::Defeated, 0, false, 0, 0, 0, "defeated"});
+            frame.status.push_back({slot.member.playerId,
+                                    true,
+                                    BotState::Defeated,
+                                    0,
+                                    false,
+                                    0,
+                                    0,
+                                    0,
+                                    "defeated",
+                                    slot.position,
+                                    {}});
         }
         // Presentation (no flicker): speed and heading come from displacement over time, because
         // the bot moves in fixed ticks and many frames see none. Walking has hysteresis, and the
@@ -318,6 +350,7 @@ BotSquadFrame BotSquad::advance(float seconds, const BotSquadPlayer &player,
             slot.sampleStart = slot.position;
         }
         BotSquadPose pose;
+        pose.playerId = slot.member.playerId;
         pose.entity = slot.member.entity;
         pose.body = slot.member.body;
         pose.feet = slot.position;
@@ -325,6 +358,15 @@ BotSquadFrame BotSquad::advance(float seconds, const BotSquadPlayer &player,
                              slot.position.z};
         pose.yaw = slot.yaw;
         pose.moving = slot.moving;
+        if (ran && result.playerVisible && result.target != 0) {
+            // Aim at the middle of the player's capsule from the shoulder.
+            const float dx = player.feet.x - slot.position.x;
+            const float dz = player.feet.z - slot.position.z;
+            const float dy = player.feet.y + player.height * .6f - (slot.position.y + 1.4f);
+            const float flat = std::sqrt(dx * dx + dz * dz);
+            pose.aiming = true;
+            pose.aimPitch = std::clamp(std::atan2(dy, std::max(flat, .5f)), -.6f, .6f);
+        }
         pose.visible = !slot.down;
         pose.hittable = !slot.down && slot.protectionSeconds <= 0;
         frame.poses.push_back(pose);

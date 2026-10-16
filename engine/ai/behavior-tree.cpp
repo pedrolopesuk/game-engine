@@ -73,12 +73,20 @@ const char *nodeTypeName(NodeType type) noexcept {
         return "FireWeapon";
     case NodeType::FinishWithResult:
         return "FinishWithResult";
+    case NodeType::FindRandomLocation:
+        return "FindRandomLocation";
+    case NodeType::FindCoverLocation:
+        return "FindCoverLocation";
+    case NodeType::FindStrafeLocation:
+        return "FindStrafeLocation";
+    case NodeType::ReloadWeapon:
+        return "ReloadWeapon";
     }
     return "unknown";
 }
 
 std::optional<NodeType> nodeTypeFromName(std::string_view name) {
-    for (int value = 0; value <= static_cast<int>(NodeType::FinishWithResult); ++value) {
+    for (int value = 0; value <= static_cast<int>(NodeType::ReloadWeapon); ++value) {
         const auto type = static_cast<NodeType>(value);
         if (name == nodeTypeName(type))
             return type;
@@ -263,6 +271,21 @@ void applyProperty(BehaviorTreeNode &node, const std::string &key, std::istrings
         if (!(rest >> number) || !(rest >> std::ws).eof())
             bad("expected a number");
         node.numberA = number;
+    } else if (key == "min-distance" || key == "search-radius" || key == "strafe-step") {
+        float number = 0;
+        if (!(rest >> number) || !(rest >> std::ws).eof())
+            bad("expected a number");
+        node.numberA = number;
+    } else if (key == "max-distance" || key == "keep-distance" || key == "repath-distance") {
+        float number = 0;
+        if (!(rest >> number) || !(rest >> std::ws).eof())
+            bad("expected a number");
+        node.numberB = number;
+    } else if (key == "memory") {
+        int number = 0;
+        if (!(rest >> number) || (number != 0 && number != 1) || !(rest >> std::ws).eof())
+            bad("expected 0 or 1");
+        node.memory = number == 1;
     } else if (key == "loop-count") {
         int number = 0;
         if (!(rest >> number) || !(rest >> std::ws).eof())
@@ -356,8 +379,11 @@ struct Parser {
 BehaviorTreeAsset parseBehaviorTree(std::string_view text) {
     if (text.size() > 4 * 1024 * 1024)
         fail("behavior tree exceeds 4 MiB limit");
-    const auto migrated =
-        scene::migrateVersionedDocument(text, "fps-behavior-tree", behaviorTreeFormatVersion, {});
+    // v2 adds Sequence memory and the navigation tasks; a v1 body is valid unchanged.
+    static const std::vector<scene::DocumentMigration> migrations{
+        {1, [](std::string_view body) { return std::string(body); }}};
+    const auto migrated = scene::migrateVersionedDocument(text, "fps-behavior-tree",
+                                                          behaviorTreeFormatVersion, migrations);
     std::istringstream input(migrated);
     input.imbue(std::locale::classic());
 
@@ -370,7 +396,8 @@ BehaviorTreeAsset parseBehaviorTree(std::string_view text) {
         std::uint32_t version = 0;
         if (!(header >> signature >> version) || signature != "fps-behavior-tree" ||
             version != behaviorTreeFormatVersion)
-            fail("expected 'fps-behavior-tree 1' header");
+            fail("expected 'fps-behavior-tree " + std::to_string(behaviorTreeFormatVersion) +
+                 "' header");
     }
 
     Parser parser{input};
@@ -464,12 +491,41 @@ void serializeNode(std::ostringstream &out, const BehaviorTreeNode &node, int in
         case NodeType::Wait:
             label = "wait-seconds";
             break;
+        case NodeType::FindRandomLocation:
+            label = "min-distance";
+            break;
+        case NodeType::FindCoverLocation:
+            label = "search-radius";
+            break;
+        case NodeType::FindStrafeLocation:
+            label = "strafe-step";
+            break;
         default:
             break;
         }
         if (label)
             out << pad << "  " << label << ' ' << node.numberA << '\n';
     }
+    if (node.numberB != 0) {
+        const char *label = nullptr;
+        switch (node.type) {
+        case NodeType::MoveTo:
+            label = "repath-distance";
+            break;
+        case NodeType::FindRandomLocation:
+            label = "max-distance";
+            break;
+        case NodeType::FindStrafeLocation:
+            label = "keep-distance";
+            break;
+        default:
+            break;
+        }
+        if (label)
+            out << pad << "  " << label << ' ' << node.numberB << '\n';
+    }
+    if (node.memory && node.type == NodeType::Sequence)
+        out << pad << "  memory 1\n";
     if (node.integerA != 1 && node.type == NodeType::Loop)
         out << pad << "  loop-count " << node.integerA << '\n';
     if (node.abort != AbortMode::None)
@@ -550,11 +606,19 @@ void validateNode(const BehaviorTreeNode &node, ValidationRole role, std::string
         node.type == NodeType::BlackboardCondition || node.type == NodeType::IsAtLocation ||
         node.type == NodeType::UpdateTarget || node.type == NodeType::DefaultFocus ||
         node.type == NodeType::RotateToFace || node.type == NodeType::WaitBlackboardTime ||
-        node.type == NodeType::MoveTo || node.type == NodeType::SetBlackboardValue;
+        node.type == NodeType::MoveTo || node.type == NodeType::SetBlackboardValue ||
+        node.type == NodeType::FindRandomLocation || node.type == NodeType::FindCoverLocation ||
+        node.type == NodeType::FindStrafeLocation;
     if (needsKey && node.key.empty())
         errors.push_back(where + ": requires a blackboard 'key'");
     if (node.type == NodeType::SetBlackboardValue && node.sourceKey.empty() && !node.value)
         errors.push_back(where + ": requires 'source-key' or a literal value to write");
+    if (node.type == NodeType::FindCoverLocation && node.sourceKey.empty())
+        errors.push_back(where + ": requires a 'source-key' holding the threat location");
+    if (node.type == NodeType::FindStrafeLocation && node.resultKey.empty())
+        errors.push_back(where + ": requires a 'result-key' for the strafe destination");
+    if (node.memory && node.type != NodeType::Sequence)
+        errors.push_back(where + ": only a Sequence can use memory");
     if (node.type == NodeType::BlackboardCondition && node.comparison != Comparison::Contains &&
         !node.value)
         errors.push_back(where + ": requires a comparison value");
@@ -570,6 +634,16 @@ void validateNode(const BehaviorTreeNode &node, ValidationRole role, std::string
     if ((node.type == NodeType::MoveTo || node.type == NodeType::IsAtLocation) &&
         (node.numberA < 0 || node.numberA > 1000))
         errors.push_back(where + ": acceptance-radius must be within [0, 1000]");
+    if (node.type == NodeType::FindRandomLocation &&
+        (node.numberA < 0 || node.numberB < 0 || (node.numberB > 0 && node.numberB < node.numberA)))
+        errors.push_back(where + ": distances must satisfy 0 <= min-distance <= max-distance");
+    if (node.type == NodeType::FindCoverLocation && (node.numberA <= 0 || node.numberA > 200))
+        errors.push_back(where + ": search-radius must be within (0, 200]");
+    if (node.type == NodeType::FindStrafeLocation &&
+        (node.numberA <= 0 || node.numberA > 50 || node.numberB < 0))
+        errors.push_back(where + ": strafe-step must be within (0, 50] and keep-distance >= 0");
+    if (node.type == NodeType::MoveTo && node.numberB < 0)
+        errors.push_back(where + ": repath-distance must not be negative");
     if (node.type == NodeType::Wait && node.numberA < 0)
         errors.push_back(where + ": wait-seconds must not be negative");
     if (node.type == NodeType::Loop && node.integerA < -1)

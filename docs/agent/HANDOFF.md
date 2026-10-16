@@ -30,6 +30,18 @@ Run the format check before the final builds. Latest ADR 0058 gate: Debug **56/5
 **56/56**, Release `--gpu-tests` **58/58**; clang-format 20.1.8, format check and `git diff --check`
 pass. Native visual verification is pending.
 
+## Current slice — Death flow, held bot weapons, Deathmatch AI (ADR 0067)
+
+Done on `main`, uncommitted: the bot flicker (root cause: root world transforms were re-decomposed
+into other Euler triples; `Scene::worldTransform` now returns a root's own transform and Play writes
+whole rotations), the held bot weapon (`.fpschar` v2 socket fields, `gameplay/fps/held-weapon.*`), the
+player death flow (`.fpsgamemode` v7, `DeathFlow`, `ui/death-screen.fpsui`, action `respawn` on F /
+gamepad North; the field is `respawn-trigger` because `respawn-mode` already means individual|wave) and
+the Deathmatch bot tree (`ai/bot-deathmatch.fpsbt`, `.fpsbt` v2). Tools for the next agent: editor
+Play logs `subsystem=bot event=state` with `x`, `z` and the active BT branch about twice a second;
+`FPS_ENGINE_TEST_PLAY_LOOK=<counts>` turns the player. Known limits: bots do not fight each other; the
+sandbox shares the code and compiles but was not run automatically.
+
 ## Current slice — Generic weapons, damage and projectiles (ADR 0064)
 
 Implemented in this `feat/weapons-inventory` worktree. Gameplay stays on the `.fpsobj`

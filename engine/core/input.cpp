@@ -12,7 +12,7 @@ InputBindings defaultInputBindings() {
         InputButton::F,       InputButton::P,         InputButton::Q,         InputButton::Unbound,
         InputButton::Unbound, InputButton::Unbound,   InputButton::Unbound,   InputButton::Unbound,
         InputButton::Unbound, InputButton::Unbound,   InputButton::Unbound,   InputButton::Unbound,
-        InputButton::Unbound, InputButton::Unbound};
+        InputButton::Unbound, InputButton::Unbound,   InputButton::Unbound};
 }
 
 std::optional<InputAction> parseInputAction(std::string_view name) {
@@ -38,7 +38,8 @@ std::optional<InputAction> parseInputAction(std::string_view name) {
                                "weapon-slot-7",
                                "weapon-slot-8",
                                "weapon-slot-9",
-                               "drop"};
+                               "drop",
+                               "respawn"};
     for (std::size_t i = 0; i < names.size(); ++i) {
         if (name == names[i]) {
             return static_cast<InputAction>(i);

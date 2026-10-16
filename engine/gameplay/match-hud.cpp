@@ -29,6 +29,10 @@ std::string playerLabel(std::uint64_t player, std::uint64_t localPlayer) {
 
 } // namespace
 
+std::string matchPlayerLabel(std::uint64_t player, std::uint64_t localPlayer) {
+    return playerLabel(player, localPlayer);
+}
+
 std::string formatMatchClock(double seconds) {
     if (!std::isfinite(seconds))
         return "--:--";

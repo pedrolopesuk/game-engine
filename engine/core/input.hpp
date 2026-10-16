@@ -33,6 +33,8 @@ enum class InputAction {
     WeaponSlot9,
     // ADR 0064: drop the equipped weapon at the feet (appended; indices stable).
     Drop,
+    // ADR 0067: ask for a respawn from the death screen when the game mode wants a manual respawn.
+    Respawn,
     Count
 };
 enum class InputButton {

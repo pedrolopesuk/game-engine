@@ -173,6 +173,9 @@ class AnimationSystem {
     void advance(double deltaSeconds);
     std::optional<PlaybackState> state(std::uint64_t entity) const;
     std::vector<resources::MeshVertex> deform(std::uint64_t entity) const;
+    // The pose `deform` skins with (mesh joint order), for attaching props to a joint; nullopt
+    // when the entity is not playing. Same pose the vertices were deformed from this frame.
+    std::optional<Pose> pose(std::uint64_t entity) const;
 
   private:
     struct ActivePlayback {

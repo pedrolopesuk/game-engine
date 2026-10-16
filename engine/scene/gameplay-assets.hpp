@@ -463,8 +463,14 @@ struct DestructionPresetAsset {
 // camera space (forward along the view, right and up perpendicular); socket and hand vectors are
 // in the weapon mesh's own space (+Z towards the muzzle, +Y up, +X towards the camera-left).
 
-inline constexpr std::uint32_t characterFormatVersion = 1;
+inline constexpr std::uint32_t characterFormatVersion = 2;
 inline constexpr std::uint32_t weaponPresentationFormatVersion = 1;
+
+// How a held weapon is oriented on its character's socket joint (fps-character 2, ADR 0067).
+// Aim: the weapon points where its owner aims (yaw and pitch), positioned on the joint. Joint: the
+// weapon takes the joint's own orientation plus the socket rotation (like an Unreal socket).
+enum class WeaponSocketMode : std::uint8_t { Aim = 0, Joint = 1 };
+inline constexpr EnumName weaponSocketModeNames[]{{"aim", 0}, {"joint", 1}};
 
 struct CharacterAsset {
     std::string name = "Mannequin";
@@ -510,6 +516,16 @@ struct CharacterAsset {
     // Third person
     float thirdPersonBodyForward = 0;
     float thirdPersonStanceTwist = 0;
+    // Held weapon (fps-character 2): the presentation asset a non-player body (a bot) holds, and
+    // the skeleton joint ("socket") it is attached to. Empty `heldWeapon` = the project's default
+    // weapon. `weaponSocketOffset` is in the weapon's own axes (x, y, z = muzzle, metres; the
+    // weapon's grip socket sits on the joint when it is zero); `weaponSocketRotation` is degrees
+    // (X, Y, Z) applied after the mode's orientation.
+    std::string heldWeapon;
+    std::string weaponSocket = "DEF-hand.R";
+    WeaponSocketMode weaponSocketMode = WeaponSocketMode::Aim;
+    Float3 weaponSocketOffset{0, 0, 0};
+    Float3 weaponSocketRotation{0, 0, 0};
 
     template <typename V> void visit(V &v) {
         v.field("name", name, {.label = "Name"});
@@ -610,6 +626,32 @@ struct CharacterAsset {
                  .minimum = -3.2f,
                  .maximum = 3.2f,
                  .category = "Third Person"});
+        v.field("held-weapon", heldWeapon,
+                {.label = "Held Weapon",
+                 .tooltip = "Weapon presentation asset (.fpsweapon) a bot holds. Empty uses the "
+                            "project's Default Weapon.",
+                 .extension = ".fpsweapon",
+                 .category = "Held Weapon"});
+        v.field("weapon-socket", weaponSocket,
+                {.label = "Weapon Socket Joint",
+                 .tooltip = "Skeleton joint the held weapon is attached to.",
+                 .category = "Held Weapon"});
+        v.field("weapon-socket-mode", weaponSocketMode,
+                {.label = "Socket Orientation",
+                 .tooltip = "Aim: the weapon points where the character aims. Joint: it follows "
+                            "the joint's own orientation.",
+                 .enumNames = weaponSocketModeNames,
+                 .category = "Held Weapon"});
+        v.field("weapon-socket-offset", weaponSocketOffset,
+                {.label = "Socket Offset (x, y, z)",
+                 .minimum = -1,
+                 .maximum = 1,
+                 .category = "Held Weapon"});
+        v.field("weapon-socket-rotation", weaponSocketRotation,
+                {.label = "Socket Rotation (deg)",
+                 .minimum = -180,
+                 .maximum = 180,
+                 .category = "Held Weapon"});
     }
     bool operator==(const CharacterAsset &) const = default;
 };
@@ -1219,7 +1261,7 @@ struct MovementTuningAsset {
 
 enum class ControllerClass : std::uint8_t { Player = 0, AI = 1 };
 inline constexpr EnumName controllerClassNames[]{{"player", 0}, {"ai", 1}};
-inline constexpr std::uint32_t gameModeFormatVersion = 6;
+inline constexpr std::uint32_t gameModeFormatVersion = 7;
 // AI opponents a mode fills in Play (ADR 0065). Zero keeps the legacy starter bot behaviour.
 inline constexpr int maximumBotSlots = 8;
 // Respawn timing (ADR 0065). individual: a defeated player respawns after respawn-delay. wave: a
@@ -1242,6 +1284,14 @@ struct GameTeamAsset {
     bool friendlyFire = false;
     bool operator==(const GameTeamAsset &) const = default;
 };
+// Death flow (ADR 0067). A defeated player sees the death screen; `Auto` respawns when the delay
+// ends, `Manual` waits for the respawn action once the delay has passed. The camera either stays
+// where the player fell or orbits the player's killer.
+enum class RespawnTrigger : std::uint8_t { Auto = 0, Manual = 1 };
+inline constexpr EnumName respawnTriggerNames[]{{"auto", 0}, {"manual", 1}};
+enum class DeathCameraMode : std::uint8_t { Still = 0, OrbitKiller = 1 };
+inline constexpr EnumName deathCameraModeNames[]{{"still", 0}, {"orbit-killer", 1}};
+
 struct GameModeAsset {
     std::string name = "Game Mode";
     std::string defaultPawn; // required .fpsobj
@@ -1271,6 +1321,13 @@ struct GameModeAsset {
     // uses an AI default controller. Empty = no authored tree (the AI does nothing).
     std::string defaultBehaviorTree; // optional .fpsbt
     std::string defaultBlackboard;   // optional .fpsbb
+    // Death flow (ADR 0067). An empty `deathScreenWidget` shows no screen (the flow still runs).
+    RespawnTrigger respawnTrigger = RespawnTrigger::Auto;
+    std::string deathScreenWidget; // optional .fpsui shown while the player is defeated
+    float deathFadeSeconds = 1;    // fade to black after the defeat, and back after the respawn
+    DeathCameraMode deathCamera = DeathCameraMode::Still;
+    float deathCameraDistance = 4;    // orbit radius around the killer (m)
+    float deathCameraOrbitSpeed = 30; // orbit speed (degrees per second)
 
     template <typename V> void visit(V &v) {
         v.field("name", name, {.label = "Name", .category = "General"});
@@ -1311,6 +1368,37 @@ struct GameModeAsset {
                  .minimum = 0,
                  .maximum = 100000,
                  .category = "Match"});
+        v.field("respawn-trigger", respawnTrigger,
+                {.label = "Respawn Trigger",
+                 .tooltip = "Auto respawns when the delay ends; Manual waits for the respawn "
+                            "action (F or the gamepad North button) after the delay.",
+                 .enumNames = respawnTriggerNames,
+                 .category = "Respawn"});
+        v.field("death-screen-widget", deathScreenWidget,
+                {.label = "Death Screen Widget",
+                 .tooltip = "Widget (.fpsui) shown while the player is defeated. It reads "
+                            "Death.Visible, Death.Fade, Death.KilledBy, Death.Seconds, "
+                            "Death.Countdown and Death.Manual.",
+                 .extension = ".fpsui",
+                 .category = "Respawn"});
+        v.field("death-fade-seconds", deathFadeSeconds,
+                {.label = "Death Fade (s)", .minimum = 0, .maximum = 30, .category = "Respawn"});
+        v.field("death-camera", deathCamera,
+                {.label = "Death Camera",
+                 .tooltip = "Still keeps the camera where the player fell; Orbit Killer circles "
+                            "the player's killer.",
+                 .enumNames = deathCameraModeNames,
+                 .category = "Respawn"});
+        v.field("death-camera-distance", deathCameraDistance,
+                {.label = "Death Orbit Distance (m)",
+                 .minimum = .5f,
+                 .maximum = 30,
+                 .category = "Respawn"});
+        v.field("death-camera-orbit-speed", deathCameraOrbitSpeed,
+                {.label = "Death Orbit Speed (deg/s)",
+                 .minimum = -360,
+                 .maximum = 360,
+                 .category = "Respawn"});
         v.field("respawn-mode", respawnMode,
                 {.label = "Respawn Mode", .enumNames = respawnModeNames, .category = "Respawn"});
         v.field("respawn-wave-seconds", respawnWaveSeconds,
