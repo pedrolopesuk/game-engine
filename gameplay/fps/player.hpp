@@ -2,8 +2,12 @@
 
 #include "engine/core/camera.hpp"
 #include "engine/core/input.hpp"
+#include "engine/gameplay/damage.hpp"
 #include "engine/gameplay/destruction.hpp"
+#include "engine/gameplay/gameplay-content.hpp"
 #include "engine/gameplay/inventory.hpp"
+#include "engine/gameplay/pickups.hpp"
+#include "engine/gameplay/projectiles.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
@@ -35,6 +39,7 @@ struct PlayerConfig {
     float capsuleRadius = .3f;
     float capsuleHeight = 1.8f;
     scene::MovementMode movementMode = scene::MovementMode::Walk;
+    float pickupRadius = 1.25f; // metres from the feet at which weapon pickups are taken
 };
 
 // Reads required version-1 tuning from player.cfg inside the supplied runtime asset root.
@@ -72,6 +77,25 @@ struct PlayerFrame {
     // Display name of the weapon being fired (WeaponComponent name) and its live spread in radians
     // (ADR 0064 HUD bindings). Empty name when no weapon is equipped.
     std::string equippedWeaponName;
+    // ADR 0064 projectiles and grenades. `projectileEvents` are this advance's impacts and fuse
+    // detonations (apps spawn their effect and sound responses); `targetDamage` is the damage
+    // they applied to targets; `projectilePositions` are the rounds still in flight for rendering.
+    // While a grenade cooks, `grenadeCooking` is true with its `grenadeCookSeconds` and the
+    // predicted `throwArc` (origin first) for the throw preview.
+    std::vector<ProjectileEvent> projectileEvents;
+    std::vector<DamageEvent> targetDamage;
+    std::vector<core::Vec3> projectilePositions;
+    bool grenadeCooking = false;
+    float grenadeCookSeconds = 0;
+    std::vector<core::Vec3> throwArc;
+    // Weapon audio requested by this advance (equip, holster, throw, impact); see WeaponCue.
+    std::vector<WeaponCue> weaponCues;
+    // ADR 0064 presentation hooks: the holster/equip phase and seconds left in it (drive raise and
+    // lower animations), items collected this advance, and the pickups still lying in the world.
+    WeaponSwitchPhase switchPhase = WeaponSwitchPhase::Idle;
+    float switchSecondsRemaining = 0;
+    std::vector<std::string> pickedUp;
+    std::vector<PickupActor> pickups;
 };
 
 // One weapon the player carries (ADR 0064). `item` is the inventory definition (weaponSlot must be
@@ -114,6 +138,17 @@ class Player {
     // Damages the player (ADR 0065). Returns true when this damage defeats it; the next advance
     // reports alive = false. Invulnerable and already defeated players take no damage.
     bool applyDamage(float amount, bool invulnerable = false);
+    // Typed player damage: the project's .fpsdamage `player` multiplier for `type` scales it
+    // before health is reduced. Every source (bot fire, projectiles, explosions) uses this path.
+    bool applyDamage(float amount, scene::DamageType type, bool invulnerable = false);
+    // The .fpsdamage `player` multiplier for `type`: the factor applyDamage scales incoming damage
+    // by.
+    float incomingScale(scene::DamageType type) const;
+    // ADR 0064 pickups. Dropping puts the equipped weapon on the floor at the feet (collectable
+    // again after a short delay); returns false when no weapon is equipped. spawnWeaponPickup
+    // places a weapon the player can collect; `entry` is what the collector receives.
+    bool dropEquippedWeapon();
+    void spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count = 1);
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 

@@ -45,8 +45,9 @@ enum class ResourceKind : std::uint8_t {
     // Issue #78: AI behavior trees and blackboards.
     Blackboard,
     BehaviorTree,
-    // ADR 0064: inventory item definitions (.fpsitem).
-    Item
+    // ADR 0064: inventory item definitions (.fpsitem) and damage type multipliers (.fpsdamage).
+    Item,
+    DamageTable
 };
 
 // True for kinds whose cached data is a GraphSource text snapshot (graphs and ADR 0048 assets).
@@ -59,7 +60,7 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::Projectile || kind == ResourceKind::Widget ||
            kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning ||
            kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree ||
-           kind == ResourceKind::Item;
+           kind == ResourceKind::Item || kind == ResourceKind::DamageTable;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };

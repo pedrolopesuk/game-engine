@@ -391,7 +391,8 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         }
                     for (const auto *cue :
                          {&value.fireSound, &value.dryFireSound, &value.reloadOutSound,
-                          &value.reloadInSound, &value.reloadBoltSound})
+                          &value.reloadInSound, &value.reloadBoltSound, &value.equipSound,
+                          &value.holsterSound, &value.throwSound})
                         if (!validAssetReference(*cue, ".fpscue")) {
                             add("weapon.sound", "weapon sounds must be project-relative .fpscue");
                             break;
@@ -612,7 +613,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             // v8 -> v9 adds generic post-process volume composition (ADR 0058).
             {8, [](std::string_view body) { return std::string(body); }},
             // v9 -> v10 extends WeaponComponent (ADR 0064); records are unchanged.
-            {9, [](std::string_view body) { return std::string(body); }}};
+            {9, [](std::string_view body) { return std::string(body); }},
+            // v10 -> v11 adds WeaponComponent equip/holster/throw sounds; they default to none.
+            {10, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(

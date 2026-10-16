@@ -673,7 +673,7 @@ void blueprintRoundTripAndMigration() {
                                                {collider, destructibleSettings, explosive}};
     scene::saveGameObjectBlueprint(root.path / "barrel.fpsobj", blueprint);
     const auto text = read(root.path / "barrel.fpsobj");
-    require(text.rfind("fps-game-object 10\n", 0) == 0 &&
+    require(text.rfind("fps-game-object 11\n", 0) == 0 &&
                 text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
                     std::string::npos &&
                 text.find("component explosive\nenabled 1\nradius 5\n") != std::string::npos,

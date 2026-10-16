@@ -850,9 +850,9 @@ void runApplication(const ApplicationOptions &options) {
                         gameplayContent);
                     {
                         std::vector<std::string> loadoutDiagnostics;
-                        auto loadout = gameplay::loadWeaponLoadout(renderer->resourceManager(),
-                                                                   gameplay::starterWeaponItems,
-                                                                   loadoutDiagnostics);
+                        auto loadout = gameplay::loadWeaponLoadout(
+                            renderer->resourceManager(), gameplayContent->settings().defaultLoadout,
+                            loadoutDiagnostics);
                         for (const auto &diagnostic : loadoutDiagnostics)
                             log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
                                      diagnostic);
@@ -1014,9 +1014,9 @@ void runApplication(const ApplicationOptions &options) {
                             authoredScene.world().physics, gameplayContent);
                         {
                             std::vector<std::string> loadoutDiagnostics;
-                            auto loadout = gameplay::loadWeaponLoadout(renderer->resourceManager(),
-                                                                       gameplay::starterWeaponItems,
-                                                                       loadoutDiagnostics);
+                            auto loadout = gameplay::loadWeaponLoadout(
+                                renderer->resourceManager(),
+                                gameplayContent->settings().defaultLoadout, loadoutDiagnostics);
                             for (const auto &diagnostic : loadoutDiagnostics)
                                 log.info(
                                     "subsystem=gameplay event=weapon-item-unavailable detail=" +
@@ -1272,8 +1272,16 @@ void runApplication(const ApplicationOptions &options) {
                         // Spawn protection (ADR 0065) blocks the damage but not the shots.
                         const bool shielded =
                             matchFlow && gameplay::MatchFlow::isProtected(gameState, localId());
-                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                        if (squadFrame.playerDamage > 0)
+                            graphRuntime.damaged(
+                                localId(),
+                                squadFrame.playerDamage *
+                                    player->incomingScale(scene::DamageType::Bullet),
+                                scene::DamageType::Bullet);
+                        if (player->applyDamage(squadFrame.playerDamage, shielded)) {
+                            graphRuntime.defeated(localId());
                             playerKiller = squadFrame.lastAttacker;
+                        }
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
@@ -1460,6 +1468,12 @@ void runApplication(const ApplicationOptions &options) {
                     if (!paused)
                         feedbackView.combat = playerFrame.combat;
                     feedbackView.reloadSeconds = weaponReloadSeconds;
+                    feedbackView.cues = playerFrame.weaponCues;
+                    for (const auto &hit : playerFrame.targetDamage) {
+                        graphRuntime.damaged(hit.entity, hit.damage, hit.type);
+                        if (hit.killed)
+                            graphRuntime.defeated(hit.entity);
+                    }
                     weaponFeedback.advance(feedbackView,
                                            paused ? 0.f : static_cast<float>(frame.clampedSeconds));
                     const auto &effects = weaponFeedback.entities();

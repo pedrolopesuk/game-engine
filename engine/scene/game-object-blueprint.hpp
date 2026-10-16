@@ -25,7 +25,7 @@ namespace fps::scene {
 // (ADR 0058) adds PostProcessVolumeComponent; v8 files migrate unchanged. v10 (ADR 0064) extends
 // WeaponComponent with fire modes, ammo/projectile references, reload modes and spread/recoil;
 // v9 files migrate unchanged (the new weapon fields keep their behavior-preserving defaults).
-inline constexpr std::uint32_t gameObjectFormatVersion = 10;
+inline constexpr std::uint32_t gameObjectFormatVersion = 11;
 
 struct GameObjectBlueprint {
     std::string displayName;

@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace fps::gameplay {
 namespace {
@@ -184,6 +185,28 @@ struct Player::Impl {
     gameplay::Inventory inventory{kLoadoutSlots};
     std::vector<WeaponLoadoutEntry> loadoutEntries; // empty = single-weapon legacy behavior
     std::unordered_map<std::string, WeaponState> savedWeapons; // holstered magazine/reserve
+    // ADR 0064 projectiles: the pool, the content that resolves `.fpsprojectile` paths, and the
+    // gravity the rounds fall with (World Settings gravity; the legacy ctor keeps 9.81).
+    std::shared_ptr<const GameplayContent> content;
+    ProjectileSystem projectiles;
+    float worldGravity = 9.81f;
+    scene::DamageTableAsset damages;               // .fpsdamage multipliers this session applies
+    std::vector<ProjectileEvent> projectileEvents; // scratch: this tick's advance output
+    std::vector<ProjectileEvent> projectileFrameEvents;
+    std::vector<DamageEvent> targetDamage;
+    std::vector<WeaponCue> weaponCues; // this advance's audio requests
+    // ADR 0064 pickups: the world pickups, items collected this advance, every weapon a collector
+    // can receive (by item id) and the weapon the combat currently fires.
+    PickupSystem pickups;
+    std::vector<std::string> pickedUpThisFrame;
+    std::unordered_map<std::string, WeaponLoadoutEntry> knownWeapons;
+    std::optional<std::string> activeItem;
+    // Grenade throw state (ADR 0064). A projectile weapon whose asset carries a fuse is a grenade:
+    // holding fire cooks the fuse, releasing throws the round with the remaining fuse.
+    bool cooking = false;
+    bool grenadeHeld = false;
+    float cookSeconds = 0;
+    std::vector<core::Vec3> throwArc;
     core::FixedStepper stepper;
     core::Camera camera;
     core::Vec3 previous;
@@ -197,6 +220,8 @@ struct Player::Impl {
     explicit Impl(const PlayerConfig &config, const scene::WeaponComponent &weapon)
         : config(config), movement(movementTuning(config)), world(characterSettings(config)),
           combat(weapon, std::vector<float>(scene::arenaTargets.size(), 100.0f)) {
+        combat.setProjectileSpawn(
+            [this](core::Vec3 origin, core::Vec3 direction) { spawnRound(origin, direction); });
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
     }
@@ -205,7 +230,8 @@ struct Player::Impl {
          const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics,
          const std::shared_ptr<const GameplayContent> &content)
         : config(config), movement(movementTuning(config)),
-          world(entities, characterSettings(config, worldPhysics)), destruction(entities, content) {
+          world(entities, characterSettings(config, worldPhysics)), destruction(entities, content),
+          content(content), worldGravity(worldPhysics.gravity) {
         destruction.attach(world);
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
@@ -221,8 +247,163 @@ struct Player::Impl {
                     penetration[slot] = {material->penetrationDepth, material->penetrationDamage};
             combat.setPenetration(std::move(penetration));
         }
+        damages = content ? content->damageTable() : scene::DamageTableAsset{};
+        combat.setTargetDamageScale(damages.targetScale);
+        combat.setProjectileSpawn(
+            [this](core::Vec3 origin, core::Vec3 direction) { spawnRound(origin, direction); });
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
+    }
+
+    // ADR 0064 projectile helpers. Assets resolve through the content the session was built with;
+    // without content no projectile weapon can fire (the legacy constructor keeps hitscan only).
+    const scene::ProjectileAsset *projectileAsset(const std::string &path) const {
+        if (!content || path.empty())
+            return nullptr;
+        return content->projectile(content->projectileHandle(path));
+    }
+    void spawnRound(core::Vec3 origin, core::Vec3 direction) {
+        if (const auto *asset = projectileAsset(combat.weaponConfig().projectile))
+            projectiles.spawn(origin, direction, *asset);
+    }
+    bool grenadeEquipped() const {
+        const auto &weapon = combat.weaponConfig();
+        if (weapon.fireMode != scene::WeaponFireMode::Projectile)
+            return false;
+        const auto *asset = projectileAsset(weapon.projectile);
+        return asset && asset->fuse > 0;
+    }
+    // Cook and throw state machine. Cooking starts on a fresh press with a round available; a
+    // release throws the round with the fuse it has left, and a cook that reaches the fuse throws
+    // with the minimal fuse so it detonates in hand.
+    static constexpr float kMinGrenadeFuse = .05f;
+    static constexpr float kArcPreviewSeconds = 2.5f;
+    static constexpr float kArcPreviewStep = 1.f / 20.f;
+    void updateGrenade(bool held, core::Vec3 eye, core::Vec3 aim, float seconds) {
+        const auto *asset = projectileAsset(combat.weaponConfig().projectile);
+        if (!asset)
+            return;
+        if (cooking) {
+            cookSeconds += seconds;
+            if (!held || cookSeconds >= asset->fuse - kMinGrenadeFuse) {
+                throwGrenade(eye, aim, *asset);
+            } else {
+                throwArc = throwArcPreview(world, eye, aim, *asset, worldGravity,
+                                           kArcPreviewSeconds, kArcPreviewStep);
+            }
+        } else if (held && !grenadeHeld && combat.weapon().magazine > 0 &&
+                   !combat.weapon().reloading && combat.weapon().cooldownRemaining <= 0) {
+            cooking = true;
+            cookSeconds = 0;
+            throwArc = throwArcPreview(world, eye, aim, *asset, worldGravity, kArcPreviewSeconds,
+                                       kArcPreviewStep);
+        }
+        grenadeHeld = held;
+    }
+    void throwGrenade(core::Vec3 eye, core::Vec3 aim, const scene::ProjectileAsset &asset) {
+        cooking = false;
+        throwArc.clear();
+        const auto direction = combat.consumeRound(aim);
+        if (!direction)
+            return;
+        scene::ProjectileAsset round = asset;
+        round.fuse = std::max(kMinGrenadeFuse, asset.fuse - cookSeconds);
+        projectiles.spawn(eye, *direction, round);
+        weaponCues.push_back({WeaponCue::Kind::Throw, combat.weaponConfig().throwSound, eye});
+    }
+    void resetProjectiles() {
+        projectiles.reset();
+        cooking = false;
+        grenadeHeld = false;
+        cookSeconds = 0;
+        throwArc.clear();
+    }
+    // Damage and impulses for one projectile event (ADR 0064). Direct hits apply to a target and
+    // unfused rounds detonate on impact; fused rounds bounce harmlessly and detonate on fuse.
+    void applyProjectileEvent(const ProjectileEvent &event) {
+        const bool impact = event.kind == ProjectileEvent::Kind::Impact;
+        if (impact && !event.fused && event.impulse > 0 && event.entity != 0)
+            world.applyImpulse(event.entity, event.position,
+                               {-event.normal.x * event.impulse, -event.normal.y * event.impulse,
+                                -event.normal.z * event.impulse});
+        const bool detonates =
+            event.kind == ProjectileEvent::Kind::Fuse || (impact && !event.fused);
+        if (!event.impactSound.empty())
+            weaponCues.push_back({WeaponCue::Kind::Impact, event.impactSound, event.position});
+        if (!detonates)
+            return;
+        if (impact && event.target != 0 && event.damage > 0) {
+            auto hits = combat.damageTargetPoint(event.target, event.damage, event.damageType);
+            targetDamage.insert(targetDamage.end(), hits.begin(), hits.end());
+        }
+        if (event.radialRadius > 0) {
+            auto hits = combat.damageTargetRadial(event.position, event.radialRadius, event.damage,
+                                                  event.damageType, event.radialFalloff);
+            targetDamage.insert(targetDamage.end(), hits.begin(), hits.end());
+            if (!destruction.empty())
+                destruction.applyRadialDamage(event.position, event.radialRadius, event.damage,
+                                              event.damageType, event.radialFalloff);
+        }
+    }
+    // Collects pickups under the feet. Weapons join the loadout when the player does not hold
+    // them yet; a weapon collected with nothing in hand is raised at once. Items the inventory
+    // cannot hold stay in the world.
+    void collectPickups(core::Vec3 feet, float seconds) {
+        for (auto &actor : pickups.collect(feet, seconds)) {
+            const auto known = knownWeapons.find(actor.itemId);
+            if (known == knownWeapons.end()) {
+                pickups.spawn(actor.itemId, actor.count, actor.position, actor.radius);
+                continue;
+            }
+            const bool inLoadout = std::any_of(
+                loadoutEntries.begin(), loadoutEntries.end(),
+                [&](const WeaponLoadoutEntry &entry) { return entry.item.id == actor.itemId; });
+            if (!inLoadout) {
+                loadoutEntries.push_back(known->second);
+                inventory.registerItem(known->second.item);
+            }
+            const auto leftover = inventory.add(actor.itemId, actor.count);
+            if (leftover > 0)
+                pickups.spawn(actor.itemId, leftover, actor.position, actor.radius);
+            if (leftover < actor.count) {
+                pickedUpThisFrame.push_back(actor.itemId);
+                if (!inventory.equippedItem())
+                    inventory.selectWeaponSlot(known->second.item.weaponSlot);
+            }
+        }
+        syncActiveWeapon();
+    }
+    // Makes combat fire the weapon the inventory has in hand (covers equips that finish without a
+    // switch event, such as a pending weapon raised after the one in hand was dropped).
+    void syncActiveWeapon() {
+        const auto equipped = inventory.equippedItem();
+        if (!equipped || (activeItem && *activeItem == *equipped))
+            return;
+        applyWeaponSwitchEvent({gameplay::WeaponSwitchEvent::Kind::Equipped, *equipped});
+    }
+    bool dropEquipped(core::Vec3 feet) {
+        const auto equipped = inventory.equippedItem();
+        if (!equipped)
+            return false;
+        const auto &slots = inventory.slots();
+        for (std::uint32_t index = 0; index < slots.size(); ++index) {
+            if (!slots[index] || slots[index]->itemId != *equipped)
+                continue;
+            savedWeapons[*equipped] = combat.weapon();
+            const auto dropped = inventory.drop(index, 1);
+            if (dropped.count > 0)
+                pickups.spawn(dropped.itemId, dropped.count, feet, config.pickupRadius, 1.0f);
+            activeItem.reset();
+            syncActiveWeapon();
+            return true;
+        }
+        return false;
+    }
+    std::vector<core::Vec3> projectilePositions() const {
+        std::vector<core::Vec3> positions;
+        for (const auto &round : projectiles.liveProjectiles())
+            positions.push_back(round.position);
+        return positions;
     }
 
     void installLoadout(const std::vector<WeaponLoadoutEntry> &entries) {
@@ -251,7 +432,10 @@ struct Player::Impl {
         inventory = std::move(fresh);
         loadoutEntries = entries;
         savedWeapons.clear();
+        for (const auto &entry : entries)
+            knownWeapons[entry.item.id] = entry;
         combat.setWeapon(first->weapon);
+        resetProjectiles();
         inventory.cycleWeapon(1);
     }
 
@@ -272,6 +456,13 @@ struct Player::Impl {
     void applyWeaponSwitchEvent(const gameplay::WeaponSwitchEvent &event) {
         if (event.kind == gameplay::WeaponSwitchEvent::Kind::Holstered) {
             savedWeapons[event.itemId] = combat.weapon();
+            const auto holstered = std::find_if(loadoutEntries.begin(), loadoutEntries.end(),
+                                                [&](const WeaponLoadoutEntry &candidate) {
+                                                    return candidate.item.id == event.itemId;
+                                                });
+            if (holstered != loadoutEntries.end())
+                weaponCues.push_back(
+                    {WeaponCue::Kind::Holster, holstered->weapon.holsterSound, std::nullopt});
             return;
         }
         const auto entry = std::find_if(
@@ -279,7 +470,10 @@ struct Player::Impl {
             [&](const WeaponLoadoutEntry &candidate) { return candidate.item.id == event.itemId; });
         if (entry == loadoutEntries.end())
             return;
+        weaponCues.push_back({WeaponCue::Kind::Equip, entry->weapon.equipSound, std::nullopt});
+        activeItem = event.itemId;
         const auto saved = savedWeapons.find(event.itemId);
+        resetProjectiles(); // a cook never carries over to another weapon
         combat.setWeapon(entry->weapon, saved == savedWeapons.end()
                                             ? std::nullopt
                                             : std::optional<WeaponState>(saved->second));
@@ -320,6 +514,9 @@ struct Player::Impl {
                 world.reset();
                 movement.reset();
                 combat.reset();
+                resetProjectiles();
+                pickups.clear();
+                pickedUpThisFrame.clear();
                 if (!loadoutEntries.empty())
                     installLoadout(loadoutEntries);
                 health = 100;
@@ -369,8 +566,21 @@ struct Player::Impl {
                         applyWeaponSwitchEvent(event);
                 }
                 const bool armed = loadoutEntries.empty() || inventory.weaponReady();
-                const auto events = combat.tick(world, eye, aim, fireHeld && armed, reload,
-                                                static_cast<float>(core::simulationStepSeconds));
+                const float tickSeconds = static_cast<float>(core::simulationStepSeconds);
+                // Grenades never fire through the cadence: the throw state machine spends rounds.
+                const bool grenade = grenadeEquipped();
+                const auto events = combat.tick(world, eye, aim, fireHeld && armed && !grenade,
+                                                reload, tickSeconds);
+                if (grenade)
+                    updateGrenade(fireHeld && armed, eye, aim, tickSeconds);
+                projectiles.advance(world, tickSeconds, worldGravity, projectileEvents);
+                for (const auto &event : projectileEvents) {
+                    applyProjectileEvent(event);
+                    if (event.kind != ProjectileEvent::Kind::Expired)
+                        projectileFrameEvents.push_back(event);
+                }
+                projectileEvents.clear();
+                collectPickups(world.state().feet, tickSeconds);
                 // Bullets push what they hit (ADR 0046): dynamic bodies only, mass-scaled.
                 applyShotImpulses(world, events);
                 // ADR 0047: shots damage destructibles; impacts and debris advance per tick.
@@ -393,6 +603,8 @@ struct Player::Impl {
                 combatEvents.damageEvents.insert(combatEvents.damageEvents.end(),
                                                  events.damageEvents.begin(),
                                                  events.damageEvents.end());
+                for (const auto &hit : events.damageEvents)
+                    targetDamage.push_back({hit.target, hit.damage, hit.type, hit.killed});
                 combatEvents.shotEnds.insert(combatEvents.shotEnds.end(), events.shotEnds.begin(),
                                              events.shotEnds.end());
                 jump = false; // airborne attempts are consumed too; held Space cannot auto-jump.
@@ -428,7 +640,18 @@ struct Player::Impl {
                 std::move(destroyed),
                 inventory.equippedItem().value_or(std::string{}),
                 inventory.weaponReady() || loadoutEntries.empty(),
-                combat.weaponConfig().displayName};
+                combat.weaponConfig().displayName,
+                std::exchange(projectileFrameEvents, {}),
+                std::exchange(targetDamage, {}),
+                projectilePositions(),
+                cooking,
+                cookSeconds,
+                throwArc,
+                std::exchange(weaponCues, {}),
+                inventory.switchPhase(),
+                inventory.switchSecondsRemaining(),
+                std::exchange(pickedUpThisFrame, {}),
+                pickups.actors()};
     }
 };
 
@@ -461,8 +684,32 @@ physics::World &Player::physicsWorld() noexcept {
     return impl->world;
 }
 bool Player::applyDamage(float amount, bool invulnerable) {
+    return applyDamage(amount, scene::DamageType::Bullet, invulnerable);
+}
+
+bool Player::dropEquippedWeapon() {
+    return impl->dropEquipped(impl->world.state().feet);
+}
+
+void Player::spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count) {
+    if (entry.item.id.empty())
+        throw std::invalid_argument("weapon pickup needs an item id");
+    const auto id = entry.item.id;
+    impl->knownWeapons[id] = std::move(entry);
+    impl->pickups.spawn(id, count, position, impl->config.pickupRadius);
+}
+
+float Player::incomingScale(scene::DamageType type) const {
+    const auto index = static_cast<std::size_t>(type);
+    return index < impl->damages.playerScale.size() ? impl->damages.playerScale[index] : 1.f;
+}
+
+bool Player::applyDamage(float amount, scene::DamageType type, bool invulnerable) {
     if (!std::isfinite(amount) || amount < 0)
         throw std::invalid_argument("player damage must be finite and non-negative");
+    const auto index = static_cast<std::size_t>(type);
+    if (index < impl->damages.playerScale.size())
+        amount *= impl->damages.playerScale[index];
     if (invulnerable || amount == 0 || !impl->alive)
         return false;
     impl->health -= static_cast<int>(std::ceil(amount));

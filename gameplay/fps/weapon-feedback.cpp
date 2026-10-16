@@ -99,6 +99,11 @@ void WeaponFeedback::advance(const FeedbackView &view, float seconds) {
     fovPunch = std::max(0.f, fovPunch - seconds * .25f);
     hitMarker = std::max(0.f, hitMarker - seconds);
 
+    for (const auto &cue : view.cues) {
+        const auto handle = content ? content->cueHandle(cue.cue) : 0u;
+        if (handle != 0)
+            system.playSound(handle, cue.position ? *cue.position : muzzle, 0);
+    }
     for (const auto &shot : view.combat.shotEnds) {
         ++shotCounter;
         vfx::EffectSpawn base;

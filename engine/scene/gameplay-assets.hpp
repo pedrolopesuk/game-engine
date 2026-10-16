@@ -1001,7 +1001,7 @@ struct ProjectileAsset {
 // ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
-inline constexpr std::uint32_t projectSettingsFormatVersion = 3;
+inline constexpr std::uint32_t projectSettingsFormatVersion = 5;
 inline constexpr const char *projectSettingsFile = "project.fpssettings";
 
 enum class ProjectAntiAliasingMethod : std::uint8_t {
@@ -1018,6 +1018,11 @@ struct ProjectSettingsAsset {
     // the engine defaults, which equal the shipped mannequin.fpschar / m4.fpsweapon.
     std::string defaultCharacter;
     std::string defaultWeapon;
+    // ADR 0064 default loadout: the .fpsitem weapons Play gives the player, in order. Empty = the
+    // legacy single-weapon path (the default weapon above).
+    std::vector<std::string> defaultLoadout;
+    // ADR 0064 damage types: the .fpsdamage multipliers Play applies per damage type.
+    std::string damageTable;
     // UI (ADR 0055): the TrueType font the game UI draws with (empty = built-in bitmap font) and
     // the graph that acts as the game mode / player controller: it receives BeginPlay and the
     // input actions as `Input.<action>.Pressed` events and creates the HUD and menus.
@@ -1055,6 +1060,17 @@ struct ProjectSettingsAsset {
                  .tooltip = "Weapon presentation asset (.fpsweapon) the player holds in Play.",
                  .extension = ".fpsweapon",
                  .category = "Player"});
+        v.field("loadout-item", defaultLoadout,
+                {.label = "Default Loadout",
+                 .tooltip = "Weapon items (.fpsitem) the player carries in Play, in order. Empty "
+                            "uses the single default weapon.",
+                 .extension = ".fpsitem",
+                 .category = "Player"});
+        v.field("damage-table", damageTable,
+                {.label = "Damage Table",
+                 .tooltip = "Damage type multipliers (.fpsdamage) for targets and the player.",
+                 .extension = ".fpsdamage",
+                 .category = "Gameplay"});
         v.field("default-font", defaultFont,
                 {.label = "Default Font",
                  .tooltip = "TrueType font (.ttf) the game UI draws with.",
@@ -1120,6 +1136,7 @@ struct ProjectSettingsAsset {
     bool operator==(const ProjectSettingsAsset &other) const {
         return defaultPhysicalMaterial == other.defaultPhysicalMaterial &&
                defaultCharacter == other.defaultCharacter && defaultWeapon == other.defaultWeapon &&
+               defaultLoadout == other.defaultLoadout && damageTable == other.damageTable &&
                defaultFont == other.defaultFont && gameModeGraph == other.gameModeGraph &&
                defaultGameMode == other.defaultGameMode &&
                antiAliasingMethod == other.antiAliasingMethod && maxTracers == other.maxTracers &&
@@ -1328,6 +1345,18 @@ struct GameModeAsset {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Damage types (ADR 0064). Per-type multipliers over scene::DamageType: `target` scales the damage
+// a damageable target takes from that type and `player` the damage the player takes. Index =
+// DamageType value. Every multiplier defaults to 1, so a missing table changes nothing.
+inline constexpr std::uint32_t damageTableFormatVersion = 1;
+inline constexpr std::size_t damageTypeCount = static_cast<std::size_t>(DamageType::Count);
+
+struct DamageTableAsset {
+    std::array<float, damageTypeCount> targetScale{1, 1, 1, 1, 1};
+    std::array<float, damageTypeCount> playerScale{1, 1, 1, 1, 1};
+    bool operator==(const DamageTableAsset &) const = default;
+};
+
 // Text IO. parse* throw std::runtime_error naming the field; serialize* validate first and
 // throw std::invalid_argument for out-of-range data. Documents migrate through
 // migrateVersionedDocument before parsing.
@@ -1348,6 +1377,9 @@ AmmoAsset parseAmmo(std::string_view text);
 ItemAsset parseItem(std::string_view text);
 std::string serializeItem(const ItemAsset &asset);
 std::string serializeAmmo(const AmmoAsset &asset);
+DamageTableAsset parseDamageTable(std::string_view text);
+std::string serializeDamageTable(const DamageTableAsset &asset);
+std::vector<std::string> validate(const DamageTableAsset &asset);
 ProjectileAsset parseProjectile(std::string_view text);
 std::string serializeProjectile(const ProjectileAsset &asset);
 ProjectSettingsAsset parseProjectSettings(std::string_view text);

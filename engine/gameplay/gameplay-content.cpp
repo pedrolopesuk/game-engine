@@ -81,6 +81,11 @@ std::uint32_t GameplayContent::addPreset(const std::string &path,
     return handle;
 }
 
+std::uint32_t GameplayContent::addProjectile(const std::string &path,
+                                             scene::ProjectileAsset asset) {
+    return projectiles.add(path, std::move(asset));
+}
+
 void GameplayContent::relink() {
     materialLinkTable.assign(materials.assets.size(), {});
     for (std::size_t i = 0; i < materials.assets.size(); ++i) {
@@ -112,6 +117,9 @@ std::uint32_t GameplayContent::cueHandle(std::string_view path) const {
 std::uint32_t GameplayContent::presetHandle(std::string_view path) const {
     return presets.find(path);
 }
+std::uint32_t GameplayContent::projectileHandle(std::string_view path) const {
+    return projectiles.find(path);
+}
 
 const scene::PhysicalMaterialAsset *GameplayContent::material(std::uint32_t handle) const {
     return materials.get(handle);
@@ -124,6 +132,9 @@ const scene::SoundCueAsset *GameplayContent::cue(std::uint32_t handle) const {
 }
 const scene::DestructionPresetAsset *GameplayContent::preset(std::uint32_t handle) const {
     return presets.get(handle);
+}
+const scene::ProjectileAsset *GameplayContent::projectile(std::uint32_t handle) const {
+    return projectiles.get(handle);
 }
 const std::string &GameplayContent::cuePath(std::uint32_t handle) const {
     static const std::string none;
@@ -220,6 +231,7 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
             queue.emplace_back(path, extension);
     };
     push(content->settings().defaultPhysicalMaterial, ".fpsphysmat");
+    push(content->settings().damageTable, ".fpsdamage");
     for (const auto &entity : entities) {
         push(entity.collider.physicalMaterial, ".fpsphysmat");
         if (entity.destructible && entity.destructible->enabled)
@@ -230,11 +242,13 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
         }
     }
     for (const auto &weapon : weapons) {
+        push(weapon.projectile, ".fpsprojectile");
         for (const auto *effect :
              {&weapon.muzzleEffect, &weapon.tracerEffect, &weapon.casingEffect})
             push(*effect, ".fpsfx");
         for (const auto *cue : {&weapon.fireSound, &weapon.dryFireSound, &weapon.reloadOutSound,
-                                &weapon.reloadInSound, &weapon.reloadBoltSound})
+                                &weapon.reloadInSound, &weapon.reloadBoltSound, &weapon.equipSound,
+                                &weapon.holsterSound, &weapon.throwSound})
             push(*cue, ".fpscue");
     }
     while (!queue.empty()) {
@@ -244,7 +258,9 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
                           : extension == ".fpsfx"       ? resources::ResourceKind::Effect
                           : extension == ".fpscue"      ? resources::ResourceKind::SoundCue
                           : extension == ".fpsdestruct" ? resources::ResourceKind::DestructionPreset
-                                                        : resources::ResourceKind::ProjectSettings;
+                          : extension == ".fpsprojectile" ? resources::ResourceKind::Projectile
+                          : extension == ".fpsdamage"     ? resources::ResourceKind::DamageTable
+                                                      : resources::ResourceKind::ProjectSettings;
         if (kind == resources::ResourceKind::ProjectSettings)
             continue; // only content kinds are referenced
         try {
@@ -262,6 +278,12 @@ loadGameplayContent(resources::ResourceManager &resources, std::span<const scene
                 content->addEffect(path, std::move(asset));
             } else if (kind == resources::ResourceKind::SoundCue) {
                 content->addCue(path, scene::parseSoundCue(text.data->contents));
+            } else if (kind == resources::ResourceKind::DamageTable) {
+                content->setDamageTable(scene::parseDamageTable(text.data->contents));
+            } else if (kind == resources::ResourceKind::Projectile) {
+                auto asset = scene::parseProjectile(text.data->contents);
+                next = scene::references(asset);
+                content->addProjectile(path, std::move(asset));
             } else {
                 auto asset = scene::parseDestructionPreset(text.data->contents);
                 next = scene::references(asset);

@@ -21,6 +21,16 @@ float dot(core::Vec3 left, core::Vec3 right) {
     return left.x * right.x + left.y * right.y + left.z * right.z;
 }
 
+// One explicit-Euler ballistics step: gravity along the world vertical axis, then exponential drag.
+void applyBallistics(core::Vec3 &velocity, const scene::ProjectileAsset &asset, float worldGravity,
+                     float seconds) {
+    velocity.y -= worldGravity * asset.gravityScale * seconds;
+    if (asset.drag > 0) {
+        const float damping = std::exp(-asset.drag * seconds);
+        velocity = {velocity.x * damping, velocity.y * damping, velocity.z * damping};
+    }
+}
+
 ProjectileEvent impact(const ProjectileState &round, const physics::RayHit &hit) {
     ProjectileEvent event;
     event.kind = ProjectileEvent::Kind::Impact;
@@ -35,6 +45,8 @@ ProjectileEvent impact(const ProjectileState &round, const physics::RayHit &hit)
     event.radialRadius = round.asset.radialRadius;
     event.radialFalloff = round.asset.radialFalloff;
     event.impulse = round.asset.impulse;
+    event.fused = round.asset.fuse > 0;
+    event.impactSound = round.asset.impactSound;
     return event;
 }
 
@@ -61,6 +73,7 @@ std::uint32_t ProjectileSystem::spawn(core::Vec3 origin, core::Vec3 direction,
     round.fuseRemaining = asset.fuse > 0 ? asset.fuse : -1;
     round.bounces = 0;
     round.penetrated = false;
+    round.resting = false;
     round.alive = true;
     return round.id;
 }
@@ -93,17 +106,16 @@ void ProjectileSystem::advance(physics::World &world, float seconds, float world
                 event.radialRadius = round.asset.radialRadius;
                 event.radialFalloff = round.asset.radialFalloff;
                 event.impulse = round.asset.impulse;
+                event.fused = true;
+                event.impactSound = round.asset.impactSound;
                 events.push_back(event);
                 continue;
             }
         }
 
-        // Explicit Euler: gravity along the world vertical axis, then exponential drag.
-        round.velocity.y -= worldGravity * round.asset.gravityScale * seconds;
-        if (round.asset.drag > 0)
-            round.velocity = {round.velocity.x * std::exp(-round.asset.drag * seconds),
-                              round.velocity.y * std::exp(-round.asset.drag * seconds),
-                              round.velocity.z * std::exp(-round.asset.drag * seconds)};
+        if (round.resting)
+            continue;
+        applyBallistics(round.velocity, round.asset, worldGravity, seconds);
 
         const core::Vec3 step{round.velocity.x * seconds, round.velocity.y * seconds,
                               round.velocity.z * seconds};
@@ -151,10 +163,49 @@ void ProjectileSystem::advance(physics::World &world, float seconds, float world
             continue;
         }
 
+        if (round.asset.fuse > 0) {
+            // A fused round with no bounces left comes to rest on the surface and detonates on
+            // fuse.
+            round.velocity = {0, 0, 0};
+            round.position = {hit->point.x + hit->normal.x * .001f,
+                              hit->point.y + hit->normal.y * .001f,
+                              hit->point.z + hit->normal.z * .001f};
+            round.resting = true;
+            continue;
+        }
         round.position = hit->point;
         round.alive = false;
         free.push_back(static_cast<std::uint32_t>(&round - slots.data()));
     }
+}
+
+std::vector<core::Vec3> throwArcPreview(physics::World &world, core::Vec3 origin,
+                                        core::Vec3 direction, const scene::ProjectileAsset &asset,
+                                        float worldGravity, float seconds, float step) {
+    std::vector<core::Vec3> path{origin};
+    if (!std::isfinite(seconds) || !std::isfinite(step) || seconds <= 0 || step <= 0)
+        return path;
+    core::Vec3 position = origin;
+    core::Vec3 velocity{direction.x * asset.speed, direction.y * asset.speed,
+                        direction.z * asset.speed};
+    const float duration = std::min(seconds, asset.lifetime);
+    for (float elapsed = 0; elapsed + 1e-6f < duration;) {
+        const float dt = std::min(step, duration - elapsed);
+        elapsed += dt;
+        applyBallistics(velocity, asset, worldGravity, dt);
+        const core::Vec3 move{velocity.x * dt, velocity.y * dt, velocity.z * dt};
+        const float distance = length(move);
+        if (distance <= 1e-6f)
+            continue;
+        const core::Vec3 heading = normalize(move);
+        if (const auto hit = world.raycast(position, heading, distance)) {
+            path.push_back(hit->point);
+            break;
+        }
+        position = {position.x + move.x, position.y + move.y, position.z + move.z};
+        path.push_back(position);
+    }
+    return path;
 }
 
 void ProjectileSystem::reset() {
@@ -164,6 +215,14 @@ void ProjectileSystem::reset() {
         free[index] = static_cast<std::uint32_t>(index);
     }
     nextId = 1;
+}
+
+std::vector<ProjectileState> ProjectileSystem::liveProjectiles() const {
+    std::vector<ProjectileState> live;
+    for (const auto &round : slots)
+        if (round.alive)
+            live.push_back(round);
+    return live;
 }
 
 const std::vector<ProjectileState> &ProjectileSystem::projectiles() const {

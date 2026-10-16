@@ -1,5 +1,25 @@
 # Current implementation status
 
+## Weapons part 3: grenades, damage types, feedback audio, pickups (ADR 0064, 2026-10-16)
+
+- Projectiles run in `Player` (pool of 64): a projectile weapon spawns a round through `Combat`'s
+  delivery hook. A projectile with a fuse is a grenade: holding fire cooks the fuse, releasing throws
+  with the remaining fuse, and a cook that reaches the fuse throws with a minimal fuse. Fused rounds
+  bounce harmlessly and rest on surfaces with no bounces left; unfused rounds detonate on impact.
+  `throwArcPreview` predicts the cooking arc (stops at the first surface).
+- Damage: `.fpsdamage` multipliers (target and player per type) apply to hitscan, projectile and radial
+  damage through `Combat::setTargetDamageScale`; player damage goes through one typed
+  `Player::applyDamage(amount, type)`; `Player::incomingScale` reports the player multiplier.
+- Graph events: `OnDamaged(amount, type)` and `OnDefeated` on the target or player entity graph.
+- Feedback audio: `.fpsobj` v11 `equip-sound`, `holster-sound`, `throw-sound`; projectile
+  `impact-sound` plays on impact and detonation. Routed through `WeaponCue`s in `PlayerFrame` and
+  `WeaponFeedback`.
+- Pickups: generic `PickupSystem` (radius and delay). Player drops the equipped weapon, collects
+  weapons back (or any known weapon), auto-raises a weapon collected with an empty hand.
+- Project settings v4 `loadout-item` replaces the hardcoded starter loadout; v5 `damage-table`.
+- Pending human verification: grenade throw and cook feel, arc readability, pickup and projectile
+  visuals (none rendered yet), equip/holster audio levels, graph palette entries for the new events.
+
 ## Generic weapons, damage and projectiles (ADR 0064, 2026-10-16)
 
 - `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are new schema-driven text

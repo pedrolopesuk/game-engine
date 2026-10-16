@@ -1,0 +1,12 @@
+fps-damage-table 1
+# Multipliers per damage type. 1 leaves damage unchanged.
+target bullet 1
+target high-calibre 1
+target explosive 1
+target melee 1
+target impact 1
+player bullet 1
+player high-calibre 1
+player explosive 1
+player melee 1
+player impact 1

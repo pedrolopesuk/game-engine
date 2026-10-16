@@ -5,14 +5,16 @@
 #include "engine/scene/gameplay-assets.hpp"
 
 #include <exception>
+#include <filesystem>
 
 namespace fps::gameplay {
 
 std::vector<WeaponLoadoutEntry> loadWeaponLoadout(resources::ResourceManager &resources,
-                                                  std::span<const std::filesystem::path> items,
+                                                  std::span<const std::string> items,
                                                   std::vector<std::string> &diagnostics) {
     std::vector<WeaponLoadoutEntry> entries;
-    for (const auto &path : items) {
+    for (const auto &item : items) {
+        const std::filesystem::path path(item);
         const auto label = path.generic_string();
         const auto snapshot = resources.loadText(resources::ResourceKind::Item, path);
         if (!snapshot || !snapshot.data) {

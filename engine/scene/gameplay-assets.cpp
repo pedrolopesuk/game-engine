@@ -326,11 +326,16 @@ ProjectSettingsAsset parseProjectSettings(std::string_view text) {
     }
     static const std::vector<DocumentMigration> migrations{
         {1, [](std::string_view body) { return std::string(body); }},
-        {2, [](std::string_view body) {
+        {2,
+         [](std::string_view body) {
              std::string migrated(body);
              migrated += "\nanti-aliasing-method fxaa\n";
              return migrated;
-         }}};
+         }},
+        // v4 adds repeated loadout-item records; older documents have none (empty loadout).
+        {3, [](std::string_view body) { return std::string(body); }},
+        // v5 adds the damage-table reference; older documents use the default multipliers.
+        {4, [](std::string_view body) { return std::string(body); }}};
     asset.antiAliasingMethodMigrated = sourceVersion < projectSettingsFormatVersion;
     readDocument(
         text, "fps-project-settings", projectSettingsFormatVersion,
@@ -482,6 +487,65 @@ AmmoAsset parseAmmo(std::string_view text) {
 }
 std::string serializeAmmo(const AmmoAsset &asset) {
     return serializeFlat(asset, "fps-ammo", ammoFormatVersion);
+}
+
+std::vector<std::string> validate(const DamageTableAsset &asset) {
+    std::vector<std::string> errors;
+    const auto check = [&](const std::array<float, damageTypeCount> &scales, const char *label) {
+        for (std::size_t index = 0; index < damageTypeCount; ++index)
+            if (!std::isfinite(scales[index]) || scales[index] < 0 || scales[index] > 10)
+                errors.push_back(std::string(label) + " " +
+                                 damageTypeName(static_cast<DamageType>(index)) +
+                                 ": multiplier must be finite and within 0..10");
+    };
+    check(asset.targetScale, "target");
+    check(asset.playerScale, "player");
+    return errors;
+}
+
+DamageTableAsset parseDamageTable(std::string_view text) {
+    DamageTableAsset asset;
+    readDocument(text, "fps-damage-table", damageTableFormatVersion,
+                 [&](const std::string &key, std::istringstream &rest) {
+                     if (key != "target" && key != "player")
+                         return false;
+                     std::string name;
+                     float scale = 0;
+                     if (!(rest >> name >> scale))
+                         assetFail("'" + key + "' expects a damage type name and a multiplier");
+                     int index = -1;
+                     for (const auto &entry : damageTypeNames)
+                         if (name == entry.name)
+                             index = entry.value;
+                     if (index < 0)
+                         assetFail("unknown damage type '" + name + "'");
+                     if (!(rest >> std::ws).eof())
+                         assetFail("unexpected trailing data after '" + key + "'");
+                     (key == "target" ? asset.targetScale : asset.playerScale)[index] = scale;
+                     return true;
+                 });
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        assetFail("fps-damage-table invalid: " + errors.front());
+    return asset;
+}
+
+std::string serializeDamageTable(const DamageTableAsset &asset) {
+    const auto errors = validate(asset);
+    if (!errors.empty())
+        throw std::invalid_argument("fps-damage-table invalid: " + errors.front());
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out.precision(9);
+    out << "fps-damage-table " << damageTableFormatVersion << '\n';
+    for (const auto *label : {"target", "player"}) {
+        const auto &scales =
+            std::string_view(label) == "target" ? asset.targetScale : asset.playerScale;
+        for (std::size_t index = 0; index < damageTypeCount; ++index)
+            out << label << ' ' << damageTypeName(static_cast<DamageType>(index)) << ' '
+                << scales[index] << '\n';
+    }
+    return out.str();
 }
 
 ItemAsset parseItem(std::string_view text) {

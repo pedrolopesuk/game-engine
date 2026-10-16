@@ -4722,7 +4722,7 @@ int main() {
                     {
                         std::vector<std::string> loadoutDiagnostics;
                         auto loadout = fps::gameplay::loadWeaponLoadout(
-                            renderer.resourceManager(), fps::gameplay::starterWeaponItems,
+                            renderer.resourceManager(), candidateContent->settings().defaultLoadout,
                             loadoutDiagnostics);
                         for (const auto &diagnostic : loadoutDiagnostics)
                             log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
@@ -4856,7 +4856,7 @@ int main() {
                         {
                             std::vector<std::string> loadoutDiagnostics;
                             auto loadout = fps::gameplay::loadWeaponLoadout(
-                                renderer.resourceManager(), fps::gameplay::starterWeaponItems,
+                                renderer.resourceManager(), playContent->settings().defaultLoadout,
                                 loadoutDiagnostics);
                             for (const auto &diagnostic : loadoutDiagnostics)
                                 log.info(
@@ -9834,8 +9834,16 @@ int main() {
                         const bool shielded =
                             playMatchFlow && fps::gameplay::MatchFlow::isProtected(
                                                  playGameState, squadPlayer.playerId);
-                        if (player->applyDamage(squadFrame.playerDamage, shielded))
+                        if (squadFrame.playerDamage > 0)
+                            graphRuntime.damaged(
+                                squadPlayer.playerId,
+                                squadFrame.playerDamage *
+                                    player->incomingScale(fps::scene::DamageType::Bullet),
+                                fps::scene::DamageType::Bullet);
+                        if (player->applyDamage(squadFrame.playerDamage, shielded)) {
+                            graphRuntime.defeated(squadPlayer.playerId);
                             playKiller = squadFrame.lastAttacker;
+                        }
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
@@ -9925,6 +9933,12 @@ int main() {
                     feedbackView.weapon = frame.weapon;
                     feedbackView.combat = frame.combat;
                     feedbackView.reloadSeconds = weapon.reloadSeconds;
+                    feedbackView.cues = frame.weaponCues;
+                    for (const auto &hit : frame.targetDamage) {
+                        graphRuntime.damaged(hit.entity, hit.damage, hit.type);
+                        if (hit.killed)
+                            graphRuntime.defeated(hit.entity);
+                    }
                     playFeedback.advance(feedbackView, deltaSeconds);
                     const auto &effects = playFeedback.entities();
                     characterEntities.insert(characterEntities.end(), effects.begin(),

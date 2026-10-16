@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -476,6 +478,374 @@ void weaponLoadoutSwitching() {
 
 } // namespace
 
+// --- Projectile wiring: arc preview, grenades, target damage (ADR 0064 part 3) ----------------
+
+void throwArcPreviewPath() {
+    std::vector<fps::scene::Entity> empty;
+    fps::physics::World world(empty);
+    fps::scene::ProjectileAsset asset;
+    asset.speed = 10;
+    asset.lifetime = 10;
+    const auto path = fps::gameplay::throwArcPreview(world, {0, 1, 0}, {1, 0, 0}, asset, 9.81f,
+                                                     1.0f, 1.0f / 20.0f);
+    require(path.size() == 21 && closeVec(path.front(), {0, 1, 0}),
+            "an arc preview must start at the origin and sample every step");
+    require(close(path.back().x, 10.0f, .05f) && close(path.back().y, 1 - 4.905f, .3f),
+            "an arc preview must follow gravity along the throw");
+
+    // A wall the arc meets ends the path on its face.
+    std::vector<fps::scene::Entity> walled{wall(1, {3, 1, 0}, {.1f, 4, 4})};
+    fps::physics::World walledWorld(walled);
+    const auto blocked = fps::gameplay::throwArcPreview(walledWorld, {0, 1, 0}, {1, 0, 0}, asset,
+                                                        9.81f, 1.0f, 1.0f / 20.0f);
+    require(blocked.size() >= 2 && close(blocked.back().x, 2.95f, .15f),
+            "an arc preview must stop at the first surface it touches");
+    require(
+        fps::gameplay::throwArcPreview(world, {0, 1, 0}, {1, 0, 0}, asset, 9.81f, 0, .05f).size() ==
+            1,
+        "a non-positive preview window must return only the origin");
+}
+
+void combatTargetDamage() {
+    fps::gameplay::TargetState near{1, 0, 0, true, {0, 0, 0}};
+    near.maxHealth = 100;
+    near.health = 100;
+    fps::gameplay::TargetState far{2, 0, 0, true, {10, 0, 0}};
+    far.maxHealth = 100;
+    far.health = 100;
+    fps::gameplay::Combat combat(fps::scene::WeaponComponent{}, {near, far});
+    const auto point = combat.damageTargetPoint(1, 30, fps::scene::DamageType::Explosive);
+    require(point.size() == 1 && point.front().damage == 30 && !point.front().killed &&
+                close(combat.targets()[0].health, 70.0f, 1e-3f),
+            "point damage must hit the named target only");
+    const auto blast =
+        combat.damageTargetRadial({0, 0, 0}, 4, 20, fps::scene::DamageType::Explosive, 1);
+    require(blast.size() == 1 && blast.front().entity == 1 && blast.front().damage > 0 &&
+                close(combat.targets()[1].health, 100.0f, 1e-3f),
+            "radial damage must ignore targets outside the radius");
+    const auto lethal = combat.damageTargetPoint(1, 500, fps::scene::DamageType::Bullet);
+    require(lethal.size() == 1 && lethal.front().killed && !combat.targets()[0].alive,
+            "lethal projectile damage must report the kill and clear the target");
+}
+
+void consumeRoundSpendsAmmoForThrows() {
+    fps::scene::WeaponComponent grenade;
+    grenade.fireMode = fps::scene::WeaponFireMode::Projectile;
+    grenade.magazine = 1;
+    grenade.reserve = 0;
+    grenade.fireInterval = .5f;
+    fps::gameplay::Combat combat(grenade,
+                                 std::vector<fps::gameplay::TargetState>{{1, 100, 100, true}});
+    const auto first = combat.consumeRound({0, 0, -1});
+    require(first && combat.weapon().magazine == 0 && combat.weapon().cooldownRemaining > 0,
+            "a throw must spend a round and start the cadence cooldown");
+    require(!combat.consumeRound({0, 0, -1}), "a throw with no rounds left must be refused");
+}
+
+// --- Per-weapon feedback audio (ADR 0064) -----------------------------------------------------
+
+bool hasCue(const std::vector<fps::gameplay::WeaponCue> &cues, fps::gameplay::WeaponCue::Kind kind,
+            const std::string &cue) {
+    return std::any_of(cues.begin(), cues.end(), [&](const fps::gameplay::WeaponCue &entry) {
+        return entry.kind == kind && entry.cue == cue;
+    });
+}
+
+void weaponSwitchAudioCues() {
+    fps::scene::WeaponComponent rifle;
+    rifle.magazine = 10;
+    rifle.reserve = 20;
+    rifle.equipSound = "audio/rifle-equip.fpscue";
+    rifle.holsterSound = "audio/rifle-holster.fpscue";
+    fps::scene::WeaponComponent pistol;
+    pistol.magazine = 6;
+    pistol.reserve = 12;
+    pistol.equipSound = "audio/pistol-equip.fpscue";
+    pistol.holsterSound = "audio/pistol-holster.fpscue";
+    fps::gameplay::WeaponLoadoutEntry rifleEntry{{"rifle", "Rifle", 1, 1, .2f, .1f}, rifle, 1};
+    fps::gameplay::WeaponLoadoutEntry pistolEntry{{"pistol", "Pistol", 1, 2, .3f, .2f}, pistol, 1};
+    fps::gameplay::Player player(fps::gameplay::PlayerConfig{}, rifle);
+    player.setWeaponLoadout({rifleEntry, pistolEntry});
+
+    const auto frame = [&](double seconds, bool pressNext) {
+        fps::core::InputState input;
+        input.setFocused(true);
+        if (pressNext)
+            input.setAction(fps::core::InputAction::WeaponNext, {true, true, false});
+        return player.advance(input, seconds);
+    };
+    frame(1.0 / 60, false);
+    auto switching = frame(1.0 / 60, true);
+    std::vector<fps::gameplay::WeaponCue> cues = switching.weaponCues;
+    for (int i = 0; i < 120; ++i) {
+        const auto next = frame(1.0 / 60, false);
+        cues.insert(cues.end(), next.weaponCues.begin(), next.weaponCues.end());
+    }
+    using Kind = fps::gameplay::WeaponCue::Kind;
+    require(hasCue(cues, Kind::Holster, "audio/rifle-holster.fpscue"),
+            "lowering the rifle must request its holster cue");
+    require(hasCue(cues, Kind::Equip, "audio/pistol-equip.fpscue"),
+            "raising the pistol must request its equip cue");
+}
+
+void projectileImpactCueFromAsset() {
+    std::vector<fps::scene::Entity> walled{wall(1, {1, 0, 0}, {.1f, 4, 4})};
+    fps::physics::World world(walled);
+    fps::gameplay::ProjectileSystem system(4);
+    fps::scene::ProjectileAsset rocket;
+    rocket.speed = 40;
+    rocket.gravityScale = 0;
+    rocket.lifetime = 10;
+    rocket.impactSound = "audio/rocket-impact.fpscue";
+    system.spawn({0, 0, 0}, {1, 0, 0}, rocket);
+    std::vector<fps::gameplay::ProjectileEvent> events;
+    system.advance(world, 1.0f / 20.0f, 9.81f, events);
+    require(!events.empty() && events.front().impactSound == "audio/rocket-impact.fpscue",
+            "a projectile impact must carry the round's impact cue");
+}
+
+void grenadeCookAndThrow() {
+    fps::scene::ProjectileAsset grenadeAsset;
+    grenadeAsset.name = "Frag";
+    grenadeAsset.speed = 12;
+    grenadeAsset.lifetime = 10;
+    grenadeAsset.fuse = 2;
+    grenadeAsset.radialRadius = 5;
+    grenadeAsset.damage = 80;
+    grenadeAsset.bounces = 0;
+    auto content = std::make_shared<fps::gameplay::GameplayContent>();
+    content->addProjectile("projectiles/frag.fpsprojectile", grenadeAsset);
+
+    fps::scene::WeaponComponent weapon;
+    weapon.fireMode = fps::scene::WeaponFireMode::Projectile;
+    weapon.projectile = "projectiles/frag.fpsprojectile";
+    weapon.triggerMode = fps::scene::WeaponTriggerMode::Semi;
+    weapon.magazine = 2;
+    weapon.reserve = 0;
+    weapon.fireInterval = .2f;
+    weapon.throwSound = "audio/throw.fpscue";
+
+    std::vector<fps::scene::Entity> floor{wall(1, {0, -1, 0}, {40, 2, 40})};
+    fps::gameplay::Player player(std::span<const fps::scene::Entity>(floor),
+                                 fps::gameplay::PlayerConfig{}, weapon, {}, content);
+    const auto frame = [&](double seconds, bool fireHeld) {
+        fps::core::InputState input;
+        input.setFocused(true);
+        if (fireHeld)
+            input.setAction(fps::core::InputAction::Fire, {true, false, false});
+        return player.advance(input, seconds);
+    };
+
+    // Cook for half a second: the preview is live and no round is spent yet.
+    fps::gameplay::PlayerFrame cooking;
+    for (int i = 0; i < 30; ++i)
+        cooking = frame(1.0 / 60, true);
+    require(cooking.grenadeCooking && cooking.grenadeCookSeconds > .45f &&
+                cooking.throwArc.size() > 2 && cooking.projectilePositions.empty() &&
+                cooking.weapon.magazine == 2,
+            "holding fire must cook a grenade with a throw preview and no round spent yet");
+
+    // Release throws one round with the remaining fuse (2 s minus the cook time).
+    const auto released = frame(1.0 / 60, false);
+    require(
+        hasCue(released.weaponCues, fps::gameplay::WeaponCue::Kind::Throw, "audio/throw.fpscue"),
+        "throwing a grenade must request the weapon's throw cue");
+    require(!released.grenadeCooking && released.weapon.magazine == 1 &&
+                released.projectilePositions.size() == 1 && released.throwArc.empty(),
+            "releasing fire must throw exactly one grenade and clear the preview");
+    bool detonated = false;
+    double detonationAt = 0;
+    double elapsed = 0;
+    for (int i = 0; i < 180 && !detonated; ++i) {
+        elapsed += 1.0 / 60;
+        const auto result = frame(1.0 / 60, false);
+        for (const auto &event : result.projectileEvents)
+            if (event.kind == fps::gameplay::ProjectileEvent::Kind::Fuse) {
+                detonated = true;
+                detonationAt = elapsed;
+            }
+    }
+    require(detonated && detonationAt > 1.4 && detonationAt < 1.6,
+            "the thrown grenade must detonate when the remaining fuse runs out");
+
+    // A cook past the fuse throws with the minimal fuse so it goes off in hand.
+    bool inHandBlast = false;
+    for (int i = 0; i < 150; ++i)
+        for (const auto &event : frame(1.0 / 60, true).projectileEvents)
+            inHandBlast = inHandBlast || event.kind == fps::gameplay::ProjectileEvent::Kind::Fuse;
+    for (int i = 0; i < 30 && !inHandBlast; ++i)
+        for (const auto &event : frame(1.0 / 60, false).projectileEvents)
+            inHandBlast = inHandBlast || event.kind == fps::gameplay::ProjectileEvent::Kind::Fuse;
+    require(inHandBlast, "a cook that reaches the fuse must detonate almost immediately");
+}
+
+void projectileWallBounceDoesNotDetonateFusedRound() {
+    std::vector<fps::scene::Entity> walled{wall(1, {1, 0, 0}, {.1f, 4, 4})};
+    fps::physics::World world(walled);
+    fps::gameplay::ProjectileSystem system(4);
+    fps::scene::ProjectileAsset grenade;
+    grenade.speed = 10;
+    grenade.gravityScale = 0;
+    grenade.lifetime = 10;
+    grenade.fuse = 5;
+    grenade.bounces = 2;
+    grenade.radialRadius = 3;
+    system.spawn({0, 0, 0}, {1, 0, 0}, grenade);
+    std::vector<fps::gameplay::ProjectileEvent> events;
+    for (int tick = 0; tick < 6; ++tick)
+        system.advance(world, 1.0f / 60.0f, 9.81f, events);
+    require(!events.empty() &&
+                events.front().kind == fps::gameplay::ProjectileEvent::Kind::Impact &&
+                events.front().fused,
+            "a fused round must report wall contacts as fused impacts so it can bounce safely");
+}
+
+// --- Damage types (.fpsdamage) and typed damage paths (ADR 0064 part 2)
+// ----------------------------
+
+void damageTableAsset() {
+    fps::scene::DamageTableAsset table;
+    require(fps::scene::parseDamageTable(fps::scene::serializeDamageTable(table)) == table,
+            "a default damage table must round-trip");
+    table.targetScale[static_cast<std::size_t>(fps::scene::DamageType::Explosive)] = 2.5f;
+    table.playerScale[static_cast<std::size_t>(fps::scene::DamageType::Melee)] = .25f;
+    const auto text = fps::scene::serializeDamageTable(table);
+    require(fps::scene::parseDamageTable(text) == table,
+            "authored damage multipliers must round-trip exactly");
+    require(
+        fps::scene::parseDamageTable("fps-damage-table 1\ntarget explosive 2\n").targetScale[2] ==
+            2.f,
+        "a document may name only the multipliers it changes");
+    rejects([] { (void)fps::scene::parseDamageTable("fps-damage-table 1\ntarget plasma 2\n"); },
+            "unknown damage type");
+    rejects([] { (void)fps::scene::parseDamageTable("fps-damage-table 1\ntarget bullet 11\n"); },
+            "within 0..10");
+    rejects([] { (void)fps::scene::parseDamageTable("fps-damage-table 1\ntarget bullet\n"); },
+            "expects a damage type name");
+    rejects([] { (void)fps::scene::parseDamageTable("fps-damage-table 2\n"); }, "fps-damage-table");
+}
+
+void combatTargetDamageScale() {
+    fps::gameplay::TargetState target{1, 100, 100, true, {0, 0, 0}};
+    fps::gameplay::Combat combat(fps::scene::WeaponComponent{},
+                                 std::vector<fps::gameplay::TargetState>{target});
+    combat.setTargetDamageScale({1, 1, 2, 1, 1});
+    combat.damageTargetRadial({0, 0, 0}, 4, 10, fps::scene::DamageType::Explosive, 0);
+    require(close(combat.targets()[0].health, 80.0f, 1e-3f),
+            "an explosive type multiplier of 2 must double radial target damage");
+    combat.reset();
+    combat.damageTargetPoint(1, 10, fps::scene::DamageType::Bullet);
+    require(close(combat.targets()[0].health, 90.0f, 1e-3f),
+            "types without a multiplier keep their damage");
+}
+
+void playerTypedDamage() {
+    auto content = std::make_shared<fps::gameplay::GameplayContent>();
+    fps::scene::DamageTableAsset table;
+    table.playerScale[static_cast<std::size_t>(fps::scene::DamageType::Melee)] = .5f;
+    content->setDamageTable(table);
+
+    std::vector<fps::scene::Entity> floor{wall(1, {0, -1, 0}, {40, 2, 40})};
+    fps::gameplay::Player player(std::span<const fps::scene::Entity>(floor),
+                                 fps::gameplay::PlayerConfig{}, fps::scene::WeaponComponent{}, {},
+                                 content);
+    require(close(player.incomingScale(fps::scene::DamageType::Melee), .5f, 1e-6f) &&
+                close(player.incomingScale(fps::scene::DamageType::Bullet), 1.f, 1e-6f),
+            "the player must expose its .fpsdamage incoming multiplier per type");
+    player.applyDamage(10, fps::scene::DamageType::Melee);
+    fps::core::InputState idle;
+    idle.setFocused(true);
+    require(player.advance(idle, 1.0 / 60).health == 95,
+            "typed player damage must scale by the player multiplier before health drops");
+    player.applyDamage(10);
+    require(player.advance(idle, 1.0 / 60).health == 85,
+            "untyped player damage keeps the bullet multiplier of 1");
+}
+
+// --- Pickups and presentation hooks (ADR 0064 part 3) -------------------------------------------
+
+void pickupSystemRules() {
+    fps::gameplay::PickupSystem pickups;
+    const auto id = pickups.spawn("rifle", 1, {0, 0, 0}, 1.0f, .5f);
+    require(id != 0 && pickups.actors().size() == 1, "a spawned pickup must be listed");
+    require(pickups.collect({0, 0, 0}, .25f).empty(),
+            "a pickup must not be collected while its delay runs");
+    require(pickups.collect({5, 0, 0}, .5f).empty() && pickups.actors().size() == 1,
+            "a pickup outside its radius must stay in the world");
+    const auto taken = pickups.collect({0.5f, 0, 0}, 0);
+    require(taken.size() == 1 && taken[0].itemId == "rifle" && pickups.actors().empty(),
+            "a pickup within its radius once the delay ends must be collected once");
+    rejects([&] { (void)pickups.spawn("", 1, {0, 0, 0}); }, "needs an item id");
+    rejects([&] { (void)pickups.spawn("rifle", 0, {0, 0, 0}); }, "at least one item");
+    rejects([&] { (void)pickups.spawn("rifle", 1, {0, 0, 0}, 0); }, "radius must be within");
+    rejects([&] { (void)pickups.collect({0, 0, 0}, -1); }, "non-negative step");
+}
+
+void dropAndRecollectWeapon() {
+    fps::scene::WeaponComponent rifle;
+    rifle.magazine = 10;
+    rifle.reserve = 20;
+    fps::scene::WeaponComponent pistol;
+    pistol.magazine = 6;
+    pistol.reserve = 12;
+    fps::gameplay::WeaponLoadoutEntry rifleEntry{{"rifle", "Rifle", 1, 1, .2f, .1f}, rifle, 1};
+    fps::gameplay::WeaponLoadoutEntry pistolEntry{{"pistol", "Pistol", 1, 2, .3f, .2f}, pistol, 1};
+    std::vector<fps::scene::Entity> floor{wall(1, {0, -1, 0}, {40, 2, 40})};
+    fps::gameplay::Player player(std::span<const fps::scene::Entity>(floor),
+                                 fps::gameplay::PlayerConfig{}, rifle, {}, nullptr);
+    player.setWeaponLoadout({rifleEntry});
+
+    const auto frame = [&](double seconds, bool pressNext = false) {
+        fps::core::InputState input;
+        input.setFocused(true);
+        if (pressNext)
+            input.setAction(fps::core::InputAction::WeaponNext, {true, true, false});
+        return player.advance(input, seconds);
+    };
+    const auto settle = [&](double seconds) {
+        fps::gameplay::PlayerFrame result = frame(1.0 / 60);
+        for (int i = 1; i < static_cast<int>(std::ceil(seconds * 60 - 1e-6)); ++i)
+            result = frame(1.0 / 60);
+        return result;
+    };
+    const auto landed = settle(1.0);
+
+    // Dropping the rifle leaves nothing in hand; the rifle lies at the feet for a moment.
+    require(player.dropEquippedWeapon(), "dropping the equipped rifle must succeed");
+    const auto dropped = frame(1.0 / 60);
+    require(
+        dropped.pickups.size() == 1 && dropped.pickups.front().itemId == "rifle" &&
+            dropped.pickedUp.empty() && !dropped.weaponReady,
+        "a dropped weapon must lie in the world, uncollected for its delay, with nothing in hand");
+    fps::gameplay::PlayerFrame recollected;
+    for (int i = 0; i < 90 && recollected.pickedUp.empty(); ++i)
+        recollected = frame(1.0 / 60);
+    require(recollected.pickedUp.size() == 1 && recollected.pickedUp.front() == "rifle",
+            "walking away from the drop must not block collecting it back");
+    require(recollected.pickups.empty(), "a collected pickup must leave the world");
+    // With the hand empty, the collected weapon is raised straight away.
+    const auto raised = settle(.5);
+    require(raised.equippedWeapon == "rifle" && raised.weaponReady,
+            "collecting a weapon with an empty hand must raise it");
+
+    // A pistol placed at the feet is collected into the loadout without switching the rifle.
+    player.spawnWeaponPickup(pistolEntry, landed.state.feet);
+    const auto found = frame(1.0 / 60);
+    require(found.pickedUp.size() == 1 && found.pickedUp.front() == "pistol" &&
+                found.equippedWeapon == "rifle",
+            "a second weapon must be collected without switching the weapon in hand");
+
+    // The switch hooks expose the holster phase and its remaining time for animation.
+    const auto pressed = frame(1.0 / 60, true);
+    require(pressed.switchPhase == fps::gameplay::WeaponSwitchPhase::Holstering &&
+                pressed.switchSecondsRemaining > 0,
+            "a switch must expose the holster phase and seconds left for presentation");
+    const auto after = settle(.6);
+    require(after.switchPhase == fps::gameplay::WeaponSwitchPhase::Idle &&
+                after.equippedWeapon == "pistol" && after.weaponReady,
+            "after the switch the pistol is in hand and the phase returns to idle");
+}
+
 int main() {
     try {
         assetFormats();
@@ -489,6 +859,18 @@ int main() {
         damageSystem();
         radialFalloff();
         weaponLoadoutSwitching();
+        weaponSwitchAudioCues();
+        projectileImpactCueFromAsset();
+        throwArcPreviewPath();
+        combatTargetDamage();
+        consumeRoundSpendsAmmoForThrows();
+        grenadeCookAndThrow();
+        projectileWallBounceDoesNotDetonateFusedRound();
+        damageTableAsset();
+        combatTargetDamageScale();
+        playerTypedDamage();
+        pickupSystemRules();
+        dropAndRecollectWeapon();
         std::cout << "weapons and inventory core verified\n";
         return 0;
     } catch (const std::exception &error) {

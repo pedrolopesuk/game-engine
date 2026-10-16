@@ -1,9 +1,11 @@
 #pragma once
 
 #include "engine/core/camera.hpp"
+#include "engine/gameplay/damage.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/scene/game-object-components.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -35,6 +37,17 @@ struct TargetState {
     float health = 0;
     float maxHealth = 0;
     bool alive = false;
+    core::Vec3 position{}; // world position; used by radial damage (projectile explosions)
+};
+
+// Audio a gameplay action asks for this advance (ADR 0064 per-weapon feedback): a weapon raised or
+// lowered, a grenade thrown, a projectile impact or detonation. `cue` is a project-relative .fpscue
+// (empty = silent); `position` is the world point it plays at when set, the viewer otherwise.
+struct WeaponCue {
+    enum class Kind : std::uint8_t { Equip, Holster, Throw, Impact };
+    Kind kind = Kind::Equip;
+    std::string cue;
+    std::optional<core::Vec3> position;
 };
 
 struct CombatEvents {
@@ -48,6 +61,8 @@ struct CombatEvents {
     struct Hit {
         std::uint32_t target = 0;
         float damage = 0;
+        scene::DamageType type = scene::DamageType::Bullet;
+        bool killed = false; // this hit defeated the target
     };
     std::vector<Hit> damageEvents;
     // Presentation/physics feedback (tracers, impacts, impulses; ADR 0046): where each shot of
@@ -118,12 +133,33 @@ class Combat {
     using ProjectileSpawn = std::function<void(core::Vec3 origin, core::Vec3 direction)>;
     void setProjectileSpawn(ProjectileSpawn spawn);
 
+    // Spends one round outside the fire cadence (grenade throws). Applies the weapon's spread and
+    // recoil to `forward` and returns the launch direction, or nothing when reloading, empty or
+    // still cooling down. Cadence, ammo and recoil state update exactly as for a fired round.
+    std::optional<core::Vec3> consumeRound(core::Vec3 forward);
+
+    // Damage type multipliers for targets (ADR 0064 .fpsdamage), indexed by scene::DamageType.
+    void setTargetDamageScale(const std::array<float, 5> &scale);
+    float targetScaleFor(scene::DamageType type) const noexcept {
+        const auto index = static_cast<std::size_t>(type);
+        return index < targetDamageScale.size() ? targetDamageScale[index] : 1.0f;
+    }
+
+    // Damage to damageable targets from projectile impacts (ADR 0064). Point damage hits one
+    // target by id; radial damage uses each target's position with falloff. Returned events list
+    // every target damaged, with `killed` set for targets this damage defeated.
+    std::vector<DamageEvent> damageTargetPoint(std::uint32_t target, float damage,
+                                               scene::DamageType type);
+    std::vector<DamageEvent> damageTargetRadial(core::Vec3 center, float radius, float damage,
+                                                scene::DamageType type, float falloff);
+
   private:
     scene::WeaponComponent config;
     WeaponState state;
     std::vector<TargetState> targetList;
     std::vector<Penetration> penetration;
     ProjectileSpawn projectileSpawn;
+    std::array<float, 5> targetDamageScale{1, 1, 1, 1, 1};
     std::uint32_t randomState = 0x9E37'79B9u; // deterministic spread generator (ADR 0064)
     int pendingBurst = 0;                     // rounds remaining in the current burst
     bool triggerHeld = false;

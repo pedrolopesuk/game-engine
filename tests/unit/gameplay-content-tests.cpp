@@ -205,11 +205,20 @@ void destructionPresetAndSettingsFormat() {
                 scene::effectiveProjectAntiAliasingMethod(legacySettings, true) ==
                     scene::ProjectAntiAliasingMethod::Fxaa,
             "loading project settings with a legacy scene must migrate that scene's AA flag");
-    require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 3\n") &&
+    require(scene::serializeProjectSettings(settings).starts_with("fps-project-settings 5\n") &&
                 scene::parseProjectSettings("fps-project-settings 2\ndefault-game-mode \"\"\n")
                         .antiAliasingMethod == scene::ProjectAntiAliasingMethod::Fxaa &&
                 scene::parseProjectSettings("fps-project-settings 2\n").antiAliasingMethodMigrated,
             "project settings v1/v2 must migrate with the FXAA method and v3 serialization");
+    // ADR 0064 default loadout (v4): repeated loadout-item records round-trip in order, and a
+    // v3 document migrates with an empty loadout.
+    auto loadoutSettings = settings;
+    loadoutSettings.defaultLoadout = {"items/rifle-a.fpsitem", "items/rifle-b.fpsitem"};
+    const auto loadoutText = scene::serializeProjectSettings(loadoutSettings);
+    require(scene::parseProjectSettings(loadoutText).defaultLoadout ==
+                    loadoutSettings.defaultLoadout &&
+                scene::parseProjectSettings("fps-project-settings 3\n").defaultLoadout.empty(),
+            "the default loadout must round-trip in order and migrate empty from v3");
     auto noAa = settings;
     noAa.antiAliasingMethod = scene::ProjectAntiAliasingMethod::None;
     require(scene::parseProjectSettings(scene::serializeProjectSettings(noAa)) == noAa,

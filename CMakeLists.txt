@@ -314,7 +314,7 @@ fps_target_warnings(fps_ai)
 add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
     engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
     engine/gameplay/gameplay-framework.cpp engine/gameplay/damage.cpp
-    engine/gameplay/projectiles.cpp engine/gameplay/inventory.cpp
+    engine/gameplay/projectiles.cpp engine/gameplay/inventory.cpp engine/gameplay/pickups.cpp
     engine/gameplay/match-flow.cpp engine/gameplay/match-hud.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)

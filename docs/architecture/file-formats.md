@@ -24,6 +24,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsammo` | Ammunition type (name, reserve stack, damage multiplier, penetration depth) | Ammo Data Asset | ADR 0064 (v1) |
 | `.fpsprojectile` | Simulated projectile (ballistics, bounces, penetration, fuse, direct/radial damage, impact effect/sound) | Projectile Data Asset | ADR 0064 (v1) |
 | `.fpsitem` | Inventory item (name, max stack, weapon slot 0-9, equip/holster seconds, optional world `.fpsobj`) | Item Data Asset | ADR 0064 (v1) |
+| `.fpsdamage` | Damage type multipliers per type: `target` (damage to damageable targets) and `player` (damage the player takes) | Damage Type Table | ADR 0064 (v1) |
 | `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
 | `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
 | `.fpsbb` | AI Blackboard: typed keys (bool, int, float, vector, entity, name) | Blackboard Data Asset | ADR 0059 (v1) |
@@ -187,6 +188,14 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   `empty-reload-seconds`, `spread-base`, `spread-bloom-per-shot`, `spread-recovery`, `recoil-pitch`
   and `recoil-yaw`. v9 files migrate unchanged; every new field defaults to the previous full-auto,
   straight-shot hitscan behavior. `fire-mode` now accepts `projectile` in addition to `hitscan`.
+- `.fpsobj` **v11** adds the `weapon` sounds `equip-sound` (raised), `holster-sound` (lowered) and
+  `throw-sound` (grenade thrown), all `.fpscue`. v10 files migrate unchanged with no sounds.
+- `.fpsdamage` (`fps-damage-table 1`): one `target <type>` or `player <type>` record per damage type
+  (`bullet`, `high-calibre`, `explosive`, `melee`, `impact`) with a multiplier in 0..10. Missing
+  records keep 1; a grenade/explosion's radial damage uses the target multiplier of its type.
+- `project.fpssettings` **v4** adds repeated `loadout-item <.fpsitem>` records, the default loadout
+  Play gives the player in order (replacing the old hardcoded starter list). v3 migrates empty.
+- `project.fpssettings` **v5** adds `damage-table <.fpsdamage>`. v4 migrates with the default table.
 
 ## Generated / editor-state files (do not hand-edit)
 

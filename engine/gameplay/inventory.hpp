@@ -77,6 +77,10 @@ class Inventory {
     WeaponSwitchPhase switchPhase() const {
         return m_phase;
     }
+    // Seconds left in the running holster or equip transition (0 when idle), for presentation.
+    float switchSecondsRemaining() const {
+        return m_phase == WeaponSwitchPhase::Idle ? 0.f : (m_timer > 0 ? m_timer : 0.f);
+    }
     // True when the equipped weapon can fire: no holster or equip transition is running.
     bool weaponReady() const {
         return m_equipped && m_phase == WeaponSwitchPhase::Idle;

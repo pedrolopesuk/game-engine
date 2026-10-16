@@ -5,8 +5,6 @@
 
 #include "gameplay/fps/player.hpp"
 
-#include <array>
-#include <filesystem>
 #include <span>
 #include <string>
 #include <vector>
@@ -17,15 +15,11 @@ class ResourceManager;
 
 namespace fps::gameplay {
 
-// Project-relative `.fpsitem` assets the starter scenes carry. Until a project-settings field can
-// name a loadout, this is the single place that lists the starter weapons.
-inline const std::array<std::filesystem::path, 2> starterWeaponItems{"items/rifle-a.fpsitem",
-                                                                     "items/rifle-b.fpsitem"};
-
-// Loads each item and its weapon blueprint. Items that fail to load, lack a weapon slot or lack
-// a weapon blueprint are skipped and described in `diagnostics`; the result may be empty.
+// Loads each project-relative `.fpsitem` (the project's default loadout, ADR 0064) and its weapon
+// blueprint. Items that fail to load, lack a weapon slot or lack a weapon blueprint are skipped and
+// described in `diagnostics`; the result may be empty.
 std::vector<WeaponLoadoutEntry> loadWeaponLoadout(resources::ResourceManager &resources,
-                                                  std::span<const std::filesystem::path> items,
+                                                  std::span<const std::string> items,
                                                   std::vector<std::string> &diagnostics);
 
 } // namespace fps::gameplay

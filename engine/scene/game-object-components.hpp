@@ -189,6 +189,10 @@ struct WeaponComponent {
     std::string reloadOutSound;
     std::string reloadInSound;
     std::string reloadBoltSound;
+    // ADR 0064 per-weapon feedback audio: raised / lowered by the inventory and thrown grenades.
+    std::string equipSound;
+    std::string holsterSound;
+    std::string throwSound;
     float shake = .55f;    // camera shake energy added per shot (0..1)
     float fovKick = .008f; // FOV punch per shot (0..0.05)
     // ADR 0064 generic weapon tuning. Every new field defaults to the previous hitscan/auto

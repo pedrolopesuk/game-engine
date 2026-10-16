@@ -366,15 +366,17 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
                             std::find_if(targetList.begin(), targetList.end(),
                                          [&](const TargetState &t) { return t.id == hit->target; });
                         if (found != targetList.end() && found->alive) {
-                            const float damage = config.damage * damageScale;
+                            const float damage =
+                                config.damage * damageScale * targetScaleFor(config.damageType);
                             events.shotEnds.back().damaged = true;
                             ++events.hits;
                             found->health -= damage;
-                            events.damageEvents.push_back({found->id, damage});
+                            events.damageEvents.push_back({found->id, damage, config.damageType});
                             if (found->health <= 0) {
                                 found->health = 0;
                                 found->alive = false;
                                 ++events.kills;
+                                events.damageEvents.back().killed = true;
                             }
                         }
                         break; // targets stop the round
@@ -453,8 +455,68 @@ void Combat::setPenetration(std::vector<Penetration> bySurface) {
     penetration = std::move(bySurface);
 }
 
+void Combat::setTargetDamageScale(const std::array<float, 5> &scale) {
+    targetDamageScale = scale;
+}
+
 void Combat::setProjectileSpawn(ProjectileSpawn spawn) {
     projectileSpawn = std::move(spawn);
+}
+
+std::optional<core::Vec3> Combat::consumeRound(core::Vec3 forward) {
+    if (state.reloading || state.magazine <= 0 || state.cooldownRemaining > 0)
+        return std::nullopt;
+    state.magazine -= 1;
+    state.cooldownRemaining =
+        config.roundsPerMinute > 0 ? 60.0f / config.roundsPerMinute : config.fireInterval;
+    state.recoilPitch += config.recoilPitch;
+    state.recoilYaw += config.recoilYaw;
+    state.spread = std::min(1.0f, state.spread + config.spreadBloomPerShot);
+    const core::Vec3 aim = normalize(forward);
+    const AimBasis basis = aimBasis(aim);
+    core::Vec3 direction = aim;
+    if (state.recoilPitch != 0)
+        direction = rotate(direction, basis.right, state.recoilPitch);
+    if (state.recoilYaw != 0)
+        direction = rotate(direction, basis.up, state.recoilYaw);
+    return spreadDirection(direction, basis, state.spread, randomState);
+}
+
+namespace {
+
+std::vector<HealthTarget> healthOf(const std::vector<TargetState> &targets) {
+    std::vector<HealthTarget> health;
+    health.reserve(targets.size());
+    for (const auto &target : targets)
+        health.push_back(
+            {target.id, target.position, target.health, target.maxHealth, target.alive});
+    return health;
+}
+
+void writeBack(const std::vector<HealthTarget> &health, std::vector<TargetState> &targets) {
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+        targets[index].health = health[index].health;
+        targets[index].alive = health[index].alive;
+    }
+}
+
+} // namespace
+
+std::vector<DamageEvent> Combat::damageTargetPoint(std::uint32_t target, float damage,
+                                                   scene::DamageType type) {
+    auto health = healthOf(targetList);
+    auto events = applyPointDamage(health, target, damage * targetScaleFor(type), type);
+    writeBack(health, targetList);
+    return events;
+}
+
+std::vector<DamageEvent> Combat::damageTargetRadial(core::Vec3 center, float radius, float damage,
+                                                    scene::DamageType type, float falloff) {
+    auto health = healthOf(targetList);
+    auto events =
+        applyRadialDamage(health, center, radius, damage * targetScaleFor(type), type, falloff);
+    writeBack(health, targetList);
+    return events;
 }
 
 const WeaponState &Combat::weapon() const {

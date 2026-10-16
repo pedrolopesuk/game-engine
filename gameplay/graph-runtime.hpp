@@ -19,6 +19,10 @@ class GameplayGraphRuntime {
                script::Bindings bindings = {});
     void advance(double deltaSeconds);
     void hit(std::uint64_t entity, float damage);
+    // Health events for an entity's graph (ADR 0064): OnDamaged(amount, damage type name) for each
+    // hit and OnDefeated when that damage killed it. Graphs with no matching event ignore them.
+    void damaged(std::uint64_t entity, float amount, scene::DamageType type);
+    void defeated(std::uint64_t entity);
     void stop();
     const std::vector<std::string> &diagnostics() const noexcept;
     const std::vector<std::string> &logs() const noexcept;

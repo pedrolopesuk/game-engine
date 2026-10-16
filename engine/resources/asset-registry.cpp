@@ -84,6 +84,8 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Projectile;
     if (extension == ".fpsitem")
         return ResourceKind::Item;
+    if (extension == ".fpsdamage")
+        return ResourceKind::DamageTable;
     if (extension == ".fpsui")
         return ResourceKind::Widget;
     if (extension == ".fpsgamemode")
