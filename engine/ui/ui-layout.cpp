@@ -202,6 +202,13 @@ struct Measurer {
     void arrange(int index, const Rect &rect) {
         auto &node = tree.nodes[static_cast<std::size_t>(index)];
         node.rect = rect;
+        const RenderTransform parentWorld =
+            node.parent >= 0 ? tree.nodes[static_cast<std::size_t>(node.parent)].world
+                             : RenderTransform{};
+        node.world = parentWorld * renderTransformFor(node.props, rect);
+        const auto inverse = node.world.inverse();
+        node.worldInvertible = inverse.has_value();
+        node.worldInverse = inverse.value_or(RenderTransform{});
         if (!node.shown)
             return;
         const auto &p = node.props;
@@ -324,6 +331,20 @@ void collectFocusable(const LayoutTree &tree, int index, std::vector<int> &out) 
         collectFocusable(tree, child, out);
 }
 
+// Each node's `world` already includes its ancestors, so the raw point is tested against every
+// level through that node's own inverse.
+bool containsTransformed(const LayoutNode &node, float x, float y) {
+    if (!node.worldInvertible)
+        return false;
+    const Vec2 local = node.world.isIdentity() ? Vec2{x, y} : node.worldInverse.apply({x, y});
+    return node.rect.contains(local.x, local.y);
+}
+
+// A clipping widget hides its children outside its rectangle, so they cannot be hit there.
+bool childrenReachable(const LayoutNode &node, float x, float y) {
+    return !node.props.clipToBounds || containsTransformed(node, x, y);
+}
+
 int hitRecursive(const LayoutTree &tree, int index, float x, float y, bool interactiveOnly) {
     const auto &node = tree.nodes[static_cast<std::size_t>(index)];
     const auto visibility = node.props.visibility;
@@ -331,11 +352,12 @@ int hitRecursive(const LayoutTree &tree, int index, float x, float y, bool inter
         visibility == Visibility::HitTestInvisible)
         return -1;
     const auto order = drawOrder(tree, index);
-    for (auto it = order.rbegin(); it != order.rend(); ++it)
-        if (const int hit = hitRecursive(tree, *it, x, y, interactiveOnly); hit >= 0)
-            return hit;
+    if (childrenReachable(node, x, y))
+        for (auto it = order.rbegin(); it != order.rend(); ++it)
+            if (const int hit = hitRecursive(tree, *it, x, y, interactiveOnly); hit >= 0)
+                return hit;
     if (visibility == Visibility::Visible && hitTestable(node.props.type) &&
-        node.rect.contains(x, y) && (!interactiveOnly || isInteractive(node.props.type)))
+        containsTransformed(node, x, y) && (!interactiveOnly || isInteractive(node.props.type)))
         return index;
     return -1;
 }
@@ -354,6 +376,29 @@ void buildRecursive(LayoutTree &tree, const Widget &widget, int parent) {
 }
 
 } // namespace
+
+std::optional<RenderTransform> RenderTransform::inverse() const noexcept {
+    const float det = a * d - b * c;
+    if (!std::isfinite(det) || std::abs(det) < 1e-12f)
+        return std::nullopt;
+    const float ia = d / det, ib = -b / det, ic = -c / det, id = a / det;
+    return RenderTransform{ia, ib, ic, id, -(ia * e + ic * f), -(ib * e + id * f)};
+}
+
+RenderTransform renderTransformFor(const WidgetProps &props, const Rect &rect) noexcept {
+    const Vec2 pivot{rect.x + props.renderPivot[0] * rect.w,
+                     rect.y + props.renderPivot[1] * rect.h};
+    const float radians = props.renderAngle * 3.14159265358979f / 180.f;
+    const float cs = std::cos(radians), sn = std::sin(radians);
+    const RenderTransform toPivot{1, 0, 0, 1, pivot.x, pivot.y};
+    const RenderTransform fromPivot{1, 0, 0, 1, -pivot.x, -pivot.y};
+    const RenderTransform translate{
+        1, 0, 0, 1, props.renderTranslation[0], props.renderTranslation[1]};
+    const RenderTransform scale{props.renderScale[0], 0, 0, props.renderScale[1], 0, 0};
+    const RenderTransform shear{1, props.renderShear[1], props.renderShear[0], 1, 0, 0};
+    const RenderTransform rotate{cs, sn, -sn, cs, 0, 0};
+    return toPivot * translate * rotate * shear * scale * fromPivot;
+}
 
 float dpiScaleFor(float width, float height, Float2 designSize) noexcept {
     if (!(designSize[0] > 0) || !(designSize[1] > 0) || !(width > 0) || !(height > 0))
@@ -405,10 +450,11 @@ int pickRecursive(const LayoutTree &tree, int index, float x, float y) {
     if (!node.shown)
         return -1;
     const auto order = drawOrder(tree, index);
-    for (auto it = order.rbegin(); it != order.rend(); ++it)
-        if (const int hit = pickRecursive(tree, *it, x, y); hit >= 0)
-            return hit;
-    return node.rect.contains(x, y) ? index : -1;
+    if (childrenReachable(node, x, y))
+        for (auto it = order.rbegin(); it != order.rend(); ++it)
+            if (const int hit = pickRecursive(tree, *it, x, y); hit >= 0)
+                return hit;
+    return containsTransformed(node, x, y) ? index : -1;
 }
 } // namespace
 

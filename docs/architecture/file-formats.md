@@ -13,7 +13,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057, 0058 (scene v21: Post Process Volume actor and migrated World Settings grade) |
 | `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058 (v9: Post Process Volume composition) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
-| `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
+| `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1), ADR 0063 (v3) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpsmat` | Render material / material instance (`parent` + overridden fields only): base colour, normal, ORM, emissive, opacity, blend mode, two-sided, UV mode | Material / Material Instance `.uasset` | ADR 0054 (v1) |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2), 0056 (runtime owner moved to `engine/vfx/`) |
@@ -34,9 +34,9 @@ asset type here has its own extension. Format details and migrations live in the
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
-### `.fpsui` Widget Blueprint (ADR 0055)
+### `.fpsui` Widget Blueprint (ADR 0055, version 3 per ADR 0063)
 
-`fps-ui 1`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
+`fps-ui 3`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
 1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
 parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
 Image Button Slider CheckBox ComboBox ProgressBar`. Inside a block each line is `key value`
@@ -47,7 +47,12 @@ checked selected enabled`). Unknown keys for the widget type, duplicate keys or 
 widgets with children, more than 1024 widgets or depth 32, bad references and out-of-range values
 are rejected with a line number. Slot fields (`anchors`, `offsets`, `alignment`, `z-order`,
 `auto-size`, `slot-padding`, `h-align`, `v-align`, `fill`, `fill-weight`) describe how a widget sits
-in its parent. `project.fpssettings` (still version 1, additive) gains `default-font` (`.ttf`) and
+in its parent. Version 3 adds, to every widget, `clip-to-bounds` (0/1: children clip to its
+rectangle when drawn and hit tested) and the render transform: `render-translation <x> <y>`
+(layout units), `render-scale <x> <y>` (default 1 1), `render-shear <x> <y>` (default 0 0),
+`render-angle <degrees>` (clockwise), `render-pivot <x> <y>` (0..1 of the rectangle, default 0.5
+0.5). Migrations: v1 and v2 files load unchanged (every new field defaults to off or identity)
+and are written as v3 on the next save. `project.fpssettings` (still version 1, additive) gains `default-font` (`.ttf`) and
 `game-mode-graph` (`.fpsgraph`). `.fpsgraph` **v2** adds, per node line, an argument list
 (`lit <type> "<value>"`, `var "<name>"`, `event <index>`) and a result variable name (v1 files get
 `0 ""` appended on load).

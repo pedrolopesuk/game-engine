@@ -1,0 +1,62 @@
+# ADR 0063: UI Designer v2, part 1: render transform and clip to bounds
+
+- Date: 2026-10-16
+- Status: Proposed - needs human review
+- Owner: FPS Engine project
+- Relates to: ADR 0055 (runtime UI, Widget Blueprints), ADR 0062 (editor UI direction).
+
+## Context
+
+ADR 0055 left UMG parity open: no render transform, no clipping, no scroll box, grid, text input,
+animation or user widgets. The UI Designer v2 slice (`prompt-ui2`) is large. This change delivers
+the two foundations the other items depend on: clipping (needed by Scroll Box) and the per-widget
+render transform (item 8). The other items are not started (see Limits).
+
+## Decision
+
+- **Render transform** on every widget (`WidgetProps`): translation (layout units), scale, shear,
+  angle (degrees, clockwise on screen), pivot (0..1 of the rectangle). It is applied after layout
+  and never changes the slot or the measured size. The local transform is
+  `T(pivot) * T(translation) * R * Shear * S * T(-pivot)`; a widget's world transform is its parent's
+  world transform times its local one (`LayoutNode::world`, `worldInverse`).
+- **Hit testing** maps the point through each node's inverse world transform. A node whose
+  transform collapses an axis (zero scale) has no inverse and is never hit.
+- **Drawing** sets the pixel-space transform on the canvas (`UiCanvas::setTransform`); the runtime
+  geometry canvas applies it to every vertex. The designer's ImGui canvas keeps the default no-op
+  (its preview is not transformed yet).
+- **Clip To Bounds** (`clipToBounds`): children are clipped to the widget's transformed rectangle.
+  The geometry canvas clips every emitted triangle against the clip rectangle (Sutherland-Hodgman,
+  all vertex attributes interpolated), so no renderer or scissor change was needed. Hit testing
+  ignores children outside a clipping widget. The clip uses the axis-aligned bounds of a rotated
+  rectangle.
+- **Format**: `.fpsui` version 3. v1 and v2 documents migrate with identity migrations (every new
+  field defaults to identity or off). The writer keeps writing only fields that differ from
+  defaults.
+
+## Consequences
+
+- Scroll Box (item 1) can build on `clipToBounds` and the transforms.
+- Clipping and rotation are CPU-side geometry work; very large text or many clipped triangles cost
+  CPU time per frame. Measure before relying on it for long lists (item 6).
+- The designer canvas does not show transforms or clipping yet; the runtime and sandbox do.
+
+## Verification
+
+- Debug `scripts\build.cmd windows-debug`: 56/56 CTest.
+- Release `scripts\build.cmd windows-release`: 56/56 CTest.
+- `ui-tests` covers: v1 and v2 migration, translation/scale/rotation/shear hit shapes, nested
+  inheritance, collapsing scale, transform inverse algebra, clipped hit testing, polygon clipping
+  area/UV/rejection.
+- Not run: Release `--gpu-tests`; visual check of rotated/clipped widgets in the sandbox and
+  editor Play.
+
+## Limits
+
+Not in this ADR: Scroll Box, Uniform/Grid panel, Wrap Box, Editable Text, Rich Text, Widget
+Switcher, Throbber, Named Slot, styles and fonts assets, animations, User Widgets, List/Tile View,
+designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
+
+## Pending human verification
+
+- Rotated and sheared widgets look right in the sandbox and editor Play.
+- Clip To Bounds hides children at the widget edge with no seams on borders with corner radius.

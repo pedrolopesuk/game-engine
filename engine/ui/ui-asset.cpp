@@ -271,7 +271,13 @@ std::string serializeUi(const UiAsset &asset) {
 UiAsset parseUi(std::string_view text) {
     if (text.size() > 4 * 1024 * 1024)
         throw std::runtime_error("UI asset exceeds the 4 MiB limit");
-    const auto migrated = scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, {});
+    // v1 -> v2 added the render transform fields and v2 -> v3 added Clip To Bounds; every new
+    // field defaults to the identity or off, so the bodies are unchanged.
+    static const std::vector<scene::DocumentMigration> migrations = {
+        {1, [](std::string_view body) { return std::string(body); }},
+        {2, [](std::string_view body) { return std::string(body); }}};
+    const auto migrated =
+        scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, migrations);
     std::istringstream in(migrated);
     std::string line;
     std::getline(in, line); // header, already negotiated

@@ -9,6 +9,7 @@
 #include "engine/ui/ui-asset.hpp"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,6 +39,29 @@ struct Rect {
     bool operator==(const Rect &) const = default;
 };
 
+// 2D affine transform in layout units: x' = a*x + c*y + e, y' = b*x + d*y + f.
+struct RenderTransform {
+    float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+    bool isIdentity() const noexcept {
+        return a == 1 && b == 0 && c == 0 && d == 1 && e == 0 && f == 0;
+    }
+    Vec2 apply(Vec2 point) const noexcept {
+        return {a * point.x + c * point.y + e, b * point.x + d * point.y + f};
+    }
+    // this after `other`: applies `other` first.
+    RenderTransform operator*(const RenderTransform &other) const noexcept {
+        return {a * other.a + c * other.b,     b * other.a + d * other.b,
+                a * other.c + c * other.d,     b * other.c + d * other.d,
+                a * other.e + c * other.f + e, b * other.e + d * other.f + f};
+    }
+    // nullopt when the transform collapses an axis (zero determinant).
+    std::optional<RenderTransform> inverse() const noexcept;
+};
+
+// The render transform of a widget with arranged `rect`: scale, shear, angle, then translation,
+// all around the pivot inside `rect` (ADR 0063). The parent's transform is applied on top.
+RenderTransform renderTransformFor(const WidgetProps &props, const Rect &rect) noexcept;
+
 // DPI scale for a window of `width` x `height` pixels against the design resolution: the
 // smaller of the two axis ratios (so nothing leaves the screen), clamped to 0.25..4.
 float dpiScaleFor(float width, float height, Float2 designSize) noexcept;
@@ -59,6 +83,11 @@ struct LayoutNode {
     Vec2 desired;
     Rect rect;         // arranged rectangle in layout units, absolute within the viewport
     bool shown = true; // not Collapsed (itself or through an ancestor)
+    // Render transform composed with the ancestors' (absolute, layout units). Hit testing maps
+    // the point through `worldInverse`; drawing applies `world`.
+    RenderTransform world;
+    RenderTransform worldInverse;
+    bool worldInvertible = true;
 };
 
 struct LayoutTree {

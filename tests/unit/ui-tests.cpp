@@ -97,7 +97,7 @@ void assetTests() {
     asset.root.children = {panel};
 
     const auto text = serializeUi(asset);
-    require(text.rfind("fps-ui 1\n", 0) == 0, "serialized assets carry signature and version");
+    require(text.rfind("fps-ui 3\n", 0) == 0, "serialized assets carry signature and version");
     require(text.find("fill-color") == std::string::npos &&
                 text.find("font-size 32") != std::string::npos,
             "only fields that differ from the widget defaults are written");
@@ -117,7 +117,7 @@ void assetTests() {
     // Rejections.
     require(throwsContaining([&] { parseUi("fps-scene 1\n"); }, "fps-ui"), "wrong signature");
     require(
-        throwsContaining([&] { parseUi("fps-ui 2\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
+        throwsContaining([&] { parseUi("fps-ui 4\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
                          "unsupported version"),
         "future version is rejected");
     require(throwsContaining([&] { parseUi("fps-ui 1\n"); }, "no root"), "no root widget");
@@ -719,6 +719,139 @@ void runtimeTests() {
             "viewport widgets draw back to front by Z-Order");
 }
 
+// Render transforms (ADR 0063): translation, scale about a pivot, rotation, shear, nesting,
+// degenerate scale, and the v1 -> v2 migration.
+void renderTransformTests() {
+    const auto services = fakeServices();
+    // v1 documents migrate to v2 with identity transforms.
+    const auto legacy = parseUi("fps-ui 1\nwidget CanvasPanel\nname \"Root\"\nendwidget\n");
+    require(legacy.root.renderScale == Float2{1, 1} && legacy.root.renderAngle == 0 &&
+                legacy.root.renderTranslation == Float2{0, 0},
+            "v1 assets load with identity render transforms");
+    const auto parsed = parseUi("fps-ui 2\nwidget CanvasPanel\nname \"Root\"\n"
+                                "widget Button\nname \"B\"\nrender-angle 45\n"
+                                "render-scale 2 3\nrender-pivot 0 1\nendwidget\nendwidget\n");
+    require(near(parsed.root.children.front().renderAngle, 45) &&
+                parsed.root.children.front().renderScale == Float2{2, 3} &&
+                parsed.root.children.front().renderPivot == Float2{0, 1},
+            "render transform fields parse");
+
+    // Translation moves hit testing with the drawn shape and leaves the layout alone.
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    auto moved = canvasChild(WidgetType::Button, "Moved", {0, 0, 0, 0}, {100, 100, 200, 60});
+    moved.renderTranslation = {50, 0};
+    root.children.push_back(moved);
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(tree.nodes[1].rect == Rect{100, 100, 200, 60}, "transform does not change layout");
+    require(hitTest(tree, 160, 130) == 1 && hitTest(tree, 110, 130) == -1,
+            "translated button hit at its drawn position only");
+
+    // Scale 2 about the centre pivot: the 200x60 box grows to 400x120 around (200, 130).
+    root.children.front().renderTranslation = {0, 0};
+    root.children.front().renderScale = {2, 2};
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, 10, 130) == 1 && hitTest(tree, 410, 130) == -1 &&
+                hitTest(tree, 200, 75) == 1 && hitTest(tree, 200, 195) == -1,
+            "scale grows about the pivot");
+
+    // Rotation 90 degrees clockwise about the top-left corner: the 100x20 box at the origin
+    // ends up at x in [-20, 0], y in [0, 100].
+    root.children.front() = makeWidget(WidgetType::Button, "Turned");
+    root.children.front().offsets = {0, 0, 100, 20};
+    root.children.front().anchors = {0, 0, 0, 0};
+    root.children.front().renderPivot = {0, 0};
+    root.children.front().renderAngle = 90;
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, -5, 50) == 1 && hitTest(tree, 50, 10) == -1,
+            "rotation turns the hit shape about the pivot");
+
+    // Shear: x' = x + 1 * y, so a point at y = 25 moves 25 to the right.
+    root.children.front() = makeWidget(WidgetType::Button, "Sheared");
+    root.children.front().offsets = {0, 0, 100, 30};
+    root.children.front().anchors = {0, 0, 0, 0};
+    root.children.front().renderPivot = {0, 0};
+    root.children.front().renderShear = {1, 0};
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, 115, 25) == 1 && hitTest(tree, 5, 25) == -1,
+            "shear slants the hit shape");
+
+    // Nesting: a child inside a translated parent follows the parent's transform.
+    auto outer = makeWidget(WidgetType::Border, "Outer");
+    outer.anchors = {0, 0, 0, 0};
+    outer.offsets = {0, 0, 300, 300};
+    outer.renderTranslation = {100, 0};
+    outer.children.push_back(
+        canvasChild(WidgetType::Button, "Inner", {0, 0, 0, 0}, {0, 0, 50, 50}));
+    auto nested = makeWidget(WidgetType::CanvasPanel, "Nested");
+    nested.children.push_back(outer);
+    tree = buildTree(nested);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, 120, 10) == tree.find("Inner") && hitTest(tree, 10, 10) == -1,
+            "children inherit the parent's render transform");
+
+    // A zero scale collapses the widget: it has no inverse and nothing in it is hit.
+    root.children.front() = makeWidget(WidgetType::Button, "Flat");
+    root.children.front().offsets = {0, 0, 100, 30};
+    root.children.front().anchors = {0, 0, 0, 0};
+    root.children.front().renderScale = {0, 1};
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(!tree.nodes[1].worldInvertible && hitTest(tree, 1, 1) == -1,
+            "a zero scale is not hittable");
+
+    // Transform algebra: a transform composed with its inverse is the identity.
+    const RenderTransform t{2, 1, 0.5f, 3, 7, -4};
+    const auto back = (t * *t.inverse()).apply({3, 9});
+    require(near(back.x, 3, 1e-4f) && near(back.y, 9, 1e-4f), "inverse undoes the transform");
+}
+
+// Clipping (ADR 0063): a clipping widget hides its children outside its rectangle for hit
+// testing, and the polygon clipper keeps interpolated attributes and exact area.
+void clippingTests() {
+    const auto services = fakeServices();
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    auto clipper = canvasChild(WidgetType::CanvasPanel, "Clipper", {0, 0, 0, 0}, {0, 0, 100, 100});
+    clipper.clipToBounds = true;
+    clipper.children.push_back(
+        canvasChild(WidgetType::Button, "Outside", {0, 0, 0, 0}, {150, 10, 50, 20}));
+    clipper.children.push_back(
+        canvasChild(WidgetType::Button, "Inside", {0, 0, 0, 0}, {10, 10, 50, 20}));
+    root.children.push_back(clipper);
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, 160, 15) == -1 && hitTest(tree, 20, 15) == tree.find("Inside"),
+            "a clipping widget hides children outside its rectangle");
+    root.children.front().clipToBounds = false;
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(hitTest(tree, 160, 15) == tree.find("Outside"),
+            "without clipping the child is hit where it is drawn");
+
+    // Polygon clipping: a triangle larger than the rectangle is cut to the square, UVs follow.
+    UiVertex a{0, 0, 0, 0, 1, 1, 1, 1}, b{100, 0, 1, 0, 1, 1, 1, 1}, c{0, 100, 0, 1, 1, 1, 1, 1};
+    const auto clipped = clipPolygonToRect({a, b, c}, Rect{0, 0, 50, 50});
+    require(clipped.size() >= 3, "a triangle crossing the rectangle keeps geometry");
+    double area = 0;
+    bool inside = true, uvMatches = true;
+    for (std::size_t i = 0; i < clipped.size(); ++i) {
+        const auto &p = clipped[i];
+        const auto &q = clipped[(i + 1) % clipped.size()];
+        area += static_cast<double>(p.x) * q.y - static_cast<double>(q.x) * p.y;
+        inside = inside && p.x >= -1e-4f && p.x <= 50 + 1e-4f && p.y >= -1e-4f && p.y <= 50 + 1e-4f;
+        uvMatches =
+            uvMatches && std::abs(p.u - p.x / 100) < 1e-4f && std::abs(p.v - p.y / 100) < 1e-4f;
+    }
+    require(inside, "clipped vertices stay inside the rectangle");
+    require(std::abs(std::abs(area) / 2 - 2500) < 1e-2, "the clipped square keeps its area");
+    require(uvMatches, "UVs interpolate along the clipped edges");
+    require(clipPolygonToRect({a, b, c}, Rect{200, 200, 50, 50}).empty(),
+            "a triangle outside the rectangle is removed");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -955,6 +1088,10 @@ int main(int argc, char **argv) {
         std::cerr << "layout ok\n";
         hitAndFocusTests();
         std::cerr << "hit ok\n";
+        renderTransformTests();
+        clippingTests();
+        std::cerr << "clipping ok\n";
+        std::cerr << "render transform ok\n";
         runtimeTests();
         std::cerr << "runtime ok\n";
         if (!assets.empty()) {

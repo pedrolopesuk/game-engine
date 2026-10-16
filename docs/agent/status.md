@@ -1,5 +1,16 @@
 # Current implementation status
 
+## UI Designer v2, part 1: render transform and clip to bounds (ADR 0063, 2026-10-16)
+
+- Per-widget render transform (translation, scale, shear, angle, pivot) applied after layout;
+  hit testing follows the transformed shape; children inherit it. Runtime canvas only.
+- Clip To Bounds: triangle clipping in the geometry canvas and hit-test clipping. No renderer change.
+- `.fpsui` version 3 with identity migrations from v1 and v2. Tests in `tests/unit/ui-tests.cpp`.
+- Gates: Debug 56/56, Release 56/56, format check and `git diff --check` pass. Release
+  `--gpu-tests` not run. Status: Proposed - needs human review.
+- Not started: Scroll Box, grids, Wrap Box, editable text, rich text, switcher, throbber, named
+  slot, styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
+
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 
 - Generic `PostProcessVolumeComponent` supports Box/Unbound, enabled, priority, blend radius/weight,

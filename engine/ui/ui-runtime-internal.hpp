@@ -25,6 +25,11 @@ struct UiManager::Instance {
     std::uint64_t stamp = 0;
 };
 
+// Clips a polygon (a triangle in the geometry canvas) to an axis-aligned rectangle in pixels,
+// interpolating every vertex attribute (UVs, colour, alpha). Sutherland-Hodgman; the result is
+// empty when nothing is left.
+std::vector<UiVertex> clipPolygonToRect(const std::vector<UiVertex> &polygon, const Rect &rect);
+
 // Height of one Combo Box popup row and the popup rectangle (layout units) under `node`,
 // flipped above the combo when it would leave `viewport`.
 float comboItemHeight(const WidgetProps &props);

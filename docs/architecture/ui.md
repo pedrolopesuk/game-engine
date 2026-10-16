@@ -7,7 +7,7 @@ C++ only hosts them.
 | Piece | Where |
 |---|---|
 | Asset format, tree edits | `engine/ui/ui-asset.*` |
-| Layout, hit test, focus navigation | `engine/ui/ui-layout.*` |
+| Layout, render transform, hit test, focus navigation | `engine/ui/ui-layout.*` |
 | Instances, viewport stack, input, events, bindings | `engine/ui/ui-runtime.*` |
 | Drawing (`UiCanvas`, vertex geometry) | `engine/ui/ui-draw.cpp` |
 | TrueType font + atlas | `engine/ui/ui-font.*` (stb_truetype) |
@@ -28,6 +28,15 @@ enabled flag and a render opacity, plus **slot** fields that depend on its paren
 
 Layout is computed in layout units; the DPI scale is `min(width/designWidth, height/designHeight)`
 (`design-size` in the asset, 1920x1080 by default), so a menu built for 1080p fits 720p and 4K.
+
+## Render transform and clipping (ADR 0063)
+
+Every widget has a **render transform**: translation (layout units), scale, shear, angle and a
+pivot (0..1 of its rectangle). It is applied after layout, so it never changes slots or sizes; hit
+testing uses the transformed shape and children inherit their parent's transform. Enable **Clip To
+Bounds** on a widget to clip its children to its rectangle for drawing (polygon clipping in the
+geometry canvas, so no renderer change) and for hit testing. Rotated clip regions use the bounding
+box of the rotated rectangle.
 
 ## Build a menu, step by step (the Unreal workflow)
 
@@ -104,5 +113,6 @@ SIL OFL 1.1, `Inter-OFL.txt`); `project.fpssettings` `default-font` selects the 
 
 ## Limits
 
-No scroll box, grid, text input, clipping or animation yet; Open Level restarts only the sandbox
-level; see ADR 0055.
+No scroll box, grid, text input or animation yet; the UI Designer's preview ignores render
+transforms and clipping (its canvas does not implement `setTransform`/`setClip`); Open Level
+restarts only the sandbox level; see ADR 0055 and ADR 0063.

@@ -22,7 +22,7 @@ using scene::Color;
 using scene::FieldMeta;
 using scene::Float2;
 
-inline constexpr std::uint32_t uiFormatVersion = 1;
+inline constexpr std::uint32_t uiFormatVersion = 3;
 inline constexpr const char *uiSignature = "fps-ui";
 inline constexpr const char *uiExtension = ".fpsui";
 inline constexpr std::size_t maxWidgets = 1024;
@@ -96,6 +96,14 @@ struct WidgetProps {
     Visibility visibility = Visibility::Visible;
     bool enabled = true;
     float renderOpacity = 1;
+    bool clipToBounds = false; // children (and this widget's own drawing) clip to its rectangle
+    // Render transform (ADR 0063): applied after layout, around the pivot (0..1 of the widget's
+    // rectangle). Does not change layout or the slot; hit testing follows the transformed shape.
+    Float2 renderTranslation{0, 0}; // layout units
+    Float2 renderScale{1, 1};
+    Float2 renderShear{0, 0}; // x' = x + shear.x * y, y' = y + shear.y * x
+    float renderAngle = 0;    // degrees, clockwise on screen
+    Float2 renderPivot{.5f, .5f};
 
     // ---- Slot: how a widget sits in its parent ----
     // Canvas Panel slot: anchors (minX, minY, maxX, maxY, 0..1 of the parent), offsets (left,
@@ -164,6 +172,33 @@ struct WidgetProps {
         v.field("enabled", enabled, {.label = "Is Enabled", .category = "Behavior"});
         v.field("opacity", renderOpacity,
                 {.label = "Render Opacity", .minimum = 0, .maximum = 1, .category = "Behavior"});
+        v.field("clip-to-bounds", clipToBounds,
+                {.label = "Clip To Bounds",
+                 .tooltip = "Clip children to this widget's rectangle (drawing and hit testing).",
+                 .category = "Behavior"});
+        v.field("render-translation", renderTranslation,
+                {.label = "Translation",
+                 .tooltip = "Offset in layout units; does not change layout.",
+                 .minimum = -16384,
+                 .maximum = 16384,
+                 .category = "Render Transform"});
+        v.field(
+            "render-scale", renderScale,
+            {.label = "Scale", .minimum = -100, .maximum = 100, .category = "Render Transform"});
+        v.field("render-shear", renderShear,
+                {.label = "Shear", .minimum = -16, .maximum = 16, .category = "Render Transform"});
+        v.field("render-angle", renderAngle,
+                {.label = "Angle",
+                 .tooltip = "Degrees, clockwise on screen.",
+                 .minimum = -36000,
+                 .maximum = 36000,
+                 .category = "Render Transform"});
+        v.field("render-pivot", renderPivot,
+                {.label = "Pivot",
+                 .tooltip = "Fraction of the widget's rectangle; the transform centres on it.",
+                 .minimum = 0,
+                 .maximum = 1,
+                 .category = "Render Transform"});
     }
 
     // The slot fields that apply to a child of `parent`; nullopt visits every slot field (file IO).

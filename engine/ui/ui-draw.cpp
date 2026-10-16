@@ -29,9 +29,18 @@ struct GeometryCanvas final : UiCanvas {
     UiDrawList &list;
     UiFont &font;
     UvRect white;
+    RenderTransform transform;
+    std::optional<Rect> clip;
 
     GeometryCanvas(UiDrawList &target, UiFont &atlasFont, const UvRect &whiteUv)
         : list(target), font(atlasFont), white(whiteUv) {}
+
+    void setTransform(const RenderTransform &pixels) override {
+        transform = pixels;
+    }
+    void setClip(const std::optional<Rect> &pixels) override {
+        clip = pixels;
+    }
 
     UiVertex vertex(float x, float y, const UvRect &uv, float u, float v, const Rgba &c,
                     float alpha) const {
@@ -39,12 +48,26 @@ struct GeometryCanvas final : UiCanvas {
                 c.b, c.a * alpha};
     }
 
-    std::uint32_t push(const UiVertex &v) {
+    std::uint32_t push(UiVertex v) {
+        const Vec2 moved = transform.isIdentity() ? Vec2{v.x, v.y} : transform.apply({v.x, v.y});
+        v.x = moved.x;
+        v.y = moved.y;
         list.vertices.push_back(v);
         return static_cast<std::uint32_t>(list.vertices.size() - 1);
     }
     void triangle(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-        list.indices.insert(list.indices.end(), {a, b, c});
+        if (!clip) {
+            list.indices.insert(list.indices.end(), {a, b, c});
+            return;
+        }
+        const auto clipped =
+            clipPolygonToRect({list.vertices[a], list.vertices[b], list.vertices[c]}, *clip);
+        if (clipped.size() < 3)
+            return;
+        const auto base = static_cast<std::uint32_t>(list.vertices.size());
+        list.vertices.insert(list.vertices.end(), clipped.begin(), clipped.end());
+        for (std::uint32_t i = 1; i + 1 < clipped.size(); ++i)
+            list.indices.insert(list.indices.end(), {base, base + i, base + i + 1});
     }
 
     std::uint32_t flat(float x, float y, const Rgba &color, float alpha = 1) {
@@ -213,7 +236,48 @@ struct Frame {
     bool hoverHere = false;
     int hover = -1, pressed = -1, focus = -1;
     bool focusVisible = false;
+    std::optional<Rect> clip; // pixels: the intersection of the clipping ancestors' rectangles
 };
+
+// Intersection of `clip` (nullopt = unclipped) with `bounds`.
+std::optional<Rect> intersectClip(const std::optional<Rect> &clip, const Rect &bounds) {
+    if (!clip)
+        return bounds;
+    const float left = std::max(clip->x, bounds.x), top = std::max(clip->y, bounds.y);
+    const float right = std::min(clip->right(), bounds.right());
+    const float bottom = std::min(clip->bottom(), bounds.bottom());
+    return Rect{left, top, std::max(0.0f, right - left), std::max(0.0f, bottom - top)};
+}
+
+std::vector<UiVertex> clipAgainstEdge(const std::vector<UiVertex> &in, bool vertical, float edge,
+                                      bool keepGreater) {
+    const auto coord = [vertical](const UiVertex &v) { return vertical ? v.y : v.x; };
+    const auto inside = [&](const UiVertex &v) {
+        return keepGreater ? coord(v) >= edge : coord(v) <= edge;
+    };
+    std::vector<UiVertex> out;
+    if (in.empty())
+        return out;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        const UiVertex &current = in[i];
+        const UiVertex &previous = in[(i + in.size() - 1) % in.size()];
+        const bool currentInside = inside(current), previousInside = inside(previous);
+        if (currentInside != previousInside) {
+            const float t = (edge - coord(previous)) / (coord(current) - coord(previous));
+            out.push_back({previous.x + (current.x - previous.x) * t,
+                           previous.y + (current.y - previous.y) * t,
+                           previous.u + (current.u - previous.u) * t,
+                           previous.v + (current.v - previous.v) * t,
+                           previous.r + (current.r - previous.r) * t,
+                           previous.g + (current.g - previous.g) * t,
+                           previous.b + (current.b - previous.b) * t,
+                           previous.a + (current.a - previous.a) * t});
+        }
+        if (currentInside)
+            out.push_back(current);
+    }
+    return out;
+}
 
 Rect scaled(const Rect &r, float s) {
     return {r.x * s, r.y * s, r.w * s, r.h * s};
@@ -260,6 +324,12 @@ void drawNode(Frame &f, int index, float opacity) {
     const float s = f.instance.scale;
     const Rect r = scaled(node.rect, s);
     auto &painter = f.painter;
+    // The node's world transform (its own and its ancestors') in pixels: the translation is in
+    // layout units, so it scales with the DPI factor; the linear part does not.
+    const RenderTransform pixels{node.world.a, node.world.b,     node.world.c,
+                                 node.world.d, node.world.e * s, node.world.f * s};
+    painter.setTransform(pixels);
+    painter.setClip(f.clip);
     const bool isHover = f.hoverHere && f.hover == index;
     const bool isPressed = f.pressed == index;
     const bool isFocus = f.focusVisible && f.focus == index;
@@ -371,10 +441,34 @@ void drawNode(Frame &f, int index, float opacity) {
     default:
         break;
     }
+    // Children clip to this widget's rectangle when it asks for it. The axis-aligned bounds of
+    // the transformed rectangle are used: exact for unrotated widgets.
+    const auto savedClip = f.clip;
+    if (p.clipToBounds) {
+        const Vec2 corners[] = {pixels.apply({r.x, r.y}), pixels.apply({r.right(), r.y}),
+                                pixels.apply({r.right(), r.bottom()}),
+                                pixels.apply({r.x, r.bottom()})};
+        float left = corners[0].x, top = corners[0].y, right = left, bottom = top;
+        for (const Vec2 &c : corners) {
+            left = std::min(left, c.x);
+            right = std::max(right, c.x);
+            top = std::min(top, c.y);
+            bottom = std::max(bottom, c.y);
+        }
+        f.clip = intersectClip(f.clip, {left, top, right - left, bottom - top});
+    }
     drawChildren(f, index, opacity);
+    f.clip = savedClip;
 }
 
 } // namespace
+
+std::vector<UiVertex> clipPolygonToRect(const std::vector<UiVertex> &polygon, const Rect &rect) {
+    auto result = clipAgainstEdge(polygon, false, rect.x, true);
+    result = clipAgainstEdge(result, false, rect.right(), false);
+    result = clipAgainstEdge(result, true, rect.y, true);
+    return clipAgainstEdge(result, true, rect.bottom(), false);
+}
 
 void UiManager::draw(UiDrawList &list) {
     auto &font = *fontPtr;

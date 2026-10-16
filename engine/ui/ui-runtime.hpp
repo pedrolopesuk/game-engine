@@ -76,6 +76,15 @@ class UiCanvas {
     virtual void text(const std::string &text, int pixelSize, float x, float y,
                       const Color &color) = 0;
     virtual void image(const std::string &texture, const Rect &rect, const Color &tint) = 0;
+    // Transform (pixels) applied to everything drawn until the next call. The default ignores
+    // it; the runtime geometry canvas applies it, the designer preview does not yet.
+    virtual void setTransform(const RenderTransform &pixels) {
+        (void)pixels;
+    }
+    // Clip rectangle (pixels) for everything drawn until the next call; nullopt = no clip.
+    virtual void setClip(const std::optional<Rect> &pixels) {
+        (void)pixels;
+    }
 };
 
 // A widget event as it reached the graph (kept for diagnostics and tests).
