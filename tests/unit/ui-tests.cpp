@@ -8,6 +8,7 @@
 #include "engine/ui/ui-rich-text.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
 #include "engine/ui/ui-script.hpp"
+#include "engine/ui/ui-style.hpp"
 #include "engine/ui/ui-text-edit.hpp"
 #include "tests/unit/no-crt-dialogs.hpp"
 
@@ -1232,6 +1233,75 @@ void richTextTests() {
             "rich text markup round-trips through .fpsui");
 }
 
+void styleTests() {
+    const auto style = parseUiStyle("fps-ui-style 1\n"
+                                    "name \"Primary\"  # comment after a value\n"
+                                    "font-size 16\n"
+                                    "padding 14 8 14 8\n"
+                                    "corner-radius 6\n"
+                                    "border-width 1\n"
+                                    "state normal background #2a3140 foreground #ebf0f7\n"
+                                    "state hovered background #ff0000\n"
+                                    "state pressed image \"textures/press.png\"\n"
+                                    "state disabled foreground #6b7280ff\n");
+    require(style.name == "Primary" && style.fontSize && near(*style.fontSize, 16) &&
+                style.padding && near((*style.padding)[0], 14) && near((*style.padding)[3], 8) &&
+                style.cornerRadius && near(*style.cornerRadius, 6) && style.borderWidth,
+            "style base fields parse");
+    require(style.states[1].background && near((*style.states[1].background)[0], 1),
+            "a hex colour with a leading # is not a comment");
+    require(style.states[2].image == "textures/press.png" && style.stateWritten[2] &&
+                style.stateWritten[1],
+            "state image parses and written states are tracked");
+
+    const auto again = parseUiStyle(writeUiStyle(style));
+    require(writeUiStyle(again) == writeUiStyle(style) && again.name == "Primary" &&
+                again.states[2].image == "textures/press.png",
+            "a style round-trips through its canonical text");
+
+    // Resolution: a state reads its own field, then the states before it, then the base field.
+    ResolvedStyle fallback;
+    fallback.foreground = {.5f, .5f, .5f, 1};
+    fallback.borderWidth = 9;
+    const auto normal = resolveUiStyle(style, StyleState::Normal, fallback);
+    require(near(normal.background[0], 42.0f / 255.0f) && near(normal.padding[0], 14) &&
+                near(normal.fontSize, 16) && near(normal.borderWidth, 1),
+            "normal resolves its own fields and the base fields");
+    const auto pressed = resolveUiStyle(style, StyleState::Pressed, fallback);
+    require(near(pressed.background[0], 1) && pressed.image == "textures/press.png",
+            "pressed falls back to hovered for background and to its own image");
+    require(near(pressed.foreground[0], 235.0f / 255.0f),
+            "pressed falls back to normal for a field only normal sets");
+    const auto disabled = resolveUiStyle(style, StyleState::Disabled, fallback);
+    require(near(disabled.foreground[0], 107.0f / 255.0f) &&
+                near(disabled.background[0], 42.0f / 255.0f),
+            "disabled reads its own foreground and falls back to normal for background");
+    UiStyle empty;
+    const auto unset = resolveUiStyle(empty, StyleState::Hovered, fallback);
+    require(near(unset.foreground[0], .5f) && near(unset.borderWidth, 9) && unset.image.empty(),
+            "unset fields keep the caller's fallback");
+
+    const auto rejects = [](const std::string &text) {
+        try {
+            parseUiStyle(text);
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    require(rejects("fps-ui-style 2\n"), "unknown style version is rejected");
+    require(rejects("font-size 16\n"), "a style without the header is rejected");
+    require(rejects("fps-ui-style 1\nstate glowing background #fff\n"),
+            "unknown states are rejected");
+    require(rejects("fps-ui-style 1\nstate hovered background #12\n"), "bad colours are rejected");
+    require(rejects("fps-ui-style 1\nfont-size 9999\n"), "out-of-range numbers are rejected");
+    require(rejects("fps-ui-style 1\nstate normal image \"/abs/x.png\"\n"),
+            "absolute image paths are rejected");
+    require(rejects("fps-ui-style 1\nstate normal image \"../x.png\"\n"),
+            "image paths leaving the project are rejected");
+    require(rejects("fps-ui-style 1\ncolour #fff\n"), "unknown keys are rejected");
+}
+
 void fontFamilyTests(const std::filesystem::path &assets) {
     const auto family = parseFontFamily("# comment\nfps-font 1\nregular \"A.ttf\"\n"
                                         "bold \"B.ttf\"  # trailing\nbold-italic \"C.ttf\"\n");
@@ -1260,6 +1330,11 @@ void fontFamilyTests(const std::filesystem::path &assets) {
                 shipped->face(false, false).measure("Hello", 20),
             "the bold face measures wider than regular");
     require(&shipped->face(false, false) == shipped.get(), "regular runs use the regular face");
+    // Layout measures a bold run in the bold face, so the block is wider than the plain text.
+    const float plainWidth = measureRichTextBlock(*shipped, "Hello world", 20, 0, 1).x;
+    const float boldWidth = measureRichTextBlock(*shipped, "<b>Hello world</b>", 20, 0, 1).x;
+    require(near(plainWidth, shipped->measure("Hello world", 20), .5f) && boldWidth > plainWidth,
+            "rich text layout measures bold runs in the bold face");
 
     // A family whose bold file is missing draws bold runs with the regular face and says why.
     const auto dir = std::filesystem::temp_directory_path() / "fps-font-family-test";
@@ -1521,6 +1596,7 @@ int main(int argc, char **argv) {
         textEditTests();
         editableTextRuntimeTests();
         richTextTests();
+        styleTests();
         std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";

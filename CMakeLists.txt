@@ -249,7 +249,7 @@ set_target_properties(fps_stb_truetype PROPERTIES CXX_EXTENSIONS OFF)
 
 add_library(fps_ui STATIC engine/ui/ui-asset.cpp engine/ui/ui-font.cpp engine/ui/ui-layout.cpp
     engine/ui/ui-runtime.cpp engine/ui/ui-draw.cpp engine/ui/ui-script.cpp
-    engine/ui/ui-text-edit.cpp engine/ui/ui-rich-text.cpp)
+    engine/ui/ui-text-edit.cpp engine/ui/ui-rich-text.cpp engine/ui/ui-style.cpp)
 target_include_directories(fps_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_ui PUBLIC cxx_std_20)
 target_link_libraries(fps_ui PUBLIC fps_scene fps_script fps_video_settings PRIVATE fps_stb_truetype)

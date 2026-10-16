@@ -137,9 +137,23 @@ render transform (item 8). The other items are not started (see Limits).
   wider than regular, a missing bold file falls back and reports.
 - Gates: Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format and diff check pass.
 
-## Item 3 (styles): not started
-- `.fpsuistyle` (state styles, project default style) and the designer editing of families and
-  styles: not started.
+## Part 8: Rich Text layout and `.fpsuistyle` format (item 3, second half, partial)
+
+- Rich Text layout measures each run in its own face: `measureRichTextBlock` (shared with draw)
+  wraps the plain text in the regular face and measures each segment in its bold/italic face.
+  `LayoutServices::measureRichText` is set by the runtime, so the designer preview gets it too.
+- `.fpsuistyle` (`fps-ui-style 1`, `engine/ui/ui-style.*`): base fields `font-size`, `padding`,
+  `corner-radius`, `border-width` and `name`; `state normal|hovered|pressed|disabled` with
+  `background`, `foreground`, `border` (hex colours) and `image` (project-relative). `parseUiStyle`
+  rejects unknown versions, keys, states and values with a line number; `writeUiStyle` is canonical.
+- Resolution: a state reads its own field, then earlier states in its chain (pressed -> hovered ->
+  normal, disabled -> normal), then the style's base field, then the caller's fallback.
+- Tests: `styleTests` (parse, round trip, state and base fallback, caller fallback, rejects) and
+  `fontFamilyTests` (rich text layout measures bold wider than regular).
+- Not in this part: a widget `style` reference and runtime drawing with a style, the project default
+  style (`project.fpssettings`), the designer editing of families and styles, and the file-format
+  migration hooks (version 1 is the first). These remain open for item 3.
+- Gates: Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format and diff check pass.
 
 ## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber
 

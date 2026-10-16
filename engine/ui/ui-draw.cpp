@@ -316,23 +316,33 @@ void drawText(UiCanvas &canvas, UiFont &font, const std::string &text, const Wid
 // Rich Text: the plain text is wrapped and aligned like drawText; each line is drawn in segments
 // so a run's colour applies to its own characters. Bold and italic are parsed but not drawn yet
 // (no bold/italic faces until the font family assets of item 3). Invalid markup draws as raw text.
-void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
-                  const WidgetProps &props, const Rect &rect, float scale, const Color &color,
-                  float opacity, Justify justify, bool wrap, float wrapWidth) {
+// Rich Text lines: the plain text is wrapped in the regular face (like drawText), then each line
+// is cut into segments by run; a segment is measured and drawn in its own face (bold/italic).
+struct RichSegment {
+    std::string text;
+    UiFont *face = nullptr;
+    float width = 0;
+    const RichTextRun *run = nullptr;
+};
+struct RichLine {
+    std::vector<RichSegment> segments;
+    float width = 0;
+};
+
+// Parsed runs; invalid markup becomes one plain run so it is shown raw, as drawText would.
+std::vector<RichTextRun> richRunsFor(const std::string &markup) {
     const auto parsed = parseRichText(markup);
-    if (!parsed.ok()) {
-        drawText(canvas, font, markup, props, rect, scale, color, justify, wrap, wrapWidth);
-        return;
-    }
-    const std::string plain = richTextPlain(parsed.runs);
-    if (plain.empty())
-        return;
-    const int px = UiFont::clampPixelSize(props.fontSize * scale);
-    const float limit = wrap ? (wrapWidth > 0 ? wrapWidth * scale : rect.w) : 0;
+    if (parsed.ok())
+        return parsed.runs;
+    RichTextRun raw;
+    raw.text = markup;
+    return {raw};
+}
+
+std::vector<RichLine> richLines(UiFont &font, const std::vector<RichTextRun> &runs,
+                                const std::string &plain, int px, float limit) {
+    std::vector<RichLine> result;
     const auto lines = font.wrap(plain, px, limit);
-    const float lineHeight = font.lineHeight(px);
-    const float total = lineHeight * static_cast<float>(lines.size());
-    float y = std::round(rect.y + (rect.h - total) * .5f);
     std::size_t cursor = 0;
     for (const auto &line : lines) {
         std::size_t begin = plain.find(line, cursor);
@@ -340,35 +350,74 @@ void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
             begin = cursor;
         const std::size_t end = begin + line.size();
         cursor = end;
-        struct Segment {
-            std::string text;
-            Color color;
-            UiFont *face;
-            float width;
-        };
-        std::vector<Segment> segments;
-        float width = 0;
+        RichLine out;
         std::size_t runStart = 0;
-        for (const auto &run : parsed.runs) {
+        for (const auto &run : runs) {
             const std::size_t runEnd = runStart + run.text.size();
             const std::size_t from = std::max(begin, runStart), to = std::min(end, runEnd);
             if (from < to) {
-                std::string text = plain.substr(from, to - from);
-                UiFont &face = font.face(run.bold, run.italic);
-                const float segmentWidth = face.measure(text, px);
-                segments.push_back({std::move(text), run.color ? tint(*run.color, opacity) : color,
-                                    &face, segmentWidth});
-                width += segmentWidth;
+                RichSegment segment;
+                segment.text = plain.substr(from, to - from);
+                segment.face = &font.face(run.bold, run.italic);
+                segment.width = segment.face->measure(segment.text, px);
+                segment.run = &run;
+                out.width += segment.width;
+                out.segments.push_back(std::move(segment));
             }
             runStart = runEnd;
         }
+        result.push_back(std::move(out));
+    }
+    return result;
+}
+
+std::string richPlain(const std::vector<RichTextRun> &runs) {
+    std::string plain;
+    for (const auto &run : runs)
+        plain += run.text;
+    return plain;
+}
+
+} // namespace
+
+Vec2 measureRichTextBlock(UiFont &font, const std::string &markup, float fontSize, float wrapWidth,
+                          float scale) {
+    const auto runs = richRunsFor(markup);
+    const int px = UiFont::clampPixelSize(fontSize * scale);
+    const auto lines = richLines(font, runs, richPlain(runs), px, wrapWidth * scale);
+    float width = 0;
+    for (const auto &line : lines)
+        width = std::max(width, line.width);
+    return {width / scale, font.lineHeight(px) * static_cast<float>(lines.size()) / scale};
+}
+
+namespace {
+
+// Rich Text: lines are wrapped and aligned like drawText; each run is drawn in its own colour and
+// face (bold/italic). Invalid markup draws as raw text.
+void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
+                  const WidgetProps &props, const Rect &rect, float scale, const Color &color,
+                  float opacity, Justify justify, bool wrap, float wrapWidth) {
+    const auto runs = richRunsFor(markup);
+    const std::string plain = richPlain(runs);
+    if (plain.empty())
+        return;
+    const int px = UiFont::clampPixelSize(props.fontSize * scale);
+    const float limit = wrap ? (wrapWidth > 0 ? wrapWidth * scale : rect.w) : 0;
+    const auto lines = richLines(font, runs, plain, px, limit);
+    const float lineHeight = font.lineHeight(px);
+    const float total = lineHeight * static_cast<float>(lines.size());
+    float y = std::round(rect.y + (rect.h - total) * .5f);
+    for (const auto &line : lines) {
         float x = rect.x;
         if (justify == Justify::Center)
-            x = rect.x + (rect.w - width) * .5f;
+            x = rect.x + (rect.w - line.width) * .5f;
         else if (justify == Justify::Right)
-            x = rect.right() - width;
-        for (const auto &segment : segments) {
-            canvas.textFace(segment.text, px, std::round(x), y, segment.color, *segment.face);
+            x = rect.right() - line.width;
+        for (const auto &segment : line.segments) {
+            const Color segmentColor =
+                segment.run->color ? tint(*segment.run->color, opacity) : color;
+            canvas.textFace(segment.text, px, std::round(x), y, segmentColor, *segment.face);
             x += segment.width;
         }
         y += lineHeight;

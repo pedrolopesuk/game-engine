@@ -16,6 +16,8 @@
 
 namespace fps::ui {
 
+class UiFont;
+
 struct Vec2 {
     float x = 0;
     float y = 0;
@@ -66,9 +68,16 @@ RenderTransform renderTransformFor(const WidgetProps &props, const Rect &rect) n
 // smaller of the two axis ratios (so nothing leaves the screen), clamped to 0.25..4.
 float dpiScaleFor(float width, float height, Float2 designSize) noexcept;
 
+// Size of Rich Text `markup` in layout units (ADR 0063): lines wrapped in the regular face, each
+// run measured in its own face. Invalid markup measures as its raw text.
+Vec2 measureRichTextBlock(UiFont &font, const std::string &markup, float fontSize, float wrapWidth,
+                          float scale);
+
 struct LayoutServices {
     // Size of `text` in layout units at `fontSize`, wrapped at `wrapWidth` when it is > 0.
     std::function<Vec2(std::string_view text, float fontSize, float wrapWidth)> measureText;
+    // Rich Text markup: each run measured in its own face (bold/italic). Unset = plain measureText.
+    std::function<Vec2(const std::string &markup, float fontSize, float wrapWidth)> measureRichText;
     // Natural size of a project image in layout units, {0, 0} when unknown.
     std::function<Vec2(const std::string &texture)> imageSize;
 };

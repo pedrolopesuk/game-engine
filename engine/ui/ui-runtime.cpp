@@ -974,6 +974,10 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
             return Vec2{width / scale,
                         font.lineHeight(px) * static_cast<float>(lines.size()) / scale};
         };
+        services.measureRichText = [&font, scale](const std::string &markup, float fontSize,
+                                                  float wrapWidth) {
+            return measureRichTextBlock(font, markup, fontSize, wrapWidth, scale);
+        };
         services.imageSize = [this](const std::string &path) -> Vec2 {
             if (path.empty() || !imageLoader)
                 return {};

@@ -65,6 +65,14 @@ and are written as v3 on the next save. `project.fpssettings` (still version 1, 
 (`lit <type> "<value>"`, `var "<name>"`, `event <index>`) and a result variable name (v1 files get
 `0 ""` appended on load).
 
+### UI style `.fpsuistyle` (ADR 0063, part 8)
+
+`fps-ui-style 1`, then optional `name "<text>"`, `font-size <1..256>`, `padding l t r b` (0..1024),
+`corner-radius <0..256>`, `border-width <0..64>`, and `state normal|hovered|pressed|disabled` with
+any of `background`, `foreground`, `border` (`#RGB`, `#RRGGBB`, `#RRGGBBAA`) and `image "<path>"`
+(project-relative, no `..`). `#` starts a comment only when followed by a space. Widgets do not
+reference a style yet (ADR 0063, part 8 limits).
+
 ### Font family `.fpsfont` (ADR 0063, part 7)
 
 `fps-font 1`, then `regular "<file>"` (required) and optional `bold`, `italic`, `bold-italic`. Paths

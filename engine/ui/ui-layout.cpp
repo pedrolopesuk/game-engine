@@ -89,9 +89,8 @@ struct Measurer {
         if (!services.measureText || node.displayText.empty())
             return {0, services.measureText ? services.measureText(" ", node.props.fontSize, 0).y
                                             : node.props.fontSize};
-        if (node.props.type == WidgetType::RichText)
-            return services.measureText(richTextVisible(node.displayText), node.props.fontSize,
-                                        wrapWidth);
+        if (node.props.type == WidgetType::RichText && services.measureRichText)
+            return services.measureRichText(node.displayText, node.props.fontSize, wrapWidth);
         return services.measureText(node.displayText, node.props.fontSize, wrapWidth);
     }
 
