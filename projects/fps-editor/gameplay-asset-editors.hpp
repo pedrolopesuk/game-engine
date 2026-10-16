@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -682,6 +683,79 @@ struct GameplayAssetEditor {
     }
 };
 
+// Team list for Game Modes (ADR 0065): one collapsible block per team with name, colour, max
+// players and friendly fire, plus Up and Remove, and Add up to the engine limit. A team's position
+// is its id, shared with PlayerStart spawn tags.
+inline bool drawTeams(scene::GameModeAsset &mode, float labelWidth) {
+    bool changed = false;
+    std::optional<std::size_t> remove, moveUp;
+    for (std::size_t index = 0; index < mode.teams.size(); ++index) {
+        auto &team = mode.teams[index];
+        ImGui::PushID(static_cast<int>(index));
+        const auto title = "Team " + std::to_string(index + 1) + " (" + team.name + ")";
+        const bool expanded = ImGui::CollapsingHeader(
+            title.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 150);
+        if (ImGui::SmallButton("Up") && index > 0)
+            moveUp = index;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Remove"))
+            remove = index;
+        if (expanded) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Name");
+            ImGui::SameLine(labelWidth);
+            char name[33]{};
+            std::snprintf(name, sizeof(name), "%s", team.name.c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::InputText("##team-name", name, sizeof(name))) {
+                team.name = name;
+                changed = true;
+            }
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Colour");
+            ImGui::SameLine(labelWidth);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            changed |= ImGui::ColorEdit4("##team-colour", team.colour.data());
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Max Players");
+            ImGui::SameLine(labelWidth);
+            int maxPlayers = team.maxPlayers;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::InputInt("##team-max", &maxPlayers)) {
+                team.maxPlayers = std::clamp(maxPlayers, 0, fps::scene::maximumTeamPlayers);
+                changed = true;
+            }
+            ImGui::SetItemTooltip("0 = unlimited");
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Friendly Fire");
+            ImGui::SameLine(labelWidth);
+            changed |= ImGui::Checkbox("##team-friendly", &team.friendlyFire);
+            ImGui::SetItemTooltip("Team members may damage each other when on.");
+        }
+        ImGui::PopID();
+    }
+    if (remove) {
+        mode.teams.erase(mode.teams.begin() + static_cast<std::ptrdiff_t>(*remove));
+        changed = true;
+    }
+    if (moveUp) {
+        std::swap(mode.teams[*moveUp], mode.teams[*moveUp - 1]);
+        changed = true;
+    }
+    ImGui::Dummy({0, 4});
+    ImGui::BeginDisabled(mode.teams.size() >= scene::maximumGameTeams);
+    if (ImGui::Button("Add Team", {120, 0})) {
+        scene::GameTeamAsset team;
+        team.name = "Team " + std::to_string(mode.teams.size() + 1);
+        mode.teams.push_back(team);
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Teams are saved in this order. A team's position is its id.");
+    return changed;
+}
+
 // Emitter list for effects: collapsible blocks with duplicate/remove/reorder and an Add button.
 inline bool drawEmitters(scene::EffectAsset &effect, float labelWidth) {
     bool changed = false;
@@ -801,6 +875,10 @@ inline bool drawGameplayAssetEditor(GameplayAssetEditor &editor, std::string &st
             if constexpr (std::is_same_v<std::decay_t<decltype(asset)>, scene::EffectAsset>) {
                 ImGui::Dummy({0, 6});
                 (void)drawEmitters(asset, labelWidth);
+            }
+            if constexpr (std::is_same_v<std::decay_t<decltype(asset)>, scene::GameModeAsset>) {
+                ImGui::Dummy({0, 6});
+                (void)drawTeams(asset, labelWidth);
             }
             if constexpr (std::is_same_v<std::decay_t<decltype(asset)>,
                                          scene::WeaponPresentationAsset>) {

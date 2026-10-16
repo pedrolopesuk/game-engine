@@ -104,8 +104,113 @@ GameMode::GameMode(scene::GameModeAsset asset) : definition(std::move(asset)) {
         throw std::invalid_argument("invalid game mode: " + errors.front());
 }
 
+void GameMode::initializeState(GameState &state) const {
+    state.teamScores.assign(definition.teams.size(), 0);
+    state.teamRoundWins.assign(definition.teams.size(), 0);
+    state.waveRemaining.assign(std::max<std::size_t>(1, definition.teams.size()), 0);
+}
+
+std::optional<std::uint64_t> selectPlayerStart(const scene::Scene &world, int team) {
+    std::optional<std::uint64_t> fitting;
+    std::optional<std::uint64_t> any;
+    for (const auto &entity : world.entities()) {
+        if (!entity.playerStart)
+            continue;
+        if (!any || entity.id < *any)
+            any = entity.id;
+        const bool fits =
+            team < 0 || entity.playerStartTeam == -1 || entity.playerStartTeam == team;
+        if (fits && (!fitting || entity.id < *fitting))
+            fitting = entity.id;
+    }
+    return fitting ? fitting : any;
+}
+
+std::optional<int> GameMode::addPlayer(GameState &state, std::uint64_t playerId) const {
+    if (playerId == 0)
+        throw std::invalid_argument("player identity must be nonzero");
+    if (const auto existing =
+            std::find_if(state.players.begin(), state.players.end(),
+                         [&](const PlayerState &player) { return player.playerId == playerId; });
+        existing != state.players.end())
+        return existing->team;
+    if (definition.teams.empty()) {
+        state.players.push_back({playerId, 0, 0, 0, 0, 0});
+        return 0;
+    }
+    if (state.teamScores.size() != definition.teams.size())
+        throw std::logic_error("game state must be initialized before players join");
+    std::optional<int> chosen;
+    int chosenCount = 0;
+    for (std::size_t index = 0; index < definition.teams.size(); ++index) {
+        const auto &team = definition.teams[index];
+        const int count = static_cast<int>(std::count_if(
+            state.players.begin(), state.players.end(),
+            [&](const PlayerState &player) { return player.team == static_cast<int>(index); }));
+        if (team.maxPlayers != 0 && count >= team.maxPlayers)
+            continue;
+        if (!chosen || count < chosenCount) {
+            chosen = static_cast<int>(index);
+            chosenCount = count;
+        }
+    }
+    if (chosen)
+        state.players.push_back({playerId, 0, *chosen, 0, 0, 0});
+    return chosen;
+}
+
+bool GameMode::allowsDamage(int attackerTeam, int victimTeam) const noexcept {
+    if (definition.teams.empty())
+        return true;
+    const int count = static_cast<int>(definition.teams.size());
+    if (attackerTeam < 0 || victimTeam < 0 || attackerTeam >= count || victimTeam >= count)
+        return false;
+    if (attackerTeam != victimTeam)
+        return true;
+    return definition.teams[static_cast<std::size_t>(attackerTeam)].friendlyFire;
+}
+
+bool GameMode::recordKill(GameState &state, std::uint64_t killer, std::uint64_t victim,
+                          std::span<const std::uint64_t> assists) const {
+    if (victim == 0)
+        return false;
+    const auto victimTeam = addPlayer(state, victim);
+    if (!victimTeam)
+        return false;
+    const auto killerTeam = killer == 0 ? std::nullopt : addPlayer(state, killer);
+    if (killer != 0 && !killerTeam)
+        return false;
+    if (killer != 0 && killer != victim && !definition.teams.empty() &&
+        *killerTeam == *victimTeam && !allowsDamage(*killerTeam, *victimTeam))
+        return false;
+    const auto find = [&](std::uint64_t id) {
+        return std::find_if(state.players.begin(), state.players.end(),
+                            [&](const PlayerState &player) { return player.playerId == id; });
+    };
+    if (!find(victim)->alive)
+        return false;
+    find(victim)->deaths += 1;
+    find(victim)->alive = false;
+    if (killer == 0 || killer == victim)
+        return true;
+    find(killer)->kills += 1;
+    find(killer)->score += definition.killScore;
+    if (*killerTeam >= 0 && static_cast<std::size_t>(*killerTeam) < state.teamScores.size())
+        state.teamScores[static_cast<std::size_t>(*killerTeam)] += definition.killScore;
+    for (std::size_t index = 0; index < assists.size(); ++index) {
+        const auto assist = assists[index];
+        if (assist == 0 || assist == killer || assist == victim ||
+            std::find(assists.begin(), assists.begin() + static_cast<std::ptrdiff_t>(index),
+                      assist) != assists.begin() + static_cast<std::ptrdiff_t>(index))
+            continue;
+        if (addPlayer(state, assist))
+            find(assist)->assists += 1;
+    }
+    return true;
+}
+
 SpawnedPawn GameMode::spawnDefaultPawn(scene::Scene &world, resources::ResourceManager &resources,
-                                       Controller &controller) const {
+                                       Controller &controller, int team) const {
     if (controller.pawn() != 0)
         throw std::logic_error("controller must unpossess before spawning another pawn");
     if (controller.controllerClass() != definition.defaultController)
@@ -113,14 +218,8 @@ SpawnedPawn GameMode::spawnDefaultPawn(scene::Scene &world, resources::ResourceM
 
     core::Vec3 position{0, 0, 3};
     core::Vec3 rotation{};
-    const auto marker = std::min_element(world.entities().begin(), world.entities().end(),
-                                         [](const auto &left, const auto &right) {
-                                             if (left.playerStart != right.playerStart)
-                                                 return left.playerStart;
-                                             return left.id < right.id;
-                                         });
-    if (marker != world.entities().end() && marker->playerStart) {
-        const auto transform = world.worldTransform(marker->id);
+    if (const auto marker = selectPlayerStart(world, team)) {
+        const auto transform = world.worldTransform(*marker);
         position = transform.position;
         rotation = transform.rotation;
     }
@@ -165,9 +264,12 @@ bool GameMode::canRespawn(int respawnsUsed) const noexcept {
 std::optional<SpawnedPawn> GameMode::respawn(scene::Scene &world,
                                              resources::ResourceManager &resources,
                                              Controller &controller, std::uint64_t defeatedPawn,
-                                             int respawnsUsed, double secondsSinceDefeat) const {
+                                             int respawnsUsed, double secondsSinceDefeat,
+                                             int team) const {
+    const double requiredDelay =
+        definition.respawnMode == scene::RespawnMode::Wave ? 0 : definition.respawnDelay;
     if (!canRespawn(respawnsUsed) || !std::isfinite(secondsSinceDefeat) ||
-        secondsSinceDefeat < definition.respawnDelay || defeatedPawn == 0 ||
+        secondsSinceDefeat < requiredDelay || defeatedPawn == 0 ||
         controller.pawn() != defeatedPawn || !world.find(defeatedPawn))
         return std::nullopt;
     auto candidate = world;
@@ -178,7 +280,7 @@ std::optional<SpawnedPawn> GameMode::respawn(scene::Scene &world,
     Controller &temporary = definition.defaultController == scene::ControllerClass::Player
                                 ? static_cast<Controller &>(player)
                                 : static_cast<Controller &>(ai);
-    const auto spawned = spawnDefaultPawn(candidate, resources, temporary);
+    const auto spawned = spawnDefaultPawn(candidate, resources, temporary, team);
     // `spawnDefaultPawn` has already validated and resolved every authored dependency. The only
     // controller mutation below is an unconditional bind to its fresh, nonzero scene identity.
     world = std::move(candidate);

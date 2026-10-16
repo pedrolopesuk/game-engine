@@ -28,6 +28,27 @@ validating; failed Blueprint/resource resolution leaves the authored Scene and c
 PlayerStart selection is deterministic: lowest stable entity id first. Respawn obeys the authored
 enable flag, delay and maximum-respawn count (`-1` means unlimited).
 
+## Match rules (ADR 0065)
+
+- **Teams**: `.fpsgamemode` `team` records define teams by position. A PlayerState's `team` is its
+  index. Free-for-all keeps every player on team 0 and scores individually. Friendly fire is per team.
+- **MatchFlow** (`engine/gameplay/match-flow.*`) advances `GameState.phase` through WaitingToStart,
+  Warmup, InProgress, RoundEnd and MatchEnd. Kills and scores count only while InProgress. A round
+  ends by time limit or by last-team-standing; the match ends after `round-count` rounds or at the
+  score limit. Without either limit a match is free play.
+- **Events** for the game-mode graph: `OnMatchStateChanged(phase)`, `OnPlayerKilled(killer, victim)`,
+  `OnScoreChanged(player, score)`. The sandbox also publishes match globals to the HUD each frame.
+- **Respawn**: individual mode waits `respawn-delay`; wave mode respawns a team's dead players on each
+  `respawn-wave-seconds` event. Spawn protection starts on every spawn. `selectPlayerStart` picks a
+  PlayerStart tagged for the team, then an untagged one, then any marker.
+- **HUD and events**: `gameplay::MatchPresenter` builds graph events, the kill feed and the `Match.*`,
+  `Team.<n>.*` and `KillFeed.<n>` globals. Sandbox and editor Play both use it; `ui/match-hud.fpsui`
+  binds the globals.
+- **Damage and bots**: `Player::applyDamage` (invulnerable and defeated players take none). A `Bot`
+  perceives the player's capsule through `setPlayerTarget` and reports shots that land. `BotSquad`
+  runs one bot host per `bot-slots` member with team friendly fire; the legacy starter bot is kept
+  unchanged for modes without bot slots.
+
 ## Make a new genre
 
 1. Create a Pawn Blueprint (`.fpsobj`) with one Character, Camera and Movement component. Add a

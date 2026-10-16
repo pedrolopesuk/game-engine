@@ -101,6 +101,10 @@ class GameUi {
     const UiManager &manager() const {
         return *ui;
     }
+    // Game-mode graph events (ADR 0065); ignored when the project has no game-mode graph.
+    void sendGameModeEvent(const std::string &event, const std::vector<script::Value> &arguments) {
+        emitGameMode(event, arguments);
+    }
     bool blocksGameInput() const {
         return ui->blocksGameInput();
     }

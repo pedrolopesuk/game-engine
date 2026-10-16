@@ -32,6 +32,26 @@
   Release 56/56, format pass. Needs manual sandbox check.
 - Not started: Rich Text, styles/fonts assets, animations, User Widgets, list/tile views, designer
   UX.
+## Generic match rules, teams, respawn and match HUD (ADR 0065, 2026-10-16)
+
+- `.fpsgamemode` v5: teams (repeated `team` records, friendly fire per team), kill score, match flow
+  (warmup, rounds, round time limit, score limit, most-score or last-team-standing), respawn mode
+  (individual or wave) and spawn protection. v1-v4 migrate in memory. Scene v22 adds a team tag to
+  PlayerStart markers.
+- `MatchFlow` (`engine/gameplay/match-flow.*`) runs WaitingToStart, Warmup, InProgress, RoundEnd and
+  MatchEnd over `GameState`, emits OnMatchStateChanged / OnPlayerKilled / OnScoreChanged / wave events,
+  and is driven by the sandbox Play loop.
+- Shipped templates: `game-modes/deathmatch`, `team-deathmatch` and `elimination`
+  (`.fpsgamemode`), with `ui/match-hud.fpsui` (round clock, scoreboard, kill feed).
+- Part 2 (same ADR): editor Play runs the match flow, team spawns, HUD and bot damage through the
+  shared `MatchPresenter`; the `.fpsgamemode` editor edits teams and respawn/match fields; Details
+  sets PlayerStart spawn teams; `bot-slots` (v6) runs `BotSquad` bots that shoot the player with team
+  friendly fire; `Player::applyDamage` and spawn protection block damage; legacy bot unchanged.
+- Verification: Debug 57/57, Release 57/57, Release `--gpu-tests` 59/59. Tests in
+  `tests/unit/match-rules-tests.cpp`, `gameplay-framework-tests.cpp` (templates) and `ui-tests.cpp`
+  (match HUD structure).
+- Not done: bot-versus-bot combat, per-bot respawn inside a round, visual checks of the HUD and bot
+  fights. See ADR 0065 for the full list and pending checks.
 
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 

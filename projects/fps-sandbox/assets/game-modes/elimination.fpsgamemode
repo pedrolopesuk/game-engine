@@ -1,0 +1,22 @@
+fps-game-mode 6
+name "Elimination"
+default-pawn "gameobjects/fps-character.fpsobj"
+default-controller player
+hud-widget "ui/match-hud.fpsui"
+camera-mode first-person
+respawn-enabled 0
+respawn-delay 3
+maximum-respawns 0
+respawn-mode individual
+respawn-wave-seconds 10
+spawn-protection-seconds 0
+warmup-seconds 5
+round-count 5
+round-seconds 120
+round-end-seconds 5
+score-limit 0
+win-condition last-team-standing
+kill-score 1
+bot-slots 4
+team "Red" 0.85 0.2 0.2 1 0 0
+team "Blue" 0.2 0.4 0.9 1 0 0

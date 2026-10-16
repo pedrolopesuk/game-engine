@@ -609,7 +609,7 @@ void sceneRoundTripAndMigration() {
     const auto path = root.path / "level.fps";
     document.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 21\n", 0) == 0, "scenes save as version 21");
+    require(text.rfind("fps-scene 22\n", 0) == 0, "scenes save as version 22");
     require(text.find("physical-material \"physics/materials/metal.fpsphysmat\"\n") !=
                     std::string::npos &&
                 text.find("destructible 1 1 \"destruction/explosive-barrel.fpsdestruct\" 1.5 2 "
@@ -761,8 +761,8 @@ void colliderInstanceOverrides() {
     const auto path = root.path / "level.fps";
     level.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 21\n", 0) == 0 &&
-                text.find("collider-overrides 0\nlight 0\naudio 0\nplayer-start 0\n"
+    require(text.rfind("fps-scene 22\n", 0) == 0 &&
+                text.find("collider-overrides 0\nlight 0\naudio 0\nplayer-start 0 -1\n"
                           "post-process-volume 0\nend\n") != std::string::npos &&
                 text.find("collider-overrides " + std::to_string(fields) + " ") !=
                     std::string::npos,

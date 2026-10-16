@@ -368,6 +368,19 @@ const physics::World &Player::physicsWorld() const noexcept {
 physics::World &Player::physicsWorld() noexcept {
     return impl->world;
 }
+bool Player::applyDamage(float amount, bool invulnerable) {
+    if (!std::isfinite(amount) || amount < 0)
+        throw std::invalid_argument("player damage must be finite and non-negative");
+    if (invulnerable || amount == 0 || !impl->alive)
+        return false;
+    impl->health -= static_cast<int>(std::ceil(amount));
+    if (impl->health > 0)
+        return false;
+    impl->health = 0;
+    impl->alive = false;
+    return true;
+}
+
 int Player::applyRadialDamage(core::Vec3 center, float radius, float damage, scene::DamageType type,
                               float falloff) {
     return impl->destruction.applyRadialDamage(center, radius, damage, type, falloff);

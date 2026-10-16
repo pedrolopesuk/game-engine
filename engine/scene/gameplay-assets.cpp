@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <locale>
 #include <optional>
 #include <sstream>
@@ -239,6 +241,25 @@ std::vector<std::string> validate(const GameModeAsset &asset) {
         errors.insert(errors.begin(), "name: must not be empty");
     if (asset.defaultPawn.empty() || !validAssetReference(asset.defaultPawn, ".fpsobj"))
         errors.push_back("default-pawn: must reference a project-relative .fpsobj");
+    if (asset.respawnMode == RespawnMode::Wave && asset.respawnWaveSeconds <= 0)
+        errors.push_back("respawn-wave-seconds: wave respawn needs an interval above 0");
+    if (asset.teams.size() > maximumGameTeams)
+        errors.push_back("team: at most " + std::to_string(maximumGameTeams) + " teams");
+    for (std::size_t index = 0; index < asset.teams.size(); ++index) {
+        const auto &team = asset.teams[index];
+        const std::string label = "team " + std::to_string(index) + ": ";
+        if (team.name.empty() || team.name.size() > 32)
+            errors.push_back(label + "name must be 1-32 characters");
+        for (std::size_t other = 0; other < index; ++other)
+            if (asset.teams[other].name == team.name)
+                errors.push_back(label + "name must be unique");
+        if (team.maxPlayers < 0 || team.maxPlayers > maximumTeamPlayers)
+            errors.push_back(label + "max players must be 0-" + std::to_string(maximumTeamPlayers) +
+                             " (0 = unlimited)");
+        for (const float channel : team.colour)
+            if (!std::isfinite(channel) || channel < 0 || channel > 1)
+                errors.push_back(label + "colour channels must be 0-1");
+    }
     return errors;
 }
 
@@ -309,13 +330,34 @@ std::string serializeMovementTuning(const MovementTuningAsset &asset) {
 GameModeAsset parseGameMode(std::string_view text) {
     GameModeAsset asset;
     std::vector<std::string> seen;
-    // v2 adds the AI fields default-behavior-tree / default-blackboard; v1 migrates unchanged
-    // (omitted fields keep their empty defaults).
+    // v2 adds the AI fields default-behavior-tree / default-blackboard; v3 adds kill-score and
+    // repeated team records. Older documents migrate unchanged: omitted fields keep their
+    // defaults, and a v1/v2 mode is free-for-all.
     static const std::vector<DocumentMigration> migrations{
-        {1, [](std::string_view body) { return std::string(body); }}};
+        {1, [](std::string_view body) { return std::string(body); }},
+        {2, [](std::string_view body) { return std::string(body); }},
+        {3, [](std::string_view body) { return std::string(body); }},
+        {4, [](std::string_view body) { return std::string(body); }},
+        {5, [](std::string_view body) { return std::string(body); }}};
     readDocument(
         text, "fps-game-mode", gameModeFormatVersion,
         [&](const std::string &key, std::istringstream &rest) {
+            if (key == "team") {
+                GameTeamAsset team;
+                if (!(rest >> std::quoted(team.name)))
+                    assetFail("'team' expects a quoted name");
+                for (auto &channel : team.colour)
+                    if (!(rest >> channel))
+                        assetFail("'team' expects four colour channels");
+                int friendly = 0;
+                if (!(rest >> team.maxPlayers >> friendly) || (friendly != 0 && friendly != 1))
+                    assetFail("'team' expects max players and friendly fire 0 or 1");
+                team.friendlyFire = friendly == 1;
+                if (!(rest >> std::ws).eof())
+                    assetFail("unexpected trailing data after 'team'");
+                asset.teams.push_back(std::move(team));
+                return true;
+            }
             return schema::readRecord(asset, key, rest, seen);
         },
         migrations);
@@ -325,7 +367,17 @@ GameModeAsset parseGameMode(std::string_view text) {
     return asset;
 }
 std::string serializeGameMode(const GameModeAsset &asset) {
-    return serializeFlat(asset, "fps-game-mode", gameModeFormatVersion);
+    auto text = serializeFlat(asset, "fps-game-mode", gameModeFormatVersion);
+    std::ostringstream teams;
+    teams.imbue(std::locale::classic());
+    for (const auto &team : asset.teams) {
+        teams << "team " << std::quoted(team.name);
+        for (const float channel : team.colour)
+            teams << ' ' << schema::formatFloat(channel);
+        teams << ' ' << team.maxPlayers << ' ' << (team.friendlyFire ? 1 : 0) << '\n';
+    }
+    text += teams.str();
+    return text;
 }
 
 CharacterAsset parseCharacter(std::string_view text) {

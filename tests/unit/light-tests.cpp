@@ -111,11 +111,11 @@ void sceneFormat(const TemporaryRoot &root) {
     const auto path = root.path / "lights.fps";
     level.save(path);
     const auto text = read(path);
-    require(text.rfind("fps-scene 21\n", 0) == 0, "scenes save as version 21");
+    require(text.rfind("fps-scene 22\n", 0) == 0, "scenes save as version 22");
     require(text.find("\nlight 1 2 1 1 0.5 0.25 42.5 9 0.200000003 15 30 0 0.5 0.5 0 0 0.07") !=
                 std::string::npos,
             "a spot light record must follow collider-overrides and end with the v17 fields");
-    require(text.find("\nlight 0\naudio 1 \"audio/hum.wav\" 0.5 1 2 20 0 1 3\nplayer-start 0\n"
+    require(text.find("\nlight 0\naudio 1 \"audio/hum.wav\" 0.5 1 2 20 0 1 3\nplayer-start 0 -1\n"
                       "post-process-volume 0\nend\n") != std::string::npos,
             "an audio record must follow the light record");
     const auto loaded = scene::Scene::load(path);
@@ -862,7 +862,7 @@ void lightFormatsV17(const TemporaryRoot &root) {
     require(lamp.castShadows, "new Point lights cast shadows like Unreal's default");
     level.save(root.path / "v17.fps");
     const auto text = read(root.path / "v17.fps");
-    require(text.rfind("fps-scene 21\n", 0) == 0 &&
+    require(text.rfind("fps-scene 22\n", 0) == 0 &&
                 text.find("\nlight 1 3 1 0.5 0.25 0.75 2 ") != std::string::npos,
             "a Sky Light is stored as light type 3");
     const auto loaded = scene::Scene::load(root.path / "v17.fps");
@@ -1138,7 +1138,7 @@ void cascadeFields(const TemporaryRoot &root) {
     level.find(sunId)->light = sun;
     level.save(root.path / "v18.fps");
     const auto text = read(root.path / "v18.fps");
-    require(text.rfind("fps-scene 21\n", 0) == 0 &&
+    require(text.rfind("fps-scene 22\n", 0) == 0 &&
                 text.find(" 150.5 4 2.5 0.25\n") != std::string::npos,
             "scene v18 stores the four cascade fields at the end of the light record");
     const auto loaded = scene::Scene::load(root.path / "v18.fps");
