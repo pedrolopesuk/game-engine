@@ -16,6 +16,20 @@
 
 # Current implementation status
 
+## UI Designer v2, parts 14-15: lists, ForEach, hot reload, guides (ADR 0063, 2026-10-16)
+
+- List View / Tile View: pure virtualization math (`ui-list`), `.fpsui` v6 fields, layout of the
+  visible rows, runtime rows from the script array via an entry User Widget, press selection
+  (`OnSelectionChanged`). Designer palette entries. Tests in `ui-tests.cpp`.
+- Graph tab: ForEach with Body and Completed branches (nodes after a loop live in Completed), removal
+  keeps them. Array literal items are editable. Model tests in `editor-widget-designer-tests.cpp`.
+- Hot reload: a saved `.fpsui` rebuilds the live instances in a running Play session (`reloadAsset`,
+  `GameUi::reloadWidget`). Test `hotReloadTests`.
+- Alignment guides while moving (`alignDragged`, 6 layout units), toggle in the designer toolbar.
+- Debug 59/59, Release 59/59, format and diff check pass. `--gpu-tests` not run. Not committed.
+- Pending human verification: list rows and selection in Play, entry widget layout, ForEach and array
+  item editing in the Graph tab, hot reload while Play runs, guide look and feel.
+
 ## UI Designer v2, merge and script palette (ADR 0063 / 0066, 2026-10-16)
 
 - Merged main (weapons ADR 0064) into the branch. Project settings v6: `default-ui-style` (this

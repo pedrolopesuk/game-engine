@@ -140,12 +140,141 @@ Widget UiManager::expandedRoot(const UiAsset &asset, const std::string &assetPat
     return root;
 }
 
+namespace {
+// The items of a list's script array as display text; empty when the variable is missing or is
+// not an array (a list with no data shows no rows).
+std::vector<std::string> listItems(const UiManager::Instance &instance,
+                                   const std::string &variable) {
+    std::vector<std::string> items;
+    if (variable.empty() || !instance.graph)
+        return items;
+    const auto &variables = instance.graph->variables();
+    const auto found = variables.find(variable);
+    if (found == variables.end())
+        return items;
+    const auto *array = std::get_if<script::ArrayHandle>(&found->second);
+    if (!array)
+        return items;
+    for (const auto &item : script::arrayItems(*array))
+        items.push_back(script::toString(item));
+    return items;
+}
+
+// Calls `visit` for every List View and Tile View in the tree, parents first.
+template <typename Visit> void forEachList(Widget &widget, const Visit &visit) {
+    if (isListWidget(widget.type))
+        visit(widget);
+    for (auto &child : widget.children)
+        forEachList(child, visit);
+}
+
+bool containsList(const Widget &widget) {
+    if (isListWidget(widget.type))
+        return true;
+    return std::any_of(widget.children.begin(), widget.children.end(),
+                       [](const Widget &child) { return containsList(child); });
+}
+} // namespace
+
+void UiManager::refreshLists(Instance &instance) {
+    if (!containsList(instance.base))
+        return;
+    Widget materialized = instance.base;
+    std::string signature;
+    std::map<std::string, std::pair<std::size_t, std::size_t>> windows; // name -> (first, count)
+    forEachList(materialized, [&](Widget &list) {
+        const auto items = listItems(instance, list.itemsVariable);
+        // The entry gets `Index` only when it exposes one, so an entry without it stays quiet.
+        const auto entry = userWidgetLoader ? userWidgetLoader(list.entryWidget) : std::nullopt;
+        const bool exposesIndex = entry && std::any_of(entry->exposed.begin(), entry->exposed.end(),
+                                                       [](const std::string &exposure) {
+                                                           return exposure.rfind("Index=", 0) == 0;
+                                                       });
+        // The viewport is last frame's size of the list (its authored size before the first one).
+        Vec2 size{list.desiredSize[0], list.desiredSize[1]};
+        if (const int index = instance.tree.find(list.name); index >= 0) {
+            const auto &rect = instance.tree.nodes[static_cast<std::size_t>(index)].rect;
+            size = {rect.w, rect.h};
+        }
+        const auto metrics = listMetricsOf(list);
+        const float viewport = metrics.vertical ? size.y : size.x;
+        const auto offset = instance.scrollOffsets.find(list.name);
+        const auto window =
+            listWindow(items.size(), metrics,
+                       offset == instance.scrollOffsets.end() ? 0 : offset->second, viewport);
+        windows[list.name] = {window.first, items.size()};
+        const auto selected = instance.listSelection.find(list.name);
+        signature +=
+            list.name + '|' + std::to_string(window.first) + '|' + std::to_string(window.last) +
+            '|' + std::to_string(items.size()) + '|' +
+            std::to_string(selected == instance.listSelection.end() ? SIZE_MAX : selected->second) +
+            '|' + std::to_string(static_cast<int>(size.x)) + 'x' +
+            std::to_string(static_cast<int>(size.y)) + ';';
+        list.children.clear();
+        for (std::size_t i = window.first; i < window.last; ++i) {
+            Widget row;
+            row.type = WidgetType::UserWidget;
+            row.name = list.name + "_row" + std::to_string(i);
+            row.userAsset = list.entryWidget;
+            row.exposedValues = {"Item=" + items[i]};
+            if (exposesIndex)
+                row.exposedValues.push_back("Index=" + std::to_string(i));
+            signature += items[i] + '\n';
+            list.children.push_back(std::move(row));
+        }
+    });
+    if (signature == instance.rowSignature)
+        return;
+    const UserWidgetLoader load =
+        userWidgetLoader
+            ? userWidgetLoader
+            : UserWidgetLoader([](const std::string &) { return std::optional<UiAsset>{}; });
+    std::vector<std::string> errors;
+    const Widget expanded = expandUserWidgets(materialized, load, instance.assetPath, errors);
+    for (const auto &error : errors)
+        note(error);
+    instance.rowSignature = signature;
+    instance.tree = buildTree(expanded);
+    applyStyles(instance.tree);
+    for (auto &node : instance.tree.nodes)
+        if (isListWidget(node.props.type)) {
+            const auto window = windows.find(node.props.name);
+            if (window != windows.end()) {
+                node.listFirst = window->second.first;
+                node.listCount = window->second.second;
+            }
+        }
+}
+
+void UiManager::selectListItem(Instance &instance, int hitNode, float x, float y) {
+    // Walk up from the pressed widget to the list that holds it.
+    int list = hitNode;
+    while (list >= 0 &&
+           !isListWidget(instance.tree.nodes[static_cast<std::size_t>(list)].props.type))
+        list = instance.tree.nodes[static_cast<std::size_t>(list)].parent;
+    if (list < 0)
+        return;
+    const auto &node = instance.tree.nodes[static_cast<std::size_t>(list)];
+    const auto metrics = listMetricsOf(node.props);
+    const bool vertical = metrics.vertical;
+    const float crossExtent = vertical ? node.rect.w : node.rect.h;
+    const float main = (vertical ? y - node.rect.y : x - node.rect.x) + node.scrollOffset;
+    const float cross = vertical ? x - node.rect.x : y - node.rect.y;
+    const std::size_t index = listItemAt(main, cross, node.listCount, metrics, crossExtent);
+    if (index >= node.listCount)
+        return;
+    instance.listSelection[node.props.name] = index;
+    instance.rowSignature.clear(); // the selection is part of the rows' signature
+    dispatch(instance, list, "OnSelectionChanged", {static_cast<std::int64_t>(index)});
+}
+
 std::string UiManager::create(const UiAsset &asset, const std::string &assetPath) {
     auto instance = std::make_unique<Instance>();
     instance->handle = "W" + std::to_string(nextHandle++);
     instance->assetPath = assetPath;
     instance->asset = asset;
-    instance->tree = buildTree(expandedRoot(asset, assetPath));
+    instance->base = expandedRoot(asset, assetPath);
+    instance->tree = buildTree(instance->base);
     applyStyles(instance->tree);
     if (!asset.graph.empty()) {
         if (!graphLoader) {
@@ -184,9 +313,31 @@ bool UiManager::replaceAsset(const std::string &handle, const UiAsset &asset) {
     if (!instance)
         return false;
     instance->asset = asset;
-    instance->tree = buildTree(expandedRoot(asset, instance->assetPath));
+    instance->base = expandedRoot(asset, instance->assetPath);
+    instance->rowSignature.clear();
+    instance->tree = buildTree(instance->base);
     applyStyles(instance->tree);
     return true;
+}
+
+int UiManager::reloadAsset(const std::string &path, const UiAsset &asset) {
+    int rebuilt = 0;
+    for (const auto &[handle, instance] : instances) {
+        if (instance->assetPath == path) {
+            replaceAsset(handle, asset);
+            ++rebuilt;
+            continue;
+        }
+        const auto uses = references(instance->asset);
+        const bool nests = std::any_of(uses.begin(), uses.end(),
+                                       [&](const auto &use) { return use.first == path; });
+        if (nests) {
+            const UiAsset current = instance->asset; // a copy: replaceAsset assigns the asset
+            replaceAsset(handle, current);
+            ++rebuilt;
+        }
+    }
+    return rebuilt;
 }
 
 bool UiManager::addToViewport(const std::string &handle, int zOrder) {
@@ -276,10 +427,10 @@ LayoutNode *nodeNamed(UiManager::Instance *instance, const std::string &widget) 
 }
 
 // Scroll Box offsets live in the instance (by name) so they survive relayout; the layout clamps
-// them and the clamped value is stored back every frame.
+// them and the clamped value is stored back every frame. List views keep theirs the same way.
 void applyScrollOffsets(UiManager::Instance &instance) {
     for (auto &node : instance.tree.nodes)
-        if (node.props.type == WidgetType::ScrollBox) {
+        if (node.props.type == WidgetType::ScrollBox || isListWidget(node.props.type)) {
             const auto it = instance.scrollOffsets.find(node.props.name);
             node.scrollOffset = it == instance.scrollOffsets.end() ? 0 : it->second;
         }
@@ -287,7 +438,7 @@ void applyScrollOffsets(UiManager::Instance &instance) {
 
 void storeScrollOffsets(UiManager::Instance &instance) {
     for (const auto &node : instance.tree.nodes)
-        if (node.props.type == WidgetType::ScrollBox)
+        if (node.props.type == WidgetType::ScrollBox || isListWidget(node.props.type))
             instance.scrollOffsets[node.props.name] = node.scrollOffset;
 }
 
@@ -808,7 +959,7 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
             for (int n = hit; n >= 0;
                  n = instance->tree.nodes[static_cast<std::size_t>(n)].parent) {
                 const auto &box = instance->tree.nodes[static_cast<std::size_t>(n)];
-                if (box.props.type == WidgetType::ScrollBox) {
+                if (box.props.type == WidgetType::ScrollBox || isListWidget(box.props.type)) {
                     instance->scrollOffsets[box.props.name] =
                         box.scrollOffset - input.wheel * box.props.scrollStep;
                     break;
@@ -888,6 +1039,8 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
                 focusVisible = false;
                 if (p.type == WidgetType::ComboBox)
                     activate(*instance, targetNode);
+                selectListItem(*instance, targetNode, input.pointerX / instance->scale,
+                               input.pointerY / instance->scale);
                 if (p.type == WidgetType::EditableText || p.type == WidgetType::EditableTextBox) {
                     // Click-to-place: the caret goes to the code point boundary nearest the press.
                     const auto &box = instance->tree.nodes[static_cast<std::size_t>(targetNode)];
@@ -1047,6 +1200,7 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
         instance->scale =
             dpiScaleFor(viewportPixels.x, viewportPixels.y, instance->asset.designSize) * userScale;
         const float scale = instance->scale;
+        refreshLists(*instance);
         if (!design)
             applyBindings(*instance);
         advanceAnimations(*instance, deltaSeconds);

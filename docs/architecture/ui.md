@@ -55,6 +55,15 @@ A widget that places itself, directly or through other assets, is reported as a 
 instance stays empty. A missing asset or a bad override is reported the same way. Check the
 Diagnostics in the Designer or the runtime log.
 
+## Lists, hot reload and alignment (ADR 0063, parts 14-15)
+
+- List View or Tile View: set `Items Variable` to a graph variable that is an array, and `Entry Widget`
+  to a `.fpsui` whose root shows the item. Expose `Item=<Label>.text` on that entry; add
+  `Index=<Widget>.<property>` too if the entry shows its position. Rows generate only for visible items.
+- Handle `OnSelectionChanged(Index)` on the list in the graph.
+- Save a widget in the designer while Play runs: the live instances update. Graph edits need Play again.
+- Drag widgets next to siblings: magenta guides show where edges and centres line up.
+
 ## Build a menu, step by step (the Unreal workflow)
 
 1. **Create it.** Content > Create > User Interface > Widget Blueprint. It opens in the

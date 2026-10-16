@@ -24,7 +24,7 @@ using scene::Color;
 using scene::FieldMeta;
 using scene::Float2;
 
-inline constexpr std::uint32_t uiFormatVersion = 5;
+inline constexpr std::uint32_t uiFormatVersion = 6;
 inline constexpr const char *uiSignature = "fps-ui";
 inline constexpr const char *uiExtension = ".fpsui";
 inline constexpr std::size_t maxWidgets = 1024;
@@ -55,9 +55,11 @@ enum class WidgetType : int {
     EditableText,
     EditableTextBox,
     RichText,
-    UserWidget
+    UserWidget,
+    ListView, // ADR 0063 part 14: rows from a script array, each shown by an entry widget
+    TileView  // the same, wrapped `tileColumns` per row
 };
-inline constexpr int widgetTypeCount = 25;
+inline constexpr int widgetTypeCount = 27;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -192,6 +194,15 @@ struct WidgetProps {
     // ---- Throbber: a ring of dots, one highlighted and chasing around (animated by the runtime).
     int throbberPieces = 8;
     float throbberSpeed = 1; // turns per second
+
+    // ---- List View / Tile View (ADR 0063, part 14). The rows are not authored: at run time each
+    // visible item of the script array named by `itemsVariable` is shown by an instance of the
+    // `entryWidget` User Widget, which exposes `Item` (its text) and `Index` (its position).
+    // Scrolling reuses `scrollVertical`, `scrollStep`, `horizontalSpacing` and `verticalSpacing`.
+    std::string itemsVariable;
+    std::string entryWidget;
+    float entryExtent = 48; // row height (list) or tile height (tile view)
+    int tileColumns = 3;
 
     // ---- Scroll Box: children stacked along one axis and scrolled (ADR 0063). The offset is
     // runtime state kept per instance, not authored. The box always clips its children.
@@ -510,6 +521,26 @@ struct WidgetProps {
                     {.label = "Color", .minimum = 0, .maximum = 1, .category = "Style"});
             break;
         case WidgetType::NamedSlot:
+            break;
+        case WidgetType::ListView:
+        case WidgetType::TileView:
+            v.field("items-variable", itemsVariable,
+                    {.label = "Items Variable",
+                     .tooltip = "The graph variable (an array) whose items the list shows, as "
+                                "text.",
+                     .category = "Data"});
+            v.field("entry-widget", entryWidget,
+                    {.label = "Entry Widget",
+                     .tooltip = "The Widget Blueprint shown for each visible item. It exposes "
+                                "Item (text) and Index.",
+                     .extension = ".fpsui",
+                     .category = "Data"});
+            v.field(
+                "entry-extent", entryExtent,
+                {.label = "Entry Height", .minimum = 1, .maximum = 16384, .category = "Layout"});
+            if (type == WidgetType::TileView)
+                v.field("tile-columns", tileColumns,
+                        {.label = "Columns", .minimum = 1, .maximum = 64, .category = "Layout"});
             break;
         case WidgetType::UserWidget:
             v.field("asset", userAsset,

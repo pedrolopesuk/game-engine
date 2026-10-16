@@ -138,6 +138,9 @@ class WidgetDesigner {
     DragHandle dragHandle = DragHandle::None;
     ImVec2 dragMouse{0, 0};
     std::vector<DragItem> dragItems;
+    // Alignment guides shown while a move snaps to siblings (ADR 0063, part 15).
+    bool alignGuides = true;
+    std::vector<AlignGuide> guides;
     std::optional<WidgetSnapshot> dragBefore;
     bool dragMoved = false;
     bool snapToGrid = false;
@@ -541,9 +544,31 @@ inline void drawDetails(WidgetDesigner &designer, DesignerServices &services) {
 
 // ---- Canvas ---------------------------------------------------------------------------------
 
+// The layout rectangles of the Canvas Panel siblings of a dragged widget, not counting the
+// dragged widgets themselves.
+inline std::vector<Rect> siblingRects(WidgetDesigner &designer, const std::string &dragged) {
+    std::vector<Rect> rects;
+    const auto *parent = fps::ui::findParent(designer.document.asset.root, dragged);
+    if (!parent)
+        return rects;
+    for (const auto &child : parent->children) {
+        const bool isDragged = std::any_of(
+            designer.dragItems.begin(), designer.dragItems.end(),
+            [&](const WidgetDesigner::DragItem &item) { return item.name == child.name; });
+        if (isDragged)
+            continue;
+        if (const auto rect = layoutRect(designer, child.name))
+            rects.push_back(*rect);
+    }
+    return rects;
+}
+
 inline void applyDrag(WidgetDesigner &designer, ImVec2 mouse, float zoom, float scale) {
     const float dx = (mouse.x - designer.dragMouse.x) / zoom / scale;
     const float dy = (mouse.y - designer.dragMouse.y) / zoom / scale;
+    designer.guides.clear();
+    // A move snaps the whole selection by the first widget's alignment; the rest follow it.
+    std::optional<AlignResult> alignment;
     for (const auto &item : designer.dragItems) {
         auto *widget = fps::ui::findWidget(designer.document.asset.root, item.name);
         if (!widget)
@@ -556,6 +581,14 @@ inline void applyDrag(WidgetDesigner &designer, ImVec2 mouse, float zoom, float 
                 rect.w = std::max(designer.gridStep, snapTo(rect.w, designer.gridStep));
                 rect.h = std::max(designer.gridStep, snapTo(rect.h, designer.gridStep));
             }
+        }
+        if (designer.dragHandle == DragHandle::Move && designer.alignGuides && !alignment) {
+            alignment = alignDragged(rect, siblingRects(designer, item.name), 6.0f);
+            designer.guides = alignment->guides;
+        }
+        if (alignment) {
+            rect.x += alignment->dx;
+            rect.y += alignment->dy;
         }
         setCanvasRect(*widget, item.parent, rect);
     }
@@ -655,6 +688,18 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
     const auto pixelRect = [&](const std::string &name) {
         return designer.preview->widgetRect(designer.previewHandle, name);
     };
+    // Alignment guides: magenta lines where the dragged widget meets a sibling's edge or centre.
+    for (const auto &guide : designer.guides) {
+        if (guide.vertical) {
+            const float x = origin.x + guide.position * scale * zoom;
+            draw->AddLine({x, origin.y + guide.from * scale * zoom},
+                          {x, origin.y + guide.to * scale * zoom}, IM_COL32(255, 80, 200, 230));
+        } else {
+            const float y = origin.y + guide.position * scale * zoom;
+            draw->AddLine({origin.x + guide.from * scale * zoom, y},
+                          {origin.x + guide.to * scale * zoom, y}, IM_COL32(255, 80, 200, 230));
+        }
+    }
     const ImGuiIO &io = ImGui::GetIO();
     const float mousePx = (io.MousePos.x - origin.x) / zoom;
     const float mousePy = (io.MousePos.y - origin.y) / zoom;
@@ -755,6 +800,7 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
             designer.dragBefore.reset();
             designer.dragHandle = DragHandle::None;
             designer.dragItems.clear();
+            designer.guides.clear();
         }
     }
     // Resize cursors over the handles.
@@ -886,6 +932,79 @@ inline const char *typeLabel(script::Type type) {
     return "?";
 }
 
+// Edits an array literal's items (ADR 0066, part 3). Items are immutable inside a handle, so an
+// edit copies them, changes the copy and stores a new array. Every item keeps one type: a new
+// item copies the type of the first, and an empty array offers one button per type.
+inline bool drawArrayLiteral(script::Value &literal, const script::ArrayHandle &array) {
+    auto items = script::arrayItems(array);
+    bool edited = false;
+    ImGui::TextDisabled("%zu items", items.size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) {
+        items.clear();
+        edited = true;
+    }
+    std::optional<std::size_t> removeAt;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Indent(22);
+        auto &item = items[i];
+        if (auto *flag = std::get_if<bool>(&item)) {
+            edited |= ImGui::Checkbox("##item-bool", flag);
+        } else if (auto *integer = std::get_if<std::int64_t>(&item)) {
+            int value = static_cast<int>(*integer);
+            if (ImGui::InputInt("##item-int", &value, 0, 0)) {
+                *integer = value;
+                edited = true;
+            }
+        } else if (auto *real = std::get_if<double>(&item)) {
+            float value = static_cast<float>(*real);
+            if (ImGui::InputFloat("##item-float", &value, 0, 0, "%.3f")) {
+                *real = value;
+                edited = true;
+            }
+        } else if (auto *text = std::get_if<std::string>(&item)) {
+            std::array<char, 200> buffer{};
+            std::snprintf(buffer.data(), buffer.size(), "%s", text->c_str());
+            ImGui::SetNextItemWidth(200);
+            if (ImGui::InputText("##item-text", buffer.data(), buffer.size())) {
+                *text = buffer.data();
+                edited = true;
+            }
+        } else {
+            ImGui::TextDisabled("%s", typeLabel(script::typeOf(item)));
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x"))
+            removeAt = i;
+        ImGui::Unindent(22);
+        ImGui::PopID();
+    }
+    if (removeAt) {
+        items.erase(items.begin() + static_cast<std::ptrdiff_t>(*removeAt));
+        edited = true;
+    }
+    ImGui::Indent(22);
+    if (items.empty()) {
+        for (const auto type : {script::Type::String, script::Type::Integer, script::Type::Float,
+                                script::Type::Boolean}) {
+            ImGui::SameLine();
+            const std::string label = std::string("+ ") + typeLabel(type);
+            if (ImGui::SmallButton(label.c_str())) {
+                items.push_back(defaultLiteral(type));
+                edited = true;
+            }
+        }
+    } else if (ImGui::SmallButton("+ Item")) {
+        items.push_back(defaultLiteral(script::typeOf(items.front())));
+        edited = true;
+    }
+    ImGui::Unindent(22);
+    if (edited)
+        literal = script::makeArray(std::move(items));
+    return edited;
+}
+
 inline bool drawArgument(script::Argument &argument, script::Type expected,
                          const script::Graph &graph) {
     bool changed = false;
@@ -905,13 +1024,7 @@ inline bool drawArgument(script::Argument &argument, script::Type expected,
             changed = true;
         }
         if (auto *array = std::get_if<script::ArrayHandle>(&argument.literal)) {
-            // Array literals are shown by length; editing their items is not offered yet.
-            ImGui::TextDisabled("%zu items", script::arrayItems(*array).size());
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Clear")) {
-                argument.literal = script::makeArray({});
-                changed = true;
-            }
+            changed |= drawArrayLiteral(argument.literal, *array);
         } else if (auto *flag = std::get_if<bool>(&argument.literal)) {
             changed |= ImGui::Checkbox("##bool", flag);
         } else if (auto *integer = std::get_if<std::int64_t>(&argument.literal)) {
@@ -952,6 +1065,165 @@ inline bool drawArgument(script::Argument &argument, script::Type expected,
         }
     }
     return changed;
+}
+
+// Draws one exec branch: the nodes after `from` through `pin` (ADR 0066, part 2). A ForEach
+// shows its array, item and index, and its Body and Completed branches indented beneath it.
+inline void drawChainBranch(WidgetDesigner &designer, DesignerServices &services,
+                            std::uint64_t from, const std::string &pin, int depth) {
+    auto &document = designer.document;
+    if (depth > 8)
+        return;
+    std::optional<std::uint64_t> removeNode;
+    for (const auto nodeId : document.chainFrom(from, pin)) {
+        auto *node = document.node(nodeId);
+        if (!node)
+            continue;
+        ImGui::PushID(static_cast<int>(nodeId));
+        ImGui::Bullet();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(node->op == script::Op::Call      ? node->name.c_str()
+                               : node->op == script::Op::ForEach ? "For Each"
+                                                                 : "(node)");
+        if (node->op == script::Op::Call) {
+            const auto infos = graphNativeInfos();
+            const auto info =
+                std::find_if(infos.begin(), infos.end(),
+                             [&](const fps::ui::UiNativeInfo &i) { return i.name == node->name; });
+            if (info != infos.end() && ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", info->description.c_str());
+            if (info != infos.end()) {
+                node->arguments.resize(info->inputs.size());
+                for (std::size_t a = 0; a < info->inputs.size(); ++a) {
+                    ImGui::PushID(static_cast<int>(a));
+                    ImGui::Indent(22);
+                    ImGui::TextDisabled("%s", typeLabel(info->inputs[a]));
+                    ImGui::SameLine(70);
+                    auto before = document.snapshot();
+                    if (drawArgument(node->arguments[a], info->inputs[a], document.graph) &&
+                        services.history)
+                        services.history->recordWidget(std::move(before));
+                    ImGui::Unindent(22);
+                    ImGui::PopID();
+                }
+                if (!info->outputs.empty()) {
+                    ImGui::Indent(22);
+                    ImGui::TextDisabled("result");
+                    ImGui::SameLine(70);
+                    ImGui::SetNextItemWidth(170);
+                    if (st::beginCombo("##result",
+                                       node->result.empty() ? "(discard)" : node->result.c_str())) {
+                        if (ImGui::Selectable("(discard)", node->result.empty())) {
+                            auto before = document.snapshot();
+                            node->result.clear();
+                            if (services.history)
+                                services.history->recordWidget(std::move(before));
+                        }
+                        for (const auto &variable : document.graph.variables)
+                            if (variable.type == info->outputs.front() &&
+                                ImGui::Selectable(variable.name.c_str(),
+                                                  variable.name == node->result)) {
+                                auto before = document.snapshot();
+                                node->result = variable.name;
+                                if (services.history)
+                                    services.history->recordWidget(std::move(before));
+                            }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::Unindent(22);
+                }
+            }
+        }
+        if (node->op == script::Op::ForEach) {
+            node->arguments.resize(1);
+            ImGui::Indent(22);
+            ImGui::TextDisabled("array");
+            ImGui::SameLine(70);
+            auto before = document.snapshot();
+            if (drawArgument(node->arguments.front(), script::Type::Array, document.graph) &&
+                services.history)
+                services.history->recordWidget(std::move(before));
+            ImGui::TextDisabled("item");
+            ImGui::SameLine(70);
+            ImGui::SetNextItemWidth(170);
+            if (st::beginCombo("##element",
+                               node->result.empty() ? "(none)" : node->result.c_str())) {
+                if (ImGui::Selectable("(none)", node->result.empty())) {
+                    auto snapshot = document.snapshot();
+                    node->result.clear();
+                    if (services.history)
+                        services.history->recordWidget(std::move(snapshot));
+                }
+                for (const auto &variable : document.graph.variables)
+                    if (ImGui::Selectable(variable.name.c_str(), variable.name == node->result)) {
+                        auto snapshot = document.snapshot();
+                        node->result = variable.name;
+                        if (services.history)
+                            services.history->recordWidget(std::move(snapshot));
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::TextDisabled("index");
+            ImGui::SameLine(70);
+            ImGui::SetNextItemWidth(170);
+            if (st::beginCombo("##index", node->name.empty() ? "(none)" : node->name.c_str())) {
+                if (ImGui::Selectable("(none)", node->name.empty())) {
+                    auto snapshot = document.snapshot();
+                    node->name.clear();
+                    if (services.history)
+                        services.history->recordWidget(std::move(snapshot));
+                }
+                for (const auto &variable : document.graph.variables)
+                    if (variable.type == script::Type::Integer &&
+                        ImGui::Selectable(variable.name.c_str(), variable.name == node->name)) {
+                        auto snapshot = document.snapshot();
+                        node->name = variable.name;
+                        if (services.history)
+                            services.history->recordWidget(std::move(snapshot));
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::Unindent(22);
+            // The body runs once per item; Completed runs after the last one.
+            ImGui::Indent(22);
+            ImGui::TextDisabled("Body");
+            drawChainBranch(designer, services, nodeId, "Body", depth + 1);
+            ImGui::TextDisabled("Completed");
+            drawChainBranch(designer, services, nodeId, "Completed", depth + 1);
+            ImGui::Unindent(22);
+        }
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 24);
+        if (ImGui::SmallButton("x"))
+            removeNode = nodeId;
+        ImGui::PopID();
+        // A ForEach continues through Completed, which is drawn beneath it.
+        if (node->op == script::Op::ForEach)
+            break;
+    }
+    if (removeNode)
+        designerEdit(designer, services, [&] { document.removeNode(*removeNode); });
+    ImGui::Indent(22);
+    if (st::beginCombo("##add-call", "+ Add node")) {
+        for (const auto &info : graphNativeInfos())
+            if (ImGui::Selectable(info.name.c_str()))
+                designerEdit(designer, services, [&] {
+                    std::vector<script::Argument> arguments(info.inputs.size());
+                    for (std::size_t a = 0; a < info.inputs.size(); ++a)
+                        arguments[a].literal = defaultLiteral(info.inputs[a]);
+                    document.appendCallAfter(from, pin, info.name, std::move(arguments));
+                });
+        ImGui::EndCombo();
+    }
+    ImGui::Unindent(22);
+    ImGui::Indent(22);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ For Each"))
+        designerEdit(designer, services, [&] {
+            script::Argument array;
+            array.literal = script::makeArray({});
+            document.appendForEach(from, pin, std::move(array));
+        });
+    ImGui::Unindent(22);
 }
 
 inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
@@ -1127,87 +1399,7 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
             if (ImGui::SmallButton("Remove"))
                 removeHandler = handler;
             if (open) {
-                std::optional<std::uint64_t> removeNode;
-                for (const auto nodeId : document.chainOf(handler)) {
-                    auto *node = document.node(nodeId);
-                    if (!node)
-                        continue;
-                    ImGui::PushID(static_cast<int>(nodeId));
-                    ImGui::Bullet();
-                    ImGui::SameLine();
-                    ImGui::TextUnformatted(node->op == script::Op::Call ? node->name.c_str()
-                                                                        : "(node)");
-                    if (node->op == script::Op::Call) {
-                        const auto infos = graphNativeInfos();
-                        const auto info = std::find_if(
-                            infos.begin(), infos.end(),
-                            [&](const fps::ui::UiNativeInfo &i) { return i.name == node->name; });
-                        if (info != infos.end() && ImGui::IsItemHovered())
-                            ImGui::SetTooltip("%s", info->description.c_str());
-                        if (info != infos.end()) {
-                            node->arguments.resize(info->inputs.size());
-                            for (std::size_t a = 0; a < info->inputs.size(); ++a) {
-                                ImGui::PushID(static_cast<int>(a));
-                                ImGui::Indent(22);
-                                ImGui::TextDisabled("%s", typeLabel(info->inputs[a]));
-                                ImGui::SameLine(70);
-                                auto before = document.snapshot();
-                                if (drawArgument(node->arguments[a], info->inputs[a],
-                                                 document.graph) &&
-                                    services.history)
-                                    services.history->recordWidget(std::move(before));
-                                ImGui::Unindent(22);
-                                ImGui::PopID();
-                            }
-                            if (!info->outputs.empty()) {
-                                ImGui::Indent(22);
-                                ImGui::TextDisabled("result");
-                                ImGui::SameLine(70);
-                                ImGui::SetNextItemWidth(170);
-                                if (st::beginCombo("##result", node->result.empty()
-                                                                   ? "(discard)"
-                                                                   : node->result.c_str())) {
-                                    if (ImGui::Selectable("(discard)", node->result.empty())) {
-                                        auto before = document.snapshot();
-                                        node->result.clear();
-                                        if (services.history)
-                                            services.history->recordWidget(std::move(before));
-                                    }
-                                    for (const auto &variable : document.graph.variables)
-                                        if (variable.type == info->outputs.front() &&
-                                            ImGui::Selectable(variable.name.c_str(),
-                                                              variable.name == node->result)) {
-                                            auto before = document.snapshot();
-                                            node->result = variable.name;
-                                            if (services.history)
-                                                services.history->recordWidget(std::move(before));
-                                        }
-                                    ImGui::EndCombo();
-                                }
-                                ImGui::Unindent(22);
-                            }
-                        }
-                    }
-                    ImGui::SameLine(ImGui::GetContentRegionMax().x - 24);
-                    if (ImGui::SmallButton("x"))
-                        removeNode = nodeId;
-                    ImGui::PopID();
-                }
-                if (removeNode)
-                    designerEdit(designer, services, [&] { document.removeNode(*removeNode); });
-                ImGui::Indent(22);
-                if (st::beginCombo("##add-call", "+ Add node")) {
-                    for (const auto &info : graphNativeInfos())
-                        if (ImGui::Selectable(info.name.c_str()))
-                            designerEdit(designer, services, [&] {
-                                std::vector<script::Argument> arguments(info.inputs.size());
-                                for (std::size_t a = 0; a < info.inputs.size(); ++a)
-                                    arguments[a].literal = defaultLiteral(info.inputs[a]);
-                                document.appendCall(handler, info.name, std::move(arguments));
-                            });
-                    ImGui::EndCombo();
-                }
-                ImGui::Unindent(22);
+                drawChainBranch(designer, services, handler, "then", 0);
             }
             ImGui::PopID();
         }
@@ -1727,6 +1919,8 @@ inline bool drawWidgetDesigner(WidgetDesigner &designer, DesignerServices &servi
         document.zoom = zooms[zoomIndex];
     ImGui::SameLine();
     ImGui::Checkbox("Snap to 8", &designer.snapToGrid);
+    ImGui::SameLine();
+    ImGui::Checkbox("Alignment guides", &designer.alignGuides);
     ImGui::SameLine(0, 24);
     if (ImGui::BeginTabBar("##designer-tabs")) {
         ImGuiTabItemFlags designerFlags = 0, graphFlags = 0;

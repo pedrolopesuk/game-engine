@@ -7,6 +7,7 @@
 // text and image sizes come from callbacks.
 
 #include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-list.hpp"
 
 #include <functional>
 #include <optional>
@@ -96,6 +97,10 @@ struct LayoutNode {
     // arrange; `scrollExtent` is the content length along the box's axis.
     float scrollOffset = 0;
     float scrollExtent = 0;
+    // List View / Tile View (ADR 0063, part 14): the items the runtime generated. `children[k]`
+    // shows item `listFirst + k` of `listCount`; the rest are virtualized away.
+    std::size_t listCount = 0;
+    std::size_t listFirst = 0;
     // Render transform composed with the ancestors' (absolute, layout units). Hit testing maps
     // the point through `worldInverse`; drawing applies `world`.
     RenderTransform world;
@@ -109,6 +114,8 @@ struct LayoutTree {
 };
 
 LayoutTree buildTree(const Widget &root);
+// The virtualization metrics of a List View or Tile View (scroll axis, spacing, columns).
+ListMetrics listMetricsOf(const WidgetProps &props);
 // Re-measures and arranges the whole tree into a `viewport` of layout units.
 void computeLayout(LayoutTree &tree, Vec2 viewport, const LayoutServices &services);
 // Draw order of `node`'s children: Canvas Panel children sort by Z-Order (stable), others keep

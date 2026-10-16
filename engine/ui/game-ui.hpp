@@ -90,6 +90,9 @@ class GameUi {
     }
 
     void update(double deltaSeconds, GameUiViewport viewport, const GameUiInput &input);
+    // Hot reload (ADR 0063, part 15): re-reads the .fpsui at `path` and rebuilds the live widgets
+    // that show it. Graph edits take effect at the next Play.
+    void reloadWidget(const std::string &path);
     // Builds and uploads this frame's geometry; `windowWidth/Height` are the swapchain pixels.
     void render(int windowWidth, int windowHeight);
     // Removes the UI geometry from the renderer (editor Stop).

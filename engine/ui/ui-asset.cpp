@@ -20,7 +20,7 @@ constexpr std::string_view typeNames[widgetTypeCount] = {
     "ComboBox",    "ProgressBar",  "ScrollBox",       "UniformGrid",
     "Grid",        "WrapBox",      "WidgetSwitcher",  "Throbber",
     "NamedSlot",   "EditableText", "EditableTextBox", "RichText",
-    "UserWidget"};
+    "UserWidget",  "ListView",     "TileView"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -150,6 +150,7 @@ std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept {
 }
 
 bool isPanel(WidgetType type) noexcept {
+    // List and tile views hold no authored children: their rows are generated at run time.
     return type == WidgetType::CanvasPanel || type == WidgetType::VerticalBox ||
            type == WidgetType::HorizontalBox || type == WidgetType::Overlay ||
            type == WidgetType::ScrollBox || type == WidgetType::UniformGrid ||
@@ -163,13 +164,14 @@ std::size_t maxChildren(WidgetType type) noexcept {
     if (type == WidgetType::Border || type == WidgetType::SizeBox || type == WidgetType::Button ||
         type == WidgetType::NamedSlot)
         return 1;
-    return 0;
+    return 0; // List View and Tile View included
 }
 
 bool isInteractive(WidgetType type) noexcept {
     return type == WidgetType::Button || type == WidgetType::Slider ||
            type == WidgetType::CheckBox || type == WidgetType::ComboBox ||
-           type == WidgetType::EditableText || type == WidgetType::EditableTextBox;
+           type == WidgetType::EditableText || type == WidgetType::EditableTextBox ||
+           type == WidgetType::ListView || type == WidgetType::TileView;
 }
 
 std::string_view visibilityName(Visibility value) noexcept {
@@ -235,6 +237,8 @@ Widget makeWidget(WidgetType type, std::string name) {
         widget.cornerRadius = 6;
         break;
     case WidgetType::ScrollBox:
+    case WidgetType::ListView:
+    case WidgetType::TileView:
         widget.desiredSize = {300, 200};
         break;
     case WidgetType::UniformGrid:
@@ -519,7 +523,9 @@ UiAsset parseUi(std::string_view text) {
         // v3 -> v4 added widget animations; a document without them is unchanged.
         {3, [](std::string_view body) { return std::string(body); }},
         // v4 -> v5 added User Widgets and the exposed properties; old documents are unchanged.
-        {4, [](std::string_view body) { return std::string(body); }}};
+        {4, [](std::string_view body) { return std::string(body); }},
+        // v5 -> v6 added List View and Tile View; older documents have none of their fields.
+        {5, [](std::string_view body) { return std::string(body); }}};
     const auto migrated =
         scene::migrateVersionedDocument(text, uiSignature, uiFormatVersion, migrations);
     std::istringstream in(migrated);

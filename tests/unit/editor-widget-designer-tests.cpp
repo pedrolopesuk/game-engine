@@ -219,6 +219,57 @@ void graphTests() {
     require(script::deserialize(text).nodes.size() == 2, "the edited graph serializes");
 }
 
+void alignmentTests() {
+    // ADR 0063 part 15: a dragged rectangle snaps to a sibling's edge within reach and shows a
+    // guide.
+    const Rect moving{10, 10, 50, 50};
+    const auto near = alignDragged(moving, {Rect{100, 11, 40, 40}}, 6.0f);
+    require(near.dx == 0 && std::abs(near.dy - 1) < 1e-4f,
+            "a top edge one unit off a sibling's top snaps to it");
+    require(near.guides.size() == 1 && !near.guides.front().vertical &&
+                std::abs(near.guides.front().position - 11) < 1e-4f,
+            "the snap shows one horizontal guide at the sibling's top");
+    const auto right = alignDragged(moving, {Rect{60, 200, 40, 40}}, 6.0f);
+    require(right.dx == 0 && right.dy == 0 && !right.guides.empty() &&
+                right.guides.front().vertical &&
+                std::abs(right.guides.front().position - 60) < 1e-4f,
+            "an edge already on a sibling's edge shows a vertical guide without moving");
+    const auto far = alignDragged(moving, {Rect{300, 300, 40, 40}}, 6.0f);
+    require(far.dx == 0 && far.dy == 0 && far.guides.empty(),
+            "a sibling out of reach neither snaps nor shows a guide");
+}
+
+void forEachGraphTests() {
+    // ADR 0066 part 2: a ForEach has a Body branch (per item) and a Completed branch (after the
+    // loop, where the nodes that follow it live). Removing it removes only its Body.
+    WidgetDocument document;
+    document.id = "ui/g.fpsui";
+    document.asset.graph = "ui/g.fpsgraph";
+    const auto handler = document.addHandler("Quit.OnClicked");
+    script::Argument items;
+    items.literal = script::makeArray({std::string("a"), std::string("b")});
+    // Built-in array natives only, so the graph compiles with the default bindings.
+    const auto loop = document.appendForEach(handler, "then", items);
+    const auto inBody = document.appendCallAfter(loop, "Body", "Array.Length", {items});
+    const auto inBodyTwo = document.appendCallAfter(loop, "Body", "Array.Length", {items});
+    const auto after = document.appendCall(handler, "Array.Length", {items});
+    require(document.chainFrom(loop, "Body") == std::vector<std::uint64_t>{inBody, inBodyTwo},
+            "a Body branch lists its own nodes in order");
+    require(document.chainOf(handler) == std::vector<std::uint64_t>{loop, after},
+            "the handler chain runs the loop, then the nodes after it");
+    require(document.chainFrom(loop, "Completed") == std::vector<std::uint64_t>{after},
+            "the nodes after a loop are its Completed branch");
+    const auto compiled = script::compile(document.graph);
+    require(compiled.valid(), "a graph with a ForEach and branches compiles");
+
+    document.removeNode(loop);
+    require(document.node(inBody) == nullptr && document.node(inBodyTwo) == nullptr,
+            "removing a ForEach removes its Body nodes");
+    require(document.chainOf(handler) == std::vector<std::uint64_t>{after},
+            "removing a ForEach keeps the nodes after it");
+    require(document.graph.nodes.size() == 2, "only the handler and the kept call remain");
+}
+
 void multiEditTests() {
     auto a = ui::makeWidget(ui::WidgetType::Text, "A");
     auto b = ui::makeWidget(ui::WidgetType::Text, "B");
@@ -399,6 +450,8 @@ int main() {
         geometryTests();
         editingTests();
         graphTests();
+        forEachGraphTests();
+        alignmentTests();
         multiEditTests();
         persistenceAndUndoTests();
         copyPasteTests();

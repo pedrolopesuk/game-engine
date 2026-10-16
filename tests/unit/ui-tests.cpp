@@ -5,6 +5,7 @@
 #include "engine/ui/ui-asset.hpp"
 #include "engine/ui/ui-font.hpp"
 #include "engine/ui/ui-layout.hpp"
+#include "engine/ui/ui-list.hpp"
 #include "engine/ui/ui-rich-text.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
 #include "engine/ui/ui-script.hpp"
@@ -102,7 +103,7 @@ void assetTests() {
     asset.root.children = {panel};
 
     const auto text = serializeUi(asset);
-    require(text.rfind("fps-ui 5\n", 0) == 0, "serialized assets carry signature and version");
+    require(text.rfind("fps-ui 6\n", 0) == 0, "serialized assets carry signature and version");
     require(text.find("fill-color") == std::string::npos &&
                 text.find("font-size 32") != std::string::npos,
             "only fields that differ from the widget defaults are written");
@@ -122,7 +123,7 @@ void assetTests() {
     // Rejections.
     require(throwsContaining([&] { parseUi("fps-scene 1\n"); }, "fps-ui"), "wrong signature");
     require(
-        throwsContaining([&] { parseUi("fps-ui 6\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
+        throwsContaining([&] { parseUi("fps-ui 7\nwidget CanvasPanel\nname \"A\"\nendwidget\n"); },
                          "unsupported version"),
         "future version is rejected");
     require(throwsContaining([&] { parseUi("fps-ui 1\n"); }, "no root"), "no root widget");
@@ -1839,7 +1840,7 @@ void userWidgetTests() {
     // Format: the new type and fields round-trip; a v4 document still parses.
     const auto outer = userOuterAsset("ui/inner.fpsui");
     const auto text = serializeUi(outer);
-    require(text.find("fps-ui 5") == 0, "the format is version 5");
+    require(text.find("fps-ui 6") == 0, "the format is version 6");
     require(text.find("asset \"ui/inner.fpsui\"") != std::string::npos,
             "the asset path is written");
     require(text.find("exposed-value \"Title=Hello\"") != std::string::npos,
@@ -1933,6 +1934,164 @@ void userWidgetTests() {
     require(!noLoader.diagnostics().empty(), "without a loader the nest reports a missing asset");
 }
 
+// ---- List View / Tile View (ADR 0063, part 14) ----------------------------------------------
+void listMathTests() {
+    ListMetrics list;
+    list.entryExtent = 40;
+    list.spacing = 4;
+    require(listRowCount(10, list) == 10 && listContentExtent(10, list) == 436,
+            "a list stacks one row per item, with gaps between rows");
+    require(listContentExtent(0, list) == 0, "an empty list has no content");
+    require(clampListOffset(900, 436, 200) == 236 && clampListOffset(-5, 436, 200) == 0 &&
+                clampListOffset(50, 100, 200) == 0,
+            "offsets clamp to the content range, and short content never scrolls");
+
+    ListMetrics big = list;
+    big.spacing = 0;
+    // Offset 400 with a 200-unit view shows items 10..14; one row of overscan each side.
+    const auto window = listWindow(100, big, 400, 200);
+    require(window.first == 9 && window.last == 16,
+            "the window covers the visible rows plus overscan");
+    require(listWindow(0, big, 0, 200).first == 0 && listWindow(3, big, 0, 1000).last == 3,
+            "the window never leaves the items");
+
+    ListMetrics tile = big;
+    tile.columns = 3;
+    tile.crossSpacing = 10;
+    require(listRowCount(10, tile) == 4 && listContentExtent(10, tile) == 160,
+            "a tile view wraps items into rows of its column count");
+    const auto cell = listCell(4, tile, 300);
+    const float columnWidth = (300.0f - 20.0f) / 3.0f;
+    require(std::abs(cell.main - 40) < 1e-3f && std::abs(cell.cross - (columnWidth + 10)) < 1e-3f &&
+                std::abs(cell.width - columnWidth) < 1e-3f,
+            "tile cells split the cross axis around the column gaps");
+    require(listItemAt(45, 110, 10, tile, 300) == 4, "a point inside a tile picks that item");
+    require(listItemAt(42, 10, 10, list, 300) == 10 && listItemAt(20, 10, 10, list, 300) == 0 &&
+                listItemAt(45, 10, 10, list, 300) == 1,
+            "the gap between rows picks nothing, the row above it picks its item");
+    require(listItemAt(9999, 0, 10, big, 300) == 10, "past the last item picks nothing");
+}
+
+void listAssetTests() {
+    UiAsset asset;
+    Widget view = makeWidget(WidgetType::TileView, "Tiles");
+    view.itemsVariable = "Items";
+    view.entryWidget = "ui/entry.fpsui";
+    view.entryExtent = 72;
+    view.tileColumns = 4;
+    require(addChild(asset.root, "Root", view), "a tile view builds in an asset");
+    const auto text = serializeUi(asset);
+    require(text.find("fps-ui 6") == 0, "the list format is version 6");
+    require(parseUi(text) == asset, "a tile view document round-trips");
+    const auto legacy = parseUi("fps-ui 5\nwidget CanvasPanel\nname \"Root\"\nendwidget\n");
+    require(legacy.root.type == WidgetType::CanvasPanel, "a v5 document migrates unchanged");
+}
+
+void listLayoutTests() {
+    // A list 200 units tall with 40-unit rows. The runtime generated items 3..5; the offset is 120,
+    // so item 3 sits at the top of the list.
+    Widget list = makeWidget(WidgetType::ListView, "List");
+    list.desiredSize = {200, 200};
+    list.entryExtent = 40;
+    for (int i = 0; i < 3; ++i) {
+        Widget row = makeWidget(WidgetType::Spacer, "Row" + std::to_string(i));
+        row.desiredSize = {200, 40};
+        list.children.push_back(row);
+    }
+    LayoutTree tree = buildTree(list);
+    tree.nodes[0].listFirst = 3;
+    tree.nodes[0].listCount = 10;
+    tree.nodes[0].scrollOffset = 120;
+    computeLayout(tree, {200, 200}, LayoutServices{});
+    const auto &first = tree.nodes[1].rect;
+    const auto &third = tree.nodes[3].rect;
+    require(std::abs(first.y - 0) < 1e-3f && std::abs(third.y - 80) < 1e-3f && first.h == 40,
+            "generated rows are placed at their item positions, shifted by the offset");
+    require(std::abs(tree.nodes[0].scrollExtent - 400) < 1e-3f,
+            "the list reports its full content length");
+
+    tree.nodes[0].scrollOffset = 9999;
+    computeLayout(tree, {200, 200}, LayoutServices{});
+    require(std::abs(tree.nodes[0].scrollOffset - 200) < 1e-3f,
+            "the list offset clamps to its content");
+}
+
+void hotReloadTests() {
+    // A saved widget replaces the live instances of its path, and instances nesting it.
+    UiAsset before;
+    before.designSize = {1000, 500};
+    require(addChild(before.root, "Root",
+                     canvasChild(WidgetType::Text, "Old", {0, 0, 0, 0}, {10, 10, 100, 40})),
+            "the widget before the edit builds");
+    UiAsset after = before;
+    after.root.children.clear();
+    require(addChild(after.root, "Root",
+                     canvasChild(WidgetType::Text, "New", {0, 0, 0, 0}, {10, 60, 100, 40})),
+            "the widget after the edit builds");
+    UiManager ui;
+    const auto handle = ui.create(before, "ui/hud.fpsui");
+    ui.addToViewport(handle);
+    ui.update(0, {1000, 500}, {});
+    require(ui.widgetRect(handle, "Old").has_value(), "the widget shows before the reload");
+    require(ui.reloadAsset("ui/hud.fpsui", after) == 1,
+            "one instance of the saved widget rebuilds");
+    ui.update(0, {1000, 500}, {});
+    require(!ui.widgetRect(handle, "Old").has_value() && ui.widgetRect(handle, "New").has_value(),
+            "the reloaded widget shows the saved layout");
+    require(ui.reloadAsset("ui/other.fpsui", after) == 0, "unrelated widgets are left alone");
+}
+
+void listRuntimeTests() {
+    // A list bound to the graph array `Items`: visible items become rows named <list>_row<i>.
+    script::Graph graph;
+    std::vector<script::Value> names;
+    for (int i = 0; i < 12; ++i)
+        names.emplace_back(std::string("Item " + std::to_string(i)));
+    graph.variables = {{"Items", script::Type::Array, script::makeArray(names)}};
+    const auto graphText = script::serialize(graph);
+
+    UiAsset entry;
+    Widget label = makeWidget(WidgetType::Text, "Label");
+    label.text = "";
+    label.desiredSize = {200, 40};
+    entry.root = makeWidget(WidgetType::CanvasPanel, "Entry");
+    require(addChild(entry.root, "Entry", label), "the entry asset builds");
+    entry.exposed = {"Item=Label.text"};
+
+    UiAsset asset;
+    asset.graph = "ui/list.fpsgraph";
+    asset.designSize = {1000, 500};
+    auto inventory =
+        canvasChild(WidgetType::ListView, "Inventory", {0, 0, 0, 0}, {10, 10, 200, 120});
+    inventory.itemsVariable = "Items";
+    inventory.entryWidget = "ui/entry.fpsui";
+    inventory.entryExtent = 40;
+    require(addChild(asset.root, "Root", inventory), "the list asset builds");
+
+    UiManager ui;
+    ui.setGraphLoader([graphText](const std::string &path) -> std::optional<std::string> {
+        return path == "ui/list.fpsgraph" ? std::optional<std::string>(graphText) : std::nullopt;
+    });
+    ui.setUserWidgetLoader([entry](const std::string &path) -> std::optional<UiAsset> {
+        return path == "ui/entry.fpsui" ? std::optional<UiAsset>(entry) : std::nullopt;
+    });
+    const auto handle = ui.create(asset, "ui/list.fpsui");
+    require(ui.addToViewport(handle), "the list widget is added to the viewport");
+    // The first frame has no arranged size for the list yet, so rows settle on the second.
+    ui.update(0, {1000, 500}, {});
+    ui.update(0, {1000, 500}, {});
+    // The view is 120 units tall with 40-unit rows: items 0..3 are generated (one row of overscan).
+    require(ui.widgetRect(handle, "Inventory_row0").has_value() &&
+                ui.widgetRect(handle, "Inventory_row3").has_value(),
+            "visible items get row instances");
+    require(!ui.widgetRect(handle, "Inventory_row5").has_value(),
+            "items outside the window are not generated");
+    const auto rowRect = ui.widgetRect(handle, "Inventory_row1");
+    require(rowRect && std::abs(rowRect->y - (10 + 40)) < 1e-2f,
+            "rows are laid out at their item positions inside the list");
+    require(ui.diagnostics().empty(), "the list reports no problems");
+}
+
 int main(int argc, char **argv) {
     try {
         const std::filesystem::path assets = argc > 1 ? argv[1] : "";
@@ -1954,6 +2113,11 @@ int main(int argc, char **argv) {
         styleRuntimeTests();
         animationTests();
         userWidgetTests();
+        listMathTests();
+        listAssetTests();
+        listLayoutTests();
+        listRuntimeTests();
+        hotReloadTests();
         std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";

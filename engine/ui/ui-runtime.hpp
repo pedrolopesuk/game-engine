@@ -168,6 +168,9 @@ class UiManager {
     bool addToViewport(const std::string &handle, int zOrder = 0);
     // Rebuilds a widget's tree from an edited asset (the designer's live preview).
     bool replaceAsset(const std::string &handle, const UiAsset &asset);
+    // Hot reload (ADR 0063, part 15): rebuilds every instance of `path` from `asset` and every
+    // instance that nests `path`, keeping each instance's graph and state. Returns the count.
+    int reloadAsset(const std::string &path, const UiAsset &asset);
     bool removeFromParent(const std::string &handle); // fires `Destruct`; the widget stays alive
     void destroy(const std::string &handle);
     bool exists(const std::string &handle) const;
@@ -346,6 +349,11 @@ class UiManager {
     // Parsed style for `path`, cached (a failed path is cached too, so it is reported once).
     // The tree to build: User Widgets expanded from their assets (errors are diagnostics).
     Widget expandedRoot(const UiAsset &asset, const std::string &assetPath);
+    // Generates the visible rows of every List View and Tile View from its script array and
+    // rebuilds the tree when they changed (ADR 0063, part 14).
+    void refreshLists(Instance &instance);
+    // A press inside a List View or Tile View selects the item under the pointer.
+    void selectListItem(Instance &instance, int hitNode, float x, float y);
     const std::optional<UiStyle> &styleFor(const std::string &path);
     // Applies the Button styles of a freshly built tree: state colours, corner radius, padding.
     void applyStyles(LayoutTree &tree);

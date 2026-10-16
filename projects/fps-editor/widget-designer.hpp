@@ -74,6 +74,11 @@ inline constexpr PaletteEntry palette[] = {
     {fps::ui::WidgetType::NamedSlot, "Panel", "Named Slot", "One child inset by its padding."},
     {fps::ui::WidgetType::UserWidget, "Panel", "User Widget",
      "A placed Widget Blueprint, with the properties it exposes."},
+    {fps::ui::WidgetType::ListView, "Panel", "List View",
+     "Rows from a script array; each visible item is an entry widget. Selection raises "
+     "OnSelectionChanged."},
+    {fps::ui::WidgetType::TileView, "Panel", "Tile View",
+     "The same as a List View, wrapped into tile columns."},
     {fps::ui::WidgetType::Throbber, "Common", "Throbber", "An animated ring of dots."},
     {fps::ui::WidgetType::EditableText, "Common", "Editable Text",
      "A single line the player types into; fires OnTextChanged and OnTextCommitted."},
@@ -119,6 +124,8 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
     case fps::ui::WidgetType::Spacer:
         return {32, 32};
     case fps::ui::WidgetType::ScrollBox:
+    case fps::ui::WidgetType::ListView:
+    case fps::ui::WidgetType::TileView:
         return {300, 200};
     case fps::ui::WidgetType::UniformGrid:
     case fps::ui::WidgetType::Grid:
@@ -378,6 +385,80 @@ inline std::vector<std::string> pasteWidgetsText(fps::ui::UiAsset &asset, std::s
         ++index;
     }
     return created;
+}
+
+// Alignment guides (ADR 0063, part 15): a dragged rectangle's left, centre and right (top,
+// middle and bottom) snap to the matching lines of its siblings within `threshold` layout units.
+struct AlignGuide {
+    bool vertical = true; // a vertical line at `position` (x), else a horizontal one (y)
+    float position = 0;
+    float from = 0; // the span of the line, along the other axis
+    float to = 0;
+};
+struct AlignResult {
+    float dx = 0;
+    float dy = 0;
+    std::vector<AlignGuide> guides;
+};
+inline AlignResult alignDragged(const Rect &moving, const std::vector<Rect> &siblings,
+                                float threshold) {
+    // The nearest sibling line on one axis: its shift, or 0 when none is in reach.
+    const auto nearest = [&](bool vertical, const Rect &rect) {
+        const float start = vertical ? rect.x : rect.y;
+        const float size = vertical ? rect.w : rect.h;
+        const float lines[3]{start, start + size / 2, start + size};
+        float best = 0;
+        float bestDistance = threshold + 1;
+        for (const auto &sibling : siblings) {
+            const float siblingStart = vertical ? sibling.x : sibling.y;
+            const float siblingSize = vertical ? sibling.w : sibling.h;
+            const float targets[3]{siblingStart, siblingStart + siblingSize / 2,
+                                   siblingStart + siblingSize};
+            for (const float line : lines)
+                for (const float target : targets) {
+                    const float distance = std::abs(target - line);
+                    if (distance <= threshold && distance < bestDistance) {
+                        bestDistance = distance;
+                        best = target - line;
+                    }
+                }
+        }
+        return best;
+    };
+    AlignResult result;
+    result.dx = nearest(true, moving);
+    result.dy = nearest(false, moving);
+    const Rect placed{moving.x + result.dx, moving.y + result.dy, moving.w, moving.h};
+    // Guides: every sibling line the placed rectangle now shares, spanning both rectangles.
+    const auto addGuides = [&](bool vertical) {
+        const float start = vertical ? placed.x : placed.y;
+        const float size = vertical ? placed.w : placed.h;
+        const float lines[3]{start, start + size / 2, start + size};
+        for (const auto &sibling : siblings) {
+            const float siblingStart = vertical ? sibling.x : sibling.y;
+            const float siblingSize = vertical ? sibling.w : sibling.h;
+            const float targets[3]{siblingStart, siblingStart + siblingSize / 2,
+                                   siblingStart + siblingSize};
+            for (const float line : lines)
+                for (const float target : targets) {
+                    if (std::abs(target - line) > 0.5f)
+                        continue;
+                    AlignGuide guide;
+                    guide.vertical = vertical;
+                    guide.position = target;
+                    const float otherStart = vertical ? placed.y : placed.x;
+                    const float otherSize = vertical ? placed.h : placed.w;
+                    const float siblingOther = vertical ? sibling.y : sibling.x;
+                    const float siblingOtherSize = vertical ? sibling.h : sibling.w;
+                    guide.from = std::min(otherStart, siblingOther);
+                    guide.to = std::max(otherStart + otherSize, siblingOther + siblingOtherSize);
+                    result.guides.push_back(guide);
+                }
+        }
+    };
+    addGuides(true);
+    addGuides(false);
+    return result;
 }
 
 inline float snapTo(float value, float step) {
@@ -688,6 +769,9 @@ class WidgetDocument {
             return {"OnCheckStateChanged", "OnHovered", "OnUnhovered"};
         case fps::ui::WidgetType::ComboBox:
             return {"OnSelectionChanged", "OnHovered", "OnUnhovered"};
+        case fps::ui::WidgetType::ListView:
+        case fps::ui::WidgetType::TileView:
+            return {"OnSelectionChanged"};
         default:
             return {};
         }
@@ -716,42 +800,91 @@ class WidgetDocument {
         graph.nodes.push_back(std::move(node));
         return nodeId;
     }
+    // The node that runs after `nodeId` on its exec path. A ForEach continues through Completed;
+    // every other node through "then". Empty when the path ends.
+    std::optional<std::uint64_t> successorOf(std::uint64_t nodeId) const {
+        const auto *found = node(nodeId);
+        const std::string pin =
+            found && found->op == script::Op::ForEach ? std::string("Completed") : "then";
+        for (const auto &link : graph.links)
+            if (link.fromNode == nodeId && link.fromPin == pin)
+                return link.toNode;
+        return std::nullopt;
+    }
+    // Appends `node` to the exec branch that leaves `from` through `fromPin` (ADR 0066, part 2):
+    // after the last node of that branch, or as its first node when the branch is empty.
+    std::uint64_t appendAfter(std::uint64_t from, const std::string &fromPin, script::Node added) {
+        std::optional<std::uint64_t> first;
+        for (const auto &link : graph.links)
+            if (link.fromNode == from && link.fromPin == fromPin) {
+                first = link.toNode;
+                break;
+            }
+        std::uint64_t tail = first.value_or(0);
+        if (first)
+            for (auto next = successorOf(tail); next; next = successorOf(tail))
+                tail = *next;
+        const auto nodeId = nextNodeId();
+        added.id = nodeId;
+        graph.nodes.push_back(std::move(added));
+        if (first) {
+            // A ForEach continues through Completed; other nodes through then.
+            const auto *last = node(tail);
+            const std::string tailPin =
+                last && last->op == script::Op::ForEach ? std::string("Completed") : "then";
+            graph.links.push_back({tail, tailPin, nodeId, "in"});
+        } else
+            graph.links.push_back({from, fromPin, nodeId, "in"});
+        return nodeId;
+    }
     // Appends a Call node after the last node of the handler's chain and links it.
     std::uint64_t appendCall(std::uint64_t handler, const std::string &native,
                              std::vector<script::Argument> arguments, std::string result = {}) {
-        std::uint64_t tail = handler;
-        for (bool moved = true; moved;) {
-            moved = false;
-            for (const auto &link : graph.links)
-                if (link.fromNode == tail && link.fromPin == "then") {
-                    tail = link.toNode;
-                    moved = true;
-                    break;
-                }
-        }
-        const auto nodeId = nextNodeId();
+        return appendCallAfter(handler, "then", native, std::move(arguments), std::move(result));
+    }
+    // Appends a Call node to the branch that leaves `from` through `fromPin`.
+    std::uint64_t appendCallAfter(std::uint64_t from, const std::string &fromPin,
+                                  const std::string &native,
+                                  std::vector<script::Argument> arguments,
+                                  std::string result = {}) {
         script::Node node;
-        node.id = nodeId;
         node.op = script::Op::Call;
         node.name = native;
         node.pins = {{"in", script::Type::Execution, false, false},
                      {"then", script::Type::Execution, true, false}};
         node.arguments = std::move(arguments);
         node.result = std::move(result);
-        graph.nodes.push_back(std::move(node));
-        graph.links.push_back({tail, "then", nodeId, "in"});
-        return nodeId;
+        return appendAfter(from, fromPin, std::move(node));
     }
-    // Removes a node and re-links its predecessor to its successor.
+    // Appends a ForEach over `array` (ADR 0066). `element` and `index` name graph variables that
+    // receive each item and its position; empty leaves them unset. Its Body and Completed pins
+    // each start an exec branch.
+    std::uint64_t appendForEach(std::uint64_t from, const std::string &fromPin,
+                                script::Argument array, std::string element = {},
+                                std::string index = {}) {
+        script::Node node;
+        node.op = script::Op::ForEach;
+        node.name = std::move(index);
+        node.result = std::move(element);
+        node.arguments = {std::move(array)};
+        node.pins = {{"in", script::Type::Execution, false, false},
+                     {"Body", script::Type::Execution, true, false},
+                     {"Completed", script::Type::Execution, true, false}};
+        return appendAfter(from, fromPin, std::move(node));
+    }
+    // Removes a node and re-links its predecessor to its successor. A ForEach also removes the
+    // nodes of its Body branch; the nodes after it (its Completed branch) move up into its place.
     void removeNode(std::uint64_t nodeId) {
-        std::uint64_t before = 0, after = 0;
+        const auto *target = node(nodeId);
+        if (target && target->op == script::Op::ForEach)
+            removeBranch(nodeId, "Body");
+        const auto successor = successorOf(nodeId);
+        std::uint64_t before = 0;
         std::string beforePin = "then";
-        for (const auto &link : graph.links) {
+        for (const auto &link : graph.links)
             if (link.toNode == nodeId)
                 before = link.fromNode, beforePin = link.fromPin;
-            if (link.fromNode == nodeId && link.fromPin == "then")
-                after = link.toNode;
-        }
+        const std::uint64_t after = successor.value_or(0);
         std::erase_if(graph.links, [&](const script::Link &link) {
             return link.fromNode == nodeId || link.toNode == nodeId;
         });
@@ -759,21 +892,34 @@ class WidgetDocument {
         if (before && after)
             graph.links.push_back({before, beforePin, after, "in"});
     }
-    // The nodes of a handler's chain, in execution order.
-    std::vector<std::uint64_t> chainOf(std::uint64_t handler) const {
+    // Removes every node of the branch that leaves `from` through `fromPin`, in order.
+    void removeBranch(std::uint64_t from, const std::string &fromPin) {
+        for (const auto nodeId : chainFrom(from, fromPin))
+            removeNode(nodeId);
+    }
+    // The nodes of the exec branch that leaves `from` through `fromPin`, in execution order.
+    std::vector<std::uint64_t> chainFrom(std::uint64_t from, const std::string &fromPin) const {
         std::vector<std::uint64_t> chain;
-        std::uint64_t current = handler;
+        const auto head =
+            std::find_if(graph.links.begin(), graph.links.end(), [&](const script::Link &link) {
+                return link.fromNode == from && link.fromPin == fromPin;
+            });
+        if (head == graph.links.end())
+            return chain;
+        std::uint64_t current = head->toNode;
+        chain.push_back(current);
         for (std::size_t guard = 0; guard < 256; ++guard) {
-            const auto next =
-                std::find_if(graph.links.begin(), graph.links.end(), [&](const script::Link &link) {
-                    return link.fromNode == current && link.fromPin == "then";
-                });
-            if (next == graph.links.end())
+            const auto next = successorOf(current);
+            if (!next)
                 break;
-            current = next->toNode;
+            current = *next;
             chain.push_back(current);
         }
         return chain;
+    }
+    // The nodes of a handler's chain, in execution order.
+    std::vector<std::uint64_t> chainOf(std::uint64_t handler) const {
+        return chainFrom(handler, "then");
     }
     script::Node *node(std::uint64_t nodeId) {
         const auto found = std::find_if(graph.nodes.begin(), graph.nodes.end(),

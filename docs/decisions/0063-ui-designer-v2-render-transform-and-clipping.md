@@ -294,3 +294,28 @@ designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
 
 - Place a User Widget in the designer preview, change an exposed value in Details, and check the
   preview updates. Then place the widget inside itself and check the diagnostic.
+
+## Parts 14-15: List View, Tile View, ForEach editing, hot reload, alignment guides (2026-10-16)
+
+Status: Proposed - needs human review.
+
+- **List View / Tile View** (`WidgetType::ListView`, `TileView`): rows come from a script array named by
+  `items-variable`. Each visible item is an instance of the `entry-widget` User Widget, exposing `Item`
+  (text) and, optionally, `Index`. Virtualized: only the visible items plus one row of overscan exist.
+  Pure math in `engine/ui/ui-list.*` (window, content length, cell placement, hit test). Press selects an
+  item and dispatches `OnSelectionChanged(Index)`. Wheel routing is wired (not run in a session); the designer palette has both entries.
+- `.fpsui` v6 adds the list fields; v5 documents migrate unchanged.
+- **ForEach in the Graph tab**: a ForEach has Body (per item) and Completed (after the loop) branches. The
+  nodes after a loop are its Completed branch, so a handler chain runs through it. Removing a ForEach
+  removes its Body and keeps the rest.
+- **Array literal items**: an array literal is edited item by item (add by type, edit, remove, clear).
+- **Hot reload**: saving a `.fpsui` in the designer rebuilds the live instances of that asset in a running
+  Play session (`GameUi::reloadWidget`, `UiManager::reloadAsset`). Instances that nest it are rebuilt too.
+  Graph edits take effect at the next Play.
+- **Alignment guides**: while a widget is moved, its edges and centre snap to sibling edges and centres
+  within 6 layout units; guides are drawn on the canvas. Toggle: "Alignment guides".
+
+Limitations: the list refreshes one frame after it is first laid out. Rows are not highlighted when
+selected. A nested User Widget changed two levels down is not rebuilt until its direct parent is saved.
+Visual checks (list rows in Play, selection, guides, ForEach layout) are not done.
+

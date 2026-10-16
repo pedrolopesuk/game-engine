@@ -6640,6 +6640,9 @@ int main() {
                 for (auto &designer : widgetDesigners) {
                     if (fps::editor::drawWidgetDesigner(*designer, designerServices)) {
                         reloadEdited(designer->document.relative);
+                        // Hot reload: a saved widget updates the running Play session (ADR 0063).
+                        if (gameUi && gameUi->running())
+                            gameUi->reloadWidget(designer->document.relative.generic_string());
                         if (!designer->document.asset.graph.empty()) {
                             (void)renderer.resourceManager().reloadGraph(
                                 fps::resources::ResourceKind::VisualScript,

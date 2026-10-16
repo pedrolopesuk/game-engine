@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "engine/ui/ui-list.hpp"
 #include "engine/ui/ui-rich-text.hpp"
 
 namespace fps::ui {
@@ -537,6 +538,27 @@ struct Measurer {
             }
             break;
         }
+        case WidgetType::ListView:
+        case WidgetType::TileView: {
+            // Items are placed at their absolute position in the list and shifted by the offset;
+            // only the generated children exist, so the list's cost follows what is visible.
+            const bool vertical = p.scrollVertical;
+            const ListMetrics metrics = listMetricsOf(p);
+            const float viewport = vertical ? rect.h : rect.w;
+            const float crossExtent = vertical ? rect.w : rect.h;
+            node.scrollExtent = listContentExtent(node.listCount, metrics);
+            node.scrollOffset = clampListOffset(node.scrollOffset, node.scrollExtent, viewport);
+            for (std::size_t k = 0; k < node.children.size(); ++k) {
+                const ListCell cell = listCell(node.listFirst + k, metrics, crossExtent);
+                const Rect childRect =
+                    vertical ? Rect{rect.x + cell.cross, rect.y + cell.main - node.scrollOffset,
+                                    cell.width, cell.length}
+                             : Rect{rect.x + cell.main - node.scrollOffset, rect.y + cell.cross,
+                                    cell.length, cell.width};
+                arrange(node.children[k], childRect);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -590,8 +612,9 @@ void buildRecursive(LayoutTree &tree, const Widget &widget, int parent) {
     const int index = static_cast<int>(tree.nodes.size());
     LayoutNode node;
     node.props = widget;
-    if (widget.type == WidgetType::ScrollBox)
-        node.props.clipToBounds = true; // a scroll box always clips its content
+    if (widget.type == WidgetType::ScrollBox || widget.type == WidgetType::ListView ||
+        widget.type == WidgetType::TileView)
+        node.props.clipToBounds = true; // scrolling boxes always clip their content
     node.parent = parent;
     node.displayText = widget.text;
     tree.nodes.push_back(std::move(node));
@@ -637,6 +660,18 @@ int LayoutTree::find(std::string_view name) const {
         if (nodes[i].props.name == name)
             return static_cast<int>(i);
     return -1;
+}
+
+ListMetrics listMetricsOf(const WidgetProps &props) {
+    const bool vertical = props.scrollVertical;
+    ListMetrics metrics;
+    metrics.vertical = vertical;
+    metrics.entryExtent = props.entryExtent;
+    // Along the scroll axis the gap is the vertical spacing; tile columns use the other one.
+    metrics.spacing = vertical ? props.verticalSpacing : props.horizontalSpacing;
+    metrics.crossSpacing = vertical ? props.horizontalSpacing : props.verticalSpacing;
+    metrics.columns = props.type == WidgetType::TileView ? props.tileColumns : 1;
+    return metrics;
 }
 
 LayoutTree buildTree(const Widget &root) {

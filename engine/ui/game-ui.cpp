@@ -211,6 +211,25 @@ void GameUi::end() {
     clearRender();
 }
 
+void GameUi::reloadWidget(const std::string &path) {
+    if (!started || !ui)
+        return;
+    auto &resources = config.renderer->resourceManager();
+    const auto text = resources.reloadGraph(resources::ResourceKind::Widget, path);
+    if (!text) {
+        forward("hot reload " + path + ": " + text.info.diagnostic.describe());
+        return;
+    }
+    try {
+        const auto asset = parseUi(text.data->contents);
+        const int rebuilt = ui->reloadAsset(path, asset);
+        if (rebuilt > 0)
+            forward("hot reload " + path + ": " + std::to_string(rebuilt) + " widget(s) rebuilt");
+    } catch (const std::exception &error) {
+        forward("hot reload " + path + ": " + error.what());
+    }
+}
+
 void GameUi::emitGameMode(const std::string &event, const std::vector<script::Value> &arguments) {
     if (!gameMode)
         return;

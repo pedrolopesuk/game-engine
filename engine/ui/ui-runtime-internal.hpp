@@ -19,6 +19,11 @@ struct AnimationPlayback {
     bool playing = false;
 };
 
+// List View and Tile View (ADR 0063, part 14).
+inline bool isListWidget(WidgetType type) {
+    return type == WidgetType::ListView || type == WidgetType::TileView;
+}
+
 struct UiManager::Instance {
     std::string handle;
     std::string assetPath;
@@ -40,6 +45,11 @@ struct UiManager::Instance {
     std::map<std::string, TextEdit> textEdits;
     // Seconds of UI time (Throbber animation).
     float animationSeconds = 0;
+    // List View / Tile View (ADR 0063, part 14). `base` is the expanded tree before rows are
+    // generated; the tree is rebuilt from it when the visible rows change (`rowSignature`).
+    Widget base;
+    std::string rowSignature;
+    std::map<std::string, std::size_t> listSelection; // widget name -> selected item index
 };
 
 // Clips a polygon (a triangle in the geometry canvas) to an axis-aligned rectangle in pixels,

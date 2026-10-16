@@ -13,7 +13,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057, 0058 (scene v21: Post Process Volume actor and migrated World Settings grade) |
 | `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058, 0064 (v10: extended WeaponComponent fire modes, ammo/projectile, reload, spread/recoil) |
 | `.fpsgraph` | Visual script graph (v3: array type and ForEach, ADR 0066; v2 adds call arguments, result variables, event payloads; v1 and v2 migrate) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
-| `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1), ADR 0063 (v3) |
+| `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1), ADR 0063 (v3; v6 adds List View and Tile View fields) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpsmat` | Render material / material instance (`parent` + overridden fields only): base colour, normal, ORM, emissive, opacity, blend mode, two-sided, UV mode | Material / Material Instance `.uasset` | ADR 0054 (v1) |
 | `.fpsfx` | Effect (emitter list, optional transient light) | Niagara System `.uasset` | ADRs 0048, 0050 (v2), 0056 (runtime owner moved to `engine/vfx/`) |
@@ -38,7 +38,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `user.fpsvideo` | Per-user video settings: scalability levels, resolution scale, frame-rate limit, VSync, window mode, FOV (`user-settings/` for the game, the editor preferences folder for the editor) | `GameUserSettings.ini` | ADR 0053 (v1) |
 | `.cfg` (`player.cfg`, `weapon.cfg`) | Legacy sandbox tuning | `.ini` | `runtime.md` |
 
-### `.fpsui` Widget Blueprint (ADR 0055, version 5 per ADR 0063)
+### `.fpsui` Widget Blueprint (ADR 0055, version 6 per ADR 0063)
 
 `fps-ui 5`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
 1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
