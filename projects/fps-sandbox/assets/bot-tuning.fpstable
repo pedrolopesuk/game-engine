@@ -1,4 +1,4 @@
 fps-data-table 1
 schema=BotTuning
 name	speed	perception-range	reaction-seconds	aim-error-degrees	engage-distance
-StarterBot	2.5	30	0.35	3	7
+StarterBot	2.5	30	0.35	6	7

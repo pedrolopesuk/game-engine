@@ -47,10 +47,29 @@ this may be hard-coded to FPS.
   attributed to the bot that landed the last damage; a fall out of the arena has no killer.
 - **AI bots.** `bot-slots` (GameMode v6, 0..8) fills slots with AI opponents. `BotSquad` owns one `Bot`
   host per member. Each bot drives its own body with its own physics, perception and weapon. Other bots'
-  bodies stay as obstacles but are not targets, so bots fight the player and scene targets only. A bot
-  obeys friendly fire against the player's team. A bot whose target the player drops is defeated, stops
+  bodies stay as obstacles but are not targets, so match bots fight the player only (they ignore scene
+  targets such as training dummies). A bot obeys friendly fire against the player's team. A bot whose target the player drops is defeated, stops
   firing and is reported as a kill. Round start resets every bot to its spawn and returns the player to
   its spawn with a fresh health total.
+- **Bot bodies, look and respawn (Play fix).** `spawnBotSquadMembers` builds the slots for both editor
+  Play and the sandbox. Each slot is two entities: `Bot_N`, the starter-bot Blueprint instance (skinned
+  Mannequin from the project's `.fpschar`, Idle/Walk clips, no collision) and `Bot_N_Hit`, a query-only
+  capsule tagged with the bot's target id. The player's physics world follows the bot every frame
+  (`moveSquadBody`), so shots hit and defeat it where it stands. A defeated bot is hidden and its hit
+  volume removed (it neither blocks shots nor fires). It respawns by the Game Mode's rules: respawn
+  enabled and maximum respawns, `respawn-delay` (individual) or `respawn-wave-seconds` (wave), a team
+  PlayerStart rotated per respawn, and `spawn-protection-seconds` (hit volume absent while protected).
+  The apps revive the target in the player's Combat and tell the match flow. Slots that share a spawn
+  fan out 1.5 m. Bot shots draw the weapon's tracer, muzzle flash and fire sound
+  (`WeaponFeedback::playRemoteShots`; verified in an editor window capture). `applyBotSquadFrame` is the
+  one path where a squad frame reaches the Player and the match flow (damage with spawn protection, bot
+  kills, bot respawns); editor Play and the sandbox both call it, and the long-run test drives it for
+  tens of seconds. Bot accuracy comes from `aim-error-degrees` in the bot tuning table (6 degrees: 30-55
+  percent of shots hit a standing player at 6 m); the capsule hit test had a sign error that made it
+  about 10 percent. Presentation is smoothed: speed and heading from displacement over time, Walk/Idle
+  hysteresis, and a 540 degrees/s turn limit, so the Mannequin neither flickers nor spins. The editor
+  HUD now shows player health. Editor Play logs `subsystem=bot event=state` (state, target,
+  line of sight, distance, shots, hits, reason-not-firing) about twice a second per bot.
 - **Legacy.** `bot-slots 0` (every legacy mode and the FPS and Third Person starters) keeps the single
   starter bot exactly as before: it never shoots the player and is not defeated by the player's shots.
 - **Editor.** The `.fpsgamemode` editor lists teams (name, colour, max players, friendly fire, reorder,
@@ -78,12 +97,12 @@ this may be hard-coded to FPS.
 - The rules are generic. FPS supplies the Pawn, weapon and HUD content only.
 - The starter runtime has one player controller and bots fight only that player. Bot-versus-bot combat is
   not modelled; bots that share a team are simply not hostile to the player.
-- Bots respawn only at round start. There is no per-bot respawn within a round.
+- Bots respawn by the Game Mode rules (see Bot bodies); a new round restores every bot.
 
 ## Limitations (not in this slice)
 
 - Bots do not fight each other. Team Deathmatch and Elimination are player-versus-bot only.
-- Bots respawn only at round start; a defeated bot stays down for the rest of the round.
+- Bot-versus-bot, and wave respawn is approximated per bot (one wave length after its defeat).
 - Spawn-team positions are chosen once per Play session per bot; markers are not re-picked each round.
 - Editor authoring of wave and team values is through the schema form and the team list; there is no
   visual preview of teams in the viewport.

@@ -245,6 +245,16 @@ void Combat::reset() {
     }
 }
 
+bool Combat::reviveTarget(std::uint32_t id) {
+    for (auto &target : targetList)
+        if (target.id == id) {
+            target.health = target.maxHealth;
+            target.alive = true;
+            return true;
+        }
+    return false;
+}
+
 CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::Vec3 forward,
                           bool fireHeld, bool reloadPressed, float seconds) {
     if (!std::isfinite(seconds) || seconds <= 0 || seconds > .25) {

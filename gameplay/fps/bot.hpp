@@ -47,6 +47,12 @@ struct BotFrame {
     // Shots from this advance that reached the player target, and their total damage.
     int playerHits = 0;
     float playerDamage = 0;
+    // Diagnostics (subsystem=bot logs): the player capsule is active and in clear line of sight,
+    // shots fired this advance, the distance to the player and why the bot is not firing.
+    bool playerVisible = false;
+    int shots = 0;
+    float playerDistance = 0;
+    std::string notFiring;
 };
 
 // Data-driven single-agent host. The decision logic lives in the supplied behavior tree and
@@ -57,7 +63,7 @@ class Bot {
     Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
         core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard,
-        std::string behaviorTreeAssetPath = {});
+        std::string behaviorTreeAssetPath = {}, bool engageSceneTargets = true);
     ~Bot();
     Bot(const Bot &) = delete;
     Bot &operator=(const Bot &) = delete;

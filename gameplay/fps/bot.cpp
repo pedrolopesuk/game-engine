@@ -156,6 +156,7 @@ struct Bot::Impl {
     };
 
     BotConfig config;
+    bool sceneTargets = true;
     ai::BlackboardAsset blackboardAsset;
     ai::BehaviorTreeAsset treeAsset;
     std::string treeAssetPath;
@@ -187,21 +188,25 @@ struct Bot::Impl {
 
     Impl(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
-         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboardAsset, std::string treeAssetPath)
-        : config(config), blackboardAsset(std::move(blackboardAsset)),
-          treeAssetPath(std::move(treeAssetPath)), perception(perceptionSettings(config)),
-          navigation(navigation), world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
+         ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboardAsset, std::string treeAssetPath,
+         bool engageSceneTargets)
+        : config(config), sceneTargets(engageSceneTargets),
+          blackboardAsset(std::move(blackboardAsset)), treeAssetPath(std::move(treeAssetPath)),
+          perception(perceptionSettings(config)), navigation(navigation),
+          world(entities, {{spawn.x, spawn.y, spawn.z}, 9.81f, 5}),
           combat(weapon, targetStates(entities)) {
         validate(config);
         weaponDamage = weapon.damage;
         if (!finite(spawn))
             throw std::invalid_argument("bot spawn must be finite");
+        // Match bots (ADR 0065) fight only the player: scene targets are never perceived or aimed
+        // at, so a bot cannot spend the round shooting training dummies.
         for (const auto &entity : entities)
-            if (entity.collider.target != 0)
+            if (sceneTargets && entity.collider.target != 0)
                 candidates.push_back({entity.collider.target,
                                       {entity.transform.position.x, entity.transform.position.y,
                                        entity.transform.position.z}});
-        if (candidates.empty())
+        if (sceneTargets && candidates.empty())
             throw std::invalid_argument("bot requires at least one damageable scene target");
 
         applyBotTuning(tree.root, config);
@@ -340,7 +345,7 @@ struct Bot::Impl {
         const float denominator = c - bb * bb;
         if (c <= 0 || std::abs(denominator) < 1e-6f)
             return;
-        const float s = std::clamp((bb * d - e) / denominator, 0.f, 1.f);
+        const float s = std::clamp((e - bb * d) / denominator, 0.f, 1.f);
         const core::Vec3 segmentPoint{a.x + axis.x * s, a.y + axis.y * s, a.z + axis.z * s};
         const core::Vec3 toSegment{segmentPoint.x - origin.x, segmentPoint.y - origin.y,
                                    segmentPoint.z - origin.z};
@@ -462,8 +467,8 @@ struct Bot::Impl {
     }
 
     BotState deriveState(core::Vec3 eye) const {
-        if (std::none_of(combat.targets().begin(), combat.targets().end(),
-                         [](const auto &target) { return target.alive; }))
+        if (sceneTargets && std::none_of(combat.targets().begin(), combat.targets().end(),
+                                         [](const auto &target) { return target.alive; }))
             return BotState::Defeated;
         if (currentTarget == 0)
             return BotState::Idle;
@@ -490,15 +495,38 @@ struct Bot::Impl {
         }
         const auto feet = world.state().feet;
         const core::Vec3 eye{feet.x, feet.y + 1.6f, feet.z};
-        return {feet,
-                deriveState(eye),
-                currentTarget,
-                reactionRemaining,
-                combat.weapon(),
-                combat.targets(),
-                events,
-                frameHits,
-                frameDamage};
+        BotFrame frame{feet,
+                       deriveState(eye),
+                       currentTarget,
+                       reactionRemaining,
+                       combat.weapon(),
+                       combat.targets(),
+                       events,
+                       frameHits,
+                       frameDamage};
+        frame.shots = events.shots;
+        if (playerTarget.active) {
+            const auto center = playerCenter();
+            frame.playerDistance = distance(eye, center);
+            frame.playerVisible = canSee(eye, Candidate{playerTargetId, center});
+        }
+        if (frame.shots == 0) {
+            if (!playerTarget.active)
+                frame.notFiring = "player-inactive";
+            else if (currentTarget == 0)
+                frame.notFiring = "no-target";
+            else if (currentTarget != playerTargetId)
+                frame.notFiring = "targeting-scene-target";
+            else if (reactionRemaining > 0)
+                frame.notFiring = "reaction-delay";
+            else if (!frame.playerVisible)
+                frame.notFiring = "no-line-of-sight";
+            else if (frame.playerDistance > config.engageDistance)
+                frame.notFiring = "closing-in";
+            else
+                frame.notFiring = "tree-not-firing";
+        }
+        return frame;
     }
 
     void reset() {
@@ -525,9 +553,10 @@ struct Bot::Impl {
 Bot::Bot(std::span<const scene::Entity> entities, const navigation::NavigationSystem &navigation,
          core::Vec3 spawn, const BotConfig &config, const scene::WeaponComponent &weapon,
          ai::BehaviorTreeAsset tree, ai::BlackboardAsset blackboard,
-         std::string behaviorTreeAssetPath) {
+         std::string behaviorTreeAssetPath, bool engageSceneTargets) {
     impl = std::make_unique<Impl>(entities, navigation, spawn, config, weapon, std::move(tree),
-                                  std::move(blackboard), std::move(behaviorTreeAssetPath));
+                                  std::move(blackboard), std::move(behaviorTreeAssetPath),
+                                  engageSceneTargets);
 }
 Bot::~Bot() = default;
 void Bot::setPlayerTarget(BotPlayerTarget target) {

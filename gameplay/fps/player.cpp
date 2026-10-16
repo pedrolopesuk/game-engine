@@ -696,6 +696,14 @@ const physics::World &Player::physicsWorld() const noexcept {
 physics::World &Player::physicsWorld() noexcept {
     return impl->world;
 }
+int Player::health() const noexcept {
+    return impl->health;
+}
+
+bool Player::reviveTarget(std::uint32_t id) {
+    return impl->combat.reviveTarget(id);
+}
+
 bool Player::applyDamage(float amount, bool invulnerable) {
     return applyDamage(amount, scene::DamageType::Bullet, invulnerable);
 }

@@ -158,6 +158,16 @@
 - Verification: Debug 57/57, Release 57/57, Release `--gpu-tests` 59/59. Tests in
   `tests/unit/match-rules-tests.cpp`, `gameplay-framework-tests.cpp` (templates) and `ui-tests.cpp`
   (match HUD structure).
+- Play bot fix (rounds 1-2): squad bots are Mannequin characters (Idle/Walk) with a separate query-only
+  hit capsule that follows them, ignore training dummies, fan out at shared spawns, show tracer/flash/
+  sound when they fire, are hidden and unhittable while defeated and respawn per the Game Mode
+  (delay or wave, team PlayerStart, spawn protection). Editor Play logs `subsystem=bot event=state`.
+  Real-editor run (Release, deathmatch, autoplay): bots fired, hit and defeated the player. The
+  starter bot Blueprint is now the Mannequin (format v8; starter scene bot scale 1). Visual check
+  of looks, tracers and respawn still pending. Round 3: accuracy fixed (capsule hit-test sign error;
+  aim error 6 degrees from the tuning table), editor HUD shows player health, Walk/Idle and yaw
+  smoothing, shared `applyBotSquadFrame` with a long-run test, tracers/flash verified in an editor
+  window capture (PrintWindow). Tests: `integration.starter-project`.
 - Not done: bot-versus-bot combat, per-bot respawn inside a round, visual checks of the HUD and bot
   fights. See ADR 0065 for the full list and pending checks.
 

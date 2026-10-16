@@ -468,7 +468,7 @@ int main(int argc, char **argv) {
         require(starterBotRow != nullptr,
                 "starter bot tuning table must contain the StarterBot row");
         const auto botSettings = gameplay::botConfigFromTableRow(*starterBotRow);
-        require(botSettings.reactionSeconds == .35f && botSettings.aimErrorDegrees == 3,
+        require(botSettings.reactionSeconds == .35f && botSettings.aimErrorDegrees == 6,
                 "bot reaction and aim tuning must load from project data");
         const auto botBlackboardSource =
             resources.loadText(resources::ResourceKind::Blackboard, "ai/bot.fpsbb");
@@ -510,13 +510,20 @@ int main(int argc, char **argv) {
         duelBot.setPlayerTarget(duelPlayer);
         float duelDamage = 0;
         int duelHits = 0;
-        for (int tick = 0; tick < 900; ++tick) {
+        int duelShots = 0;
+        for (int tick = 0; tick < 4000; ++tick) {
             const auto frame = duelBot.advance(1.f / 60.f);
             duelDamage += frame.playerDamage;
             duelHits += frame.playerHits;
+            duelShots += frame.shots;
         }
         require(duelHits > 0 && duelDamage > 0,
                 "a bot facing a visible player capsule should land shots on it");
+        // Aim error comes from the bot tuning table: 30-55 percent of the shots hit a
+        // standing player at 6 m (it was ~10% when the capsule test had a sign error).
+        require(duelShots >= 60 && duelHits * 100 >= duelShots * 30 &&
+                    duelHits * 100 <= duelShots * 55,
+                "bot accuracy against a standing player at 6 m should be 30-55 percent");
         require(duelDamage ==
                     duelHits * std::get<scene::WeaponComponent>(*botWeaponComponent).damage,
                 "each player hit should deal the weapon damage once");
@@ -578,6 +585,269 @@ int main(int argc, char **argv) {
         hostile.reset();
         require(!hostile.down(0) && hostile.member(0).playerId == 7,
                 "reset should restore a defeated bot");
+
+        // Match bots through the code Play uses (ADR 0065, regression): the Deathmatch template
+        // fills three bot slots. Each slot must be a valid scene entity, resolve to the starter
+        // bot's visual, own a hit volume the player's shots find where the bot stands, fire at a
+        // visible player although training dummies stand nearer, and be defeated by the player.
+        {
+            const gameplay::GameMode deathmatch(
+                gameplay::loadGameMode(resources, "game-modes/deathmatch.fpsgamemode"));
+            require(deathmatch.asset().botSlots == 3, "the Deathmatch template must fill 3 bots");
+            auto matchScene = authored;
+            gameplay::GameState matchState;
+            deathmatch.initializeState(matchState);
+            (void)deathmatch.addPlayer(matchState, 1);
+            const auto members =
+                gameplay::spawnBotSquadMembers(matchScene, deathmatch, matchState, botId);
+            require(members.size() == 3 && !matchScene.find(botId),
+                    "every bot slot becomes a squad member and the template bot is replaced");
+            // A previous bug named bots "Bot 1": names with spaces fail scene validation.
+            const TemporaryRoot validationRoot;
+            const auto validationPath = validationRoot.path / "match.fps";
+            matchScene.save(validationPath);
+            const auto reloadedMatch = scene::Scene::load(validationPath);
+            require(reloadedMatch.entities().size() == matchScene.entities().size() &&
+                        reloadedMatch.find(members.front().entity) &&
+                        reloadedMatch.find(members.front().entity)->name == "Bot_1",
+                    "a bot-slots match scene must pass scene validation and round-trip");
+
+            const auto matchEntities = resolve(resources, matchScene);
+            const auto &legacyVisual = botDefinition.entity;
+            const auto entityOf = [&](std::uint64_t id) -> const scene::Entity & {
+                return *std::find_if(matchEntities.begin(), matchEntities.end(),
+                                     [&](const auto &candidate) { return candidate.id == id; });
+            };
+            for (const auto &member : members) {
+                const auto found =
+                    std::find_if(matchEntities.begin(), matchEntities.end(),
+                                 [&](const auto &entity) { return entity.id == member.entity; });
+                require(found != matchEntities.end(), "a squad member must be a runtime entity");
+                require(found->mesh == legacyVisual.mesh &&
+                            found->textureAsset == legacyVisual.textureAsset &&
+                            found->materialAsset == legacyVisual.materialAsset &&
+                            found->tint == legacyVisual.tint && found->mesh &&
+                            !found->textureAsset.empty(),
+                        "a squad bot must resolve to the same visual as the starter bot");
+                require(found->meshAsset.ends_with("mannequin.glb") &&
+                            found->collider.shape == scene::ColliderShape::None &&
+                            found->collider.target == 0,
+                        "a squad bot must use the project's skinned character mesh and carry no "
+                        "collision on its visual");
+                const auto hit =
+                    std::find_if(matchEntities.begin(), matchEntities.end(),
+                                 [&](const auto &entity) { return entity.id == member.body; });
+                require(hit != matchEntities.end() && !hit->mesh &&
+                            hit->collider.target == member.target && member.target != 0 &&
+                            hit->collider.shape == scene::ColliderShape::Capsule &&
+                            hit->collider.queryEnabled && !hit->collider.collisionEnabled,
+                        "a squad bot must own a query-only hit volume tagged with its target id");
+            }
+
+            gameplay::Player matchPlayer(matchEntities, {}, scene::WeaponComponent{});
+            core::InputState idle;
+            idle.setFocused(true);
+            const auto matchFrame = matchPlayer.advance(idle, 0);
+            gameplay::BotSquadSettings matchSettings{
+                botSettings,
+                std::get<scene::WeaponComponent>(*botWeaponComponent),
+                botTree,
+                botBlackboard,
+                "ai/bot-combat.fpsbt",
+                false};
+            gameplay::BotSquad matchSquad(matchEntities, starterNavigation, matchSettings, members);
+            gameplay::BotSquadPlayer matchSquadPlayer;
+            matchSquadPlayer.playerId = 1;
+            matchSquadPlayer.feet = {5, 0, -4};
+            matchSquadPlayer.alive = true;
+            float matchDamage = 0;
+            gameplay::BotSquadFrame lastSquadFrame;
+            int firstDamageTick = -1;
+            for (int tick = 0; tick < 1200; ++tick) {
+                lastSquadFrame = matchSquad.advance(1.f / 60.f, matchSquadPlayer, {}, &deathmatch);
+                if (firstDamageTick < 0 && lastSquadFrame.playerDamage > 0)
+                    firstDamageTick = tick;
+                matchDamage += lastSquadFrame.playerDamage;
+                for (const auto &pose : lastSquadFrame.poses)
+                    gameplay::moveSquadBody(matchPlayer.physicsWorld(), entityOf(pose.body),
+                                            pose.bodyPosition, pose.hittable);
+            }
+            // The player stands across the center cover, so the bots must navigate to it. With
+            // scene targets enabled the bots spent about five more seconds on training dummies.
+            require(matchDamage > 0 && firstDamageTick >= 0 && firstDamageTick < 480,
+                    "a squad bot must promptly navigate to, fire at and hit a visible player "
+                    "instead of shooting the training dummies");
+
+            // The player's physics world finds each bot where it now stands.
+            std::vector<gameplay::TargetState> playerTargets;
+            for (const auto &member : members)
+                playerTargets.push_back({member.target, 100, 100, true});
+            gameplay::Combat playerCombat(std::get<scene::WeaponComponent>(*botWeaponComponent),
+                                          playerTargets);
+            for (std::size_t index = 0; index < members.size(); ++index) {
+                const auto &pose = lastSquadFrame.poses[index];
+                require(pose.entity == members[index].entity && pose.visible,
+                        "poses follow the member order");
+                const auto &position = pose.bodyPosition;
+                const auto down = matchPlayer.physicsWorld().raycast(
+                    {position.x, position.y + 4, position.z}, {0, -1, 0}, 8);
+                require(down && down->target == members[index].target,
+                        "the player's shots must hit a squad bot where it stands");
+            }
+            const auto first = lastSquadFrame.poses.front().bodyPosition;
+            gameplay::CombatEvents shotEvents;
+            for (int tick = 0; tick < 600 && !shotEvents.kills; ++tick) {
+                const auto events =
+                    playerCombat.tick(matchPlayer.physicsWorld(), {first.x, first.y + 4, first.z},
+                                      {0, -1, 0}, true, false, 1.f / 60.f);
+                shotEvents.hits += events.hits;
+                shotEvents.kills += events.kills;
+            }
+            require(shotEvents.hits > 0 && shotEvents.kills == 1,
+                    "the player's shots must damage and then defeat a squad bot");
+            const auto defeatFrame2 = matchSquad.advance(1.f / 60.f, matchSquadPlayer,
+                                                         playerCombat.targets(), &deathmatch);
+            require(defeatFrame2.defeated == std::vector<std::uint64_t>{members.front().playerId} &&
+                        matchSquad.down(0) && !matchSquad.down(1),
+                    "the defeated bot is reported once and the others keep fighting");
+
+            // A defeated bot neither blocks shots nor fires, and respawns per the Game Mode
+            // (Deathmatch: individual respawn after 3 s, 2 s of spawn protection).
+            const auto targetId = members.front().target;
+            const auto trackBodies = [&](const gameplay::BotSquadFrame &frame) {
+                for (const auto &pose : frame.poses)
+                    gameplay::moveSquadBody(matchPlayer.physicsWorld(), entityOf(pose.body),
+                                            pose.bodyPosition, pose.hittable);
+            };
+            trackBodies(defeatFrame2);
+            const auto downAt = defeatFrame2.poses.front().bodyPosition;
+            const auto passThrough = matchPlayer.physicsWorld().raycast(
+                {downAt.x, downAt.y + 4, downAt.z}, {0, -1, 0}, 8);
+            require(!defeatFrame2.poses.front().visible && !defeatFrame2.poses.front().hittable &&
+                        !(passThrough && passThrough->target == targetId),
+                    "a defeated bot must be hidden and must not block the player's shots");
+            int downShots = 0;
+            bool respawnedEarly = false;
+            for (int tick = 0; tick < 170; ++tick) { // 2.8 s of the 3 s delay
+                const auto frame = matchSquad.advance(1.f / 60.f, matchSquadPlayer,
+                                                      playerCombat.targets(), &deathmatch);
+                for (const auto &status : frame.status)
+                    if (status.playerId == members.front().playerId)
+                        downShots += status.shots;
+                respawnedEarly = respawnedEarly || !frame.respawned.empty();
+                require(!frame.poses.front().visible, "the bot stays hidden during the delay");
+            }
+            require(downShots == 0 && !respawnedEarly && matchSquad.down(0),
+                    "a defeated bot must not fire or respawn before the respawn delay");
+            gameplay::BotSquadFrame backFrame;
+            for (int tick = 0; tick < 40 && backFrame.respawned.empty(); ++tick)
+                backFrame = matchSquad.advance(1.f / 60.f, matchSquadPlayer, playerCombat.targets(),
+                                               &deathmatch);
+            require(backFrame.respawned.size() == 1 &&
+                        backFrame.respawned.front().target == targetId && !matchSquad.down(0) &&
+                        backFrame.poses.front().visible,
+                    "the defeated bot must respawn once the respawn delay has passed");
+            require(!backFrame.poses.front().hittable,
+                    "a respawned bot is spawn-protected: its hit volume is absent");
+            require(playerCombat.reviveTarget(targetId),
+                    "the player's Combat revives the respawned bot's target");
+            int protectedTicks = 0;
+            for (int tick = 0; tick < 180; ++tick) {
+                const auto frame = matchSquad.advance(1.f / 60.f, matchSquadPlayer,
+                                                      playerCombat.targets(), &deathmatch);
+                if (!frame.poses.front().hittable)
+                    ++protectedTicks;
+                require(frame.defeated.empty(), "the revived bot is not defeated again");
+            }
+            require(protectedTicks > 100 && protectedTicks < 130,
+                    "spawn protection lasts the Game Mode's 2 seconds");
+
+            // Frame-to-frame Play loop (the editor's per-frame order, through the shared
+            // applyBotSquadFrame): a stationary player must lose health monotonically under bot
+            // fire, be defeated, and respawn with full health, over many seconds.
+            gameplay::GameState longState;
+            deathmatch.initializeState(longState);
+            (void)deathmatch.addPlayer(longState, 1);
+            for (const auto &member : members)
+                (void)deathmatch.addPlayer(longState, member.playerId);
+            gameplay::MatchFlow longFlow(deathmatch);
+            (void)longFlow.start(longState);
+            auto longPlayer = std::make_unique<gameplay::Player>(
+                matchEntities, gameplay::PlayerConfig{}, scene::WeaponComponent{});
+            gameplay::BotSquad longSquad(matchEntities, starterNavigation, matchSettings, members);
+            gameplay::BotSquadPlayer longTarget;
+            longTarget.playerId = 1;
+            longTarget.alive = true;
+            std::vector<int> healthSeries;
+            std::array<float, 3> lastYaw{};
+            std::array<bool, 3> lastMoving{};
+            int walkToggles = 0;
+            float worstTurn = 0;
+            int defeats = 0, respawns = 0, lastHealth = 100, shieldedHits = 0;
+            double defeatedFor = 0;
+            bool wasAlive = true;
+            for (int frameIndex = 0; frameIndex < 60 * 40 && respawns < 1; ++frameIndex) {
+                const double dt = 1.0 / 60;
+                const auto playerFrame = longPlayer->advance(idle, dt);
+                (void)longFlow.advance(longState, dt);
+                longTarget.feet = playerFrame.state.feet;
+                longTarget.alive = playerFrame.alive;
+                const auto squadFrame = longSquad.advance(static_cast<float>(dt), longTarget,
+                                                          playerFrame.targets, &deathmatch);
+                const auto outcome =
+                    gameplay::applyBotSquadFrame(*longPlayer, &longFlow, longState, 1, squadFrame);
+                for (const auto &pose : squadFrame.poses)
+                    gameplay::moveSquadBody(longPlayer->physicsWorld(), entityOf(pose.body),
+                                            pose.bodyPosition, pose.hittable);
+                if (outcome.shielded)
+                    ++shieldedHits;
+                // Presentation must not flicker or spin: bounded yaw change per frame and few
+                // Idle/Walk toggles while the bots engage a stationary player.
+                for (std::size_t index = 0; index < squadFrame.poses.size() && index < 3; ++index) {
+                    const auto &pose = squadFrame.poses[index];
+                    float turn = std::fmod(std::abs(pose.yaw - lastYaw[index]), 6.2831853f);
+                    turn = std::min(turn, 6.2831853f - turn);
+                    if (frameIndex > 0)
+                        worstTurn = std::max(worstTurn, turn);
+                    if (frameIndex > 0 && pose.moving != lastMoving[index])
+                        ++walkToggles;
+                    lastYaw[index] = pose.yaw;
+                    lastMoving[index] = pose.moving;
+                }
+                require(playerFrame.health <= lastHealth,
+                        "player health must never increase under bot fire");
+                lastHealth = playerFrame.health;
+                if (healthSeries.empty() || healthSeries.back() != playerFrame.health)
+                    healthSeries.push_back(playerFrame.health);
+                if (wasAlive && !playerFrame.alive) {
+                    ++defeats;
+                    (void)longFlow.kill(longState, outcome.killer, 1);
+                }
+                wasAlive = playerFrame.alive;
+                if (!playerFrame.alive) {
+                    defeatedFor += dt;
+                    if (defeatedFor >= deathmatch.asset().respawnDelay) {
+                        // The respawn path of Play: a new Player and a spawn-protected player.
+                        longPlayer = std::make_unique<gameplay::Player>(
+                            matchEntities, gameplay::PlayerConfig{}, scene::WeaponComponent{});
+                        longFlow.playerSpawned(longState, 1);
+                        ++respawns;
+                        require(longPlayer->health() == 100,
+                                "a respawned player starts at full health");
+                    }
+                }
+            }
+            require(worstTurn <= 3 * 3.14159265f / 60 + 1e-3f,
+                    "bot yaw changes are bounded per frame while engaging a stationary player");
+            require(walkToggles <= 9, "bots must not flicker between Idle and Walk clips");
+            require(defeats == 1 && respawns == 1,
+                    "bot fire must defeat the stationary player and the player must respawn");
+            require(healthSeries.size() >= 3 && healthSeries.front() == 100 &&
+                        healthSeries.back() == 0,
+                    "bot hits must reduce the player's health step by step down to 0");
+            require(std::is_sorted(healthSeries.begin(), healthSeries.end(), std::greater<>()),
+                    "player health decreases monotonically");
+        }
 
         auto occludedConfig = botSettings;
         occludedConfig.reactionSeconds = 0;

@@ -1,10 +1,22 @@
-fps-game-object 3
+fps-game-object 8
 name "Starter Bot"
 component mesh
-mesh ""
-texture "third-party/kenney-prototype-textures/Light/texture_02.png"
-tint 0.12 0.62 0.34 1
+mesh "third-party/quaternius-ual/mannequin.glb"
+texture "materials/white.png"
+material ""
+tint 0.45 0.82 0.52 1
 tiling 1
+endcomponent
+component animation
+clip "Idle_Loop"
+playback-speed 1
+loop 1
+graph ""
+endcomponent
+component character
+character "characters/mannequin.fpschar"
+capsule-radius 0.3
+capsule-height 1.8
 endcomponent
 component collider
 shape 0

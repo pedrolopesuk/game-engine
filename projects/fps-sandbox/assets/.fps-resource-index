@@ -1,4 +1,6 @@
 fps-resource-index 1
+dependency "gamemode://game-modes/deathmatch.fpsgamemode" "gameobject://gameobjects/fps-character.fpsobj"
+dependency "gamemode://game-modes/deathmatch.fpsgamemode" "ui://ui/match-hud.fpsui"
 dependency "gamemode://game-modes/fps.fpsgamemode" "gameobject://gameobjects/fps-character.fpsobj"
 dependency "gamemode://game-modes/fps.fpsgamemode" "ui://ui/hud.fpsui"
 dependency "gamemode://game-modes/third-person.fpsgamemode" "gameobject://gameobjects/third-person-character.fpsobj"
@@ -31,7 +33,10 @@ dependency "gameobject://gameobjects/breach-wall-wood.fpsobj" "image://third-par
 dependency "gameobject://gameobjects/fps-character.fpsobj" "character://characters/mannequin.fpschar"
 dependency "gameobject://gameobjects/fps-character.fpsobj" "movement://movement/fps-standard.fpsmove"
 dependency "gameobject://gameobjects/signal-emitter.fpsobj" "audio://audio/signal-loop.wav"
+dependency "gameobject://gameobjects/starter-bot.fpsobj" "character://characters/mannequin.fpschar"
+dependency "gameobject://gameobjects/starter-bot.fpsobj" "image://materials/white.png"
 dependency "gameobject://gameobjects/starter-bot.fpsobj" "image://third-party/kenney-prototype-textures/light/texture_02.png"
+dependency "gameobject://gameobjects/starter-bot.fpsobj" "mesh://third-party/quaternius-ual/mannequin.glb"
 dependency "gameobject://gameobjects/third-person-character.fpsobj" "character://characters/mannequin.fpschar"
 dependency "gameobject://gameobjects/third-person-character.fpsobj" "image://materials/white.png"
 dependency "gameobject://gameobjects/third-person-character.fpsobj" "mesh://third-party/quaternius-ual/mannequin.glb"

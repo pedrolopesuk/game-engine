@@ -58,6 +58,15 @@ class WeaponFeedback {
     // Advances effects; collects this frame's sounds and camera shake. Non-finite or negative
     // seconds throw std::invalid_argument; zero seconds (paused) keeps everything frozen.
     void advance(const FeedbackView &view, float seconds);
+    // Shots fired by someone else (match bots; ADR 0065): the weapon's tracer, muzzle flash and
+    // fire sound at the shooter, without touching the local weapon state, shake or hit marker.
+    struct RemoteShot {
+        core::Vec3 origin;
+        core::Vec3 end;
+        core::Vec3 direction{0, 0, -1};
+    };
+    // Returns how many effects and sounds were started.
+    int playRemoteShots(const scene::WeaponComponent &weapon, std::span<const RemoteShot> shots);
     // Plays another system's effect (destruction dust, explosions) through the same pools.
     void spawn(const vfx::EffectSpawn &request);
     // Adds explosion shake for a viewer at the last camera position (linear falloff).

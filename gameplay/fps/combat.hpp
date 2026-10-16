@@ -118,6 +118,8 @@ class Combat {
     const WeaponState &weapon() const;
     const std::vector<TargetState> &targets() const;
     void reset();
+    // Restores one defeated target to full health (a respawned match bot; ADR 0065).
+    bool reviveTarget(std::uint32_t id);
     // Swaps the active weapon (ADR 0064 loadouts). `saved` restores the magazine, reserve and
     // spread of a weapon held earlier; without it the new weapon starts full. Targets are kept.
     void setWeapon(const scene::WeaponComponent &weaponConfig,

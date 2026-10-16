@@ -348,6 +348,8 @@ void runApplication(const ApplicationOptions &options) {
         std::unique_ptr<navigation::NavigationSystem> navigationDebug;
         std::unique_ptr<gameplay::BotSquad> squad; // every AI opponent in Play (ADR 0065)
         std::vector<gameplay::BotSquadMember> squadMembers;
+        gameplay::BotClips squadClips;      // idle/walk clips of the match bots (ADR 0065)
+        scene::WeaponComponent squadWeapon; // their weapon, for tracers and fire sound
         std::uint64_t botEntityId = 0;
         core::Vec3 botSpawn{};
         bool navigationOverlayReported = false;
@@ -389,6 +391,40 @@ void runApplication(const ApplicationOptions &options) {
             std::optional<animation::AnimationGraph> graph;
         };
         std::vector<AnimatedActor> animatedActors;
+        // Registers the Animation of one resolved Blueprint instance (scene actors at load and
+        // match bots when a round starts; ADR 0065).
+        const auto registerAnimatedActor = [&](const scene::Entity &entity) {
+            const auto composition =
+                scene::resolveGameObjectInstance(renderer->resourceManager(), entity);
+            const scene::MeshComponent *meshComponent = nullptr;
+            const scene::AnimationComponent *animationComponent = nullptr;
+            for (const auto &component : composition.composition.components) {
+                if (const auto *mesh = std::get_if<scene::MeshComponent>(&component))
+                    meshComponent = mesh;
+                if (const auto *animation = std::get_if<scene::AnimationComponent>(&component))
+                    animationComponent = animation;
+            }
+            if (animationComponent && meshComponent) {
+                const auto mesh = renderer->resourceManager().loadMesh(meshComponent->meshResource);
+                std::optional<animation::AnimationGraph> graph;
+                if (!animationComponent->graphResource.empty()) {
+                    const auto graphSource = renderer->resourceManager().loadGraph(
+                        resources::ResourceKind::AnimationGraph, animationComponent->graphResource);
+                    if (!graphSource)
+                        throw std::runtime_error("Animation graph failed to load: " +
+                                                 graphSource.info.diagnostic.describe());
+                    graph =
+                        animation::loadGraph(project.assets / animationComponent->graphResource);
+                }
+                animatedActors.push_back(
+                    {entity.id,
+                     meshComponent->meshResource,
+                     {animationComponent->clip, animationComponent->playbackSpeed,
+                      animationComponent->loop},
+                     mesh.data,
+                     std::move(graph)});
+            }
+        };
         struct AudioEmitter {
             std::uint64_t id = 0;
             core::Vec3 position{};
@@ -570,38 +606,7 @@ void runApplication(const ApplicationOptions &options) {
                     continue;
                 if (entity.gameObject->blueprintResource == "gameobjects/starter-bot.fpsobj")
                     botEntityId = entity.id;
-                const auto composition =
-                    scene::resolveGameObjectInstance(renderer->resourceManager(), entity);
-                const scene::MeshComponent *meshComponent = nullptr;
-                const scene::AnimationComponent *animationComponent = nullptr;
-                for (const auto &component : composition.composition.components) {
-                    if (const auto *mesh = std::get_if<scene::MeshComponent>(&component))
-                        meshComponent = mesh;
-                    if (const auto *animation = std::get_if<scene::AnimationComponent>(&component))
-                        animationComponent = animation;
-                }
-                if (animationComponent && meshComponent) {
-                    const auto mesh =
-                        renderer->resourceManager().loadMesh(meshComponent->meshResource);
-                    std::optional<animation::AnimationGraph> graph;
-                    if (!animationComponent->graphResource.empty()) {
-                        const auto graphSource = renderer->resourceManager().loadGraph(
-                            resources::ResourceKind::AnimationGraph,
-                            animationComponent->graphResource);
-                        if (!graphSource)
-                            throw std::runtime_error("Animation graph failed to load: " +
-                                                     graphSource.info.diagnostic.describe());
-                        graph = animation::loadGraph(project.assets /
-                                                     animationComponent->graphResource);
-                    }
-                    animatedActors.push_back(
-                        {entity.id,
-                         meshComponent->meshResource,
-                         {animationComponent->clip, animationComponent->playbackSpeed,
-                          animationComponent->loop},
-                         mesh.data,
-                         std::move(graph)});
-                }
+                registerAnimatedActor(entity);
             }
             playerTuning = gameplay::loadPlayerConfig(project.assets);
             if (activeMovementTuning) {
@@ -851,34 +856,19 @@ void runApplication(const ApplicationOptions &options) {
                             runtimeWorld->find(botEntityId)) {
                             // Match bots (ADR 0065): the scene bot is the template for every slot.
                             // Each bot gets a player identity, a team and a team-tagged spawn.
-                            const auto templateBot = *runtimeWorld->find(botEntityId);
-                            const auto blueprint = templateBot.gameObject->blueprintResource;
-                            std::uint32_t nextTarget = 0;
-                            for (const auto &entity : runtimeWorld->entities())
-                                nextTarget = std::max(nextTarget, entity.collider.target);
-                            runtimeWorld->destroy(botEntityId);
-                            for (int slot = 0; slot < activeGameMode->asset().botSlots; ++slot) {
-                                const auto botPlayer = 100 + static_cast<std::uint64_t>(slot);
-                                (void)activeGameMode->addPlayer(gameState, botPlayer);
-                                const int team = gameplay::spawnTeamOf(gameState, botPlayer);
-                                core::Vec3 spawnAt = botSpawn;
-                                if (const auto marker =
-                                        gameplay::selectPlayerStart(*runtimeWorld, team))
-                                    spawnAt = runtimeWorld->worldTransform(*marker).position;
-                                scene::Transform transform = templateBot.transform;
-                                transform.position = spawnAt;
-                                ++nextTarget;
-                                const auto id = runtimeWorld->create(
-                                    "Bot " + std::to_string(slot + 1), transform, false,
-                                    {1, 1, 1, 1}, 1, nextTarget, templateBot.collider);
-                                runtimeWorld->setGameObjectInstance(id, blueprint);
-                                squadMembers.push_back({botPlayer, id, nextTarget, spawnAt, team});
-                            }
+                            squadClips = gameplay::loadBotClips(
+                                renderer->resourceManager(),
+                                runtimeWorld->find(botEntityId)->gameObject->blueprintResource);
+                            squadMembers = gameplay::spawnBotSquadMembers(
+                                *runtimeWorld, *activeGameMode, gameState, botEntityId);
+                            for (const auto &member : squadMembers)
+                                registerAnimatedActor(*runtimeWorld->find(member.entity));
                         } else if (botEntityId != 0) {
                             // Legacy starter bot: one member on the scene's own bot entity.
                             squadMembers.push_back(
                                 {gameplay::AIController().controllerId(), botEntityId,
                                  runtimeWorld->find(botEntityId)->collider.target, botSpawn, -1});
+                            squadClips = {};
                         }
                         playerTuning.spawn = spawned.position;
                         playerTuning.enableCombat =
@@ -981,9 +971,22 @@ void runApplication(const ApplicationOptions &options) {
                     auto botTree = ai::parseBehaviorTree(treeSource.data->contents);
                     gameplay::BotSquadSettings squadSettings{
                         botConfig, botWeapon, std::move(botTree), std::move(botBlackboard),
-                        botBehaviorTreePath};
+                        botBehaviorTreePath,
+                        // Match bots fight the player only (ADR 0065).
+                        !(activeGameMode && activeGameMode->asset().botSlots > 0)};
                     squad = std::make_unique<gameplay::BotSquad>(runtimeEntities, *navigationDebug,
                                                                  squadSettings, squadMembers);
+                    squadWeapon = botWeapon;
+                    // A defeated bot respawns at a PlayerStart that fits its team (ADR 0065).
+                    squad->setSpawnPicker(
+                        [&](const gameplay::BotSquadMember &member, int respawnIndex) {
+                            return runtimeWorld
+                                       ? gameplay::pickBotSpawn(
+                                             *runtimeWorld, member.team,
+                                             respawnIndex + static_cast<int>(member.playerId % 100),
+                                             member.spawn)
+                                       : member.spawn;
+                        });
                     gameplayScriptContext = std::make_shared<gameplay::GameplayScriptContext>();
                     gameplayScriptContext->world = runtimeWorld.get();
                     gameplayScriptContext->resources = &renderer->resourceManager();
@@ -1142,6 +1145,10 @@ void runApplication(const ApplicationOptions &options) {
                         character.reset();
                     }
                     squad.reset();
+                    std::vector<std::uint64_t> squadBodyIds;
+                    if (activeGameMode && activeGameMode->asset().botSlots > 0)
+                        for (const auto &member : squadMembers)
+                            squadBodyIds.push_back(member.entity);
                     squadMembers.clear();
                     // Simulated bodies return to their authored start pose.
                     runtimeEntities = playStartEntities;
@@ -1153,6 +1160,11 @@ void runApplication(const ApplicationOptions &options) {
                         animationSystem.remove(actor.id);
                         renderer->setAnimatedMesh(actor.id, actor.mesh, {});
                     }
+                    // Match bots exist only for the round that created them.
+                    std::erase_if(animatedActors, [&](const AnimatedActor &actor) {
+                        return std::find(squadBodyIds.begin(), squadBodyIds.end(), actor.id) !=
+                               squadBodyIds.end();
+                    });
                     if (pawnEntityId != 0) {
                         std::erase_if(animatedActors, [&](const AnimatedActor &actor) {
                             return actor.id == pawnEntityId;
@@ -1324,31 +1336,62 @@ void runApplication(const ApplicationOptions &options) {
                         botsFight ? std::span<const gameplay::TargetState>(playerFrame.targets)
                                   : std::span<const gameplay::TargetState>{},
                         activeGameMode.get());
-                    if (squadFrame.playerDamage > 0 && player) {
-                        // Spawn protection (ADR 0065) blocks the damage but not the shots.
-                        const bool shielded =
-                            matchFlow && gameplay::MatchFlow::isProtected(gameState, localId());
-                        if (squadFrame.playerDamage > 0)
+                    if (player) {
+                        const auto outcome = gameplay::applyBotSquadFrame(
+                            *player, matchFlow.get(), gameState, localId(), squadFrame);
+                        if (squadFrame.playerDamage > 0) {
                             graphRuntime.damaged(
                                 localId(),
                                 squadFrame.playerDamage *
                                     player->incomingScale(scene::DamageType::Bullet),
                                 scene::DamageType::Bullet);
-                        if (player->applyDamage(squadFrame.playerDamage, shielded)) {
-                            graphRuntime.defeated(localId());
-                            playerKiller = squadFrame.lastAttacker;
+                            log.info("subsystem=bot event=player-damage amount=" +
+                                     std::to_string(squadFrame.playerDamage) +
+                                     " shielded=" + std::to_string(outcome.shielded) +
+                                     " health=" + std::to_string(outcome.healthAfter) +
+                                     " defeated=" + std::to_string(outcome.playerDefeated));
+                            if (outcome.playerDefeated) {
+                                graphRuntime.defeated(localId());
+                                playerKiller = outcome.killer;
+                            }
                         }
+                        publishMatchEvents(gameUi.get(), presenter, localId(), outcome.events);
                     }
                     for (const auto &hit : squadFrame.hits)
                         graphRuntime.hit(hit.target, hit.damage);
-                    if (matchFlow)
-                        for (const auto defeated : squadFrame.defeated)
-                            publishMatchEvents(gameUi.get(), presenter, localId(),
-                                               matchFlow->kill(gameState, localId(), defeated));
-                    for (const auto &[entity, position] : squadFrame.positions)
-                        for (auto &actor : runtimeEntities)
-                            if (actor.id == entity)
-                                actor.transform.position = position;
+                    for (const auto &pose : squadFrame.poses) {
+                        for (auto &actor : runtimeEntities) {
+                            if (actor.id == pose.entity) {
+                                // The character at the bot's feet, hidden while it is defeated.
+                                actor.transform.position =
+                                    pose.visible ? pose.feet
+                                                 : core::Vec3{pose.feet.x, -1000.f, pose.feet.z};
+                                actor.transform.rotation.y = pose.yaw;
+                            } else if (pose.body != 0 && actor.id == pose.body && botsFight &&
+                                       player) {
+                                // The player's shots hit the bot where it stands; the volume is
+                                // removed while it is defeated or spawn-protected.
+                                gameplay::moveSquadBody(player->physicsWorld(), actor,
+                                                        pose.bodyPosition, pose.hittable);
+                            }
+                        }
+                        const auto actor = std::find_if(
+                            animatedActors.begin(), animatedActors.end(),
+                            [&](const auto &candidate) { return candidate.id == pose.entity; });
+                        const auto &wanted = pose.moving ? squadClips.walk : squadClips.idle;
+                        if (actor != animatedActors.end() && !actor->graph && !wanted.empty() &&
+                            actor->settings.clip != wanted) {
+                            actor->settings.clip = wanted;
+                            animationSystem.play(actor->id, actor->resource, actor->settings);
+                        }
+                    }
+                    for (const auto &respawn : squadFrame.respawned)
+                        log.info("subsystem=bot event=respawned bot=" +
+                                 std::to_string(respawn.playerId));
+                    std::vector<gameplay::WeaponFeedback::RemoteShot> botShots;
+                    for (const auto &shot : squadFrame.shots)
+                        botShots.push_back({shot.origin, shot.end, shot.direction});
+                    weaponFeedback.playRemoteShots(squadWeapon, botShots);
                     renderer->setScenario(runtimeEntities);
                 }
                 if (started && !paused && !animatedActors.empty()) {

@@ -61,6 +61,38 @@ void WeaponFeedback::setScene(std::span<const scene::Entity> entities) {
     }
 }
 
+int WeaponFeedback::playRemoteShots(const scene::WeaponComponent &weapon,
+                                    std::span<const RemoteShot> shots) {
+    int started = 0;
+    if (!content)
+        return started;
+    const auto tracer = content->effectHandle(weapon.tracerEffect);
+    const auto flash = content->effectHandle(weapon.muzzleEffect);
+    const auto fire = content->cueHandle(weapon.fireSound);
+    for (const auto &shot : shots) {
+        vfx::EffectSpawn base;
+        base.position = shot.origin;
+        base.direction = shot.direction;
+        base.normal = shot.direction;
+        if (tracer) {
+            auto spawn = base;
+            spawn.effect = tracer;
+            spawn.end = shot.end;
+            system.spawn(spawn);
+            ++started;
+        }
+        if (flash) {
+            auto spawn = base;
+            spawn.effect = flash;
+            system.spawn(spawn);
+            ++started;
+        }
+        if (fire)
+            system.playSound(fire, shot.origin, 0), ++started;
+    }
+    return started;
+}
+
 void WeaponFeedback::reset() {
     system.reset();
     shakeEnergy = shakeTime = fovPunch = hitMarker = 0;

@@ -137,6 +137,11 @@ class Player {
 
     // Damages the player (ADR 0065). Returns true when this damage defeats it; the next advance
     // reports alive = false. Invulnerable and already defeated players take no damage.
+    // Restores a defeated scene target (a respawned match bot) to full health; false for unknown
+    // ids.
+    bool reviveTarget(std::uint32_t id);
+    // Current health (0 when defeated).
+    int health() const noexcept;
     bool applyDamage(float amount, bool invulnerable = false);
     // Typed player damage: the project's .fpsdamage `player` multiplier for `type` scales it
     // before health is reduced. Every source (bot fire, projectiles, explosions) uses this path.
