@@ -180,17 +180,19 @@ struct GeometryCanvas final : UiCanvas {
     }
 
     // Draws text with the left edge of its first line box at `x` and the top at `y`.
-    void textRgba(const std::string &text, int pixelSize, float x, float y, const Rgba &color) {
-        const float ascent = std::round(font.ascent(pixelSize));
+    void textRgba(const std::string &text, int pixelSize, float x, float y, const Rgba &color,
+                  UiFont *face = nullptr) {
+        UiFont &glyphs = face ? *face : font;
+        const float ascent = std::round(glyphs.ascent(pixelSize));
         float pen = x;
         const float baseline = std::round(y + ascent);
         for (std::size_t i = 0; i < text.size();) {
             const auto codepoint = nextCodepoint(text, i);
             if (codepoint == '\n')
                 continue;
-            const auto &glyph = font.glyph(codepoint, pixelSize);
+            const auto &glyph = glyphs.glyph(codepoint, pixelSize);
             if (glyph.width > 0) {
-                const auto uv = font.atlas().uv(glyph.texels);
+                const auto uv = glyphs.atlas().uv(glyph.texels);
                 const float gx = std::round(pen + glyph.xOffset);
                 const float gy = baseline + glyph.yOffset;
                 textured({gx, gy, glyph.width, glyph.height}, uv, color);
@@ -215,6 +217,10 @@ struct GeometryCanvas final : UiCanvas {
     void text(const std::string &value, int pixelSize, float x, float y,
               const Color &color) override {
         textRgba(value, pixelSize, x, y, linear(color, 1));
+    }
+    void textFace(const std::string &value, int pixelSize, float x, float y, const Color &color,
+                  UiFont &face) override {
+        textRgba(value, pixelSize, x, y, linear(color, 1), &face);
     }
     void image(const std::string &texture, const Rect &rect, const Color &tintColor) override {
         if (const auto *entry = font.findImage(texture); entry && entry->valid)
@@ -337,6 +343,7 @@ void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
         struct Segment {
             std::string text;
             Color color;
+            UiFont *face;
             float width;
         };
         std::vector<Segment> segments;
@@ -347,9 +354,10 @@ void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
             const std::size_t from = std::max(begin, runStart), to = std::min(end, runEnd);
             if (from < to) {
                 std::string text = plain.substr(from, to - from);
-                const float segmentWidth = font.measure(text, px);
-                segments.push_back(
-                    {std::move(text), run.color ? tint(*run.color, opacity) : color, segmentWidth});
+                UiFont &face = font.face(run.bold, run.italic);
+                const float segmentWidth = face.measure(text, px);
+                segments.push_back({std::move(text), run.color ? tint(*run.color, opacity) : color,
+                                    &face, segmentWidth});
                 width += segmentWidth;
             }
             runStart = runEnd;
@@ -360,7 +368,7 @@ void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
         else if (justify == Justify::Right)
             x = rect.right() - width;
         for (const auto &segment : segments) {
-            canvas.text(segment.text, px, std::round(x), y, segment.color);
+            canvas.textFace(segment.text, px, std::round(x), y, segment.color, *segment.face);
             x += segment.width;
         }
         y += lineHeight;

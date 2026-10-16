@@ -65,6 +65,13 @@ and are written as v3 on the next save. `project.fpssettings` (still version 1, 
 (`lit <type> "<value>"`, `var "<name>"`, `event <index>`) and a result variable name (v1 files get
 `0 ""` appended on load).
 
+### Font family `.fpsfont` (ADR 0063, part 7)
+
+`fps-font 1`, then `regular "<file>"` (required) and optional `bold`, `italic`, `bold-italic`. Paths
+are relative to the family file. `#` starts a comment. Unknown versions, keys and unquoted values
+are rejected with the line number. No migration yet (version 1 is the first). Used as
+`default-font` in `project.fpssettings`.
+
 ### Character and weapon assets (ADR 0052)
 
 - `.fpschar` (`fps-character 1`) and `.fpsweapon` (`fps-weapon 1`) are `key value` text like the other

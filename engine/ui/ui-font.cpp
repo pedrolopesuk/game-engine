@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <sstream>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace fps::ui {
@@ -223,8 +225,8 @@ const Glyph &UiFont::glyph(char32_t codepoint, int pixelSize) {
             std::vector<std::uint8_t> coverage(static_cast<std::size_t>(w) * h);
             stbtt_MakeCodepointBitmap(&impl->info, coverage.data(), w, h, w, scale, scale,
                                       static_cast<int>(codepoint));
-            if (sharedAtlas.packCoverage(static_cast<std::uint32_t>(w),
-                                         static_cast<std::uint32_t>(h), coverage, result.texels)) {
+            if (atlas().packCoverage(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
+                                     coverage, result.texels)) {
                 result.xOffset = static_cast<float>(x0);
                 result.yOffset = static_cast<float>(y0);
                 result.width = static_cast<float>(w);
@@ -245,8 +247,8 @@ const Glyph &UiFont::glyph(char32_t codepoint, int pixelSize) {
                             for (int dx = 0; dx < scale; ++dx)
                                 coverage[static_cast<std::size_t>(row * scale + dy) * w +
                                          col * scale + dx] = 255;
-            if (sharedAtlas.packCoverage(static_cast<std::uint32_t>(w),
-                                         static_cast<std::uint32_t>(h), coverage, result.texels)) {
+            if (atlas().packCoverage(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
+                                     coverage, result.texels)) {
                 result.xOffset = 0;
                 result.yOffset = static_cast<float>(-5 * scale);
                 result.width = static_cast<float>(w);
@@ -320,13 +322,124 @@ const ImageEntry &UiFont::image(const std::string &key, std::uint32_t width, std
     ImageEntry entry;
     entry.width = width;
     entry.height = height;
-    entry.valid = sharedAtlas.pack(width, height, rgba, entry.texels);
+    entry.valid = atlas().pack(width, height, rgba, entry.texels);
     return impl->images.emplace(key, entry).first->second;
 }
 
 const ImageEntry *UiFont::findImage(const std::string &key) const {
     const auto found = impl->images.find(key);
     return found == impl->images.end() ? nullptr : &found->second;
+}
+
+UiFont::UiFont(const std::filesystem::path &file, UiFont &host) : UiFont(file) {
+    atlasHost = &host;
+}
+
+void UiFont::attachFace(bool bold, bool italic, std::shared_ptr<UiFont> font) {
+    faces[(bold ? 1 : 0) + (italic ? 2 : 0)] = std::move(font);
+}
+
+UiFont &UiFont::face(bool bold, bool italic) noexcept {
+    const auto &found = faces[(bold ? 1 : 0) + (italic ? 2 : 0)];
+    return found && found->ok() ? *found : *this;
+}
+
+FontFamilyFile parseFontFamily(std::string_view text) {
+    FontFamilyFile family;
+    bool sawVersion = false;
+    std::istringstream in{std::string(text)};
+    std::string line;
+    int number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        const auto hash = line.find('#');
+        if (hash != std::string::npos)
+            line.erase(hash);
+        std::istringstream words(line);
+        std::string key, value, extra;
+        if (!(words >> key))
+            continue;
+        const auto fail = [&](const std::string &reason) {
+            throw std::runtime_error("font family line " + std::to_string(number) + ": " + reason);
+        };
+        if (!sawVersion) {
+            if (key != "fps-font" || !(words >> value) || value != "1" || (words >> extra))
+                fail("expected 'fps-font 1' (unsupported version or missing header)");
+            sawVersion = true;
+            continue;
+        }
+        if (!(words >> std::ws) || !(std::getline(words, value))) {
+            fail("missing value for '" + key + "'");
+        }
+        const auto first = value.find_first_not_of(" \t");
+        const auto last = value.find_last_not_of(" \t\r");
+        if (first == std::string::npos || value[first] != '"' || value[last] != '"' ||
+            last == first)
+            fail("value for '" + key + "' must be a quoted path");
+        const std::string path = value.substr(first + 1, last - first - 1);
+        if (path.empty())
+            fail("empty path for '" + key + "'");
+        if (key == "regular")
+            family.regular = path;
+        else if (key == "bold")
+            family.bold = path;
+        else if (key == "italic")
+            family.italic = path;
+        else if (key == "bold-italic")
+            family.boldItalic = path;
+        else
+            fail("unknown key '" + key + "'");
+    }
+    if (!sawVersion)
+        throw std::runtime_error("font family: missing 'fps-font 1' header");
+    if (family.regular.empty())
+        throw std::runtime_error("font family: 'regular' face is required");
+    return family;
+}
+
+std::shared_ptr<UiFont> loadUiFont(const std::filesystem::path &file, std::string *diagnostic) {
+    if (file.extension() != ".fpsfont") {
+        auto font = std::make_shared<UiFont>(file);
+        if (diagnostic)
+            *diagnostic = font->diagnostic();
+        return font;
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        if (diagnostic)
+            *diagnostic = "cannot open font family " + file.string();
+        return std::make_shared<UiFont>();
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    FontFamilyFile family;
+    try {
+        family = parseFontFamily(text);
+    } catch (const std::exception &error) {
+        if (diagnostic)
+            *diagnostic = file.string() + ": " + error.what();
+        return std::make_shared<UiFont>();
+    }
+    if (diagnostic)
+        diagnostic->clear();
+    const auto folder = file.parent_path();
+    auto regular = std::make_shared<UiFont>(folder / family.regular);
+    if (!regular->ok()) {
+        if (diagnostic)
+            *diagnostic = regular->diagnostic();
+        return std::make_shared<UiFont>();
+    }
+    const auto attach = [&](const std::string &path, bool bold, bool italic) {
+        if (path.empty())
+            return;
+        auto face = std::make_shared<UiFont>(folder / path, *regular);
+        if (!face->ok() && diagnostic && diagnostic->empty())
+            *diagnostic = face->diagnostic() + " (using the regular face)";
+        regular->attachFace(bold, italic, std::move(face));
+    };
+    attach(family.bold, true, false);
+    attach(family.italic, false, true);
+    attach(family.boldItalic, true, true);
+    return regular;
 }
 
 } // namespace fps::ui

@@ -935,8 +935,8 @@ struct ProjectSettingsAsset {
                  .category = "Player"});
         v.field("default-font", defaultFont,
                 {.label = "Default Font",
-                 .tooltip = "TrueType font (.ttf) the game UI draws with.",
-                 .extension = ".ttf",
+                 .tooltip = "Font (.ttf, .otf) or family (.fpsfont) the game UI draws with.",
+                 .extension = "font",
                  .category = "UI"});
         v.field("game-mode-graph", gameModeGraph,
                 {.label = "Game Mode Graph",

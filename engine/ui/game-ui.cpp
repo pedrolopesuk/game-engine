@@ -59,11 +59,16 @@ void GameUi::begin() {
         }
     }
 
-    auto font = std::make_shared<UiFont>(settings.defaultFont.empty()
-                                             ? std::filesystem::path{}
-                                             : config.assetRoot / settings.defaultFont);
+    // defaultFont is a TTF/OTF or a .fpsfont family (regular plus bold/italic faces).
+    std::string fontDiagnostic;
+    auto font = loadUiFont(settings.defaultFont.empty() ? std::filesystem::path{}
+                                                        : config.assetRoot / settings.defaultFont,
+                           &fontDiagnostic);
     if (!font->ok())
-        forward("subsystem=ui event=font-fallback detail=" + font->diagnostic());
+        forward("subsystem=ui event=font-fallback detail=" +
+                (fontDiagnostic.empty() ? font->diagnostic() : fontDiagnostic));
+    else if (!fontDiagnostic.empty())
+        forward("subsystem=ui event=font-face-fallback detail=" + fontDiagnostic);
     ui->setFont(font);
 
     ui->setImageLoader([&resources](const std::string &path, std::uint32_t &width,

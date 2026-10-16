@@ -3,6 +3,7 @@
 
 #include "engine/script/script.hpp"
 #include "engine/ui/ui-asset.hpp"
+#include "engine/ui/ui-font.hpp"
 #include "engine/ui/ui-layout.hpp"
 #include "engine/ui/ui-rich-text.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
@@ -1231,6 +1232,51 @@ void richTextTests() {
             "rich text markup round-trips through .fpsui");
 }
 
+void fontFamilyTests(const std::filesystem::path &assets) {
+    const auto family = parseFontFamily("# comment\nfps-font 1\nregular \"A.ttf\"\n"
+                                        "bold \"B.ttf\"  # trailing\nbold-italic \"C.ttf\"\n");
+    require(family.regular == "A.ttf" && family.bold == "B.ttf" && family.italic.empty() &&
+                family.boldItalic == "C.ttf",
+            "family file lists its faces");
+    const auto rejects = [](const std::string &text) {
+        try {
+            parseFontFamily(text);
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    require(rejects("fps-font 2\nregular \"A.ttf\"\n"), "unknown family version is rejected");
+    require(rejects("regular \"A.ttf\"\n"), "a family without the header is rejected");
+    require(rejects("fps-font 1\nbold \"B.ttf\"\n"), "a family without a regular face is rejected");
+    require(rejects("fps-font 1\nregular A.ttf\n"), "unquoted paths are rejected");
+    require(rejects("fps-font 1\nregular \"A.ttf\"\nweight \"x\"\n"), "unknown keys are rejected");
+
+    const auto shipped = loadUiFont(assets / "fonts" / "Inter.fpsfont");
+    require(shipped->ok(), "the shipped Inter family loads its regular face");
+    require(shipped->face(true, false).ok() && &shipped->face(true, false) != shipped.get(),
+            "the bold face is attached");
+    require(shipped->face(true, false).measure("Hello", 20) >
+                shipped->face(false, false).measure("Hello", 20),
+            "the bold face measures wider than regular");
+    require(&shipped->face(false, false) == shipped.get(), "regular runs use the regular face");
+
+    // A family whose bold file is missing draws bold runs with the regular face and says why.
+    const auto dir = std::filesystem::temp_directory_path() / "fps-font-family-test";
+    std::filesystem::create_directories(dir);
+    std::filesystem::copy_file(assets / "fonts" / "Inter.ttf", dir / "Regular.ttf",
+                               std::filesystem::copy_options::overwrite_existing);
+    {
+        std::ofstream out(dir / "Missing.fpsfont");
+        out << "fps-font 1\nregular \"Regular.ttf\"\nbold \"absent.ttf\"\n";
+    }
+    std::string diagnostic;
+    const auto partial = loadUiFont(dir / "Missing.fpsfont", &diagnostic);
+    require(partial->ok() && &partial->face(true, false) == partial.get() && !diagnostic.empty(),
+            "a missing bold file falls back to regular and reports it");
+    std::filesystem::remove_all(dir);
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1482,6 +1528,7 @@ int main(int argc, char **argv) {
         std::cerr << "runtime ok\n";
         if (!assets.empty()) {
             fontTests(assets);
+            fontFamilyTests(assets);
             std::cerr << "font ok\n";
             nativeTests(assets);
             std::cerr << "native ok\n";

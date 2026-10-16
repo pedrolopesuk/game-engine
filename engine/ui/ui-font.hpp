@@ -5,6 +5,7 @@
 // shapes use the same texture. When no font file can be loaded the 3x5 HUD bitmap font is
 // rasterised instead, so text always draws. No Vulkan: the renderer bridge uploads `pixels()`.
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -80,9 +81,16 @@ class UiFont {
     // Loads a TTF/OTF file. On failure (missing file, bad data) `ok()` is false, the reason is in
     // `diagnostic()` and the bitmap fallback is used.
     explicit UiFont(const std::filesystem::path &file = {});
+    // A style face of a family: its glyphs pack into `atlasHost`'s atlas, so one atlas upload
+    // covers every face. The host must outlive the face (a family owns its faces).
+    UiFont(const std::filesystem::path &file, UiFont &atlasHost);
     ~UiFont();
     UiFont(const UiFont &) = delete;
     UiFont &operator=(const UiFont &) = delete;
+
+    // The face for a bold/italic run. Falls back to this font when that face is missing or failed.
+    UiFont &face(bool bold, bool italic) noexcept;
+    void attachFace(bool bold, bool italic, std::shared_ptr<UiFont> font);
 
     bool ok() const noexcept {
         return loaded;
@@ -95,10 +103,10 @@ class UiFont {
     }
 
     UiAtlas &atlas() noexcept {
-        return sharedAtlas;
+        return atlasHost ? atlasHost->atlas() : sharedAtlas;
     }
     const UiAtlas &atlas() const noexcept {
-        return sharedAtlas;
+        return atlasHost ? atlasHost->atlas() : sharedAtlas;
     }
 
     // Pixel size is rounded to a whole number >= 6 (cache key).
@@ -122,9 +130,30 @@ class UiFont {
     struct Impl;
     std::unique_ptr<Impl> impl;
     UiAtlas sharedAtlas;
+    UiFont *atlasHost = nullptr;
+    // Index 0 regular, 1 bold, 2 italic, 3 bold italic (only the regular font owns faces).
+    std::array<std::shared_ptr<UiFont>, 4> faces{};
     bool loaded = false;
     std::string message;
 };
+
+// A `.fpsfont` family file (ADR 0063, part 3):
+//   fps-font 1
+//   regular "Inter.ttf"
+//   bold "Inter-Bold.ttf"          (optional)
+//   italic "Inter-Italic.ttf"      (optional)
+//   bold-italic "Inter-BoldItalic.ttf"  (optional)
+// Paths are relative to the family file. `#` starts a comment; blank lines are ignored.
+struct FontFamilyFile {
+    std::string regular, bold, italic, boldItalic;
+};
+// Throws std::runtime_error with the line number for an unknown version, key or malformed line.
+FontFamilyFile parseFontFamily(std::string_view text);
+// Loads a `.fpsfont` family (its faces attached to the regular face) or a plain TTF/OTF file.
+// A family whose regular face fails to load falls back to the bitmap font; `diagnostic` (optional)
+// receives the reason.
+std::shared_ptr<UiFont> loadUiFont(const std::filesystem::path &file,
+                                   std::string *diagnostic = nullptr);
 
 // Decodes the next UTF-8 code point at `index` (advancing it); invalid bytes yield U+FFFD.
 char32_t nextCodepoint(std::string_view text, std::size_t &index) noexcept;

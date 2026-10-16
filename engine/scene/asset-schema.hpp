@@ -76,6 +76,8 @@ inline bool validAssetReference(const std::string &value, const char *extension)
         if (part == ".." || part == ".")
             return false;
     const auto actual = path.extension().string();
+    if (std::string_view(extension) == "font")
+        return actual == ".ttf" || actual == ".otf" || actual == ".fpsfont";
     if (std::string_view(extension) == "mesh")
         return actual == ".fpsmesh" || actual == ".glb" || actual == ".gltf";
     if (std::string_view(extension) == "image")

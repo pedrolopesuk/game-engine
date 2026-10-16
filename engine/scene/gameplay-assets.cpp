@@ -480,7 +480,9 @@ std::vector<std::pair<std::string, std::string>> references(const WeaponPresenta
 }
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset) {
     auto result = collect(asset);
-    std::erase_if(result, [](const auto &reference) { return reference.second == ".ttf"; });
+    std::erase_if(result, [](const auto &reference) {
+        return reference.second == ".ttf" || reference.second == "font";
+    });
     return result;
 }
 std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset) {

@@ -118,7 +118,28 @@ render transform (item 8). The other items are not started (see Limits).
   `git diff --check` pass. Designer palette entry added; the canvas preview of Rich Text is not
   visually checked.
 
+## Part 7: font family asset (item 3, first half)
+
+- `.fpsfont` family file (`fps-font 1`): `regular`, and optional `bold`, `italic`, `bold-italic`
+  faces, paths relative to the file. Parsed by `parseFontFamily` (throws with the line number).
+  `loadUiFont` loads a family or a plain TTF/OTF. A family whose regular face fails falls back to
+  the bitmap font; a missing bold/italic face falls back to regular and reports why.
+- `UiFont` owns its style faces; each face packs glyphs into the regular face's atlas, so the
+  renderer still uploads one atlas. `UiFont::face(bold, italic)` selects a face.
+- Rich Text draws bold and italic runs with their faces (`UiCanvas::textFace`, default draws with
+  the regular face). Layout still measures the plain text in the regular face, so a bold run can
+  be a little wider than its measured line; wrap points can differ slightly.
+- Assets: `projects/fps-sandbox/assets/fonts/Inter-{Bold,Italic,BoldItalic}.ttf` are the static
+  faces from the Inter 4.0 release (OFL, unmodified; `LICENSES.md`); `fonts/Inter.fpsfont` lists
+  them. The sandbox `default-font` now points at the family. `default-font` accepts `.ttf`, `.otf`
+  and `.fpsfont` (validation type `font`).
+- Tests (`fontFamilyTests`): format parse and rejects, the shipped family's bold face is attached and
+  wider than regular, a missing bold file falls back and reports.
+- Gates: Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format and diff check pass.
+
 ## Item 3 (styles): not started
+- `.fpsuistyle` (state styles, project default style) and the designer editing of families and
+  styles: not started.
 
 ## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber
 

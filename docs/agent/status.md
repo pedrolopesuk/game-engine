@@ -6,8 +6,10 @@
   Bold and italic are parsed, not drawn yet (font family assets, item 3).
 - Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format pass. Status: Proposed - needs
   human review.
-- Not started: styles/fonts assets (item 3), animations (4), User Widgets (5), List/Tile views (6),
-  designer UX (7).
+- Font family asset (`.fpsfont`, Inter Bold, Italic, Bold Italic): bold and italic Rich Text runs
+  render. Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format pass. Needs a visual check.
+- Not started: `.fpsuistyle` and designer editing of families and styles (item 3 remainder),
+  animations (4), User Widgets (5), List/Tile views (6), designer UX (7).
 
 ## UI Designer v2, part 1: render transform and clip to bounds (ADR 0063, 2026-10-16)
 

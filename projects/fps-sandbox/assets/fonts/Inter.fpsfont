@@ -1,0 +1,6 @@
+fps-font 1
+# Inter 4 (SIL OFL 1.1, see Inter-OFL.txt). Static faces from the Inter 4.0 release.
+regular "Inter.ttf"
+bold "Inter-Bold.ttf"
+italic "Inter-Italic.ttf"
+bold-italic "Inter-BoldItalic.ttf"

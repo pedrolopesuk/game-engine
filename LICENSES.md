@@ -180,6 +180,10 @@ before distribution. Original scope documents remain owner-authored content.
 - **License:** SIL Open Font License 1.1: free to use, embed and redistribute with the licence
   text, not sold by itself; the font name rules in the OFL apply to modified versions only.
 - **Use:** the default UI font (`project.fpssettings` `default-font`) and the UI Designer preview.
+- **Bold and italic faces (ADR 0063, part 3):** `Inter-Bold.ttf`, `Inter-Italic.ttf` and
+  `Inter-BoldItalic.ttf` are the static faces from the Inter 4.0 release
+  (https://github.com/rsms/inter/releases/tag/v4.0, `extras/ttf`), unmodified, same OFL licence.
+  They are listed by `fonts/Inter.fpsfont`, the default family.
 
 ## Lucide icons 0.469.0 (editor UI icons)
 

@@ -81,6 +81,13 @@ class UiCanvas {
     // Draws one line of text; (x, y) is the top-left of its line box.
     virtual void text(const std::string &text, int pixelSize, float x, float y,
                       const Color &color) = 0;
+    // The same line drawn with a style face of the family (bold/italic). Canvases without faces
+    // draw with the regular face.
+    virtual void textFace(const std::string &text, int pixelSize, float x, float y,
+                          const Color &color, UiFont &face) {
+        (void)face;
+        this->text(text, pixelSize, x, y, color);
+    }
     virtual void image(const std::string &texture, const Rect &rect, const Color &tint) = 0;
     // Transform (pixels) applied to everything drawn until the next call. The default ignores
     // it; the runtime geometry canvas applies it, the designer preview does not yet.

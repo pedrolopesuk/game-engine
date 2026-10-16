@@ -2,7 +2,7 @@ fps-project-settings 2
 default-physical-material "physics/materials/concrete.fpsphysmat"
 default-character "characters/mannequin.fpschar"
 default-weapon "weapons/m4.fpsweapon"
-default-font "fonts/Inter.ttf"
+default-font "fonts/Inter.fpsfont"
 game-mode-graph "ui/game-mode.fpsgraph"
 default-game-mode "game-modes/fps.fpsgamemode"
 max-tracers 12
