@@ -369,6 +369,10 @@ void drawNode(Frame &f, int index, float opacity) {
                                     tint(p.color, opacity));
             }
         }
+        if (p.text.empty() && !p.hintText.empty())
+            drawText(painter, f.font, p.hintText, p, content, s,
+                     tint({p.color[0], p.color[1], p.color[2], p.color[3] * .4f}, opacity),
+                     Justify::Left, false, 0);
         drawText(painter, f.font, p.text, p, content, s, tint(p.color, opacity), Justify::Left,
                  false, 0);
         break;

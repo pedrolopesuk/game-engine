@@ -682,10 +682,45 @@ void runApplication(const ApplicationOptions &options) {
             window.beginFrame();
             inputManager.beginFrame();
             float uiWheel = 0; // mouse-wheel notches this frame, for the game UI (Scroll Box)
+            ui::GameUiInput textEvents; // typed characters and editing keys this frame
             while (const auto event = window.pollEvent()) {
                 switch (event->type) {
                 case platform::WindowEventType::MouseWheel:
                     uiWheel += event->wheelY;
+                    break;
+                case platform::WindowEventType::TextInput:
+                    textEvents.typed += event->text;
+                    break;
+                case platform::WindowEventType::TextKeyDown:
+                    textEvents.textShift = event->shift;
+                    switch (event->textKey) {
+                    case platform::TextKey::Backspace:
+                        textEvents.textBackspace = true;
+                        break;
+                    case platform::TextKey::Delete:
+                        textEvents.textDelete = true;
+                        break;
+                    case platform::TextKey::Home:
+                        textEvents.textHome = true;
+                        break;
+                    case platform::TextKey::End:
+                        textEvents.textEnd = true;
+                        break;
+                    case platform::TextKey::SelectAll:
+                        textEvents.textSelectAll = true;
+                        break;
+                    case platform::TextKey::Copy:
+                        textEvents.textCopy = true;
+                        break;
+                    case platform::TextKey::Cut:
+                        textEvents.textCut = true;
+                        break;
+                    case platform::TextKey::Paste:
+                        textEvents.textPaste = true;
+                        break;
+                    default:
+                        break; // Left/Right/Enter reach the UI through the navigation actions
+                    }
                     break;
                 case platform::WindowEventType::Quit:
                     log.info("subsystem=platform event=quit-requested");
@@ -1180,6 +1215,16 @@ void runApplication(const ApplicationOptions &options) {
                     }
                     uiInput.pointerDown = inputRouter.primaryDown;
                     uiInput.wheel = uiWheel;
+                    uiInput.typed = textEvents.typed;
+                    uiInput.textBackspace = textEvents.textBackspace;
+                    uiInput.textDelete = textEvents.textDelete;
+                    uiInput.textHome = textEvents.textHome;
+                    uiInput.textEnd = textEvents.textEnd;
+                    uiInput.textShift = textEvents.textShift;
+                    uiInput.textSelectAll = textEvents.textSelectAll;
+                    uiInput.textCopy = textEvents.textCopy;
+                    uiInput.textCut = textEvents.textCut;
+                    uiInput.textPaste = textEvents.textPaste;
                     const auto navPressed = [&](const char *name) {
                         return inputManager.action("ui", name).pressed;
                     };

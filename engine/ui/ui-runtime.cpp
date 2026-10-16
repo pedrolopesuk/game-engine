@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace fps::ui {
 
@@ -801,6 +802,32 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
                 focusVisible = false;
                 if (p.type == WidgetType::ComboBox)
                     activate(*instance, targetNode);
+                if (p.type == WidgetType::EditableText || p.type == WidgetType::EditableTextBox) {
+                    // Click-to-place: the caret goes to the code point boundary nearest the press.
+                    const auto &box = instance->tree.nodes[static_cast<std::size_t>(targetNode)];
+                    const float scale = instance->scale;
+                    const float left =
+                        box.rect.x * scale +
+                        (p.type == WidgetType::EditableTextBox ? p.padding[0] * scale : 0);
+                    const int px = UiFont::clampPixelSize(p.fontSize * scale);
+                    const float local = input.pointerX - left;
+                    std::size_t best = p.text.size();
+                    float bestDistance = std::numeric_limits<float>::max();
+                    for (std::size_t i = 0; i <= p.text.size(); ++i) {
+                        if (i < p.text.size() &&
+                            (static_cast<unsigned char>(p.text[i]) & 0xC0) == 0x80)
+                            continue;
+                        const float distance =
+                            std::abs(fontPtr->measure(p.text.substr(0, i), px) - local);
+                        if (distance < bestDistance) {
+                            bestDistance = distance;
+                            best = i;
+                        }
+                    }
+                    auto &edit = instance->textEdits[p.name];
+                    edit.text = p.text;
+                    edit.caret = edit.anchor = best;
+                }
             }
         }
     }

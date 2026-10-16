@@ -41,7 +41,7 @@ asset type here has its own extension. Format details and migrations live in the
 parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
 Image Button Slider CheckBox ComboBox ProgressBar ScrollBox UniformGrid Grid WrapBox
 WidgetSwitcher Throbber NamedSlot EditableText EditableTextBox`. Editable Text adds `text`,
-`max-length`, `font-size`, `color`, `size`; the box also `brush-color`, `corner-radius`, `padding`. Wrap Box adds `horizontal-spacing` and `vertical-spacing`; Widget
+`max-length`, `hint-text`, `font-size`, `color`, `size`; the box also `brush-color`, `corner-radius`, `padding`. Wrap Box adds `horizontal-spacing` and `vertical-spacing`; Widget
 Switcher `active-index`; Throbber `pieces`, `speed` and `color`. Uniform Grid
 adds `columns`; children of a Uniform Grid or Grid take `row`, `column`, and Grid children also
 `row-span` and `column-span`. Inside a block each line is `key value`

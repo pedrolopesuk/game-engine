@@ -17,6 +17,38 @@ namespace fps::platform {
 
 namespace {
 
+// Editing key for text entry, or nullopt for keys the window layer does not translate.
+std::optional<TextKey> textKeyFor(SDL_Keycode key, SDL_Keymod mod) {
+    const bool ctrl = (mod & SDL_KMOD_CTRL) != 0;
+    switch (key) {
+    case SDLK_BACKSPACE:
+        return TextKey::Backspace;
+    case SDLK_DELETE:
+        return TextKey::Delete;
+    case SDLK_HOME:
+        return TextKey::Home;
+    case SDLK_END:
+        return TextKey::End;
+    case SDLK_LEFT:
+        return TextKey::Left;
+    case SDLK_RIGHT:
+        return TextKey::Right;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+        return TextKey::Enter;
+    case SDLK_A:
+        return ctrl ? std::optional<TextKey>(TextKey::SelectAll) : std::nullopt;
+    case SDLK_C:
+        return ctrl ? std::optional<TextKey>(TextKey::Copy) : std::nullopt;
+    case SDLK_X:
+        return ctrl ? std::optional<TextKey>(TextKey::Cut) : std::nullopt;
+    case SDLK_V:
+        return ctrl ? std::optional<TextKey>(TextKey::Paste) : std::nullopt;
+    default:
+        return std::nullopt;
+    }
+}
+
 std::optional<core::InputButton> keyboardButton(SDL_Scancode code) {
     if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_Z) {
         return static_cast<core::InputButton>(code - SDL_SCANCODE_A);
@@ -204,6 +236,7 @@ struct Window::Impl {
                 "platform window creation failed: " + error +
                 "; check the desktop/video driver; --no-render runs the shell");
         }
+        SDL_StartTextInput(window); // characters arrive as TextInput events (UTF-8)
         input.setFocused((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
     }
 
@@ -365,6 +398,12 @@ std::optional<WindowEvent> Window::pollEvent() {
             return WindowEvent{WindowEventType::MouseWheel, 0, 0, event.wheel.x * direction,
                                event.wheel.y * direction};
         }
+        if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == id &&
+            impl->input.focused()) {
+            WindowEvent typed{WindowEventType::TextInput};
+            typed.text = event.text.text ? event.text.text : "";
+            return typed;
+        }
         if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
             event.key.windowID == id) {
             // Emit engine InputEvent for the input framework (before any early-exit).
@@ -376,6 +415,14 @@ std::optional<WindowEvent> Window::pollEvent() {
             }
             if (impl->keySink && event.key.key != 0) {
                 impl->keySink(impl->keyContext, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && impl->input.focused()) {
+                if (const auto key = textKeyFor(event.key.key, event.key.mod)) {
+                    WindowEvent edit{WindowEventType::TextKeyDown};
+                    edit.textKey = *key;
+                    edit.shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                    return edit;
+                }
             }
             if (event.key.repeat || !impl->input.focused()) {
                 continue;

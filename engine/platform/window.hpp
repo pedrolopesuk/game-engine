@@ -61,7 +61,27 @@ enum class WindowEventType {
     // The window moved; x/y in `width`/`height` are its new desktop position.
     Moved,
     // The window now sits on a display with a different content scale.
-    DisplayScaleChanged
+    DisplayScaleChanged,
+    // Characters typed (UTF-8 in `text`), and editing keys for text fields (`textKey`, `shift`).
+    TextInput,
+    TextKeyDown
+};
+
+// Editing keys for text entry, translated from the platform keys so no platform types leave the
+// window layer.
+enum class TextKey {
+    None,
+    Backspace,
+    Delete,
+    Home,
+    End,
+    Left,
+    Right,
+    Enter,
+    SelectAll,
+    Copy,
+    Cut,
+    Paste
 };
 
 struct WindowEvent {
@@ -72,6 +92,9 @@ struct WindowEvent {
     float wheelY = 0;
     // Which window the event belongs to; mainWindowId for every event of the main window.
     WindowId window = mainWindowId;
+    std::string text;                // TextInput: UTF-8 characters
+    TextKey textKey = TextKey::None; // TextKeyDown
+    bool shift = false;              // TextKeyDown: Shift held
 };
 
 // A secondary top-level OS window (editor asset editors, ImGui platform viewports). The window is

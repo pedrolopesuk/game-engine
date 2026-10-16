@@ -1019,6 +1019,9 @@ void wrapSwitcherTests() {
     // Throbber: fixed desired size; the asset round-trips with its style fields.
     const auto parsed =
         parseUi("fps-ui 3\nwidget Throbber\nname \"Spin\"\npieces 12\nspeed 2\nendwidget\n");
+    const auto hinted =
+        parseUi("fps-ui 3\nwidget EditableText\nname \"F\"\nhint-text \"Name\"\nendwidget\n");
+    require(hinted.root.hintText == "Name", "hint text parses");
     require(parsed.root.type == WidgetType::Throbber && parsed.root.throbberPieces == 12 &&
                 near(parsed.root.throbberSpeed, 2),
             "throbber fields parse");

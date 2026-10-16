@@ -85,6 +85,20 @@ render transform (item 8). The other items are not started (see Limits).
 - Tests: the text model; runtime typing, caret keys keeping focus, length limit, copy/cut/paste,
   external setText.
 
+## Part 5b: text input in the sandbox, click caret, hint text
+
+- Window layer (`engine/platform`): `TextInput` (UTF-8 characters, from SDL text events; text
+  input is started at window creation) and `TextKeyDown` (Backspace, Delete, Home, End, Left,
+  Right, Enter, and Ctrl+A/C/X/V, with Shift) are engine events. Platform keys are translated
+  inside the window layer. Both are delivered only while the window has focus.
+- Sandbox: the event loop folds them into the game UI input for the frame. Editor Play already fed
+  ImGui's text.
+- Click-to-place: a press on an Editable Text puts the caret at the code point boundary nearest the
+  pointer (measured with the UI font).
+- `hint-text`: shown dimmed while the text is empty.
+- Not tested in units: the click caret placement (needs a loaded font) and the window events; both
+  need a manual check in the sandbox (type, select, copy/paste; click inside the text).
+
 ## Part 6 (Rich Text) and item 3 (styles): not started
 
 ## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber

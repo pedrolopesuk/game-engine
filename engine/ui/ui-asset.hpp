@@ -175,6 +175,7 @@ struct WidgetProps {
     // ---- Editable Text / Editable Text Box: `text` is the current content; the caret lives in the
     // runtime. max-length counts code points (0 = unlimited).
     int maxLength = 0;
+    std::string hintText; // shown dimmed while the text is empty
 
     // ---- Wrap Box: children flow left to right and wrap at the box width.
     float horizontalSpacing = 0;
@@ -483,6 +484,11 @@ struct WidgetProps {
         case WidgetType::EditableText:
         case WidgetType::EditableTextBox:
             v.field("text", text, {.label = "Text", .category = "Content", .maxLength = 1024});
+            v.field("hint-text", hintText,
+                    {.label = "Hint Text",
+                     .tooltip = "Shown while the text is empty.",
+                     .category = "Content",
+                     .maxLength = 256});
             v.field("max-length", maxLength,
                     {.label = "Max Length",
                      .tooltip = "Code points; 0 = unlimited.",
