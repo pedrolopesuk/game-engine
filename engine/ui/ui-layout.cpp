@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numeric>
 
+#include "engine/ui/ui-rich-text.hpp"
+
 namespace fps::ui {
 namespace {
 
@@ -87,6 +89,9 @@ struct Measurer {
         if (!services.measureText || node.displayText.empty())
             return {0, services.measureText ? services.measureText(" ", node.props.fontSize, 0).y
                                             : node.props.fontSize};
+        if (node.props.type == WidgetType::RichText)
+            return services.measureText(richTextVisible(node.displayText), node.props.fontSize,
+                                        wrapWidth);
         return services.measureText(node.displayText, node.props.fontSize, wrapWidth);
     }
 
@@ -242,6 +247,7 @@ struct Measurer {
             size = {p.desiredSize[0], p.desiredSize[1]};
             break;
         case WidgetType::Text:
+        case WidgetType::RichText:
             size = text(node, p.wrap ? p.wrapWidth : 0);
             break;
         case WidgetType::Image: {
@@ -314,8 +320,8 @@ struct Measurer {
         if (!child.shown)
             return 0;
         float height = child.desired.y;
-        if (child.props.type == WidgetType::Text && child.props.wrap &&
-            child.props.wrapWidth <= 0 && availableWidth > 0) {
+        if ((child.props.type == WidgetType::Text || child.props.type == WidgetType::RichText) &&
+            child.props.wrap && child.props.wrapWidth <= 0 && availableWidth > 0) {
             const auto pad = padSize(child.props);
             height = text(child, std::max(1.0f, availableWidth - pad.x)).y;
         }

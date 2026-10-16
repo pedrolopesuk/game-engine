@@ -1,3 +1,4 @@
+#include "engine/ui/ui-rich-text.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
 
 #include <algorithm>
@@ -306,6 +307,66 @@ void drawText(UiCanvas &canvas, UiFont &font, const std::string &text, const Wid
     }
 }
 
+// Rich Text: the plain text is wrapped and aligned like drawText; each line is drawn in segments
+// so a run's colour applies to its own characters. Bold and italic are parsed but not drawn yet
+// (no bold/italic faces until the font family assets of item 3). Invalid markup draws as raw text.
+void drawRichText(UiCanvas &canvas, UiFont &font, const std::string &markup,
+                  const WidgetProps &props, const Rect &rect, float scale, const Color &color,
+                  float opacity, Justify justify, bool wrap, float wrapWidth) {
+    const auto parsed = parseRichText(markup);
+    if (!parsed.ok()) {
+        drawText(canvas, font, markup, props, rect, scale, color, justify, wrap, wrapWidth);
+        return;
+    }
+    const std::string plain = richTextPlain(parsed.runs);
+    if (plain.empty())
+        return;
+    const int px = UiFont::clampPixelSize(props.fontSize * scale);
+    const float limit = wrap ? (wrapWidth > 0 ? wrapWidth * scale : rect.w) : 0;
+    const auto lines = font.wrap(plain, px, limit);
+    const float lineHeight = font.lineHeight(px);
+    const float total = lineHeight * static_cast<float>(lines.size());
+    float y = std::round(rect.y + (rect.h - total) * .5f);
+    std::size_t cursor = 0;
+    for (const auto &line : lines) {
+        std::size_t begin = plain.find(line, cursor);
+        if (begin == std::string::npos)
+            begin = cursor;
+        const std::size_t end = begin + line.size();
+        cursor = end;
+        struct Segment {
+            std::string text;
+            Color color;
+            float width;
+        };
+        std::vector<Segment> segments;
+        float width = 0;
+        std::size_t runStart = 0;
+        for (const auto &run : parsed.runs) {
+            const std::size_t runEnd = runStart + run.text.size();
+            const std::size_t from = std::max(begin, runStart), to = std::min(end, runEnd);
+            if (from < to) {
+                std::string text = plain.substr(from, to - from);
+                const float segmentWidth = font.measure(text, px);
+                segments.push_back(
+                    {std::move(text), run.color ? tint(*run.color, opacity) : color, segmentWidth});
+                width += segmentWidth;
+            }
+            runStart = runEnd;
+        }
+        float x = rect.x;
+        if (justify == Justify::Center)
+            x = rect.x + (rect.w - width) * .5f;
+        else if (justify == Justify::Right)
+            x = rect.right() - width;
+        for (const auto &segment : segments) {
+            canvas.text(segment.text, px, std::round(x), y, segment.color);
+            x += segment.width;
+        }
+        y += lineHeight;
+    }
+}
+
 void drawNode(Frame &f, int index, float opacity);
 
 void drawChildren(Frame &f, int index, float opacity) {
@@ -441,6 +502,10 @@ void drawNode(Frame &f, int index, float opacity) {
     case WidgetType::Text:
         drawText(painter, f.font, node.displayText, p, r, s, tint(p.color, opacity),
                  p.justification, p.wrap, p.wrapWidth);
+        break;
+    case WidgetType::RichText:
+        drawRichText(painter, f.font, node.displayText, p, r, s, tint(p.color, opacity), opacity,
+                     p.justification, p.wrap, p.wrapWidth);
         break;
     case WidgetType::Image:
         painter.image(p.texture, r, tint(p.color, opacity));

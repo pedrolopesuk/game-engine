@@ -1,5 +1,14 @@
 # Current implementation status
 
+## UI Designer v2, part 6: Rich Text (ADR 0063, 2026-10-16)
+
+- Rich Text widget with inline `<b>`, `<i>`, `<color=#hex>` markup; pure parser with unit tests.
+  Bold and italic are parsed, not drawn yet (font family assets, item 3).
+- Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format pass. Status: Proposed - needs
+  human review.
+- Not started: styles/fonts assets (item 3), animations (4), User Widgets (5), List/Tile views (6),
+  designer UX (7).
+
 ## UI Designer v2, part 1: render transform and clip to bounds (ADR 0063, 2026-10-16)
 
 - Per-widget render transform (translation, scale, shear, angle, pivot) applied after layout;

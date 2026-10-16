@@ -4,6 +4,7 @@
 #include "engine/script/script.hpp"
 #include "engine/ui/ui-asset.hpp"
 #include "engine/ui/ui-layout.hpp"
+#include "engine/ui/ui-rich-text.hpp"
 #include "engine/ui/ui-runtime-internal.hpp"
 #include "engine/ui/ui-script.hpp"
 #include "engine/ui/ui-text-edit.hpp"
@@ -1161,6 +1162,75 @@ void editableTextRuntimeTests() {
     require(*ui.text(handle, "Field") == "res!", "text set from outside is edited at the end");
 }
 
+void richTextTests() {
+    const auto plain = parseRichText("hello");
+    require(plain.ok() && plain.runs.size() == 1 && plain.runs[0].text == "hello" &&
+                !plain.runs[0].bold && !plain.runs[0].italic && !plain.runs[0].color,
+            "plain text is one unstyled run");
+
+    const auto bold = parseRichText("a<b>b</b>c");
+    require(bold.ok() && bold.runs.size() == 3 && bold.runs[1].text == "b" && bold.runs[1].bold &&
+                !bold.runs[0].bold && !bold.runs[2].bold,
+            "bold applies only inside its tags");
+
+    const auto nested = parseRichText("<b>x<i>y</i></b>");
+    require(nested.ok() && nested.runs.size() == 2 && nested.runs[0].bold &&
+                !nested.runs[0].italic && nested.runs[1].bold && nested.runs[1].italic,
+            "italic nests inside bold");
+
+    const auto red = parseRichText("<color=#ff0000>r</color>");
+    require(red.ok() && red.runs.size() == 1 && red.runs[0].color &&
+                near((*red.runs[0].color)[0], 1) && near((*red.runs[0].color)[1], 0) &&
+                near((*red.runs[0].color)[3], 1),
+            "six-digit colour parses");
+
+    const auto shortColor = parseHexColor("#f80");
+    require(shortColor && near((*shortColor)[0], 1) && near((*shortColor)[1], 136.0f / 255.0f) &&
+                near((*shortColor)[2], 0),
+            "three-digit colour expands each digit");
+    const auto alpha = parseHexColor("#00000080");
+    require(alpha && near((*alpha)[3], 128.0f / 255.0f), "eight-digit colour carries alpha");
+    require(!parseHexColor("#12") && !parseHexColor("ff0000") && !parseHexColor("#gg0000"),
+            "malformed colours are rejected");
+
+    const auto inner = parseRichText("<color=#ff0000>a<color=#00ff00>b</color>c</color>");
+    require(inner.ok() && inner.runs.size() == 3 && near((*inner.runs[1].color)[1], 1) &&
+                near((*inner.runs[2].color)[0], 1),
+            "the innermost colour wins and the outer one resumes");
+
+    const auto utf8 = parseRichText("\xC3\xA9<b>\xE6\x97\xA5</b>");
+    require(utf8.ok() && utf8.runs.size() == 2 && utf8.runs[1].bold &&
+                utf8.runs[1].text == "\xE6\x97\xA5" &&
+                richTextPlain(utf8.runs) == "\xC3\xA9\xE6\x97\xA5",
+            "multi-byte characters stay whole across tags");
+
+    const auto escaped = parseRichText("\\<b>x");
+    require(escaped.ok() && escaped.runs.size() == 1 && escaped.runs[0].text == "<b>x" &&
+                !escaped.runs[0].bold,
+            "a backslash before '<' writes a literal tag");
+
+    const auto open = parseRichText("<b>x");
+    require(open.ok() && open.runs.size() == 1 && open.runs[0].bold,
+            "a tag still open at the end closes implicitly");
+
+    const auto unknown = parseRichText("a<u>b</u>");
+    require(!unknown.ok() && unknown.errorOffset == 1 && unknown.runs.empty() &&
+                unknown.error.find("<u>") != std::string::npos,
+            "unknown tags are errors with the offset of the tag");
+    require(!parseRichText("x</b>").ok(), "a close tag without an open tag is an error");
+    require(!parseRichText("<color=#12>x</color>").ok(), "a bad colour is an error");
+    require(!parseRichText("a<b").ok(), "an unterminated tag is an error");
+    require(richTextVisible("a<u>b") == "a<u>b", "invalid markup shows the raw text");
+    require(richTextVisible("<b>a</b>b") == "ab", "valid markup shows the plain text");
+
+    const auto asset = parseUi(
+        "fps-ui 3\nwidget RichText\nname \"R\"\ntext \"<b>x</b> <color=#ffcc33>y</color>\"\n"
+        "endwidget\n");
+    require(asset.root.type == WidgetType::RichText &&
+                asset.root.text == "<b>x</b> <color=#ffcc33>y</color>",
+            "rich text markup round-trips through .fpsui");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1404,6 +1474,8 @@ int main(int argc, char **argv) {
         wrapSwitcherTests();
         textEditTests();
         editableTextRuntimeTests();
+        richTextTests();
+        std::cerr << "rich text ok\n";
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";
         runtimeTests();

@@ -99,7 +99,26 @@ render transform (item 8). The other items are not started (see Limits).
 - Not tested in units: the click caret placement (needs a loaded font) and the window events; both
   need a manual check in the sandbox (type, select, copy/paste; click inside the text).
 
-## Part 6 (Rich Text) and item 3 (styles): not started
+## Part 6: Rich Text
+
+- `Rich Text` widget (`RichText`, `.fpsui` type name `RichText`). Its `text` is inline markup:
+  `<b>`, `<i>`, `<color=#RGB|#RRGGBB|#RRGGBBAA>`, closed by `</b>`, `</i>`, `</color>`; `\<` is a
+  literal `<`. Tags nest; the innermost colour wins; an open tag left at the end closes itself.
+- The parser is pure (`engine/ui/ui-rich-text.*`, no font or renderer types). Invalid markup
+  (unknown tag, unmatched close, bad colour, unterminated tag) is reported with a byte offset and
+  the widget draws the raw text, so the mistake is visible.
+- Drawing: lines wrap like Text (`wrap`, `wrap-width`, `justification`); each run is drawn in its
+  own colour. Layout measures the visible (plain) text.
+- Not in this part: bold and italic are parsed but not drawn. They need bold and italic faces,
+  which come with the font family assets (item 3). Rich Text does not take `{Variable}` bindings.
+- Tests (`ui-tests.cpp`, `richTextTests`): plain text, bold and nesting, 3/6/8-digit colours, colour
+  nesting, UTF-8 across tags, escapes, implicit close, the error cases, the raw-text fallback and an
+  `.fpsui` round trip.
+- Gates: Debug 56/56, Release 56/56, Release `--gpu-tests` 58/58, format check and
+  `git diff --check` pass. Designer palette entry added; the canvas preview of Rich Text is not
+  visually checked.
+
+## Item 3 (styles): not started
 
 ## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber
 

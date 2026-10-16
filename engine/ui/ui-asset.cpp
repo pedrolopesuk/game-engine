@@ -13,10 +13,12 @@ namespace fps::ui {
 namespace {
 
 constexpr std::string_view typeNames[widgetTypeCount] = {
-    "CanvasPanel",    "VerticalBox", "HorizontalBox", "Overlay",      "Border",         "SizeBox",
-    "Spacer",         "Text",        "Image",         "Button",       "Slider",         "CheckBox",
-    "ComboBox",       "ProgressBar", "ScrollBox",     "UniformGrid",  "Grid",           "WrapBox",
-    "WidgetSwitcher", "Throbber",    "NamedSlot",     "EditableText", "EditableTextBox"};
+    "CanvasPanel", "VerticalBox",  "HorizontalBox",   "Overlay",
+    "Border",      "SizeBox",      "Spacer",          "Text",
+    "Image",       "Button",       "Slider",          "CheckBox",
+    "ComboBox",    "ProgressBar",  "ScrollBox",       "UniformGrid",
+    "Grid",        "WrapBox",      "WidgetSwitcher",  "Throbber",
+    "NamedSlot",   "EditableText", "EditableTextBox", "RichText"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -235,6 +237,10 @@ Widget makeWidget(WidgetType type, std::string name) {
         widget.text = "";
         widget.desiredSize = {220, 36};
         widget.cornerRadius = 4;
+        break;
+    case WidgetType::RichText:
+        widget.text = "<b>Rich</b> <color=#ffcc33>Text</color>";
+        widget.desiredSize = {220, 36};
         break;
     case WidgetType::ProgressBar:
         widget.desiredSize = {220, 16};

@@ -78,6 +78,8 @@ inline constexpr PaletteEntry palette[] = {
     {fps::ui::WidgetType::EditableTextBox, "Common", "Editable Text Box",
      "An Editable Text on a background with padding."},
     {fps::ui::WidgetType::Text, "Common", "Text", "A line or paragraph of text."},
+    {fps::ui::WidgetType::RichText, "Common", "Rich Text",
+     "Text with inline <b>, <i> and <color=#hex> tags."},
     {fps::ui::WidgetType::Image, "Common", "Image", "A texture with a tint."},
     {fps::ui::WidgetType::Button, "Common", "Button", "Clickable; holds one child (usually Text)."},
     {fps::ui::WidgetType::CheckBox, "Common", "Check Box", "Toggle with a label."},
@@ -98,6 +100,8 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
         return {240, 120};
     case fps::ui::WidgetType::Text:
         return {200, 32};
+    case fps::ui::WidgetType::RichText:
+        return {220, 36};
     case fps::ui::WidgetType::Button:
         return {200, 48};
     case fps::ui::WidgetType::CheckBox:

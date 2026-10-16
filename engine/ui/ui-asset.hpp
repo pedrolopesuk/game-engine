@@ -51,9 +51,10 @@ enum class WidgetType : int {
     Throbber,
     NamedSlot,
     EditableText,
-    EditableTextBox
+    EditableTextBox,
+    RichText
 };
-inline constexpr int widgetTypeCount = 23;
+inline constexpr int widgetTypeCount = 24;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -346,9 +347,13 @@ struct WidgetProps {
                     {.label = "Size", .minimum = 0, .maximum = 16384, .category = "Size"});
             break;
         case WidgetType::Text:
+        case WidgetType::RichText:
             v.field("text", text,
                     {.label = "Text",
-                     .tooltip = "Use {Variable} to show a variable, for example {Weapon.Magazine}.",
+                     .tooltip =
+                         type == WidgetType::RichText
+                             ? "Inline markup: <b>, <i>, <color=#RRGGBB>; \\< is a literal '<'."
+                             : "Use {Variable} to show a variable, for example {Weapon.Magazine}.",
                      .category = "Content",
                      .maxLength = 256});
             v.field("font-size", fontSize,

@@ -117,3 +117,10 @@ Scroll Box gamepad input is focus-driven only (no stick scrolling). Editable Tex
 display and no password mode. No rich text, style assets or animation yet; the UI Designer's preview ignores render
 transforms and clipping (its canvas does not implement `setTransform`/`setClip`); Open Level
 restarts only the sandbox level; see ADR 0055 and ADR 0063.
+
+## Rich Text (ADR 0063, part 6)
+
+- Add a Rich Text widget: palette the `RichText` type in the designer, then set `text` to markup.
+- Markup rules and the error behaviour live in `engine/ui/ui-rich-text.hpp`; the widget draws each
+  run in its colour. Bold and italic are parsed now and drawn once font family assets exist.
+- Rich Text does not take `{Variable}` bindings; use a Text widget for bound values.
