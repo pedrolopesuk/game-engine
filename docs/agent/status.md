@@ -1,4 +1,12 @@
 # Current implementation status
+## UI Designer v2, part 10: `.fpsuistyle` editor and Text style (ADR 0063, 2026-10-16)
+
+- Style editor in its own asset window: optional fields, per-state colours and image, live preview
+  over the project default style. Text widgets take a style for colour and font size.
+- Debug 57/57, Release 57/57, Release `--gpu-tests` 59/59, format and diff check pass. Needs a
+  visual check of the editor preview. Status: Proposed - needs human review.
+- Not started: widget animations (4), User Widgets (5), List/Tile views (6), designer UX (7).
+
 
 ## UI Designer v2, part 6: Rich Text (ADR 0063, 2026-10-16)
 

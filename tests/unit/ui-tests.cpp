@@ -1310,6 +1310,8 @@ void styleRuntimeTests() {
                                "state hovered background #00ff00\ncorner-radius 3\n");
         if (path == "styles/broken.fpsuistyle")
             return std::string("not a style");
+        if (path == "styles/label.fpsuistyle")
+            return std::string("fps-ui-style 1\nfont-size 30\nstate normal foreground #00ff00\n");
         return std::nullopt;
     });
     const auto styled = parseUi(
@@ -1342,6 +1344,21 @@ void styleRuntimeTests() {
     const auto p2 = ui.widgetProps(h5, "Plain");
     require(p2 && near(p2->normalColor[0], 1),
             "the project default style applies to Buttons that name no style");
+
+    // Text: a named style sets the colour and font size; text that names none keeps its own, and
+    // the project default style (for buttons) never restyles text.
+    const auto labelled = parseUi("fps-ui 3\nwidget Text\nname \"Labelled\"\ntext \"A\"\n"
+                                  "style \"styles/label.fpsuistyle\"\nendwidget\n");
+    const auto plainText = parseUi("fps-ui 3\nwidget Text\nname \"Bare\"\ntext \"B\"\nendwidget\n");
+    const auto h6 = ui.create(labelled, "ui/label.fpsui");
+    const auto h7 = ui.create(plainText, "ui/bare.fpsui");
+    const auto t1 = ui.widgetProps(h6, "Labelled");
+    require(t1 && near(t1->color[1], 1) && near(t1->color[0], 0) && near(t1->fontSize, 30),
+            "a Text widget's style sets its colour and font size");
+    const auto t2 = ui.widgetProps(h7, "Bare");
+    require(t2 && near(t2->color[0], .92f) && near(t2->fontSize, 20),
+            "a Text widget that names no style keeps its own colour and size, even with a "
+            "project default style");
 }
 
 void fontFamilyTests(const std::filesystem::path &assets) {

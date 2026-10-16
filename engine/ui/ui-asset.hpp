@@ -360,6 +360,13 @@ struct WidgetProps {
                              : "Use {Variable} to show a variable, for example {Weapon.Magazine}.",
                      .category = "Content",
                      .maxLength = 256});
+            if (type == WidgetType::Text)
+                v.field("style", style,
+                        {.label = "Style",
+                         .tooltip = "UI style (.fpsuistyle) for the text colour and font size; "
+                                    "empty keeps the values below.",
+                         .extension = ".fpsuistyle",
+                         .category = "Style"});
             v.field("font-size", fontSize,
                     {.label = "Font Size", .minimum = 6, .maximum = 256, .category = "Appearance"});
             v.field("color", color,

@@ -83,6 +83,22 @@ const std::optional<UiStyle> &UiManager::styleFor(const std::string &path) {
 void UiManager::applyStyles(LayoutTree &tree) {
     for (auto &node : tree.nodes) {
         auto &p = node.props;
+        if (p.type == WidgetType::Text) {
+            // Labels take only the style they name: the project default is for buttons, so text
+            // that names no style keeps its authored colour and size.
+            if (p.style.empty())
+                continue;
+            const auto &style = styleFor(p.style);
+            if (!style)
+                continue;
+            ResolvedStyle fallback;
+            fallback.foreground = p.color;
+            fallback.fontSize = p.fontSize;
+            const auto normal = resolveUiStyle(*style, StyleState::Normal, fallback);
+            p.color = normal.foreground;
+            p.fontSize = normal.fontSize;
+            continue;
+        }
         if (p.type != WidgetType::Button)
             continue;
         const std::string &path = p.style.empty() ? defaultStyle : p.style;

@@ -227,3 +227,9 @@ files load with an identity migration.
 
 A Button's `style "<path>.fpsuistyle"` is optional. Empty uses `default-ui-style`. The field is
 written only when it is not empty, so existing `.fpsui` files are unchanged.
+
+### Text style reference (ADR 0063, part 10)
+
+A Text widget's `style "<path>.fpsuistyle"` is optional and read only for Text (not Rich Text).
+The style's Normal `foreground` and `font-size` replace the widget's colour and font size. The field
+is written only when it is not empty, so existing `.fpsui` files are unchanged.

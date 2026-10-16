@@ -215,3 +215,22 @@ designer zoom/snapping/copy-paste/hot reload. These remain for later slices.
 - Not in this part: editing a `.fpsuistyle` in the designer (a style editor), Buttons' label text
   colour and font from the style, other widget types taking a style, and style hot reload.
 - Gates: Debug 57/57, Release 59/59 with `--gpu-tests`, format and diff check pass.
+
+## Part 10: `.fpsuistyle` editor and Text style reference (item 3, editor and labels)
+
+- Style editor (`projects/fps-editor/ui-style-editor.hpp`): a `.fpsuistyle` opens in its own asset
+  window (ADR 0060) from the asset browser. Every field is optional (a check box turns the override
+  on or off): name, font size, padding (left, top, right, bottom), corner radius, border width. Each
+  of the four states has background, text and border colours and an image path. Save writes the
+  canonical text; Revert and the unsaved-changes prompt follow the gameplay asset editors.
+- Live preview: four sample buttons (Normal, Hovered, Pressed, Disabled) and a label. The preview
+  layers the edited style over the project default style (`default-ui-style`, read from
+  `project.fpssettings` in the assets folder), the way the game resolves it. The preview is
+  approximate: the font is scaled, padding is averaged per axis, and the image is not drawn.
+- Text `style` (`.fpsui` Text only, not Rich Text): a Text widget that names a style takes the
+  style's Normal text colour and font size. The project default style does not restyle text, so text
+  without a style keeps its authored look. `UiManager::applyStyles` handles it.
+- Tests (`styleRuntimeTests`): a named style sets a Text's colour and font size; a Text without a
+  style keeps its values even with a project default set.
+- Not in this part: hover/pressed colours for text, image drawing in the preview, style hot reload
+  in open Designers, and the designer's own font family editor.

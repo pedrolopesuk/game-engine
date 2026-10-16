@@ -50,6 +50,7 @@
 #include "projects/fps-editor/scene-panel.hpp"
 #include "projects/fps-editor/selection-set.hpp"
 #include "projects/fps-editor/shape-actors.hpp"
+#include "projects/fps-editor/ui-style-editor.hpp"
 #include "projects/fps-editor/viewport-icons.hpp"
 #include "projects/fps-editor/viewport-nav.hpp"
 #include "projects/fps-editor/viewport-tools.hpp"
@@ -2502,7 +2503,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
             else if (asset.type == "Data Table" || asset.type == "Gameplay Tags" ||
                      asset.type == "Widget Blueprint" || asset.type == "Blackboard" ||
                      asset.type == "Behavior Tree" ||
-                     fps::editor::gameplayAssetKind(asset.relativePath))
+                     fps::editor::gameplayAssetKind(asset.relativePath) ||
+                     asset.relativePath.extension() == ".fpsuistyle")
                 editDataPath = asset.relativePath;
         }
         // Tiles scrolled out of the grid keep their layout slot but emit no draw geometry.
@@ -3305,6 +3307,7 @@ int main() {
         std::vector<fps::editor::EntityClipboard> entityClipboard;
         std::filesystem::path requestedDataEdit;
         std::vector<fps::editor::GameplayAssetEditor> gameplayEditors;
+        std::vector<fps::editor::UiStyleEditor> uiStyleEditors;
         // UI Designer windows (ADR 0055) and the font they measure text with.
         std::vector<std::unique_ptr<fps::editor::WidgetDesigner>> widgetDesigners;
         std::shared_ptr<fps::ui::UiFont> designerMeasureFont;
@@ -6459,6 +6462,17 @@ int main() {
                                  relative.generic_string())
                                     .c_str());
                         }
+                    } else if (relative.extension() == ".fpsuistyle") {
+                        const auto existing = std::find_if(
+                            uiStyleEditors.begin(), uiStyleEditors.end(),
+                            [&](const auto &editor) { return editor.relative == relative; });
+                        if (existing == uiStyleEditors.end()) {
+                            fps::editor::UiStyleEditor editor;
+                            editor.openFile(absolute, relative, assetBrowser.sourcePath(0));
+                            uiStyleEditors.push_back(std::move(editor));
+                        } else {
+                            existing->open = true;
+                        }
                     } else if (relative.extension() == ".fpsui") {
                         const auto existing = std::find_if(
                             widgetDesigners.begin(), widgetDesigners.end(),
@@ -6524,6 +6538,10 @@ int main() {
                 reloadEdited(dataTableEditor.relative);
             if (fps::editor::drawGameplayTagEditor(gameplayTagEditor, status))
                 reloadEdited(gameplayTagEditor.relative);
+            for (auto &editor : uiStyleEditors)
+                if (fps::editor::drawUiStyleEditor(editor, status))
+                    reloadEdited(editor.relative);
+            std::erase_if(uiStyleEditors, [](const auto &editor) { return !editor.open; });
             fps::editor::assetCatalog().setRoot(assetBrowser.sourcePath(0));
             for (auto &editor : gameplayEditors) {
                 if (fps::editor::drawGameplayAssetEditor(editor, status)) {
