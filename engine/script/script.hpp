@@ -146,6 +146,8 @@ class Bindings {
     Bindings();
     void addFunction(std::string name, Function signature, NativeFunction function);
     void addEvent(std::string name, NativeEvent event);
+    // Every registered signature, in name order (for the editor node palette).
+    std::vector<Function> signatureList() const;
     const Function *function(const std::string &name) const;
     const NativeFunction *implementation(const std::string &name) const;
     const NativeEvent *event(const std::string &name) const;

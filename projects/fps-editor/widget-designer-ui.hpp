@@ -839,6 +839,33 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
 
 // ---- Graph tab ------------------------------------------------------------------------------
 
+// Natives the Graph tab offers: the UI natives plus the built-in array natives (ADR 0066).
+inline std::vector<fps::ui::UiNativeInfo> graphNativeInfos() {
+    auto infos = fps::ui::uiNativeInfos();
+    const script::Bindings builtins;
+    for (const auto &function : builtins.signatureList())
+        if (function.name.rfind("Array.", 0) == 0)
+            infos.push_back({function.name, function.inputs, function.outputs,
+                             "Built-in array native (ADR 0066)."});
+    return infos;
+}
+
+// The literal a new pin of `type` starts with (an array literal starts empty).
+inline script::Value defaultLiteral(script::Type type) {
+    switch (type) {
+    case script::Type::Boolean:
+        return false;
+    case script::Type::Integer:
+        return std::int64_t{0};
+    case script::Type::Float:
+        return 0.0;
+    case script::Type::Array:
+        return script::makeArray({});
+    default:
+        return std::string();
+    }
+}
+
 inline const char *typeLabel(script::Type type) {
     switch (type) {
     case script::Type::Boolean:
@@ -874,23 +901,18 @@ inline bool drawArgument(script::Argument &argument, script::Type expected,
     if (argument.kind == script::Argument::Kind::Literal) {
         // Keep the literal's type in step with the native's declared input.
         if (script::typeOf(argument.literal) != expected && expected != script::Type::Execution) {
-            switch (expected) {
-            case script::Type::Boolean:
-                argument.literal = false;
-                break;
-            case script::Type::Integer:
-                argument.literal = std::int64_t{0};
-                break;
-            case script::Type::Float:
-                argument.literal = 0.0;
-                break;
-            default:
-                argument.literal = std::string();
-                break;
-            }
+            argument.literal = defaultLiteral(expected);
             changed = true;
         }
-        if (auto *flag = std::get_if<bool>(&argument.literal)) {
+        if (auto *array = std::get_if<script::ArrayHandle>(&argument.literal)) {
+            // Array literals are shown by length; editing their items is not offered yet.
+            ImGui::TextDisabled("%zu items", script::arrayItems(*array).size());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear")) {
+                argument.literal = script::makeArray({});
+                changed = true;
+            }
+        } else if (auto *flag = std::get_if<bool>(&argument.literal)) {
             changed |= ImGui::Checkbox("##bool", flag);
         } else if (auto *integer = std::get_if<std::int64_t>(&argument.literal)) {
             int value = static_cast<int>(*integer);
@@ -1116,7 +1138,7 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
                     ImGui::TextUnformatted(node->op == script::Op::Call ? node->name.c_str()
                                                                         : "(node)");
                     if (node->op == script::Op::Call) {
-                        const auto &infos = fps::ui::uiNativeInfos();
+                        const auto infos = graphNativeInfos();
                         const auto info = std::find_if(
                             infos.begin(), infos.end(),
                             [&](const fps::ui::UiNativeInfo &i) { return i.name == node->name; });
@@ -1175,25 +1197,12 @@ inline void drawGraphTab(WidgetDesigner &designer, DesignerServices &services) {
                     designerEdit(designer, services, [&] { document.removeNode(*removeNode); });
                 ImGui::Indent(22);
                 if (st::beginCombo("##add-call", "+ Add node")) {
-                    for (const auto &info : fps::ui::uiNativeInfos())
+                    for (const auto &info : graphNativeInfos())
                         if (ImGui::Selectable(info.name.c_str()))
                             designerEdit(designer, services, [&] {
                                 std::vector<script::Argument> arguments(info.inputs.size());
                                 for (std::size_t a = 0; a < info.inputs.size(); ++a)
-                                    switch (info.inputs[a]) {
-                                    case script::Type::Boolean:
-                                        arguments[a].literal = false;
-                                        break;
-                                    case script::Type::Integer:
-                                        arguments[a].literal = std::int64_t{0};
-                                        break;
-                                    case script::Type::Float:
-                                        arguments[a].literal = 0.0;
-                                        break;
-                                    default:
-                                        arguments[a].literal = std::string();
-                                        break;
-                                    }
+                                    arguments[a].literal = defaultLiteral(info.inputs[a]);
                                 document.appendCall(handler, info.name, std::move(arguments));
                             });
                     ImGui::EndCombo();

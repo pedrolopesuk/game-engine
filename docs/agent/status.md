@@ -16,6 +16,16 @@
 
 # Current implementation status
 
+## UI Designer v2, merge and script palette (ADR 0063 / 0066, 2026-10-16)
+
+- Merged main (weapons ADR 0064) into the branch. Project settings v6: `default-ui-style` (this
+  branch) and `loadout-item` / `damage-table` (main) both kept; migrations 3 to 5 are identity.
+- Graph tab "+ Add node" lists the built-in `Array.*` natives with their pin types. Array-typed
+  literal pins start empty and show their length with a Clear button. Item editing and `ForEach`
+  (branching body node, needs a graph model beyond the linear chain) are not offered yet.
+- Debug 59/59, Release 59/59, format and diff check pass. Not run: `--gpu-tests`, visual check of
+  the palette. Not committed (merge commit only).
+
 ## UI Designer v2, part 11: widget animations and timeline (ADR 0063)
 
 - Animation tracks, easing, `.fpsui` v4 animation blocks, runtime play/reverse/stop/seek with

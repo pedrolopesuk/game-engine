@@ -94,6 +94,17 @@ void arrayTests() {
             "Array.Get reads the appended element");
     require(std::get<ArrayHandle>(instance.variables().at("Items")) == ints({20, 30}),
             "Array.Add and Array.Remove build a new array");
+    // The editor palette lists every built-in array native with its pin types.
+    const Bindings builtins;
+    std::size_t arrayNatives = 0;
+    for (const auto &function : builtins.signatureList())
+        if (function.name.rfind("Array.", 0) == 0)
+            ++arrayNatives;
+    const auto *arrayLength = builtins.function("Array.Length");
+    require(arrayNatives == 6 && arrayLength &&
+                arrayLength->inputs == std::vector<Type>{Type::Array} &&
+                arrayLength->outputs == std::vector<Type>{Type::Integer},
+            "the built-in array natives are listed with their pin types");
     require(instance.logs() == std::vector<std::string>{"20", "30", "done"},
             "ForEach runs the body once per element, then Completed");
     require(std::get<std::int64_t>(instance.variables().at("Index")) == 1,

@@ -377,6 +377,13 @@ void Bindings::addEvent(std::string name, NativeEvent event) {
         throw std::invalid_argument("invalid or duplicate native script event");
     events.emplace(std::move(name), std::move(event));
 }
+std::vector<Function> Bindings::signatureList() const {
+    std::vector<Function> result;
+    result.reserve(signatures.size());
+    for (const auto &[name, signature] : signatures)
+        result.push_back(signature);
+    return result;
+}
 const Function *Bindings::function(const std::string &name) const {
     const auto it = signatures.find(name);
     return it == signatures.end() ? nullptr : &it->second;

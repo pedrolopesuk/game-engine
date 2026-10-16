@@ -62,7 +62,8 @@ constexpr bool isTextResourceKind(ResourceKind kind) noexcept {
            kind == ResourceKind::Projectile || kind == ResourceKind::Widget ||
            kind == ResourceKind::GameMode || kind == ResourceKind::MovementTuning ||
            kind == ResourceKind::Blackboard || kind == ResourceKind::BehaviorTree ||
-           kind == ResourceKind::UiStyle || kind == ResourceKind::Item || kind == ResourceKind::DamageTable;
+           kind == ResourceKind::UiStyle || kind == ResourceKind::Item ||
+           kind == ResourceKind::DamageTable;
 }
 enum class ResourceState : std::uint8_t { Missing, Loading, Ready, Failed };
 enum class ResourceOrigin : std::uint8_t { ProjectSource, ImportedRuntime };
