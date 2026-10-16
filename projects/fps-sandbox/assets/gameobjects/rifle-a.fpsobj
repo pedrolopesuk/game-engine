@@ -1,4 +1,4 @@
-fps-game-object 3
+fps-game-object 12
 name "Rifle A"
 component weapon
 id "rifle-a"
@@ -17,6 +17,8 @@ tracer-every 1
 casing-effect "fx/rifle-casing.fpsfx"
 fire-sound "audio/cues/rifle-shot.fpscue"
 dry-fire-sound "audio/cues/dry-fire.fpscue"
+equip-sound "audio/cues/weapon-equip.fpscue"
+holster-sound "audio/cues/weapon-holster.fpscue"
 reload-out-sound "audio/cues/reload-mag-out.fpscue"
 reload-in-sound "audio/cues/reload-mag-in.fpscue"
 reload-bolt-sound "audio/cues/reload-bolt.fpscue"

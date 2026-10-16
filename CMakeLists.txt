@@ -346,7 +346,7 @@ fps_target_warnings(fps_player)
 
 # Player body/rifle presentation shared by editor Play and the sandbox (ADR 0044).
 add_library(fps_character STATIC gameplay/fps/character-presentation.cpp
-    gameplay/fps/weapon-feedback.cpp)
+    gameplay/fps/weapon-feedback.cpp gameplay/fps/world-markers.cpp)
 target_link_libraries(fps_character PUBLIC fps_player fps_animation fps_vfx)
 set_target_properties(fps_character PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_character)

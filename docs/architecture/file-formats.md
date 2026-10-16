@@ -196,6 +196,9 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
 - `project.fpssettings` **v4** adds repeated `loadout-item <.fpsitem>` records, the default loadout
   Play gives the player in order (replacing the old hardcoded starter list). v3 migrates empty.
 - `project.fpssettings` **v5** adds `damage-table <.fpsdamage>`. v4 migrates with the default table.
+- `.fpsobj` **v12** adds the `pickup` component: `item` (`.fpsitem`), `count` (1..1000) and `radius`
+  (0.1..10 m). Play spawns a collectable weapon pickup at each entity carrying one; placed pickups
+  return after Reset. v11 files migrate unchanged.
 
 ## Generated / editor-state files (do not hand-edit)
 

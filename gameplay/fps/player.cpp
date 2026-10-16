@@ -201,6 +201,13 @@ struct Player::Impl {
     std::vector<std::string> pickedUpThisFrame;
     std::unordered_map<std::string, WeaponLoadoutEntry> knownWeapons;
     std::optional<std::string> activeItem;
+    struct PlacedPickup {
+        WeaponLoadoutEntry entry;
+        std::uint32_t count = 1;
+        core::Vec3 position{};
+        float radius = 1.25f;
+    };
+    std::vector<PlacedPickup> placedPickups; // authored/placed pickups; restored on Reset
     // Grenade throw state (ADR 0064). A projectile weapon whose asset carries a fuse is a grenade:
     // holding fire cooks the fuse, releasing throws the round with the remaining fuse.
     bool cooking = false;
@@ -504,6 +511,9 @@ struct Player::Impl {
         }
         if (!loadoutEntries.empty() && config.enableCombat && input.focused())
             handleWeaponSwitchInput(input);
+        if (!loadoutEntries.empty() && config.enableCombat && input.focused() &&
+            input.action(core::InputAction::Drop).pressed)
+            dropEquipped(world.state().feet);
         const bool fireHeld = config.enableCombat && input.action(core::InputAction::Fire).held;
         const float x = static_cast<float>(input.moveX());
         const float forward = static_cast<float>(input.moveY());
@@ -517,6 +527,9 @@ struct Player::Impl {
                 resetProjectiles();
                 pickups.clear();
                 pickedUpThisFrame.clear();
+                for (const auto &placed : placedPickups)
+                    pickups.spawn(placed.entry.item.id, placed.count, placed.position,
+                                  placed.radius);
                 if (!loadoutEntries.empty())
                     installLoadout(loadoutEntries);
                 health = 100;
@@ -691,12 +704,14 @@ bool Player::dropEquippedWeapon() {
     return impl->dropEquipped(impl->world.state().feet);
 }
 
-void Player::spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count) {
+void Player::spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count,
+                               float radius) {
     if (entry.item.id.empty())
         throw std::invalid_argument("weapon pickup needs an item id");
-    const auto id = entry.item.id;
-    impl->knownWeapons[id] = std::move(entry);
-    impl->pickups.spawn(id, count, position, impl->config.pickupRadius);
+    const float resolved = radius > 0 ? radius : impl->config.pickupRadius;
+    impl->knownWeapons[entry.item.id] = entry;
+    impl->placedPickups.push_back({entry, count, position, resolved});
+    impl->pickups.spawn(entry.item.id, count, position, resolved);
 }
 
 float Player::incomingScale(scene::DamageType type) const {

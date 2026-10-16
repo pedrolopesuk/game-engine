@@ -82,6 +82,11 @@ action weapon-slot-8
 action weapon-slot-9
   keyboard 9
 
+# ADR 0064: drops the equipped weapon at the feet; it can be collected again after a moment.
+action drop
+  keyboard g
+  gamepad-button east
+
 action look-x
   mouse-motion-x
   gamepad-axis right-x deadzone 0.1

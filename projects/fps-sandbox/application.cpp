@@ -29,6 +29,7 @@
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/fps/weapon-loadout.hpp"
+#include "gameplay/fps/world-markers.hpp"
 #include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
@@ -297,6 +298,8 @@ void runApplication(const ApplicationOptions &options) {
                     return "weapon-slot-8";
                 case core::InputAction::WeaponSlot9:
                     return "weapon-slot-9";
+                case core::InputAction::Drop:
+                    return "drop";
 
                 default:
                     return "";
@@ -858,6 +861,13 @@ void runApplication(const ApplicationOptions &options) {
                                      diagnostic);
                         if (!loadout.empty())
                             player->setWeaponLoadout(std::move(loadout));
+                        std::vector<std::string> pickupDiagnostics;
+                        fps::gameplay::spawnScenePickups(*player, runtimeEntities,
+                                                         renderer->resourceManager(),
+                                                         pickupDiagnostics);
+                        for (const auto &diagnostic : pickupDiagnostics)
+                            log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                     diagnostic);
                     }
                     std::vector<std::string> characterDiagnostics;
                     if (!activeGameMode ||
@@ -1023,6 +1033,13 @@ void runApplication(const ApplicationOptions &options) {
                                     diagnostic);
                             if (!loadout.empty())
                                 player->setWeaponLoadout(std::move(loadout));
+                            std::vector<std::string> pickupDiagnostics;
+                            fps::gameplay::spawnScenePickups(*player, runtimeEntities,
+                                                             renderer->resourceManager(),
+                                                             pickupDiagnostics);
+                            for (const auto &diagnostic : pickupDiagnostics)
+                                log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                         diagnostic);
                         }
                         renderer->setScenario(runtimeEntities);
                         cameraManager.reset();
@@ -1478,6 +1495,8 @@ void runApplication(const ApplicationOptions &options) {
                                            paused ? 0.f : static_cast<float>(frame.clampedSeconds));
                     const auto &effects = weaponFeedback.entities();
                     characterScene.insert(characterScene.end(), effects.begin(), effects.end());
+                    const auto markers = gameplay::worldMarkers(playerFrame);
+                    characterScene.insert(characterScene.end(), markers.begin(), markers.end());
                     characterScene.insert(characterScene.end(),
                                           playerFrame.destruction.debris.begin(),
                                           playerFrame.destruction.debris.end());

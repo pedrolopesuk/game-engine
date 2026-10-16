@@ -244,6 +244,10 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
         case ResourceKind::MovementTuning:
         case ResourceKind::Blackboard:
         case ResourceKind::BehaviorTree:
+        case ResourceKind::Ammo:
+        case ResourceKind::Projectile:
+        case ResourceKind::Item:
+        case ResourceKind::DamageTable:
         case ResourceKind::ProjectSettings: {
             // ADR 0048 content: parse + range-validate the document, then check that every
             // asset it references exists in the inventory.
@@ -270,6 +274,8 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseAmmo(contents));
                 else if (asset.kind == ResourceKind::Projectile)
                     referenced = scene::references(scene::parseProjectile(contents));
+                else if (asset.kind == ResourceKind::DamageTable)
+                    (void)scene::parseDamageTable(contents);
                 else if (asset.kind == ResourceKind::Item)
                     referenced = scene::references(scene::parseItem(contents));
                 else if (asset.kind == ResourceKind::Widget)

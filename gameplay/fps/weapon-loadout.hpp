@@ -15,6 +15,13 @@ class ResourceManager;
 
 namespace fps::gameplay {
 
+// Places a world pickup for every scene entity whose Blueprint carries a pickup component (ADR
+// 0064). Weapon items become collectable weapon pickups; items that fail to load or are not weapons
+// are described in `diagnostics` and skipped.
+void spawnScenePickups(Player &player, std::span<const scene::Entity> entities,
+                       resources::ResourceManager &resources,
+                       std::vector<std::string> &diagnostics);
+
 // Loads each project-relative `.fpsitem` (the project's default loadout, ADR 0064) and its weapon
 // blueprint. Items that fail to load, lack a weapon slot or lack a weapon blueprint are skipped and
 // described in `diagnostics`; the result may be empty.

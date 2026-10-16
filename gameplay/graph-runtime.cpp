@@ -3,6 +3,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace fps::gameplay {

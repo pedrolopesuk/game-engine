@@ -17,8 +17,19 @@
 - Pickups: generic `PickupSystem` (radius and delay). Player drops the equipped weapon, collects
   weapons back (or any known weapon), auto-raises a weapon collected with an empty hand.
 - Project settings v4 `loadout-item` replaces the hardcoded starter loadout; v5 `damage-table`.
-- Pending human verification: grenade throw and cook feel, arc readability, pickup and projectile
-  visuals (none rendered yet), equip/holster audio levels, graph palette entries for the new events.
+- Visible and usable (part 4): projectiles, the cooking throw arc and world pickups render as
+  built-in cubes in sandbox and editor Play (`gameplay/fps/world-markers`). Drop is bound to G / pad
+  east (`drop` action). `.fpsobj` v12 `pickup` component places a collectable weapon from any
+  blueprint (`gameobjects/rifle-b-pickup.fpsobj`, `gameobjects/frag-grenade-pickup.fpsobj`); placed
+  pickups return after Reset. Procedural CC0-style equip, holster and throw cues ship under
+  `audio/cues/weapon-*.fpscue`. A frag grenade (`items/frag-grenade.fpsitem`) is available from its
+  pickup and is not in the default loadout. The asset validator reports 0 issues on the sandbox
+  (it previously skipped items, projectiles and ammo). `gameplayGraphEvents()` catalogs graph events.
+- Not done: no graph palette exists in the editor, so the catalog is documentation only; pickup
+  placement is through the blueprint (no dedicated Create-menu entry); project settings repeated
+  fields draw through the existing picker list (checked in code, not visually).
+- Pending human verification: grenade throw and cook feel, arc readability, marker and pickup
+  visibility in Play, equip/holster/throw audio levels, drop key feel, and the Project Settings panel.
 
 ## Generic weapons, damage and projectiles (ADR 0064, 2026-10-16)
 

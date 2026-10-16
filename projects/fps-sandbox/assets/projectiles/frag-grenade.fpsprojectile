@@ -1,0 +1,16 @@
+fps-projectile 1
+name "Frag Grenade"
+speed 12
+gravity-scale 1
+drag 0.2
+lifetime 8
+radius 0.06
+bounces 2
+penetration-depth 0
+damage 0
+damage-type explosive
+radial-radius 6
+radial-falloff 1
+fuse 2.5
+impulse 900
+impact-sound "audio/cues/impact-concrete.fpscue"

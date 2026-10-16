@@ -28,6 +28,7 @@
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
 #include "gameplay/fps/weapon-loadout.hpp"
+#include "gameplay/fps/world-markers.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/ai-editor-ui.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -4729,6 +4730,13 @@ int main() {
                                      diagnostic);
                         if (!loadout.empty())
                             candidatePlayer->setWeaponLoadout(std::move(loadout));
+                        std::vector<std::string> pickupDiagnostics;
+                        fps::gameplay::spawnScenePickups(
+                            *candidatePlayer, candidateScene.worldEntities(),
+                            renderer.resourceManager(), pickupDiagnostics);
+                        for (const auto &diagnostic : pickupDiagnostics)
+                            log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                     diagnostic);
                     }
                     std::unique_ptr<fps::gameplay::BotSquad> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
@@ -4864,6 +4872,13 @@ int main() {
                                     diagnostic);
                             if (!loadout.empty())
                                 player->setWeaponLoadout(std::move(loadout));
+                            std::vector<std::string> pickupDiagnostics;
+                            fps::gameplay::spawnScenePickups(*player, runtimeScene.worldEntities(),
+                                                             renderer.resourceManager(),
+                                                             pickupDiagnostics);
+                            for (const auto &diagnostic : pickupDiagnostics)
+                                log.info("subsystem=gameplay event=pickup-unavailable detail=" +
+                                         diagnostic);
                         }
                         playCameraManager.reset();
                         return true;
@@ -9943,6 +9958,9 @@ int main() {
                     const auto &effects = playFeedback.entities();
                     characterEntities.insert(characterEntities.end(), effects.begin(),
                                              effects.end());
+                    const auto markers = fps::gameplay::worldMarkers(frame);
+                    characterEntities.insert(characterEntities.end(), markers.begin(),
+                                             markers.end());
                     cuePlayer.play(audio, playFeedback.sounds(), oneShotPlayback);
                     characterEntities.insert(characterEntities.end(),
                                              frame.destruction.debris.begin(),

@@ -600,11 +600,20 @@ struct GameObjectInstance {
     bool operator==(const GameObjectInstance &) const = default;
 };
 
+// ADR 0064 pickup: a world weapon/item a collector takes within `radius` metres (Play spawns it at
+// the entity's position). `item` is a project-relative .fpsitem.
+struct PickupComponent {
+    std::string item;
+    int count = 1;        // items per pickup (1..1000)
+    float radius = 1.25f; // collection radius in metres (0.1..10)
+    bool operator==(const PickupComponent &) const = default;
+};
+
 using GameObjectComponent =
     std::variant<MeshComponent, ColliderComponent, WeaponComponent, AnimationComponent,
                  AudioEmitterComponent, ScriptComponent, DestructibleComponent, ExplosiveComponent,
                  LightComponent, CharacterComponent, CameraComponent, MovementComponent,
-                 PostProcessVolumeComponent>;
+                 PostProcessVolumeComponent, PickupComponent>;
 
 enum class ComponentPropertyType : std::uint8_t {
     Boolean,

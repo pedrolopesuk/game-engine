@@ -1,0 +1,16 @@
+fps-game-object 12
+name "Frag Grenade"
+component weapon
+id "frag-grenade"
+name "Frag Grenade"
+fire-mode 1
+projectile "projectiles/frag-grenade.fpsprojectile"
+trigger-mode 0
+magazine 2
+reserve 0
+fire-interval 0.6
+reload-seconds 1
+range 100
+damage-type 2
+throw-sound "audio/cues/weapon-throw.fpscue"
+endcomponent

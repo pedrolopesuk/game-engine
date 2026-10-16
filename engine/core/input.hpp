@@ -31,6 +31,8 @@ enum class InputAction {
     WeaponSlot7,
     WeaponSlot8,
     WeaponSlot9,
+    // ADR 0064: drop the equipped weapon at the feet (appended; indices stable).
+    Drop,
     Count
 };
 enum class InputButton {

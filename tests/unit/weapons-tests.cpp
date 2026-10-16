@@ -6,6 +6,7 @@
 #include "engine/scene/gameplay-assets.hpp"
 #include "gameplay/fps/combat.hpp"
 #include "gameplay/fps/player.hpp"
+#include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -846,6 +847,75 @@ void dropAndRecollectWeapon() {
             "after the switch the pistol is in hand and the phase returns to idle");
 }
 
+// --- Placed pickups survive Reset (ADR 0064 part 4)
+// -----------------------------------------------
+
+void placedPickupSurvivesReset() {
+    fps::scene::WeaponComponent rifle;
+    rifle.magazine = 10;
+    rifle.reserve = 20;
+    fps::scene::WeaponComponent pistol;
+    pistol.magazine = 6;
+    pistol.reserve = 12;
+    fps::gameplay::WeaponLoadoutEntry rifleEntry{{"rifle", "Rifle", 1, 1, .2f, .1f}, rifle, 1};
+    fps::gameplay::WeaponLoadoutEntry pistolEntry{{"pistol", "Pistol", 1, 2, .3f, .2f}, pistol, 1};
+    std::vector<fps::scene::Entity> floor{wall(1, {0, -1, 0}, {40, 2, 40})};
+    fps::gameplay::Player player(std::span<const fps::scene::Entity>(floor),
+                                 fps::gameplay::PlayerConfig{}, rifle, {}, nullptr);
+    player.setWeaponLoadout({rifleEntry});
+    const auto frame = [&](double seconds, bool reset = false) {
+        fps::core::InputState input;
+        input.setFocused(true);
+        if (reset)
+            input.setAction(fps::core::InputAction::Reset, {true, true, false});
+        return player.advance(input, seconds);
+    };
+    auto landed = frame(1.0 / 60);
+    for (int i = 0; i < 60; ++i)
+        landed = frame(1.0 / 60);
+    player.spawnWeaponPickup(pistolEntry, landed.state.feet);
+    const auto collected = frame(1.0 / 60);
+    require(collected.pickedUp.size() == 1 && collected.pickups.empty(),
+            "a placed weapon pickup must be collected on contact");
+    const auto reset = frame(1.0 / 60, true);
+    require(reset.pickups.size() == 1 && reset.pickups.front().itemId == "pistol",
+            "a placed pickup must be back in the world after Reset");
+}
+
+// --- Graph event catalog (ADR 0064 part 4) -----------------------------------------------------
+
+void graphEventCatalog() {
+    bool damaged = false, defeated = false;
+    for (const auto &event : fps::gameplay::gameplayGraphEvents()) {
+        damaged = damaged || event.name == "OnDamaged";
+        defeated = defeated || event.name == "OnDefeated";
+    }
+    require(damaged && defeated, "the graph event catalog must list OnDamaged and OnDefeated");
+}
+
+// --- Drop input binding (ADR 0064 part 4) ------------------------------------------------------
+
+void dropInputAction() {
+    fps::scene::WeaponComponent rifle;
+    rifle.magazine = 10;
+    rifle.reserve = 20;
+    fps::gameplay::WeaponLoadoutEntry rifleEntry{{"rifle", "Rifle", 1, 1, .2f, .1f}, rifle, 1};
+    std::vector<fps::scene::Entity> floor{wall(1, {0, -1, 0}, {40, 2, 40})};
+    fps::gameplay::Player player(std::span<const fps::scene::Entity>(floor),
+                                 fps::gameplay::PlayerConfig{}, rifle, {}, nullptr);
+    player.setWeaponLoadout({rifleEntry});
+    fps::core::InputState idle;
+    idle.setFocused(true);
+    player.advance(idle, 1.0 / 60);
+    fps::core::InputState drop;
+    drop.setFocused(true);
+    drop.setAction(fps::core::InputAction::Drop, {true, true, false});
+    const auto dropped = player.advance(drop, 1.0 / 60);
+    require(dropped.pickups.size() == 1 && dropped.pickups.front().itemId == "rifle" &&
+                !dropped.weaponReady,
+            "the Drop action must put the equipped weapon on the floor");
+}
+
 int main() {
     try {
         assetFormats();
@@ -871,6 +941,9 @@ int main() {
         playerTypedDamage();
         pickupSystemRules();
         dropAndRecollectWeapon();
+        placedPickupSurvivesReset();
+        graphEventCatalog();
+        dropInputAction();
         std::cout << "weapons and inventory core verified\n";
         return 0;
     } catch (const std::exception &error) {

@@ -16,12 +16,29 @@ InputBindings defaultInputBindings() {
 }
 
 std::optional<InputAction> parseInputAction(std::string_view name) {
-    constexpr std::array names{
-        "move-forward",   "move-back",     "move-left",       "move-right",    "jump",
-        "sprint",         "fire",          "reload",          "reset",         "pause",
-        "return-to-menu", "weapon-next",   "weapon-previous", "weapon-slot-1", "weapon-slot-2",
-        "weapon-slot-3",  "weapon-slot-4", "weapon-slot-5",   "weapon-slot-6", "weapon-slot-7",
-        "weapon-slot-8",  "weapon-slot-9"};
+    constexpr std::array names{"move-forward",
+                               "move-back",
+                               "move-left",
+                               "move-right",
+                               "jump",
+                               "sprint",
+                               "fire",
+                               "reload",
+                               "reset",
+                               "pause",
+                               "return-to-menu",
+                               "weapon-next",
+                               "weapon-previous",
+                               "weapon-slot-1",
+                               "weapon-slot-2",
+                               "weapon-slot-3",
+                               "weapon-slot-4",
+                               "weapon-slot-5",
+                               "weapon-slot-6",
+                               "weapon-slot-7",
+                               "weapon-slot-8",
+                               "weapon-slot-9",
+                               "drop"};
     for (std::size_t i = 0; i < names.size(); ++i) {
         if (name == names[i]) {
             return static_cast<InputAction>(i);

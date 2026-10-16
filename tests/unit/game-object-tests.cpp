@@ -385,10 +385,10 @@ int main(int argc, char **argv) {
 
         {
             std::ofstream malformed(fixture.path / "future.fpsobj", std::ios::binary);
-            malformed << "fps-game-object 12\nname \"Future\"\n";
+            malformed << "fps-game-object 13\nname \"Future\"\n";
         }
         rejects([&] { scene::loadGameObjectBlueprint(manager, "future.fpsobj"); },
-                "unsupported version 12 for fps-game-object; expected 1..11");
+                "unsupported version 13 for fps-game-object; expected 1..12");
         const auto futureId =
             manager.identify(resources::ResourceKind::GameObject, "future.fpsobj");
         require(manager.inspect(futureId).state == resources::ResourceState::Failed,
@@ -419,7 +419,7 @@ int main(int argc, char **argv) {
                                std::istreambuf_iterator<char>());
         };
         require(readBytes(copiedLegacy).starts_with("fps-game-object 7\n") &&
-                    readBytes(compatibilityPath).starts_with("fps-game-object 11\n") &&
+                    readBytes(compatibilityPath).starts_with("fps-game-object 12\n") &&
                     scene::loadGameObjectBlueprint(manager, "compatibility-round-trip.fpsobj") ==
                         legacyBlueprint,
                 "v7 Blueprints must migrate to v10 and retain their typed components on save");

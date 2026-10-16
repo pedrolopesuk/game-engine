@@ -47,4 +47,22 @@ std::vector<WeaponLoadoutEntry> loadWeaponLoadout(resources::ResourceManager &re
     return entries;
 }
 
+void spawnScenePickups(Player &player, std::span<const scene::Entity> entities,
+                       resources::ResourceManager &resources,
+                       std::vector<std::string> &diagnostics) {
+    for (const auto &entity : entities) {
+        if (!entity.pickup)
+            continue;
+        const std::vector<std::string> items{entity.pickup->item};
+        std::vector<std::string> itemDiagnostics;
+        const auto entries = loadWeaponLoadout(resources, items, itemDiagnostics);
+        diagnostics.insert(diagnostics.end(), itemDiagnostics.begin(), itemDiagnostics.end());
+        if (entries.empty())
+            continue;
+        player.spawnWeaponPickup(entries.front(), entity.transform.position,
+                                 static_cast<std::uint32_t>(entity.pickup->count),
+                                 entity.pickup->radius);
+    }
+}
+
 } // namespace fps::gameplay

@@ -146,9 +146,11 @@ class Player {
     float incomingScale(scene::DamageType type) const;
     // ADR 0064 pickups. Dropping puts the equipped weapon on the floor at the feet (collectable
     // again after a short delay); returns false when no weapon is equipped. spawnWeaponPickup
-    // places a weapon the player can collect; `entry` is what the collector receives.
+    // places a weapon the player can collect; `entry` is what the collector receives. Placed
+    // pickups survive Reset (they are restored to their spot); `radius` 0 = PlayerConfig radius.
     bool dropEquippedWeapon();
-    void spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count = 1);
+    void spawnWeaponPickup(WeaponLoadoutEntry entry, core::Vec3 position, std::uint32_t count = 1,
+                           float radius = 0);
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 

@@ -133,6 +133,8 @@ GameObjectComponent makeReflectedComponent(std::string_view name) {
         return MovementComponent{};
     if (name == "post-process-volume")
         return PostProcessVolumeComponent{};
+    if (name == "pickup")
+        return PickupComponent{};
     fail("unknown component type '" + std::string(name) + "'");
 }
 
@@ -440,6 +442,13 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                     if (const char *field = destructibleError(value))
                         add(std::string("destructible.") + field,
                             "destructible value is outside its supported range");
+                } else if constexpr (std::is_same_v<T, PickupComponent>) {
+                    if (!validAssetReference(value.item, ".fpsitem"))
+                        add("pickup.item", "pickup item must be a project-relative .fpsitem");
+                    if (value.count < 1 || value.count > 1000)
+                        add("pickup.count", "pickup count must be within 1..1000");
+                    if (!std::isfinite(value.radius) || value.radius < .1f || value.radius > 10)
+                        add("pickup.radius", "pickup radius must be finite and within 0.1..10");
                 } else if constexpr (std::is_same_v<T, ExplosiveComponent>) {
                     ++explosiveCount;
                     if (const char *field = explosiveError(value))
@@ -615,7 +624,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             // v9 -> v10 extends WeaponComponent (ADR 0064); records are unchanged.
             {9, [](std::string_view body) { return std::string(body); }},
             // v10 -> v11 adds WeaponComponent equip/holster/throw sounds; they default to none.
-            {10, [](std::string_view body) { return std::string(body); }}};
+            {10, [](std::string_view body) { return std::string(body); }},
+            // v11 -> v12 adds the pickup component; records are unchanged.
+            {11, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(
@@ -646,6 +657,8 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             expectEnd(componentHeader, "component header");
             if (type == "destructible" && sourceVersion < 2)
                 fail("the destructible component requires fps-game-object version 2");
+            if (type == "pickup" && sourceVersion < 12)
+                fail("the pickup component requires fps-game-object version 12");
             if (type == "explosive" && sourceVersion < 3)
                 fail("the explosive component requires fps-game-object version 3");
             if (type == "light" && sourceVersion < 4)
@@ -837,6 +850,8 @@ ResolvedGameObjectInstance resolveGameObjectInstance(resources::ResourceManager 
             // Scene-level explosive records override the Blueprint's the same way (ADR 0048).
             if (!instance.explosive)
                 resolvedEntity.explosive = *explosive;
+        } else if (const auto *pickup = std::get_if<PickupComponent>(&component)) {
+            resolvedEntity.pickup = *pickup;
         } else if (const auto *emitter = std::get_if<AudioEmitterComponent>(&component)) {
             // Scene-level audio records override the Blueprint's emitter (ADR 0050).
             if (!instance.audio)

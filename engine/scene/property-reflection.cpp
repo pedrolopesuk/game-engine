@@ -293,6 +293,11 @@ constexpr PropertyFieldDescriptor postProcessVolumeFields[]{
     FIELD(PostProcessVolumeComponent, saturation, "saturation", Number, "Post Process", 0.0, 4.0),
     FIELD(PostProcessVolumeComponent, vignette, "vignette", Number, "Post Process", 0.0, 1.0)};
 
+constexpr PropertyFieldDescriptor pickupFields[]{
+    FIELD(PickupComponent, item, "item", Resource, "Pickup", std::nullopt, std::nullopt),
+    FIELD(PickupComponent, count, "count", Integer, "Pickup", 1.0, 1000.0),
+    FIELD(PickupComponent, radius, "radius", Number, "Pickup", 0.1, 10.0)};
+
 constexpr PropertyTypeDescriptor types[]{
     {"mesh", "Rendering", meshFields, std::size(meshFields)},
     {"collider", "Collision", colliderFields, std::size(colliderFields)},
@@ -307,7 +312,8 @@ constexpr PropertyTypeDescriptor types[]{
     {"camera", "Camera", cameraFields, std::size(cameraFields)},
     {"movement", "Movement", movementFields, std::size(movementFields)},
     {"post-process-volume", "Post Process Volume", postProcessVolumeFields,
-     std::size(postProcessVolumeFields)}};
+     std::size(postProcessVolumeFields)},
+    {"pickup", "Pickup", pickupFields, std::size(pickupFields)}};
 
 } // namespace
 
@@ -340,6 +346,8 @@ const PropertyTypeDescriptor *propertyType(const GameObjectComponent &component)
                 name = "movement";
             else if constexpr (std::is_same_v<T, PostProcessVolumeComponent>)
                 name = "post-process-volume";
+            else if constexpr (std::is_same_v<T, PickupComponent>)
+                name = "pickup";
             else
                 name = "script";
             return propertyType(name);
