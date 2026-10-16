@@ -360,8 +360,15 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                         value.displayName.find_first_of("\r\n") != std::string::npos)
                         add("weapon.name",
                             "display name must contain 1..64 single-line characters");
-                    if (value.fireMode != WeaponFireMode::Hitscan)
-                        add("weapon.fire-mode", "fire mode is not supported by the runtime");
+                    if (static_cast<unsigned>(value.fireMode) >
+                            static_cast<unsigned>(WeaponFireMode::Projectile) ||
+                        static_cast<unsigned>(value.triggerMode) >
+                            static_cast<unsigned>(WeaponTriggerMode::Auto))
+                        add("weapon.fire-mode",
+                            "fire or trigger mode is not supported by the runtime");
+                    if (value.fireMode == WeaponFireMode::Projectile && value.projectile.empty())
+                        add("weapon.projectile",
+                            "projectile fire mode requires a .fpsprojectile reference");
                     if (!std::isfinite(value.damage) || value.damage <= 0 || value.damage > 1000)
                         add("weapon.damage", "damage must be finite and within (0, 1000]");
                     if (!std::isfinite(value.fireInterval) || value.fireInterval <= 0 ||
@@ -389,6 +396,12 @@ std::vector<GameObjectDiagnostic> validate(const GameObjectBlueprint &blueprint)
                             add("weapon.sound", "weapon sounds must be project-relative .fpscue");
                             break;
                         }
+                    if (!validAssetReference(value.ammoType, ".fpsammo"))
+                        add("weapon.ammo-type",
+                            "ammo type must be empty or a project-relative .fpsammo");
+                    if (!validAssetReference(value.projectile, ".fpsprojectile"))
+                        add("weapon.projectile",
+                            "projectile must be empty or a project-relative .fpsprojectile");
                 } else if constexpr (std::is_same_v<T, AnimationComponent>) {
                     ++animationCount;
                     if (value.graphResource.empty() &&
@@ -597,7 +610,9 @@ GameObjectBlueprint loadGameObjectBlueprint(resources::ResourceManager &resource
             // v7 -> v8 registers Character, Camera and Movement composition components.
             {7, [](std::string_view body) { return std::string(body); }},
             // v8 -> v9 adds generic post-process volume composition (ADR 0058).
-            {8, [](std::string_view body) { return std::string(body); }}};
+            {8, [](std::string_view body) { return std::string(body); }},
+            // v9 -> v10 extends WeaponComponent (ADR 0064); records are unchanged.
+            {9, [](std::string_view body) { return std::string(body); }}};
         std::uint32_t sourceVersion = 0;
         {
             std::istringstream header(

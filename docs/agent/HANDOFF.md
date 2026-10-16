@@ -30,6 +30,20 @@ Run the format check before the final builds. Latest ADR 0058 gate: Debug **56/5
 **56/56**, Release `--gpu-tests` **58/58**; clang-format 20.1.8, format check and `git diff --check`
 pass. Native visual verification is pending.
 
+## Current slice — Generic weapons, damage and projectiles (ADR 0064)
+
+Implemented in this `feat/weapons-inventory` worktree. Gameplay stays on the `.fpsobj`
+`WeaponComponent` (per ADR 0052), which is now `.fpsobj` **v10**; `.fpsweapon` is unchanged. New
+`.fpsammo`/`.fpsprojectile` assets are authored through the generic gameplay-asset windows.
+`engine/gameplay/damage.*` and `engine/gameplay/projectiles.*` are the generic runtime core, and
+`gameplay/fps/combat.*` consumes the extended weapon state machine. Existing scenes/assets/tests
+load unchanged (v9 migrates, new fields are behavior-preserving defaults).
+
+Deferred (not placeholders — documented follow-up): inventory slots/pickups/drops, weapon switching
+input (number keys/wheel/gamepad), equip/holster animation hooks, `.fpsitem`, `.fpsweapon` ADS
+presentation fields, grenade cook/arc preview, health components and `.fpsgraph` damage events, and
+HUD crosshair-spread/weapon-name bindings.
+
 ## Current slice — Post Process Volumes (ADR 0058)
 
 The implementation is in this `main` checkout: `.fpsobj` v9, scene v21 and project settings v3.
@@ -129,6 +143,7 @@ second click flips side), drag the gizmo, use Zoom/Pan, add a Player Start and t
 | Issue #15 genre-agnostic framework: Pawn/Character composition, Player/AI Controller possession, GameMode/GameState/PlayerState, PlayerStart spawn/respawn, Camera Manager (first/third/top-down/orbit), data-driven CharacterMovement, `.fpsgamemode`/`.fpsmove`, `.fpsobj` v8, scene v20, settings v2, editor Create/Details/World Settings, gameplay script natives, FPS template and Third-Person proof level | implemented; Debug 50/50, Release 50/50, GPU 52/52; native play/visual review pending | 0057 |
 | Generic AI (issue #78): `engine/ai/` Blackboard (`.fpsbb` v1), Behavior Tree (`.fpsbt` v1) and Perception; deterministic runner with composites/decorators/services/tasks and aborts; `AIController` runs the GameMode's default tree; `.fpsgamemode` v2 AI fields; shipped `assets/ai/bot.fpsbb` + `ai/bot-combat.fpsbt`; the FPS starter bot now runs them through the runner + perception (M4.7 hard-coded state machine removed); Behavior Tree + Blackboard ImGui editors with live Play debug; typed Set/Get blackboard script nodes | implemented; Debug 52/52, Release 52/52, GPU 54/54; no visual check | 0059 |
 | Post Process Volumes and project Anti-Aliasing Method (`.fpsobj` v9, scene v21, project settings v3), legacy migration, runtime blending and editor authoring | implemented; full gate and native visual verification pending | 0058 |
+| Generic weapons, damage and projectiles: `.fpsammo`/`.fpsprojectile` assets, generic point/radial `DamageSystem`, pooled ray-swept `ProjectileSystem`, `.fpsobj` v10 WeaponComponent fire modes/RPM/ammo/projectile/reload modes/spread/recoil and the upgraded `Combat` state machine | implemented; Debug/Release/GPU gates and native editor visual review pending | 0064 |
 
 Historical status snapshot (2026-10-10): issue #15 implementation beyond the ADR 0056 ownership foundation. The FPS
 starter consumes the shared movement component and GameMode/Pawn assets; World Settings can select

@@ -313,7 +313,8 @@ fps_target_warnings(fps_ai)
 
 add_library(fps_gameplay STATIC engine/gameplay/gameplay-content.cpp
     engine/gameplay/destruction.cpp engine/gameplay/gameplay-tags.cpp
-    engine/gameplay/gameplay-framework.cpp)
+    engine/gameplay/gameplay-framework.cpp engine/gameplay/damage.cpp
+    engine/gameplay/projectiles.cpp engine/gameplay/inventory.cpp)
 target_include_directories(fps_gameplay PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(fps_gameplay PUBLIC cxx_std_20)
 target_link_libraries(fps_gameplay PUBLIC fps_core fps_physics fps_resources fps_scene fps_game_objects
@@ -585,6 +586,16 @@ if(BUILD_TESTING)
     add_test(NAME gameplay.destruction COMMAND fps_destruction_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(gameplay.destruction PROPERTIES TIMEOUT 60)
+    add_executable(fps_weapons_tests tests/unit/weapons-tests.cpp)
+    target_link_libraries(fps_weapons_tests PRIVATE fps_player)
+    fps_target_warnings(fps_weapons_tests)
+    add_test(NAME gameplay.weapons COMMAND fps_weapons_tests)
+    set_tests_properties(gameplay.weapons PROPERTIES TIMEOUT 30)
+    add_executable(fps_inventory_tests tests/unit/inventory-tests.cpp)
+    target_link_libraries(fps_inventory_tests PRIVATE fps_gameplay)
+    fps_target_warnings(fps_inventory_tests)
+    add_test(NAME gameplay.inventory COMMAND fps_inventory_tests)
+    set_tests_properties(gameplay.inventory PROPERTIES TIMEOUT 30)
     add_test(NAME resources.third-party-assets COMMAND fps_third_party_asset_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/projects/fps-sandbox/assets")
     set_tests_properties(resources.lifecycle PROPERTIES TIMEOUT 30)

@@ -1,5 +1,29 @@
 # Current implementation status
 
+## Generic weapons, damage and projectiles (ADR 0064, 2026-10-16)
+
+- `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are new schema-driven text
+  assets with round-trip/rejection tests, ResourceManager identity, AssetRegistry validation and
+  editor Create/Details/Content Drawer authoring through the existing generic gameplay-asset windows.
+- `engine/gameplay/damage.*` adds generic point/radial damage application with
+  `(1 - d/radius)^falloff` radial falloff and deterministic damage events.
+- `engine/gameplay/projectiles.*` adds a fixed-capacity pool of point ballistic states advanced over
+  `physics::World` raycasts: gravity, drag, lifetime, bounce, one-shot physical-material penetration
+  and fuse. Impacts are reported as events so consumers apply damage and reuse `.fpsfx`/`.fpscue`/
+  destruction.
+- `WeaponComponent` (`.fpsobj` **v10**) gains `trigger-mode` (`semi`/`burst`/`auto`), `burst-count`,
+  `rounds-per-minute`, `ammo-type` (`.fpsammo`), `projectile` (`.fpsprojectile`), `reload-cancel`,
+  `tactical-reload-seconds`, `empty-reload-seconds`, `spread-base`, `spread-bloom-per-shot`,
+  `spread-recovery`, `recoil-pitch` and `recoil-yaw`; `fire-mode` gains `projectile`. v9 files migrate
+  unchanged and every new field defaults to the prior full-auto hitscan behavior.
+- `Combat` now drives semi/burst/auto fire, RPM cadence, tactical/empty reload with optional tactical
+  cancel, deterministic spread/recoil, and hands projectile rounds to an injectable spawn callback.
+  Existing weapons and tests keep their previous cadence/reload/straight-shot behavior.
+- Tests: `gameplay.weapons` (asset round-trip, v9→v10 migration, fire timing, reload state machine,
+  recoil determinism, projectile ballistics/penetration/bounce/fuse, radial falloff and damage).
+- **Pending human verification:** author an `.fpsammo`/`.fpsprojectile` in `fps_editor`, inspect the
+  Details forms and Content validation, and review ADR 0064. No native GUI/visual check is claimed.
+
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 
 - Generic `PostProcessVolumeComponent` supports Box/Unbound, enabled, priority, blend radius/weight,
@@ -1424,3 +1448,6 @@ and gameplay are unchanged. Details and intentional limits: `docs/agent/validati
 - **M7 — Production Rendering & Content:** measured visual quality, performance, and content scale.
 - **M8 — Production / Competitive Readiness:** deployment, operations, accessibility, validation,
   and release criteria. See the specification for full deliverables and exit criteria.
+- Inventory core (`engine/gameplay/inventory.*`, test `gameplay.inventory`): stacks, drop, weapon
+  cycling/bucket selection and holster/equip timing. `.fpsitem` assets, pickups, input bindings and
+  animation hooks are not implemented yet.

@@ -2003,7 +2003,8 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
               fps::editor::GameplayAssetKind::Character, fps::editor::GameplayAssetKind::Weapon,
               fps::editor::GameplayAssetKind::GameMode,
               fps::editor::GameplayAssetKind::MovementTuning,
-              fps::editor::GameplayAssetKind::Material})
+              fps::editor::GameplayAssetKind::Material, fps::editor::GameplayAssetKind::Ammo,
+              fps::editor::GameplayAssetKind::Projectile})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,12 @@ struct WeaponState {
     bool reloading = false;
     float reloadRemaining = 0;
     float cooldownRemaining = 0;
+    // ADR 0064: live spread (radians) and the deterministic accumulated recoil (radians) applied
+    // to the aim direction. These are simulation state, not authored data.
+    float spread = 0;
+    float recoilPitch = 0;
+    float recoilYaw = 0;
+    bool tacticalReload = false; // the current reload keeps rounds in the magazine
 };
 
 struct TargetState {
@@ -96,11 +103,21 @@ class Combat {
     const std::vector<TargetState> &targets() const;
     void reset();
 
+    // Projectile delivery hook (ADR 0064). When `fireMode` is Projectile, each round is handed
+    // to this callback (origin, world direction with spread and recoil applied) instead of being
+    // raycast here. The callback owns the ballistic simulation; Combat only drives cadence, ammo
+    // and the deterministic aim kick. Leave empty for hitscan-only consumers.
+    using ProjectileSpawn = std::function<void(core::Vec3 origin, core::Vec3 direction)>;
+    void setProjectileSpawn(ProjectileSpawn spawn);
+
   private:
     scene::WeaponComponent config;
     WeaponState state;
     std::vector<TargetState> targetList;
     std::vector<Penetration> penetration;
+    ProjectileSpawn projectileSpawn;
+    std::uint32_t randomState = 0x9E37'79B9u; // deterministic spread generator (ADR 0064)
+    int pendingBurst = 0;                     // rounds remaining in the current burst
     bool triggerHeld = false;
 };
 

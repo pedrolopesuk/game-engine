@@ -11,7 +11,7 @@ asset type here has its own extension. Format details and migrations live in the
 |---|---|---|---|
 | `.fpsproj` | Project file | `.uproject` | `resources.md` |
 | `.fps` | Scene / level | `.umap` | ADRs 0038, 0049, 0050, 0051, 0053, 0054, 0057, 0058 (scene v21: Post Process Volume actor and migrated World Settings grade) |
-| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058 (v9: Post Process Volume composition) |
+| `.fpsobj` | Game Object Blueprint (incl. Light, Character, Camera, Movement and Post Process Volume components) | Blueprint `.uasset` | ADRs 0037, 0048, 0050, 0051, 0053, 0054, 0057, 0058, 0064 (v10: extended WeaponComponent fire modes, ammo/projectile, reload, spread/recoil) |
 | `.fpsgraph` | Visual script graph (v2: call arguments, result variables, event payloads; v1 migrates) | Blueprint graph (inside `.uasset`) | `visual-scripting.md`, ADRs 0030, 0055 |
 | `.fpsui` | Widget Blueprint: widget tree, bindings, the graph that handles its events | Widget Blueprint (UMG) `.uasset` | `ui.md`, ADR 0055 (v1) |
 | `.fpsphysmat` | Physical Material | Physical Material `.uasset` | ADRs 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
@@ -21,6 +21,8 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsdestruct` | Destruction preset | Geometry Collection / Chaos settings `.uasset` | ADRs 0047, 0048, 0056 (runtime owner moved to `engine/gameplay/`) |
 | `.fpschar` | Character (body mesh, clips, IK joints, first-person camera) | Character Blueprint + Animation Blueprint inputs | ADR 0052 |
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
+| `.fpsammo` | Ammunition type (name, reserve stack, damage multiplier, penetration depth) | Ammo Data Asset | ADR 0064 (v1) |
+| `.fpsprojectile` | Simulated projectile (ballistics, bounces, penetration, fuse, direct/radial damage, impact effect/sound) | Projectile Data Asset | ADR 0064 (v1) |
 | `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
 | `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
 | `.fpsbb` | AI Blackboard: typed keys (bool, int, float, vector, entity, name) | Blackboard Data Asset | ADR 0059 (v1) |
@@ -150,6 +152,22 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
   category. v1/v2 add the FXAA default in memory. TAA and TSR enum IDs are reserved and rejected until
   implemented. `sg.AntiAliasingQuality` remains in `user.fpsvideo`; Low disables FXAA, while higher
   levels allow the project method to take effect. Project `none` always disables it.
+
+### Generic ammunition and projectiles (ADR 0064)
+
+- `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are schema-driven `key value`
+  text assets like the other ADR 0048/0052 documents. `.fpsammo` declares `name`, `max-stack`,
+  `damage-multiplier` and `penetration-depth`. `.fpsprojectile` declares `name`, `speed`,
+  `gravity-scale`, `drag`, `lifetime`, `radius`, `bounces`, `penetration-depth`, `damage`,
+  `damage-type` (`bullet`/`high-calibre`/`explosive`/`melee`/`impact`), `radial-radius`,
+  `radial-falloff`, `fuse`, `impulse`, `impact-effect` (`.fpsfx`) and `impact-sound` (`.fpscue`).
+  Unknown/duplicate fields, out-of-range values and unknown versions are rejected with a line number.
+- `.fpsobj` **v10** extends the `weapon` component with `trigger-mode` (`semi`/`burst`/`auto`),
+  `burst-count`, `rounds-per-minute` (0 = the legacy `fire-interval`), `ammo-type` (`.fpsammo`),
+  `projectile` (`.fpsprojectile`), `reload-cancel`, `tactical-reload-seconds`,
+  `empty-reload-seconds`, `spread-base`, `spread-bloom-per-shot`, `spread-recovery`, `recoil-pitch`
+  and `recoil-yaw`. v9 files migrate unchanged; every new field defaults to the previous full-auto,
+  straight-shot hitscan behavior. `fire-mode` now accepts `projectile` in addition to `hitscan`.
 
 ## Generated / editor-state files (do not hand-edit)
 

@@ -877,6 +877,96 @@ struct WeaponPresentationAsset {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Ammunition and projectiles (ADR 0064). Both are generic engine gameplay data: a `.fpsammo`
+// names a round type and its reserve/ballistics tuning; a `.fpsprojectile` describes a simulated
+// (not hitscan) round. FPS weapons are the first consumer.
+
+inline constexpr std::uint32_t ammoFormatVersion = 1;
+inline constexpr std::uint32_t projectileFormatVersion = 1;
+
+struct AmmoAsset {
+    std::string name = "5.56x45mm";
+    int maxStack = 90;          // rounds in one full reserve stack (1..100000)
+    float damageMultiplier = 1; // per-round damage multiplier (0.01..100)
+    float penetrationDepth = 0; // metres of material a round passes through (0..10)
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("max-stack", maxStack,
+                {.label = "Max Stack", .minimum = 1, .maximum = 100000, .category = "Ammo"});
+        v.field(
+            "damage-multiplier", damageMultiplier,
+            {.label = "Damage Multiplier", .minimum = .01f, .maximum = 100, .category = "Ammo"});
+        v.field("penetration-depth", penetrationDepth,
+                {.label = "Penetration Depth (m)",
+                 .tooltip = "Material thickness this round passes through; 0 = no penetration.",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Ammo"});
+    }
+    bool operator==(const AmmoAsset &) const = default;
+};
+
+struct ProjectileAsset {
+    std::string name = "Rifle Round";
+    float speed = 420;          // initial speed (m/s, 1..10000)
+    float gravityScale = 1;     // fraction of world gravity (0..4)
+    float drag = 0;             // exponential drag coefficient (1/s, 0..10)
+    float lifetime = 5;         // seconds before the round expires (0.01..60)
+    float radius = .05f;        // collision radius for swept traces (0.001..1)
+    int bounces = 0;            // surface bounces before the round is spent (0..16)
+    float penetrationDepth = 0; // metres of material passed per surface (0..10)
+    float damage = 25;          // direct hit damage (0..100000)
+    DamageType damageType = DamageType::Bullet;
+    float radialRadius = 0;   // > 0 enables radial damage on impact (0..100)
+    float radialFalloff = 1;  // radial falloff exponent (0..8; 0 = constant)
+    float fuse = 0;           // > 0 detonates after this many seconds (0..60)
+    float impulse = 0;        // kg m/s applied to dynamic bodies at impact (0..1e6)
+    std::string impactEffect; // .fpsfx spawned on impact (empty = none)
+    std::string impactSound;  // .fpscue played on impact (empty = none)
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("speed", speed,
+                {.label = "Speed (m/s)", .minimum = 1, .maximum = 10000, .category = "Ballistics"});
+        v.field("gravity-scale", gravityScale,
+                {.label = "Gravity Scale", .minimum = 0, .maximum = 4, .category = "Ballistics"});
+        v.field("drag", drag,
+                {.label = "Drag (1/s)", .minimum = 0, .maximum = 10, .category = "Ballistics"});
+        v.field(
+            "lifetime", lifetime,
+            {.label = "Lifetime (s)", .minimum = .01f, .maximum = 60, .category = "Ballistics"});
+        v.field("radius", radius,
+                {.label = "Radius (m)", .minimum = .001f, .maximum = 1, .category = "Ballistics"});
+        v.field("bounces", bounces,
+                {.label = "Bounces", .minimum = 0, .maximum = 16, .category = "Ballistics"});
+        v.field("penetration-depth", penetrationDepth,
+                {.label = "Penetration Depth (m)",
+                 .minimum = 0,
+                 .maximum = 10,
+                 .category = "Ballistics"});
+        v.field("damage", damage,
+                {.label = "Damage", .minimum = 0, .maximum = 100000, .category = "Damage"});
+        v.field("damage-type", damageType,
+                {.label = "Damage Type", .enumNames = damageTypeNames, .category = "Damage"});
+        v.field("radial-radius", radialRadius,
+                {.label = "Radial Radius (m)", .minimum = 0, .maximum = 100, .category = "Damage"});
+        v.field("radial-falloff", radialFalloff,
+                {.label = "Radial Falloff", .minimum = 0, .maximum = 8, .category = "Damage"});
+        v.field("fuse", fuse,
+                {.label = "Fuse (s)", .minimum = 0, .maximum = 60, .category = "Damage"});
+        v.field(
+            "impulse", impulse,
+            {.label = "Impulse (kg m/s)", .minimum = 0, .maximum = 1000000, .category = "Damage"});
+        v.field("impact-effect", impactEffect,
+                {.label = "Impact Effect", .extension = ".fpsfx", .category = "Effects"});
+        v.field("impact-sound", impactSound,
+                {.label = "Impact Sound", .extension = ".fpscue", .category = "Effects"});
+    }
+    bool operator==(const ProjectileAsset &) const = default;
+};
+
+// ---------------------------------------------------------------------------------------------
 // Runtime project settings (assets/project.fpssettings)
 
 inline constexpr std::uint32_t projectSettingsFormatVersion = 3;
@@ -1138,6 +1228,10 @@ CharacterAsset parseCharacter(std::string_view text);
 std::string serializeCharacter(const CharacterAsset &asset);
 WeaponPresentationAsset parseWeaponPresentation(std::string_view text);
 std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset);
+AmmoAsset parseAmmo(std::string_view text);
+std::string serializeAmmo(const AmmoAsset &asset);
+ProjectileAsset parseProjectile(std::string_view text);
+std::string serializeProjectile(const ProjectileAsset &asset);
 ProjectSettingsAsset parseProjectSettings(std::string_view text);
 std::string serializeProjectSettings(const ProjectSettingsAsset &asset);
 MovementTuningAsset parseMovementTuning(std::string_view text);
@@ -1151,6 +1245,8 @@ std::vector<std::string> validate(const EffectAsset &asset);
 std::vector<std::string> validate(const DestructionPresetAsset &asset);
 std::vector<std::string> validate(const CharacterAsset &asset);
 std::vector<std::string> validate(const WeaponPresentationAsset &asset);
+std::vector<std::string> validate(const AmmoAsset &asset);
+std::vector<std::string> validate(const ProjectileAsset &asset);
 std::vector<std::string> validate(const ProjectSettingsAsset &asset);
 std::vector<std::string> validate(const MovementTuningAsset &asset);
 std::vector<std::string> validate(const GameModeAsset &asset);
@@ -1162,6 +1258,8 @@ std::vector<std::pair<std::string, std::string>> references(const DestructionPre
 std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const MovementTuningAsset &asset);

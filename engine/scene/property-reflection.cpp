@@ -77,7 +77,8 @@ bool setMember(GameObjectComponent &component, const PropertyValue &input) {
 
 constexpr EnumValueDescriptor shapeValues[]{{"none", 0}, {"box", 1}, {"sphere", 2}, {"capsule", 3}};
 constexpr EnumValueDescriptor motionValues[]{{"static", 0}, {"kinematic", 1}, {"dynamic", 2}};
-constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}};
+constexpr EnumValueDescriptor fireModeValues[]{{"hitscan", 0}, {"projectile", 1}};
+constexpr EnumValueDescriptor triggerModeValues[]{{"semi", 0}, {"burst", 1}, {"auto", 2}};
 constexpr EnumValueDescriptor damageTypeValues[]{
     {"bullet", 0}, {"high-calibre", 1}, {"explosive", 2}, {"melee", 3}, {"impact", 4}};
 constexpr EnumValueDescriptor audioBusValues[]{{"sfx", 0}, {"ambient", 1}};
@@ -165,7 +166,23 @@ constexpr PropertyFieldDescriptor weaponFields[]{
     FIELD(WeaponComponent, reloadBoltSound, "reload-bolt-sound", Resource, "Sounds", std::nullopt,
           std::nullopt),
     FIELD(WeaponComponent, shake, "shake", Number, "Effects", 0.0, 1.0),
-    FIELD(WeaponComponent, fovKick, "fov-kick", Number, "Effects", 0.0, 0.05)};
+    FIELD(WeaponComponent, fovKick, "fov-kick", Number, "Effects", 0.0, 0.05),
+    ENUM_FIELD(WeaponComponent, triggerMode, "trigger-mode", "Weapon", triggerModeValues),
+    FIELD(WeaponComponent, burstCount, "burst-count", Integer, "Weapon", 1.0, 100.0),
+    FIELD(WeaponComponent, roundsPerMinute, "rounds-per-minute", Number, "Weapon", 0.0, 100000.0),
+    FIELD(WeaponComponent, ammoType, "ammo-type", Resource, "Weapon", std::nullopt, std::nullopt),
+    FIELD(WeaponComponent, projectile, "projectile", Resource, "Weapon", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, reloadCancelAllowed, "reload-cancel", Boolean, "Reload", std::nullopt,
+          std::nullopt),
+    FIELD(WeaponComponent, tacticalReloadSeconds, "tactical-reload-seconds", Number, "Reload", 0.0,
+          60.0),
+    FIELD(WeaponComponent, emptyReloadSeconds, "empty-reload-seconds", Number, "Reload", 0.0, 60.0),
+    FIELD(WeaponComponent, spreadBase, "spread-base", Number, "Spread", 0.0, 1.0),
+    FIELD(WeaponComponent, spreadBloomPerShot, "spread-bloom-per-shot", Number, "Spread", 0.0, 1.0),
+    FIELD(WeaponComponent, spreadRecovery, "spread-recovery", Number, "Spread", 0.0, 100.0),
+    FIELD(WeaponComponent, recoilPitch, "recoil-pitch", Number, "Recoil", -3.2, 3.2),
+    FIELD(WeaponComponent, recoilYaw, "recoil-yaw", Number, "Recoil", -3.2, 3.2)};
 constexpr PropertyFieldDescriptor animationFields[]{
     FIELD(AnimationComponent, clip, "clip", String, "Animation", std::nullopt, std::nullopt),
     FIELD(AnimationComponent, playbackSpeed, "playback-speed", Number, "Animation", 0.0, 16.0),

@@ -209,6 +209,22 @@ std::vector<std::string> validate(const WeaponPresentationAsset &asset) {
     return errors;
 }
 
+std::vector<std::string> validate(const AmmoAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    return errors;
+}
+
+std::vector<std::string> validate(const ProjectileAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    return errors;
+}
+
 std::vector<std::string> validate(const ProjectSettingsAsset &asset) {
     auto copy = asset;
     return schema::validate(copy);
@@ -399,6 +415,20 @@ std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset) {
     return text.str();
 }
 
+AmmoAsset parseAmmo(std::string_view text) {
+    return parseFlat<AmmoAsset>(text, "fps-ammo", ammoFormatVersion);
+}
+std::string serializeAmmo(const AmmoAsset &asset) {
+    return serializeFlat(asset, "fps-ammo", ammoFormatVersion);
+}
+
+ProjectileAsset parseProjectile(std::string_view text) {
+    return parseFlat<ProjectileAsset>(text, "fps-projectile", projectileFormatVersion);
+}
+std::string serializeProjectile(const ProjectileAsset &asset) {
+    return serializeFlat(asset, "fps-projectile", projectileFormatVersion);
+}
+
 // Effects nest emitter blocks: `emitter` opens one, `endemitter` closes it.
 EffectAsset parseEffect(std::string_view text) {
     EffectAsset asset;
@@ -476,6 +506,12 @@ std::vector<std::pair<std::string, std::string>> references(const CharacterAsset
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset) {
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset) {

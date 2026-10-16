@@ -399,6 +399,10 @@ class AssetBrowser {
             return resources::ResourceKind::Character;
         if (type == "Weapon")
             return resources::ResourceKind::Weapon;
+        if (type == "Ammo")
+            return resources::ResourceKind::Ammo;
+        if (type == "Projectile")
+            return resources::ResourceKind::Projectile;
         if (type == "Widget Blueprint")
             return resources::ResourceKind::Widget;
         if (type == "Blackboard")
@@ -456,6 +460,14 @@ class AssetBrowser {
                         const auto weapon = scene::parseWeaponPresentation(text);
                         summary = weapon.name + "; mesh " + weapon.mesh + ", " +
                                   std::to_string(weapon.reload.size()) + " reload keyframes";
+                    } else if (*kind == resources::ResourceKind::Ammo) {
+                        const auto ammo = scene::parseAmmo(text);
+                        summary = ammo.name + "; stack " + std::to_string(ammo.maxStack) +
+                                  ", penetration " + std::to_string(ammo.penetrationDepth) + " m";
+                    } else if (*kind == resources::ResourceKind::Projectile) {
+                        const auto projectile = scene::parseProjectile(text);
+                        summary = projectile.name + "; " + std::to_string(projectile.speed) +
+                                  " m/s, " + std::to_string(projectile.bounces) + " bounces";
                     } else if (*kind == resources::ResourceKind::Widget) {
                         const auto widget = fps::ui::parseUi(text);
                         summary = std::to_string(fps::ui::countWidgets(widget.root)) + " widgets" +
@@ -987,6 +999,10 @@ class AssetBrowser {
             return "Character";
         if (extension == ".fpsweapon")
             return "Weapon";
+        if (extension == ".fpsammo")
+            return "Ammo";
+        if (extension == ".fpsprojectile")
+            return "Projectile";
         if (extension == ".fpsui")
             return "Widget Blueprint";
         if (extension == ".fpsbb")

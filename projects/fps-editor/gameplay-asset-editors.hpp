@@ -401,7 +401,9 @@ enum class GameplayAssetKind : int {
     Weapon = 6,
     GameMode = 7,
     MovementTuning = 8,
-    Material = 9 // render material / instance (ADR 0054)
+    Material = 9,   // render material / instance (ADR 0054)
+    Ammo = 10,      // generic ammunition type (ADR 0064)
+    Projectile = 11 // generic projectile (ADR 0064)
 };
 
 inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem::path &path) {
@@ -426,20 +428,25 @@ inline std::optional<GameplayAssetKind> gameplayAssetKind(const std::filesystem:
         return GameplayAssetKind::MovementTuning;
     if (extension == ".fpsmat")
         return GameplayAssetKind::Material;
+    if (extension == ".fpsammo")
+        return GameplayAssetKind::Ammo;
+    if (extension == ".fpsprojectile")
+        return GameplayAssetKind::Projectile;
     return std::nullopt;
 }
 
 inline const char *gameplayAssetLabel(GameplayAssetKind kind) {
     constexpr const char *labels[]{
-        "Physical Material", "Effect", "Sound Cue", "Destruction Preset", "Project Settings",
-        "Character",         "Weapon", "Game Mode", "Movement Tuning",    "Material"};
+        "Physical Material", "Effect",    "Sound Cue", "Destruction Preset",
+        "Project Settings",  "Character", "Weapon",    "Game Mode",
+        "Movement Tuning",   "Material",  "Ammo",      "Projectile"};
     return labels[static_cast<int>(kind)];
 }
 
 inline const char *gameplayAssetExtension(GameplayAssetKind kind) {
     constexpr const char *extensions[]{".fpsphysmat",  ".fpsfx",   ".fpscue",    ".fpsdestruct",
                                        ".fpssettings", ".fpschar", ".fpsweapon", ".fpsgamemode",
-                                       ".fpsmove",     ".fpsmat"};
+                                       ".fpsmove",     ".fpsmat",  ".fpsammo",   ".fpsprojectile"};
     return extensions[static_cast<int>(kind)];
 }
 
@@ -447,7 +454,7 @@ using GameplayAssetValue =
     std::variant<scene::PhysicalMaterialAsset, scene::EffectAsset, scene::SoundCueAsset,
                  scene::DestructionPresetAsset, scene::ProjectSettingsAsset, scene::CharacterAsset,
                  scene::WeaponPresentationAsset, scene::GameModeAsset, scene::MovementTuningAsset,
-                 scene::MaterialAsset>;
+                 scene::MaterialAsset, scene::AmmoAsset, scene::ProjectileAsset>;
 
 inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string_view text) {
     switch (kind) {
@@ -471,6 +478,10 @@ inline GameplayAssetValue parseGameplayAsset(GameplayAssetKind kind, std::string
         return scene::parseMovementTuning(text);
     case GameplayAssetKind::Material:
         return scene::parseMaterialDocument(text).asset;
+    case GameplayAssetKind::Ammo:
+        return scene::parseAmmo(text);
+    case GameplayAssetKind::Projectile:
+        return scene::parseProjectile(text);
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -497,6 +508,10 @@ inline std::string serializeGameplayAsset(const GameplayAssetValue &value) {
                 return scene::serializeMovementTuning(asset);
             else if constexpr (std::is_same_v<T, scene::MaterialAsset>)
                 return scene::serializeMaterial(asset);
+            else if constexpr (std::is_same_v<T, scene::AmmoAsset>)
+                return scene::serializeAmmo(asset);
+            else if constexpr (std::is_same_v<T, scene::ProjectileAsset>)
+                return scene::serializeProjectile(asset);
             else
                 return scene::serializeProjectSettings(asset);
         },
@@ -586,6 +601,16 @@ inline GameplayAssetValue defaultGameplayAsset(GameplayAssetKind kind, const std
         asset.uvMode = scene::MaterialUvMode::WorldTriplanar;
         return asset;
     }
+    case GameplayAssetKind::Ammo: {
+        scene::AmmoAsset asset;
+        asset.name = name;
+        return asset;
+    }
+    case GameplayAssetKind::Projectile: {
+        scene::ProjectileAsset asset;
+        asset.name = name;
+        return asset;
+    }
     }
     throw std::invalid_argument("unknown gameplay asset kind");
 }
@@ -606,6 +631,8 @@ inline std::filesystem::path createGameplayAsset(const std::filesystem::path &as
                  : kind == GameplayAssetKind::GameMode       ? "game-modes"
                  : kind == GameplayAssetKind::MovementTuning ? "movement"
                  : kind == GameplayAssetKind::Material       ? "materials"
+                 : kind == GameplayAssetKind::Ammo           ? "ammo"
+                 : kind == GameplayAssetKind::Projectile     ? "projectiles"
                                                              : "destruction";
     std::string stem = kind == GameplayAssetKind::ProjectSettings ? "project" : "new-";
     if (kind != GameplayAssetKind::ProjectSettings) {

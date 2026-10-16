@@ -25,6 +25,68 @@ std::string_view trim(std::string_view text) {
     return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
 }
 
+core::Vec3 normalize(core::Vec3 value) {
+    const float length = std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
+    if (length <= 1e-6f)
+        return {0, 0, -1};
+    return {value.x / length, value.y / length, value.z / length};
+}
+
+float dot(core::Vec3 left, core::Vec3 right) {
+    return left.x * right.x + left.y * right.y + left.z * right.z;
+}
+
+core::Vec3 cross(core::Vec3 left, core::Vec3 right) {
+    return {left.y * right.z - left.z * right.y, left.z * right.x - left.x * right.z,
+            left.x * right.y - left.y * right.x};
+}
+
+core::Vec3 rotate(core::Vec3 value, core::Vec3 axis, float radians) {
+    const float cosine = std::cos(radians);
+    const float sine = std::sin(radians);
+    const core::Vec3 tangent = cross(axis, value);
+    const float axial = dot(axis, value) * (1 - cosine);
+    return {value.x * cosine + tangent.x * sine + axis.x * axial,
+            value.y * cosine + tangent.y * sine + axis.y * axial,
+            value.z * cosine + tangent.z * sine + axis.z * axial};
+}
+
+struct AimBasis {
+    core::Vec3 right;
+    core::Vec3 up;
+};
+
+// Right/up basis perpendicular to `forward`. The helper axis avoids degeneracy for vertical aim.
+AimBasis aimBasis(core::Vec3 forward) {
+    core::Vec3 helper{0, 1, 0};
+    if (std::abs(forward.y) > .9f)
+        helper = {1, 0, 0};
+    const core::Vec3 right = normalize(cross(forward, helper));
+    const core::Vec3 up = cross(right, forward);
+    return {right, up};
+}
+
+// Deterministic [0,1) generator (ADR 0064). A fixed integer seed reproduces the same spread
+// sequence across platforms and runs.
+float nextUnit(std::uint32_t &state) {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<float>((state >> 8) & 0xFFFFFFu) / 16777216.0f;
+}
+
+core::Vec3 spreadDirection(core::Vec3 forward, const AimBasis &basis, float radius,
+                           std::uint32_t &rng) {
+    if (radius <= 0)
+        return forward;
+    constexpr float pi = 3.14159265f;
+    const float azimuth = 2 * pi * nextUnit(rng);
+    const float distance = radius * std::sqrt(nextUnit(rng));
+    const core::Vec3 offset{
+        basis.right.x * std::cos(azimuth) * distance + basis.up.x * std::sin(azimuth) * distance,
+        basis.right.y * std::cos(azimuth) * distance + basis.up.y * std::sin(azimuth) * distance,
+        basis.right.z * std::cos(azimuth) * distance + basis.up.z * std::sin(azimuth) * distance};
+    return normalize({forward.x + offset.x, forward.y + offset.y, forward.z + offset.z});
+}
+
 } // namespace
 
 scene::WeaponComponent loadWeaponConfig(const std::filesystem::path &root) {
@@ -157,8 +219,10 @@ Combat::Combat() : targetList({{1, 100, 100, true}}) {
 }
 
 void Combat::reset() {
-    state = {config.magazine, config.reserve, false, 0, 0};
+    state = {config.magazine, config.reserve, false, 0, 0, config.spreadBase, 0, 0, false};
     triggerHeld = false;
+    pendingBurst = 0;
+    randomState = 0x9E37'79B9u;
     for (auto &target : targetList) {
         target.health = target.maxHealth;
         target.alive = true;
@@ -171,112 +235,164 @@ CombatEvents Combat::tick(const physics::World &world, core::Vec3 origin, core::
         throw std::invalid_argument("combat requires a finite positive fixed tick");
     }
     CombatEvents events;
+    const float interval =
+        config.roundsPerMinute > 0 ? 60.0f / config.roundsPerMinute : config.fireInterval;
+    const auto reloadDuration = [&](bool empty) {
+        if (empty && config.emptyReloadSeconds > 0)
+            return config.emptyReloadSeconds;
+        if (!empty && config.tacticalReloadSeconds > 0)
+            return config.tacticalReloadSeconds;
+        return config.reloadSeconds;
+    };
     const auto beginReload = [&]() -> bool {
         if (state.reloading || state.reserve <= 0 || state.magazine >= config.magazine) {
             return false;
         }
         state.reloading = true;
-        state.reloadRemaining = config.reloadSeconds;
+        state.tacticalReload = state.magazine > 0;
+        state.reloadRemaining = reloadDuration(state.magazine == 0);
         events.startedReload = true;
         return true;
     };
+    const bool freshFire = fireHeld && !triggerHeld;
+    const core::Vec3 aim = normalize(forward);
+    const AimBasis basis = aimBasis(aim);
+    const auto aimDirection = [&](float spreadRadians) {
+        core::Vec3 direction = aim;
+        if (state.recoilPitch != 0)
+            direction = rotate(direction, basis.right, state.recoilPitch);
+        if (state.recoilYaw != 0)
+            direction = rotate(direction, basis.up, state.recoilYaw);
+        return spreadDirection(direction, basis, spreadRadians, randomState);
+    };
+
     if (state.reloading) {
-        state.reloadRemaining -= seconds;
-        if (state.reloadRemaining <= 0) {
-            const int needed = config.magazine - state.magazine;
-            const int taken = std::min(needed, state.reserve);
-            state.magazine += taken;
-            state.reserve -= taken;
+        // A tactical (non-empty) reload may be aborted by a fresh trigger pull when the weapon
+        // allows it. Empty reloads always run to completion so an emptied magazine stays usable.
+        if (config.reloadCancelAllowed && state.tacticalReload && freshFire) {
             state.reloading = false;
             state.reloadRemaining = 0;
-            // Ready immediately: a finished reload must not inherit a stale shot cooldown.
-            state.cooldownRemaining = 0;
+        } else {
+            state.reloadRemaining -= seconds;
+            if (state.reloadRemaining <= 0) {
+                const int needed = config.magazine - state.magazine;
+                const int taken = std::min(needed, state.reserve);
+                state.magazine += taken;
+                state.reserve -= taken;
+                state.reloading = false;
+                state.reloadRemaining = 0;
+                // Ready immediately: a finished reload must not inherit a stale shot cooldown.
+                state.cooldownRemaining = 0;
+            }
         }
     } else {
         state.cooldownRemaining = std::max(0.0f, state.cooldownRemaining - seconds);
-        if (fireHeld && !triggerHeld && state.magazine == 0)
+        state.spread = std::max(config.spreadBase, state.spread - config.spreadRecovery * seconds);
+        if (freshFire && state.magazine == 0)
             events.dryFire = true;
-        const float length =
-            std::sqrt(forward.x * forward.x + forward.y * forward.y + forward.z * forward.z);
-        const core::Vec3 direction =
-            length > 1e-6f ? core::Vec3{forward.x / length, forward.y / length, forward.z / length}
-                           : core::Vec3{0, 0, -1};
-        while (fireHeld && state.magazine > 0 && state.cooldownRemaining <= 0) {
+
+        bool wantFire = fireHeld;
+        if (config.triggerMode == scene::WeaponTriggerMode::Semi) {
+            wantFire = freshFire;
+        } else if (config.triggerMode == scene::WeaponTriggerMode::Burst) {
+            if (freshFire)
+                pendingBurst = config.burstCount;
+            wantFire = pendingBurst > 0;
+        }
+
+        while (wantFire && state.magazine > 0 && state.cooldownRemaining <= 0) {
             state.magazine -= 1;
-            state.cooldownRemaining = config.fireInterval;
+            state.cooldownRemaining = interval;
             ++events.shots;
-            core::Vec3 from = origin;
-            float remaining = config.range;
-            float damageScale = 1;
-            bool continued = false;
-            // At most two penetrations per round keep the cost bounded.
-            for (int segment = 0; segment < 3; ++segment) {
-                const auto hit = world.raycast(from, direction, remaining, physics::QueryFilter{});
-                if (!hit) {
-                    if (!continued) {
-                        CombatEvents::Shot miss;
-                        miss.end = {origin.x + direction.x * config.range,
-                                    origin.y + direction.y * config.range,
-                                    origin.z + direction.z * config.range};
-                        miss.direction = direction;
-                        miss.normal = {-direction.x, -direction.y, -direction.z};
-                        events.shotEnds.push_back(miss);
-                    }
-                    break;
-                }
-                CombatEvents::Shot shot;
-                shot.end = hit->point;
-                shot.hit = true;
-                shot.direction = direction;
-                shot.normal = hit->normal;
-                shot.entity = hit->entity;
-                shot.surfaceId = hit->surfaceId;
-                shot.target = hit->target;
-                shot.continued = continued;
-                shot.damageScale = damageScale;
-                events.shotEnds.push_back(shot);
-                events.lastHitDistance = hit->distance;
-                if (hit->target != 0) {
-                    const auto found =
-                        std::find_if(targetList.begin(), targetList.end(),
-                                     [&](const TargetState &t) { return t.id == hit->target; });
-                    if (found != targetList.end() && found->alive) {
-                        const float damage = config.damage * damageScale;
-                        events.shotEnds.back().damaged = true;
-                        ++events.hits;
-                        found->health -= damage;
-                        events.damageEvents.push_back({found->id, damage});
-                        if (found->health <= 0) {
-                            found->health = 0;
-                            found->alive = false;
-                            ++events.kills;
+            state.recoilPitch += config.recoilPitch;
+            state.recoilYaw += config.recoilYaw;
+            state.spread = std::min(1.0f, state.spread + config.spreadBloomPerShot);
+            const core::Vec3 direction = aimDirection(state.spread);
+
+            if (config.fireMode == scene::WeaponFireMode::Projectile) {
+                if (projectileSpawn)
+                    projectileSpawn(origin, direction);
+            } else {
+                core::Vec3 from = origin;
+                float remaining = config.range;
+                float damageScale = 1;
+                bool continued = false;
+                // At most two penetrations per round keep the cost bounded.
+                for (int segment = 0; segment < 3; ++segment) {
+                    const auto hit =
+                        world.raycast(from, direction, remaining, physics::QueryFilter{});
+                    if (!hit) {
+                        if (!continued) {
+                            CombatEvents::Shot miss;
+                            miss.end = {origin.x + direction.x * config.range,
+                                        origin.y + direction.y * config.range,
+                                        origin.z + direction.z * config.range};
+                            miss.direction = direction;
+                            miss.normal = {-direction.x, -direction.y, -direction.z};
+                            events.shotEnds.push_back(miss);
                         }
+                        break;
                     }
-                    break; // targets stop the round
+                    CombatEvents::Shot shot;
+                    shot.end = hit->point;
+                    shot.hit = true;
+                    shot.direction = direction;
+                    shot.normal = hit->normal;
+                    shot.entity = hit->entity;
+                    shot.surfaceId = hit->surfaceId;
+                    shot.target = hit->target;
+                    shot.continued = continued;
+                    shot.damageScale = damageScale;
+                    events.shotEnds.push_back(shot);
+                    events.lastHitDistance = hit->distance;
+                    if (hit->target != 0) {
+                        const auto found =
+                            std::find_if(targetList.begin(), targetList.end(),
+                                         [&](const TargetState &t) { return t.id == hit->target; });
+                        if (found != targetList.end() && found->alive) {
+                            const float damage = config.damage * damageScale;
+                            events.shotEnds.back().damaged = true;
+                            ++events.hits;
+                            found->health -= damage;
+                            events.damageEvents.push_back({found->id, damage});
+                            if (found->health <= 0) {
+                                found->health = 0;
+                                found->alive = false;
+                                ++events.kills;
+                            }
+                        }
+                        break; // targets stop the round
+                    }
+                    const std::size_t slot =
+                        hit->surfaceId < penetration.size() ? hit->surfaceId : std::size_t{0};
+                    if (slot >= penetration.size() || penetration[slot].depth <= 0)
+                        break;
+                    // Probe past the entry by the material's penetration depth and cast back: the
+                    // first surface met is the exit face when the material is thin enough.
+                    const float depth = penetration[slot].depth;
+                    const core::Vec3 probe{hit->point.x + direction.x * depth,
+                                           hit->point.y + direction.y * depth,
+                                           hit->point.z + direction.z * depth};
+                    const auto back =
+                        world.raycast(probe, {-direction.x, -direction.y, -direction.z}, depth,
+                                      physics::QueryFilter{});
+                    if (!back || back->entity != hit->entity || back->distance < 1e-3f)
+                        break;
+                    remaining -= hit->distance + depth - back->distance + .01f;
+                    if (remaining <= 0)
+                        break;
+                    const float exit = back->distance - .01f;
+                    from = {probe.x - direction.x * exit, probe.y - direction.y * exit,
+                            probe.z - direction.z * exit};
+                    damageScale *= penetration[slot].damage;
+                    continued = true;
                 }
-                const std::size_t slot =
-                    hit->surfaceId < penetration.size() ? hit->surfaceId : std::size_t{0};
-                if (slot >= penetration.size() || penetration[slot].depth <= 0)
-                    break;
-                // Probe past the entry by the material's penetration depth and cast back: the
-                // first surface met is the exit face when the material is thin enough.
-                const float depth = penetration[slot].depth;
-                const core::Vec3 probe{hit->point.x + direction.x * depth,
-                                       hit->point.y + direction.y * depth,
-                                       hit->point.z + direction.z * depth};
-                const auto back = world.raycast(probe, {-direction.x, -direction.y, -direction.z},
-                                                depth, physics::QueryFilter{});
-                if (!back || back->entity != hit->entity || back->distance < 1e-3f)
-                    break;
-                remaining -= hit->distance + depth - back->distance + .01f;
-                if (remaining <= 0)
-                    break;
-                const float exit = back->distance - .01f;
-                from = {probe.x - direction.x * exit, probe.y - direction.y * exit,
-                        probe.z - direction.z * exit};
-                damageScale *= penetration[slot].damage;
-                continued = true;
             }
+
+            if (config.triggerMode == scene::WeaponTriggerMode::Semi)
+                wantFire = false;
+            else if (config.triggerMode == scene::WeaponTriggerMode::Burst && --pendingBurst <= 0)
+                wantFire = false;
         }
         // Deterministic empty-reload: an emptied magazine always reloads when reserve remains,
         // whether the player held or tapped fire to empty it.
@@ -319,6 +435,10 @@ int applyShotImpulses(physics::World &world, const CombatEvents &events) {
 
 void Combat::setPenetration(std::vector<Penetration> bySurface) {
     penetration = std::move(bySurface);
+}
+
+void Combat::setProjectileSpawn(ProjectileSpawn spawn) {
+    projectileSpawn = std::move(spawn);
 }
 
 const WeaponState &Combat::weapon() const {
