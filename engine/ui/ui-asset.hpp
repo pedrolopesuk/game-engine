@@ -43,9 +43,11 @@ enum class WidgetType : int {
     CheckBox,
     ComboBox,
     ProgressBar,
-    ScrollBox
+    ScrollBox,
+    UniformGrid,
+    Grid
 };
-inline constexpr int widgetTypeCount = 15;
+inline constexpr int widgetTypeCount = 17;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -122,6 +124,11 @@ struct WidgetProps {
     VAlign vAlign = VAlign::Fill;
     bool fill = false; // box slot: share the remaining main-axis space by weight
     float fillWeight = 1;
+    // Uniform Grid / Grid slot: the cell (row, column) and how many cells it spans (Grid only).
+    int gridRow = 0, gridColumn = 0;
+    int gridRowSpan = 1, gridColumnSpan = 1;
+    // Uniform Grid: number of columns; rows follow from the children.
+    int gridColumns = 2;
 
     // ---- Content ----
     std::string text = "Text";
@@ -254,6 +261,17 @@ struct WidgetProps {
                 {.label = "Horizontal Alignment", .enumNames = hAlignNames, .category = "Slot"});
             v.field("v-align", vAlign,
                     {.label = "Vertical Alignment", .enumNames = vAlignNames, .category = "Slot"});
+        }
+        const bool grid = all || *parent == WidgetType::UniformGrid || *parent == WidgetType::Grid;
+        if (grid) {
+            v.field("row", gridRow,
+                    {.label = "Row", .minimum = 0, .maximum = 1024, .category = "Slot"});
+            v.field("column", gridColumn,
+                    {.label = "Column", .minimum = 0, .maximum = 1024, .category = "Slot"});
+            v.field("row-span", gridRowSpan,
+                    {.label = "Row Span", .minimum = 1, .maximum = 1024, .category = "Slot"});
+            v.field("column-span", gridColumnSpan,
+                    {.label = "Column Span", .minimum = 1, .maximum = 1024, .category = "Slot"});
         }
         if (box) {
             v.field("fill", fill,
@@ -412,6 +430,12 @@ struct WidgetProps {
                     {.label = "Focus Ring", .minimum = 0, .maximum = 1, .category = "Style"});
             v.field("corner-radius", cornerRadius,
                     {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            break;
+        case WidgetType::UniformGrid:
+            v.field("columns", gridColumns,
+                    {.label = "Columns", .minimum = 1, .maximum = 64, .category = "Layout"});
+            break;
+        case WidgetType::Grid:
             break;
         case WidgetType::ScrollBox:
             v.field("vertical", scrollVertical,

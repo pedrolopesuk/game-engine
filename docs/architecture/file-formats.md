@@ -39,7 +39,9 @@ asset type here has its own extension. Format details and migrations live in the
 `fps-ui 3`, optional `graph "<project-relative .fpsgraph>"`, `design-size <w> <h>` (default
 1920 1080), then exactly one root `widget <Type>` ... `endwidget` block; children nest inside their
 parent's block. Types: `CanvasPanel VerticalBox HorizontalBox Overlay Border SizeBox Spacer Text
-Image Button Slider CheckBox ComboBox ProgressBar ScrollBox`. Inside a block each line is `key value`
+Image Button Slider CheckBox ComboBox ProgressBar ScrollBox UniformGrid Grid`. Uniform Grid
+adds `columns`; children of a Uniform Grid or Grid take `row`, `column`, and Grid children also
+`row-span` and `column-span`. Inside a block each line is `key value`
 (numbers, `0`/`1` bools, quoted strings, enum names, space-separated vectors); only fields that
 differ from the type's defaults are written, `name "<Unique_Name>"` always. Repeated keys: `option
 "<text>"` (Combo Box) and `bind "<property>=<Variable>"` (properties: `visibility percent value

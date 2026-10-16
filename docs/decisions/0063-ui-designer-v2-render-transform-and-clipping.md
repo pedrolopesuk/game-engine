@@ -47,9 +47,20 @@ render transform (item 8). The other items are not started (see Limits).
 - Draw: a track and thumb along the scroll axis, shown only when the content overflows.
 - Tests: content stacking, offset clamp at both ends, scrolled-out content not hit, horizontal
   axis, forced clipping, asset parse.
-- Not in this part: scrollbar thumb dragging, gamepad stick scrolling (focus scrolling covers
-  d-pad), the sandbox wheel (the sandbox input router does not expose wheel yet), runtime tests of
-  wheel and focus scrolling (only the layout is unit tested).
+- Sandbox: the event loop sums `MouseWheel` events per frame into `GameUiInput::wheel`.
+- Thumb drag: pressing the thumb (12 px slack around it) captures the pointer; while held, the
+  pointer position along the axis sets the offset and the drag owns input until release.
+- Not in this part: gamepad stick scrolling (focus scrolling covers the d-pad), runtime unit tests
+  of wheel, thumb drag and focus scrolling (only the layout is unit tested).
+
+## Part 3: Uniform Grid and Grid
+
+- `UniformGrid` (`columns` authored, rows from the children): equal cells, placed by slot `row` and
+  `column`. `Grid`: tracks sized by content (largest single-cell child per column/row; a spanning
+  child grows the last track it spans). Slot fields `row`, `column`, `row-span`, `column-span`.
+  Grid content is not stretched to a larger rectangle; it stays top-left.
+- Tests: uniform cell placement, grid track sizing with a column span, asset parse.
+- Remaining in item 1: Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber, Named Slot.
 
 ## Consequences
 

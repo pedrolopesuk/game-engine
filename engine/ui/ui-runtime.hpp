@@ -273,6 +273,10 @@ class UiManager {
     bool focusVisible = false;
     float userScale = 1;
     float lastPointerX = -1, lastPointerY = -1;
+    // Scroll Box thumb drag in progress: the box's handle and name, the pointer position along
+    // its axis at press time (layout units) and the offset then.
+    std::string scrollDragHandle, scrollDragWidget;
+    float scrollDragPointer = 0, scrollDragStartOffset = 0;
     std::string currentHandle; // widget whose event is being dispatched
     std::uint64_t nextHandle = 1;
     std::uint64_t nextOrder = 1;

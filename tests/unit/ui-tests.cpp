@@ -913,6 +913,56 @@ void scrollBoxTests() {
             "scroll box fields parse");
 }
 
+// Uniform Grid and Grid panels (ADR 0063): equal cells with row/column slots; auto-sized tracks
+// with column and row spans.
+void gridTests() {
+    const auto services = fakeServices();
+    const auto cell = [](const char *name, int row, int column, float w, float h) {
+        auto item = makeWidget(WidgetType::Image, name);
+        item.gridRow = row;
+        item.gridColumn = column;
+        item.desiredSize = {w, h};
+        return item;
+    };
+
+    auto uniform = canvasChild(WidgetType::UniformGrid, "Uniform", {0, 0, 0, 0}, {0, 0, 200, 100});
+    uniform.gridColumns = 2;
+    uniform.children.push_back(cell("A", 0, 0, 10, 10));
+    uniform.children.push_back(cell("B", 0, 1, 10, 10));
+    uniform.children.push_back(cell("C", 1, 0, 10, 10));
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children.push_back(uniform);
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    const auto rectOf = [&](const char *name) {
+        return tree.nodes[static_cast<std::size_t>(tree.find(name))].rect;
+    };
+    require(rectOf("A") == Rect{0, 0, 100, 50} && rectOf("B") == Rect{100, 0, 100, 50} &&
+                rectOf("C") == Rect{0, 50, 100, 50},
+            "uniform grid gives every cell the same size, placed by row and column");
+
+    auto grid = canvasChild(WidgetType::Grid, "Table", {0, 0, 0, 0}, {0, 0, 400, 300});
+    grid.children.push_back(cell("G1", 0, 0, 50, 20));
+    grid.children.push_back(cell("G2", 0, 1, 80, 30));
+    auto spanning = cell("G3", 1, 0, 200, 10);
+    spanning.gridColumnSpan = 2;
+    grid.children.push_back(spanning);
+    root.children.front() = grid;
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(rectOf("G1") == Rect{0, 0, 50, 30} && rectOf("G2") == Rect{50, 0, 150, 30},
+            "grid tracks take the largest cell; a spanning child grows the last track");
+    require(rectOf("G3") == Rect{0, 30, 200, 10}, "a spanning child covers its columns");
+
+    // Asset round-trip with grid slot fields.
+    const auto parsed =
+        parseUi("fps-ui 3\nwidget UniformGrid\nname \"Grid\"\ncolumns 3\nwidget Image\nname \"I\"\n"
+                "row 1\ncolumn 2\nendwidget\nendwidget\n");
+    require(parsed.root.gridColumns == 3 && parsed.root.children.front().gridRow == 1 &&
+                parsed.root.children.front().gridColumn == 2,
+            "grid fields parse");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1152,6 +1202,7 @@ int main(int argc, char **argv) {
         renderTransformTests();
         clippingTests();
         scrollBoxTests();
+        gridTests();
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";
         runtimeTests();

@@ -10,8 +10,10 @@
   `--gpu-tests` not run. Status: Proposed - needs human review.
 - Scroll Box (item 1, first widget): offset clamp, wheel (editor Play), focus scrolling, scrollbar
   drawing, clipping. Debug 56/56, Release 56/56, format pass.
-- Not started: Grid/Uniform Grid, Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber,
-  Named Slot, styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
+- Scroll Box: sandbox wheel routing and thumb drag added. Uniform Grid and Grid panels added.
+  Debug 56/56, Release 56/56, format pass.
+- Not started: Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber, Named Slot,
+  styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
 
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 

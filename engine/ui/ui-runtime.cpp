@@ -210,6 +210,26 @@ void storeScrollOffsets(UiManager::Instance &instance) {
             instance.scrollOffsets[node.props.name] = node.scrollOffset;
 }
 
+// Thumb geometry of a Scroll Box in layout units; `travel` is how far the thumb moves and
+// `maxOffset` the offset range. False when the content does not overflow.
+bool scrollThumb(const LayoutNode &node, Rect &thumb, float &travel, float &maxOffset) {
+    const auto &p = node.props;
+    const float viewport = p.scrollVertical ? node.rect.h : node.rect.w;
+    maxOffset = node.scrollExtent - viewport;
+    if (maxOffset <= 0 || node.scrollExtent <= 0 || p.scrollBarThickness <= 0)
+        return false;
+    const float length = p.scrollVertical ? node.rect.h : node.rect.w;
+    const float thumbLength =
+        std::clamp(length * viewport / node.scrollExtent, std::min(length, 24.0f), length);
+    travel = length - thumbLength;
+    const float position = travel * std::clamp(node.scrollOffset / maxOffset, 0.0f, 1.0f);
+    const float slack = std::max(p.scrollBarThickness, 12.0f); // easier to grab than to see
+    thumb = p.scrollVertical
+                ? Rect{node.rect.right() - slack, node.rect.y + position, slack, thumbLength}
+                : Rect{node.rect.x + position, node.rect.bottom() - slack, thumbLength, slack};
+    return true;
+}
+
 // Moves the nearest Scroll Box ancestor of `node` just far enough to show it (focus navigation).
 void scrollIntoView(UiManager::Instance &instance, int node) {
     const auto &nodes = instance.tree.nodes;
@@ -582,6 +602,54 @@ void UiManager::processInput(Vec2 viewport, const UiInputFrame &input) {
     if (input.pointerValid) {
         lastPointerX = input.pointerX;
         lastPointerY = input.pointerY;
+    }
+
+    // ---- Scroll Box thumb drag: while held, the pointer position sets the offset ----
+    if (!scrollDragHandle.empty()) {
+        auto *instance = find(scrollDragHandle);
+        const LayoutNode *box = instance ? nodeNamed(instance, scrollDragWidget) : nullptr;
+        if (!box || !down || !input.pointerValid) {
+            scrollDragHandle.clear();
+            scrollDragWidget.clear();
+        } else {
+            Rect thumb;
+            float travel = 0, maxOffset = 0;
+            if (scrollThumb(*box, thumb, travel, maxOffset) && travel > 0) {
+                const float pointer = box->props.scrollVertical ? input.pointerY / instance->scale
+                                                                : input.pointerX / instance->scale;
+                instance->scrollOffsets[scrollDragWidget] =
+                    scrollDragStartOffset + (pointer - scrollDragPointer) * maxOffset / travel;
+            }
+            return; // the drag owns the pointer; nothing else reacts until release
+        }
+    }
+    if (pressEdge && input.pointerValid && scrollDragHandle.empty()) {
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            auto *instance = find(*it);
+            if (!instance || !instance->inViewport)
+                continue;
+            const float px = input.pointerX / instance->scale,
+                        py = input.pointerY / instance->scale;
+            bool grabbed = false;
+            for (const auto &node : instance->tree.nodes) {
+                if (node.props.type != WidgetType::ScrollBox || !node.shown)
+                    continue;
+                Rect thumb;
+                float travel = 0, maxOffset = 0;
+                if (scrollThumb(node, thumb, travel, maxOffset) && thumb.contains(px, py)) {
+                    scrollDragHandle = instance->handle;
+                    scrollDragWidget = node.props.name;
+                    scrollDragPointer = node.props.scrollVertical ? py : px;
+                    scrollDragStartOffset = node.scrollOffset;
+                    grabbed = true;
+                    break;
+                }
+            }
+            if (grabbed)
+                return;
+            if (pickWidget(instance->tree, px, py) >= 0)
+                break;
+        }
     }
 
     // ---- Mouse wheel scrolls the Scroll Box under the pointer (the topmost widget decides) ----

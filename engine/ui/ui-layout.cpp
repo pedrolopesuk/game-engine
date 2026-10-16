@@ -22,6 +22,63 @@ Vec2 padSize(const WidgetProps &slot) {
     return {slot.slotPadding[0] + slot.slotPadding[2], slot.slotPadding[1] + slot.slotPadding[3]};
 }
 
+// Grid track sizes (Grid panel): each column/row takes the largest single-cell child in it, and a
+// spanning child that is still larger grows the last track it spans. Desired sizes must be known.
+void gridTracks(const LayoutTree &tree, const LayoutNode &grid, std::vector<float> &columns,
+                std::vector<float> &rows) {
+    int cols = 1, rowCount = 1;
+    for (const int child : grid.children) {
+        const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+        if (!c.shown)
+            continue;
+        cols = std::max(cols, c.props.gridColumn + std::max(1, c.props.gridColumnSpan));
+        rowCount = std::max(rowCount, c.props.gridRow + std::max(1, c.props.gridRowSpan));
+    }
+    columns.assign(static_cast<std::size_t>(cols), 0.0f);
+    rows.assign(static_cast<std::size_t>(rowCount), 0.0f);
+    for (const int child : grid.children) {
+        const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+        if (!c.shown)
+            continue;
+        // A child sizes the column only when it is one column wide, and the row likewise.
+        if (c.props.gridColumnSpan == 1) {
+            auto &column = columns[static_cast<std::size_t>(c.props.gridColumn)];
+            column = std::max(column, c.desired.x);
+        }
+        if (c.props.gridRowSpan == 1) {
+            auto &row = rows[static_cast<std::size_t>(c.props.gridRow)];
+            row = std::max(row, c.desired.y);
+        }
+    }
+    for (const int child : grid.children) {
+        const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+        if (!c.shown)
+            continue;
+        const auto grow = [](std::vector<float> &tracks, int first, int span, float wanted) {
+            float sum = 0;
+            for (int i = first; i < first + span; ++i)
+                sum += tracks[static_cast<std::size_t>(i)];
+            if (wanted > sum)
+                tracks[static_cast<std::size_t>(first + span - 1)] += wanted - sum;
+        };
+        if (c.props.gridColumnSpan > 1)
+            grow(columns, c.props.gridColumn, c.props.gridColumnSpan, c.desired.x);
+        if (c.props.gridRowSpan > 1)
+            grow(rows, c.props.gridRow, c.props.gridRowSpan, c.desired.y);
+    }
+}
+
+// Uniform Grid: the number of rows the shown children need.
+int uniformRowCount(const LayoutTree &tree, const LayoutNode &grid) {
+    int rowCount = 1;
+    for (const int child : grid.children) {
+        const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+        if (c.shown)
+            rowCount = std::max(rowCount, c.props.gridRow + 1);
+    }
+    return rowCount;
+}
+
 struct Measurer {
     LayoutTree &tree;
     const LayoutServices &services;
@@ -68,6 +125,28 @@ struct Measurer {
                 size.y = std::max(size.y, s.y);
             }
             break;
+        case WidgetType::UniformGrid: {
+            // Every cell is as large as the largest child.
+            Vec2 cell;
+            for (const int child : node.children)
+                if (tree.nodes[static_cast<std::size_t>(child)].shown) {
+                    const auto s = childSize(child);
+                    cell.x = std::max(cell.x, s.x);
+                    cell.y = std::max(cell.y, s.y);
+                }
+            size = {cell.x * static_cast<float>(std::max(1, p.gridColumns)),
+                    cell.y * static_cast<float>(uniformRowCount(tree, node))};
+            break;
+        }
+        case WidgetType::Grid: {
+            std::vector<float> columns, rows;
+            gridTracks(tree, node, columns, rows);
+            for (const float w : columns)
+                size.x += w;
+            for (const float h : rows)
+                size.y += h;
+            break;
+        }
         case WidgetType::ScrollBox:
             // Content size: the scroll axis adds up, the other takes the largest child.
             for (const int child : node.children) {
@@ -324,6 +403,53 @@ struct Measurer {
             }
             for (const int child : node.children)
                 arrange(child, inside(content, tree.nodes[static_cast<std::size_t>(child)]));
+            break;
+        }
+        case WidgetType::UniformGrid: {
+            const int columns = std::max(1, p.gridColumns);
+            const int rows = uniformRowCount(tree, node);
+            const float cellW = rect.w / static_cast<float>(columns);
+            const float cellH = rect.h / static_cast<float>(rows);
+            for (const int child : node.children) {
+                const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+                const int col = std::clamp(c.props.gridColumn, 0, columns - 1);
+                const int row = std::clamp(c.props.gridRow, 0, rows - 1);
+                arrange(child, {rect.x + static_cast<float>(col) * cellW,
+                                rect.y + static_cast<float>(row) * cellH, cellW, cellH});
+            }
+            break;
+        }
+        case WidgetType::Grid: {
+            // Tracks keep their measured size; the grid starts at the top-left of its rectangle.
+            std::vector<float> columns, rows, x, y;
+            gridTracks(tree, node, columns, rows);
+            float cursor = rect.x;
+            for (const float w : columns) {
+                x.push_back(cursor);
+                cursor += w;
+            }
+            cursor = rect.y;
+            for (const float h : rows) {
+                y.push_back(cursor);
+                cursor += h;
+            }
+            for (const int child : node.children) {
+                const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+                const int col =
+                    std::clamp(c.props.gridColumn, 0, static_cast<int>(columns.size()) - 1);
+                const int row = std::clamp(c.props.gridRow, 0, static_cast<int>(rows.size()) - 1);
+                float w = 0, h = 0;
+                for (int i = col; i < std::min<int>(col + std::max(1, c.props.gridColumnSpan),
+                                                    static_cast<int>(columns.size()));
+                     ++i)
+                    w += columns[static_cast<std::size_t>(i)];
+                for (int i = row; i < std::min<int>(row + std::max(1, c.props.gridRowSpan),
+                                                    static_cast<int>(rows.size()));
+                     ++i)
+                    h += rows[static_cast<std::size_t>(i)];
+                arrange(child,
+                        {x[static_cast<std::size_t>(col)], y[static_cast<std::size_t>(row)], w, h});
+            }
             break;
         }
         case WidgetType::ScrollBox: {

@@ -681,8 +681,12 @@ void runApplication(const ApplicationOptions &options) {
             }
             window.beginFrame();
             inputManager.beginFrame();
+            float uiWheel = 0; // mouse-wheel notches this frame, for the game UI (Scroll Box)
             while (const auto event = window.pollEvent()) {
                 switch (event->type) {
+                case platform::WindowEventType::MouseWheel:
+                    uiWheel += event->wheelY;
+                    break;
                 case platform::WindowEventType::Quit:
                     log.info("subsystem=platform event=quit-requested");
                     running = false;
@@ -1175,6 +1179,7 @@ void runApplication(const ApplicationOptions &options) {
                         uiInput.pointerY = pointer->second;
                     }
                     uiInput.pointerDown = inputRouter.primaryDown;
+                    uiInput.wheel = uiWheel;
                     const auto navPressed = [&](const char *name) {
                         return inputManager.action("ui", name).pressed;
                     };
