@@ -1,3 +1,8 @@
+## Script arrays and ForEach (ADR 0066)
+
+- `script::Value` gains an array (value semantics), `Type::Array` and `Type::Any` for natives, Array.Length/Get/Set/Add/Remove/Clear natives, `Op::ForEach` with Body and Completed pins. `.fpsgraph` v3 (identity migration from v2). Debug 57/57 with new array tests.
+- Not done: editor palette entries for array nodes, array literals in the editor, ListView/TileView, hot reload during Play, alignment guides.
+
 ## UI Designer v2, part 13: designer copy/paste, pan and zoom (item 7, partial; ADR 0063)
 
 - Ctrl+C / Ctrl+V copy and paste widgets through the system clipboard as a `.fpsui` fragment; pasted names are unique across the subtree, canvas pastes are nudged, pastes into a full parent are refused. Undo uses the existing edit path. Wheel zoom about the cursor, middle-drag pan, Ctrl+0 resets the view. Debug 57/57, Release --gpu-tests 59/59, format pass.

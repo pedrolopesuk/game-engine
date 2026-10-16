@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -14,8 +15,40 @@
 
 namespace fps::script {
 
-using Value = std::variant<bool, std::int64_t, double, core::Vec3, std::string, std::uint64_t>;
-enum class Type : std::uint8_t { Boolean, Integer, Float, Vec3, String, EntityId, Execution };
+struct ArrayBox;
+
+// A Blueprint-style array (ADR 0066): an ordered list of values that behave as values. Every
+// array operation returns a new array, so copies never alias. Null means empty.
+class ArrayHandle {
+  public:
+    ArrayHandle() = default;
+    explicit ArrayHandle(std::shared_ptr<const ArrayBox> contents) : box(std::move(contents)) {}
+    bool operator==(const ArrayHandle &other) const; // element-wise, defined in script.cpp
+    std::shared_ptr<const ArrayBox> box;
+};
+
+using Value =
+    std::variant<bool, std::int64_t, double, core::Vec3, std::string, std::uint64_t, ArrayHandle>;
+struct ArrayBox {
+    std::vector<Value> items;
+};
+
+// Elements of an array (empty for a null handle).
+const std::vector<Value> &arrayItems(const ArrayHandle &array);
+ArrayHandle makeArray(std::vector<Value> items);
+
+// `Any` is only used by native signatures: it accepts any value of the pin's or variable's type.
+enum class Type : std::uint8_t {
+    Boolean,
+    Integer,
+    Float,
+    Vec3,
+    String,
+    EntityId,
+    Execution,
+    Array,
+    Any
+};
 enum class Op : std::uint8_t {
     Event,
     Constant,
@@ -26,7 +59,11 @@ enum class Op : std::uint8_t {
     Call,
     EmitEvent,
     Log,
-    Delay
+    Delay,
+    // Runs the body (exec pin "Body") once per element of the array argument, storing the element
+    // in the variable named by `result` and the index in the variable named by `name` (optional),
+    // then continues with exec pin "Completed". Delay is not allowed in the body.
+    ForEach
 };
 
 struct Pin {
@@ -104,6 +141,9 @@ using NativeEvent = std::function<void(const std::vector<Value> &)>;
 
 class Bindings {
   public:
+    // Registers the built-in array functions: Array.Length, Array.Get, Array.Set, Array.Add,
+    // Array.Remove and Array.Clear.
+    Bindings();
     void addFunction(std::string name, Function signature, NativeFunction function);
     void addEvent(std::string name, NativeEvent event);
     const Function *function(const std::string &name) const;
@@ -124,6 +164,9 @@ struct Instruction {
     Value value = false;
     std::vector<Argument> arguments;
     std::string result;
+    // ForEach: the first instruction of the body and of the completed path (SIZE_MAX = none).
+    std::size_t loopBody = SIZE_MAX;
+    std::size_t loopDone = SIZE_MAX;
 };
 
 struct Program {

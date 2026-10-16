@@ -26,6 +26,122 @@ fps::script::Node node(std::uint64_t id, fps::script::Op op, std::string name = 
 }
 } // namespace
 
+// ---- Arrays (ADR 0066) ----------------------------------------------------------------------
+
+fps::script::Argument variableArg(std::string name) {
+    fps::script::Argument argument;
+    argument.kind = fps::script::Argument::Kind::Variable;
+    argument.variable = std::move(name);
+    return argument;
+}
+
+fps::script::Argument literalArg(fps::script::Value value) {
+    fps::script::Argument argument;
+    argument.kind = fps::script::Argument::Kind::Literal;
+    argument.literal = std::move(value);
+    return argument;
+}
+
+void arrayTests() {
+    using namespace fps::script;
+    const auto ints = [](std::vector<std::int64_t> values) {
+        std::vector<Value> items;
+        for (auto value : values)
+            items.emplace_back(value);
+        return makeArray(std::move(items));
+    };
+
+    // Natives inside a running graph: length, add, get, remove, and a ForEach over the result.
+    Graph graph;
+    graph.variables = {{"Items", Type::Array, ints({10, 20})},
+                       {"Count", Type::Integer, std::int64_t{0}},
+                       {"Last", Type::Integer, std::int64_t{0}},
+                       {"Element", Type::Integer, std::int64_t{0}},
+                       {"Index", Type::Integer, std::int64_t{0}}};
+    auto length = node(2, Op::Call, "Array.Length");
+    length.arguments = {variableArg("Items")};
+    length.result = "Count";
+    auto add = node(3, Op::Call, "Array.Add");
+    add.arguments = {variableArg("Items"), literalArg(std::int64_t{30})};
+    add.result = "Items";
+    auto get = node(4, Op::Call, "Array.Get");
+    get.arguments = {variableArg("Items"), literalArg(std::int64_t{2})};
+    get.result = "Last";
+    auto remove = node(5, Op::Call, "Array.Remove");
+    remove.arguments = {variableArg("Items"), literalArg(std::int64_t{0})};
+    remove.result = "Items";
+    Node loop = node(6, Op::ForEach);
+    loop.pins = {{"in", Type::Execution, false, false},
+                 {"Body", Type::Execution, true, false},
+                 {"Completed", Type::Execution, true, false}};
+    loop.arguments = {variableArg("Items")};
+    loop.result = "Element";
+    loop.name = "Index";
+    auto body = node(7, Op::Log);
+    body.arguments = {variableArg("Element")};
+    auto done = node(8, Op::Log, "done");
+    graph.nodes = {event(1, "Run"), length, add, get, remove, loop, body, done};
+    graph.links = {{1, "then", 2, "in"},     {2, "then", 3, "in"}, {3, "then", 4, "in"},
+                   {4, "then", 5, "in"},     {5, "then", 6, "in"}, {6, "Body", 7, "in"},
+                   {6, "Completed", 8, "in"}};
+    const auto program = compile(graph);
+    require(program.valid(), "a graph with array nodes compiles");
+    Instance instance(program);
+    require(instance.emit("Run") && instance.failure().empty(), "array graph runs");
+    require(std::get<std::int64_t>(instance.variables().at("Count")) == 2,
+            "Array.Length reads the array before it changes");
+    require(std::get<std::int64_t>(instance.variables().at("Last")) == 30,
+            "Array.Get reads the appended element");
+    require(std::get<ArrayHandle>(instance.variables().at("Items")) == ints({20, 30}),
+            "Array.Add and Array.Remove build a new array");
+    require(instance.logs() == std::vector<std::string>{"20", "30", "done"},
+            "ForEach runs the body once per element, then Completed");
+    require(std::get<std::int64_t>(instance.variables().at("Index")) == 1,
+            "ForEach stores the last index");
+
+    // Failure paths: out-of-range index, and a mixed-type Add.
+    Graph outOfRange;
+    outOfRange.variables = {{"Items", Type::Array, ints({})},
+                            {"Last", Type::Integer, std::int64_t{0}}};
+    auto bad = node(2, Op::Call, "Array.Get");
+    bad.arguments = {variableArg("Items"), literalArg(std::int64_t{0})};
+    bad.result = "Last";
+    outOfRange.nodes = {event(1, "Run"), bad};
+    outOfRange.links = {{1, "then", 2, "in"}};
+    Instance failing(compile(outOfRange));
+    require(!failing.emit("Run") && failing.failure().find("outside") != std::string::npos,
+            "an out-of-range index is an instance failure");
+    Graph mixed;
+    mixed.variables = {{"Items", Type::Array, ints({1})}};
+    auto addText = node(2, Op::Call, "Array.Add");
+    addText.arguments = {variableArg("Items"), literalArg(std::string("text"))};
+    addText.result = "Items";
+    mixed.nodes = {event(1, "Run"), addText};
+    mixed.links = {{1, "then", 2, "in"}};
+    Instance mixedInstance(compile(mixed));
+    require(!mixedInstance.emit("Run") && !mixedInstance.failure().empty(),
+            "an array keeps one element type");
+
+    // A Delay inside a ForEach body is a compile error (it would resume after the loop).
+    Graph delayed = graph;
+    delayed.nodes.push_back(node(9, Op::Delay));
+    delayed.links.push_back({7, "then", 9, "in"});
+    require(!compile(delayed).valid(), "Delay inside a ForEach body is rejected");
+
+    // Serialization: nested arrays and array variables round-trip; the text is stable.
+    Graph stored;
+    stored.variables = {
+        {"Grid", Type::Array, makeArray({ints({1, 2}), ints({}), makeArray({std::string("a")})})}};
+    const auto text = serialize(stored);
+    require(text.find("fps-graph 3") == 0, "graphs save as version 3");
+    const auto decoded = deserialize(text);
+    require(decoded.variables.size() == 1 && std::get<ArrayHandle>(decoded.variables[0].initial) ==
+                                                 std::get<ArrayHandle>(stored.variables[0].initial),
+            "nested arrays round-trip through the graph text");
+    require(serialize(decoded) == text, "array graph text is stable");
+    require(toString(ints({1, 2})) == "[1, 2]", "arrays display as [a, b]");
+}
+
 int main() {
     try {
         using namespace fps::script;
@@ -195,7 +311,7 @@ node 1 event "OnBegin" bool "false" 1 "then" exec 1 0
             require(migrated.nodes.size() == 1 && migrated.nodes[0].arguments.empty() &&
                         migrated.nodes[0].result.empty(),
                     "a version 1 graph migrates to version 2 without arguments");
-            require(serialize(migrated).rfind("fps-graph 2", 0) == 0, "migrated graphs save as v2");
+            require(serialize(migrated).rfind("fps-graph 3", 0) == 0, "migrated graphs save as v3");
 
             Graph g;
             g.variables = {{"Open", Type::Boolean, false},
@@ -275,7 +391,7 @@ node 1 event "OnBegin" bool "false" 1 "then" exec 1 0
                     "value coercions");
         }
 
-        const auto future = std::string("fps-graph 3") + serialized.substr(serialized.find('\n'));
+        const auto future = std::string("fps-graph 4") + serialized.substr(serialized.find('\n'));
         bool rejected = false;
         try {
             (void)deserialize(future);
@@ -283,6 +399,7 @@ node 1 event "OnBegin" bool "false" 1 "then" exec 1 0
             rejected = true;
         }
         require(rejected, "unsupported graph versions must fail instead of silently loading");
+        arrayTests();
         std::cout
             << "Script graph serialization, compilation, execution, latency and limits passed\n";
         return 0;

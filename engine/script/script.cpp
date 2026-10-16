@@ -36,6 +36,10 @@ std::string typeName(Type type) {
         return "entity";
     case Type::Execution:
         return "exec";
+    case Type::Array:
+        return "array";
+    case Type::Any:
+        return "any";
     }
     throw std::runtime_error("invalid script type");
 }
@@ -55,6 +59,10 @@ Type parseType(const std::string &name) {
         return Type::EntityId;
     if (name == "exec")
         return Type::Execution;
+    if (name == "array")
+        return Type::Array;
+    if (name == "any")
+        return Type::Any;
     throw std::runtime_error("unknown script type '" + name + "'");
 }
 
@@ -80,13 +88,15 @@ std::string opName(Op op) {
         return "log";
     case Op::Delay:
         return "delay";
+    case Op::ForEach:
+        return "foreach";
     }
     throw std::runtime_error("invalid script op");
 }
 
 Op parseOp(const std::string &name) {
     for (auto op : {Op::Event, Op::Constant, Op::SetVariable, Op::Add, Op::Branch, Op::Sequence,
-                    Op::Call, Op::EmitEvent, Op::Log, Op::Delay})
+                    Op::Call, Op::EmitEvent, Op::Log, Op::Delay, Op::ForEach})
         if (opName(op) == name)
             return op;
     throw std::runtime_error("unknown script node '" + name + "'");
@@ -104,7 +114,12 @@ std::string encodeValue(const Value &value) {
                 out << v.x << ' ' << v.y << ' ' << v.z;
             else if constexpr (std::is_same_v<T, std::string>)
                 out << std::quoted(v);
-            else
+            else if constexpr (std::is_same_v<T, ArrayHandle>) {
+                const auto &items = arrayItems(v);
+                out << "array " << items.size();
+                for (const auto &item : items)
+                    out << ' ' << typeName(typeOf(item)) << ' ' << std::quoted(encodeValue(item));
+            } else
                 out << v;
         },
         value);
@@ -153,7 +168,23 @@ Value decodeValue(Type type, std::string_view input) {
             return value;
         break;
     }
+    case Type::Array: {
+        std::string word;
+        std::size_t count = 0;
+        if (!(in >> word >> count) || word != "array" || count > 65536)
+            break;
+        std::vector<Value> items;
+        items.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            std::string itemType, itemText;
+            if (!(in >> itemType >> std::quoted(itemText)))
+                throw std::runtime_error("malformed serialized script array");
+            items.push_back(decodeValue(parseType(itemType), itemText));
+        }
+        return makeArray(std::move(items));
+    }
     case Type::Execution:
+    case Type::Any:
         break;
     }
     throw std::runtime_error("malformed serialized script value");
@@ -182,6 +213,8 @@ Type typeOf(const Value &value) {
                 return Type::Vec3;
             else if constexpr (std::is_same_v<T, std::string>)
                 return Type::String;
+            else if constexpr (std::is_same_v<T, ArrayHandle>)
+                return Type::Array;
             else
                 return Type::EntityId;
         },
@@ -196,7 +229,13 @@ std::string toString(const Value &value) {
                 return item ? "true" : "false";
             else if constexpr (std::is_same_v<T, std::string>)
                 return item;
-            else if constexpr (std::is_same_v<T, core::Vec3>) {
+            else if constexpr (std::is_same_v<T, ArrayHandle>) {
+                std::string text = "[";
+                const auto &items = arrayItems(item);
+                for (std::size_t i = 0; i < items.size(); ++i)
+                    text += (i ? ", " : "") + toString(items[i]);
+                return text + "]";
+            } else if constexpr (std::is_same_v<T, core::Vec3>) {
                 std::ostringstream out;
                 out << item.x << ' ' << item.y << ' ' << item.z;
                 return out.str();
@@ -249,6 +288,82 @@ std::int64_t toInteger(const Value &value, std::int64_t fallback) {
         return static_cast<std::int64_t>(
             std::llround(toDouble(value, static_cast<double>(fallback))));
     return fallback;
+}
+
+bool ArrayHandle::operator==(const ArrayHandle &other) const {
+    return arrayItems(*this) == arrayItems(other);
+}
+
+const std::vector<Value> &arrayItems(const ArrayHandle &array) {
+    static const std::vector<Value> empty;
+    return array.box ? array.box->items : empty;
+}
+
+ArrayHandle makeArray(std::vector<Value> items) {
+    return ArrayHandle(std::make_shared<const ArrayBox>(ArrayBox{std::move(items)}));
+}
+
+namespace {
+
+const ArrayHandle &arrayArgument(const Value &value) {
+    const auto *array = std::get_if<ArrayHandle>(&value);
+    if (!array)
+        throw std::invalid_argument("expected an array");
+    return *array;
+}
+
+// A checked element index of an array with `size` elements.
+std::size_t indexArgument(const Value &value, std::size_t size) {
+    const auto index = toInteger(value, -1);
+    if (index < 0 || static_cast<std::uint64_t>(index) >= size)
+        throw std::out_of_range("array index " + std::to_string(index) + " is outside 0.." +
+                                std::to_string(size));
+    return static_cast<std::size_t>(index);
+}
+
+// Arrays keep one element type, so a Set or Add of another type is refused.
+void requireSameType(const std::vector<Value> &items, const Value &value) {
+    if (!items.empty() && typeOf(value) != typeOf(items.front()))
+        throw std::invalid_argument("array elements must share one type");
+}
+
+} // namespace
+
+Bindings::Bindings() {
+    addFunction(
+        "Array.Length", {"Array.Length", {Type::Array}, {Type::Integer}},
+        [](const std::vector<Value> &arguments) -> std::vector<Value> {
+            return {static_cast<std::int64_t>(arrayItems(arrayArgument(arguments.at(0))).size())};
+        });
+    addFunction("Array.Get", {"Array.Get", {Type::Array, Type::Integer}, {Type::Any}},
+                [](const std::vector<Value> &arguments) -> std::vector<Value> {
+                    const auto &items = arrayItems(arrayArgument(arguments.at(0)));
+                    return {items[indexArgument(arguments.at(1), items.size())]};
+                });
+    addFunction("Array.Set", {"Array.Set", {Type::Array, Type::Integer, Type::Any}, {Type::Array}},
+                [](const std::vector<Value> &arguments) -> std::vector<Value> {
+                    auto items = arrayItems(arrayArgument(arguments.at(0)));
+                    const auto index = indexArgument(arguments.at(1), items.size());
+                    requireSameType(items, arguments.at(2));
+                    items[index] = arguments.at(2);
+                    return {makeArray(std::move(items))};
+                });
+    addFunction("Array.Add", {"Array.Add", {Type::Array, Type::Any}, {Type::Array}},
+                [](const std::vector<Value> &arguments) -> std::vector<Value> {
+                    auto items = arrayItems(arrayArgument(arguments.at(0)));
+                    requireSameType(items, arguments.at(1));
+                    items.push_back(arguments.at(1));
+                    return {makeArray(std::move(items))};
+                });
+    addFunction("Array.Remove", {"Array.Remove", {Type::Array, Type::Integer}, {Type::Array}},
+                [](const std::vector<Value> &arguments) -> std::vector<Value> {
+                    auto items = arrayItems(arrayArgument(arguments.at(0)));
+                    items.erase(items.begin() + static_cast<std::ptrdiff_t>(
+                                                    indexArgument(arguments.at(1), items.size())));
+                    return {makeArray(std::move(items))};
+                });
+    addFunction("Array.Clear", {"Array.Clear", {Type::Array}, {Type::Array}},
+                [](const std::vector<Value> &) -> std::vector<Value> { return {makeArray({})}; });
 }
 
 void Bindings::addFunction(std::string name, Function signature, NativeFunction function) {
@@ -334,8 +449,14 @@ Program compile(const Graph &graph, const Bindings &bindings) {
             continue;
         }
         if (outPin->type == Type::Execution) {
-            result.instructions[indices.at(link.fromNode)].successors.push_back(
-                indices.at(link.toNode));
+            auto &from = result.instructions[indices.at(link.fromNode)];
+            if (source->second->op == Op::ForEach) {
+                if (link.fromPin == "Body")
+                    from.loopBody = indices.at(link.toNode);
+                else if (link.fromPin == "Completed")
+                    from.loopDone = indices.at(link.toNode);
+            } else
+                from.successors.push_back(indices.at(link.toNode));
             if (source->second->op != Op::Delay)
                 adjacency[link.fromNode].push_back(link.toNode);
         }
@@ -380,6 +501,20 @@ Program compile(const Graph &graph, const Bindings &bindings) {
                     (typeOf(node->value) != Type::Integer && typeOf(node->value) != Type::Float)))
             result.diagnostics.push_back(
                 {id, false, "add requires a matching integer/float variable '" + node->name + "'"});
+        if (node->op == Op::ForEach) {
+            if (node->arguments.size() != 1)
+                result.diagnostics.push_back({id, false, "ForEach needs one array argument"});
+            else if (const auto given = argumentType(node->arguments.front());
+                     given && *given != Type::Array)
+                result.diagnostics.push_back({id, false, "ForEach needs an array argument"});
+            if (!node->result.empty() && !variableTypes.contains(node->result))
+                result.diagnostics.push_back(
+                    {id, false, "unknown element variable '" + node->result + "'"});
+            if (!node->name.empty() && (!variableTypes.contains(node->name) ||
+                                        variableTypes.at(node->name) != Type::Integer))
+                result.diagnostics.push_back(
+                    {id, false, "index variable '" + node->name + "' must be an int variable"});
+        }
         if (node->op == Op::Branch) {
             const auto given = node->arguments.empty() ? std::optional<Type>(typeOf(node->value))
                                                        : argumentType(node->arguments.front());
@@ -397,7 +532,8 @@ Program compile(const Graph &graph, const Bindings &bindings) {
                 else
                     for (std::size_t i = 0; i < node->arguments.size(); ++i) {
                         const auto given = argumentType(node->arguments[i]);
-                        if (given && *given != signature->inputs[i])
+                        if (given && signature->inputs[i] != Type::Any &&
+                            *given != signature->inputs[i])
                             result.diagnostics.push_back({id, false,
                                                           "argument " + std::to_string(i) +
                                                               " of '" + node->name +
@@ -410,7 +546,8 @@ Program compile(const Graph &graph, const Bindings &bindings) {
                     else if (!variableTypes.contains(node->result))
                         result.diagnostics.push_back(
                             {id, false, "unknown result variable '" + node->result + "'"});
-                    else if (variableTypes.at(node->result) != signature->outputs.front())
+                    else if (signature->outputs.front() != Type::Any &&
+                             variableTypes.at(node->result) != signature->outputs.front())
                         result.diagnostics.push_back(
                             {id, false,
                              "result variable '" + node->result + "' has the wrong type"});
@@ -508,7 +645,7 @@ std::string serialize(const Graph &graph) {
     for (const auto &link : graph.links)
         out << "link " << link.fromNode << ' ' << std::quoted(link.fromPin) << ' ' << link.toNode
             << ' ' << std::quoted(link.toPin) << '\n';
-    return "fps-graph 2\n" + out.str();
+    return "fps-graph 3\n" + out.str();
 }
 
 Graph deserialize(std::string_view text) {
@@ -526,7 +663,12 @@ Graph deserialize(std::string_view text) {
                                                                 }
                                                                 return result;
                                                             }}};
-    const auto migrated = scene::migrateVersionedDocument(text, "fps-graph", 2, migrations);
+    // v2 -> v3 added the array type and the ForEach node; old graphs contain neither.
+    const auto migrated = scene::migrateVersionedDocument(text, "fps-graph", 3, [&] {
+        auto list = migrations;
+        list.push_back({2, [](std::string_view document) { return std::string(document); }});
+        return list;
+    }());
     const auto newline = migrated.find('\n');
     std::istringstream in(migrated.substr(newline + 1));
     Graph graph;
@@ -914,6 +1056,46 @@ bool Instance::execute(std::size_t entry) {
                 output.push_back(instruction.name + toString(message));
             } else
                 output.push_back(instruction.name);
+            break;
+        }
+        case Op::ForEach: {
+            Value arrayValue;
+            if (instruction.arguments.empty() ||
+                !evaluate(instruction.arguments.front(), arrayValue)) {
+                if (error.empty())
+                    error = "ForEach needs an array";
+                --depth;
+                return false;
+            }
+            const auto *handle = std::get_if<ArrayHandle>(&arrayValue);
+            if (!handle) {
+                error = "ForEach needs an array";
+                --depth;
+                return false;
+            }
+            // A copy: the body may not change the list being walked.
+            const auto items = arrayItems(*handle);
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (!instruction.result.empty()) {
+                    auto &slot = values[instruction.result];
+                    if (typeOf(items[i]) != typeOf(slot)) {
+                        error =
+                            "array element does not match variable '" + instruction.result + "'";
+                        --depth;
+                        return false;
+                    }
+                    slot = items[i];
+                }
+                if (!instruction.name.empty())
+                    values[instruction.name] = static_cast<std::int64_t>(i);
+                if (instruction.loopBody != SIZE_MAX && !execute(instruction.loopBody)) {
+                    --depth;
+                    return false;
+                }
+            }
+            if (instruction.loopDone != SIZE_MAX)
+                work.push_back(instruction.loopDone);
+            follow = false;
             break;
         }
         case Op::Delay:
