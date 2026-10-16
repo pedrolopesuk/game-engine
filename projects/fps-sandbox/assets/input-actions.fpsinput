@@ -46,6 +46,42 @@ action return-to-menu
   keyboard q
   gamepad-button back
 
+# ADR 0064 weapon switching: wheel and D-pad cycle, number row selects a weapon bucket.
+action weapon-next
+  mouse-wheel-up
+  gamepad-button dpad-right
+
+action weapon-previous
+  mouse-wheel-down
+  gamepad-button dpad-left
+
+action weapon-slot-1
+  keyboard 1
+
+action weapon-slot-2
+  keyboard 2
+
+action weapon-slot-3
+  keyboard 3
+
+action weapon-slot-4
+  keyboard 4
+
+action weapon-slot-5
+  keyboard 5
+
+action weapon-slot-6
+  keyboard 6
+
+action weapon-slot-7
+  keyboard 7
+
+action weapon-slot-8
+  keyboard 8
+
+action weapon-slot-9
+  keyboard 9
+
 action look-x
   mouse-motion-x
   gamepad-axis right-x deadzone 0.1

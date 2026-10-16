@@ -23,6 +23,7 @@ asset type here has its own extension. Format details and migrations live in the
 | `.fpsweapon` | Weapon presentation (mesh, sockets, hold pose, sway, recoil, reload choreography) | Weapon Data Asset | ADR 0052 |
 | `.fpsammo` | Ammunition type (name, reserve stack, damage multiplier, penetration depth) | Ammo Data Asset | ADR 0064 (v1) |
 | `.fpsprojectile` | Simulated projectile (ballistics, bounces, penetration, fuse, direct/radial damage, impact effect/sound) | Projectile Data Asset | ADR 0064 (v1) |
+| `.fpsitem` | Inventory item (name, max stack, weapon slot 0-9, equip/holster seconds, optional world `.fpsobj`) | Item Data Asset | ADR 0064 (v1) |
 | `.fpsgamemode` | Default Pawn Blueprint, Player/AI Controller class, HUD Widget, camera mode and respawn rules | GameMode Blueprint | ADR 0057 (v1) |
 | `.fpsmove` | CharacterMovement tuning (walk/fall/fly/swim speeds, acceleration, jump, gravity, air control, step and slope) | CharacterMovement Data Asset | ADR 0057 (v1) |
 | `.fpsbb` | AI Blackboard: typed keys (bool, int, float, vector, entity, name) | Blackboard Data Asset | ADR 0059 (v1) |
@@ -155,6 +156,10 @@ physics, and animation modules. It changes no authored format or version: `.fpsp
 
 ### Generic ammunition and projectiles (ADR 0064)
 
+- `.fpsitem` (`fps-item 1`) declares `name`, `max-stack` (1..1000), `weapon-slot` (0 = not a weapon,
+  1..9 bucket), `equip-seconds`, `holster-seconds` and `world-object` (`.fpsobj`, project-relative,
+  optional). Weapon items must name a world object carrying a weapon component; sandbox starter
+  loadout items are `items/rifle-a.fpsitem` and `items/rifle-b.fpsitem`.
 - `.fpsammo` (`fps-ammo 1`) and `.fpsprojectile` (`fps-projectile 1`) are schema-driven `key value`
   text assets like the other ADR 0048/0052 documents. `.fpsammo` declares `name`, `max-stack`,
   `damage-multiplier` and `penetration-depth`. `.fpsprojectile` declares `name`, `speed`,

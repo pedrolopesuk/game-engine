@@ -25,6 +25,7 @@
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
+#include "gameplay/fps/weapon-loadout.hpp"
 #include "gameplay/graph-runtime.hpp"
 #include "projects/fps-editor/ai-editor-ui.hpp"
 #include "projects/fps-editor/asset-browser.hpp"
@@ -2004,7 +2005,7 @@ void drawAssetBrowser(fps::editor::AssetBrowser &browser, std::string &selectedP
               fps::editor::GameplayAssetKind::GameMode,
               fps::editor::GameplayAssetKind::MovementTuning,
               fps::editor::GameplayAssetKind::Material, fps::editor::GameplayAssetKind::Ammo,
-              fps::editor::GameplayAssetKind::Projectile})
+              fps::editor::GameplayAssetKind::Projectile, fps::editor::GameplayAssetKind::Item})
             if (ImGui::MenuItem(fps::editor::gameplayAssetLabel(kind))) {
                 try {
                     fps::editor::assetCatalog().setRoot(browser.sourcePath(0));
@@ -4663,6 +4664,17 @@ int main() {
                     auto candidatePlayer = std::make_unique<fps::gameplay::Player>(
                         candidateScene.worldEntities(), tuning, loadedWeapon,
                         candidateScene.world().physics, candidateContent);
+                    {
+                        std::vector<std::string> loadoutDiagnostics;
+                        auto loadout = fps::gameplay::loadWeaponLoadout(
+                            renderer.resourceManager(), fps::gameplay::starterWeaponItems,
+                            loadoutDiagnostics);
+                        for (const auto &diagnostic : loadoutDiagnostics)
+                            log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                     diagnostic);
+                        if (!loadout.empty())
+                            candidatePlayer->setWeaponLoadout(std::move(loadout));
+                    }
                     std::unique_ptr<fps::gameplay::Bot> candidateBot;
                     std::unique_ptr<fps::navigation::NavigationSystem> candidateNavigation;
                     if (candidateBotId != 0) {
@@ -4771,6 +4783,18 @@ int main() {
                         player = std::make_unique<fps::gameplay::Player>(
                             runtimeScene.worldEntities(), playTuning, weapon,
                             runtimeScene.world().physics, playContent);
+                        {
+                            std::vector<std::string> loadoutDiagnostics;
+                            auto loadout = fps::gameplay::loadWeaponLoadout(
+                                renderer.resourceManager(), fps::gameplay::starterWeaponItems,
+                                loadoutDiagnostics);
+                            for (const auto &diagnostic : loadoutDiagnostics)
+                                log.info(
+                                    "subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                    diagnostic);
+                            if (!loadout.empty())
+                                player->setWeaponLoadout(std::move(loadout));
+                        }
                         playCameraManager.reset();
                         return true;
                     };
@@ -9795,7 +9819,9 @@ int main() {
                            .reloadProgress = reloadProgress,
                            .magazine = combatEnabled ? frame.weapon.magazine : -1,
                            .reserve = combatEnabled ? frame.weapon.reserve : -1,
-                           .targetHealth = combatEnabled ? targetHealth : -1};
+                           .targetHealth = combatEnabled ? targetHealth : -1,
+                           .weaponName = combatEnabled ? frame.equippedWeaponName : std::string{},
+                           .crosshairSpread = combatEnabled ? frame.weapon.spread : 0.f};
                 if (frame.combat.startedReload) {
                     std::cout << "editor: reload started (mag=" << frame.weapon.magazine
                               << " reserve=" << frame.weapon.reserve << ")\n"

@@ -5,6 +5,7 @@
 #include "engine/scene/game-object-blueprint.hpp"
 #include "engine/scene/gameplay-assets.hpp"
 #include "gameplay/fps/combat.hpp"
+#include "gameplay/fps/player.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -110,6 +111,25 @@ void assetFormats() {
     require(fps::scene::parseProjectile(fps::scene::serializeProjectile(projectile)) == projectile,
             ".fpsprojectile must round-trip");
 
+    fps::scene::ItemAsset item;
+    item.name = "Rifle";
+    item.maxStack = 1;
+    item.weaponSlot = 2;
+    item.equipSeconds = .45f;
+    item.holsterSeconds = .2f;
+    item.worldObject = "props/rifle-pickup.fpsobj";
+    require(fps::scene::parseItem(fps::scene::serializeItem(item)) == item,
+            ".fpsitem must round-trip");
+    rejects([&] { (void)fps::scene::parseItem("fps-item 1\nmax-stack 0\n"); }, "max-stack");
+    rejects([&] { (void)fps::scene::parseItem("fps-item 1\nweapon-slot 10\n"); }, "weapon-slot");
+    item.worldObject = "../escape.fpsobj";
+    require(!fps::scene::validate(item).empty(),
+            ".fpsitem world objects must be project-relative .fpsobj references");
+    item.worldObject = "props/rifle-pickup.fpsobj";
+    require(fps::scene::validate(item).empty(), "valid .fpsitem must validate clean");
+    require(fps::scene::references(item).size() == 1,
+            ".fpsitem world objects must be reported as references");
+
     rejects([&] { (void)fps::scene::parseAmmo("fps-ammo 1\nmax-stack 0\n"); }, "max-stack");
     rejects([&] { (void)fps::scene::parseProjectile("fps-projectile 1\nspeed 0\n"); }, "speed");
     rejects([&] { (void)fps::scene::parseProjectile("fps-projectile 1\nname \"\"\n"); },
@@ -203,7 +223,8 @@ void reloadStateMachine() {
     fps::scene::WeaponComponent emptyWeapon = weapon;
     emptyWeapon.magazine = 1;
     fps::gameplay::Combat emptyCombat(emptyWeapon, std::vector<float>{100.0f});
-    emptyCombat.tick(world, {0, 0, 0}, {1, 0, 0}, true, false, 1.0f / 60.0f); // fires last round
+    emptyCombat.tick(world, {0, 0, 0}, {1, 0, 0}, true, false,
+                     1.0f / 60.0f); // fires last round
     require(emptyCombat.weapon().reloading && !emptyCombat.weapon().tacticalReload &&
                 close(emptyCombat.weapon().reloadRemaining, 2.0f),
             "an empty magazine must start an empty reload");
@@ -366,6 +387,93 @@ void radialFalloff() {
     require(close(radialDamage(100, 5, 10, 2), 25), "quadratic falloff at half radius");
 }
 
+void weaponLoadoutSwitching() {
+    fps::scene::WeaponComponent rifle;
+    rifle.magazine = 10;
+    rifle.reserve = 20;
+    fps::scene::WeaponComponent pistol;
+    pistol.magazine = 6;
+    pistol.reserve = 12;
+    fps::gameplay::WeaponLoadoutEntry rifleEntry{{"rifle", "Rifle", 1, 1, .2f, .1f}, rifle, 1};
+    fps::gameplay::WeaponLoadoutEntry pistolEntry{{"pistol", "Pistol", 1, 2, .3f, .2f}, pistol, 1};
+    fps::gameplay::Player player(fps::gameplay::PlayerConfig{}, rifle);
+    player.setWeaponLoadout({rifleEntry, pistolEntry});
+
+    // Each frame gets a fresh input snapshot: presses last exactly one advance.
+    const auto frame = [&](double seconds,
+                           fps::core::InputAction pressed = fps::core::InputAction::Count,
+                           bool fireHeld = false) {
+        fps::core::InputState input;
+        input.setFocused(true);
+        if (pressed != fps::core::InputAction::Count)
+            input.setAction(pressed, {true, true, false});
+        if (fireHeld)
+            input.setAction(fps::core::InputAction::Fire, {true, false, false});
+        return player.advance(input, seconds);
+    };
+
+    // The fixed stepper caps substeps per call, so long waits advance in 1/60 s frames.
+    const auto settle = [&](double seconds) {
+        auto result = frame(1.0 / 60);
+        for (int i = 1; i < static_cast<int>(std::ceil(seconds * 60 - 1e-6)); ++i)
+            result = frame(1.0 / 60);
+        return result;
+    };
+
+    auto state = settle(.25);
+    require(state.equippedWeapon == "rifle" && state.weaponReady,
+            "the starting weapon must be equipped after its equip time");
+    state = frame(1.0 / 60, fps::core::InputAction::Fire, true);
+    require(state.combat.shots == 1 && state.weapon.magazine == 9,
+            "firing the rifle must spend its magazine");
+
+    state = frame(1.0 / 60, fps::core::InputAction::WeaponSlot2);
+    require(!state.weaponReady, "a switch must not be ready while holstering");
+    state = frame(1.0 / 60, fps::core::InputAction::Count, true);
+    require(state.combat.shots == 0,
+            "holding fire during a holster must not fire the outgoing weapon");
+    state = settle(.6);
+    require(state.equippedWeapon == "pistol" && state.weaponReady && state.weapon.magazine == 6,
+            "the pistol must be raised with its own full magazine");
+    state = frame(1.0 / 60, fps::core::InputAction::Fire, true);
+    require(state.combat.shots == 1 && state.weapon.magazine == 5,
+            "the pistol must fire from its own magazine");
+
+    frame(1.0 / 60, fps::core::InputAction::WeaponPrevious);
+    state = settle(.6);
+    require(state.equippedWeapon == "rifle" && state.weapon.magazine == 9,
+            "switching back must restore the rifle's saved magazine");
+
+    state = frame(1.0 / 60, fps::core::InputAction::WeaponSlot9);
+    require(state.equippedWeapon == "rifle",
+            "an empty weapon bucket must leave the current weapon equipped");
+
+    state = frame(1.0 / 60, fps::core::InputAction::Reset);
+    state = settle(.25);
+    require(state.equippedWeapon == "rifle" && state.weapon.magazine == 10,
+            "Reset must reinstall the loadout with full magazines");
+
+    fps::gameplay::Player stock(fps::gameplay::PlayerConfig{}, rifle);
+    fps::core::InputState idle;
+    idle.setFocused(true);
+    require(stock.advance(idle, 1.0 / 60).equippedWeapon.empty(),
+            "a player without a loadout must report no equipped weapon");
+    bool rejected = false;
+    try {
+        stock.setWeaponLoadout({});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "an empty loadout must be rejected");
+    rejected = false;
+    try {
+        stock.setWeaponLoadout({rifleEntry, rifleEntry});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "duplicate loadout items must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -380,6 +488,7 @@ int main() {
         projectileFuse();
         damageSystem();
         radialFalloff();
+        weaponLoadoutSwitching();
         std::cout << "weapons and inventory core verified\n";
         return 0;
     } catch (const std::exception &error) {

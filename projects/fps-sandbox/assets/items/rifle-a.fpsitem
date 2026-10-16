@@ -1,0 +1,7 @@
+fps-item 1
+name "Rifle A"
+max-stack 1
+weapon-slot 1
+equip-seconds 0.35
+holster-seconds 0.25
+world-object gameobjects/rifle-a.fpsobj

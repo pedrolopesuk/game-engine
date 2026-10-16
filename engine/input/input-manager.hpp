@@ -42,6 +42,7 @@ class DeviceState {
     void apply(const KeyboardEvent &e);
     void apply(const MouseButtonEvent &e);
     void apply(const MouseMotionEvent &e);
+    void apply(const MouseWheelEvent &e);
     void apply(const GamepadButtonEvent &e);
     void apply(const GamepadAxisEvent &e);
     void apply(const GamepadDeviceEvent &e);
@@ -65,6 +66,9 @@ class DeviceState {
     void addMouseMotion(float dx, float dy);
     [[nodiscard]] float mouseDeltaX() const;
     [[nodiscard]] float mouseDeltaY() const;
+    [[nodiscard]] float mouseWheelDelta() const {
+        return wheelY_;
+    }
 
     struct GamepadState {
         std::string name;
@@ -101,6 +105,7 @@ class DeviceState {
     std::array<bool, maxMouseButtons> mouseButtonWasReleased{};
     float mouseDeltaX_ = 0;
     float mouseDeltaY_ = 0;
+    float wheelY_ = 0;
 
     std::unordered_map<int, GamepadState> gamepads_;
 

@@ -3,6 +3,7 @@
 #include "engine/core/camera.hpp"
 #include "engine/core/input.hpp"
 #include "engine/gameplay/destruction.hpp"
+#include "engine/gameplay/inventory.hpp"
 #include "engine/physics/world.hpp"
 #include "engine/scene/scene.hpp"
 #include "gameplay/fps/combat.hpp"
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace fps::gameplay {
@@ -63,6 +65,22 @@ struct PlayerFrame {
         std::vector<vfx::EffectSpawn> effects;
         std::vector<ExplosionEvent> explosions;
     } destruction;
+    // ADR 0064 weapon loadout: the weapon in hand and whether it can fire this tick (false while
+    // a holster or equip transition runs). Empty equippedWeapon when no loadout is installed.
+    std::string equippedWeapon;
+    bool weaponReady = true;
+    // Display name of the weapon being fired (WeaponComponent name) and its live spread in radians
+    // (ADR 0064 HUD bindings). Empty name when no weapon is equipped.
+    std::string equippedWeaponName;
+};
+
+// One weapon the player carries (ADR 0064). `item` is the inventory definition (weaponSlot must be
+// 1..9); `weapon` is the resolved WeaponComponent fired while it is equipped; `count` is how many
+// are carried at spawn.
+struct WeaponLoadoutEntry {
+    gameplay::ItemDefinition item;
+    scene::WeaponComponent weapon;
+    std::uint32_t count = 1;
 };
 
 // Presentation look consumes each mouse count once. Simulation buffers jump/reset press
@@ -88,6 +106,10 @@ class Player {
     physics::World &physicsWorld() noexcept;
     const physics::World &physicsWorld() const noexcept;
     // Damages destructibles around `center` (explosions; ADR 0047). Returns how many were hit.
+    // Installs the carried weapons and selects the lowest bucket. Replaces any previous loadout and
+    // is reinstalled on Reset. Throws std::invalid_argument for empty, duplicate or invalid
+    // entries.
+    void setWeaponLoadout(std::vector<WeaponLoadoutEntry> entries);
     int applyRadialDamage(core::Vec3 center, float radius, float damage,
                           scene::DamageType type = scene::DamageType::Explosive, float falloff = 1);
 

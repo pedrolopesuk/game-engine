@@ -65,12 +65,20 @@ inline bool hasModifier(unsigned flags, Modifier bit) {
 
 // Identifies one physical control that can trigger an action. Exactly one "kind" is active.
 struct BindingTarget {
-    enum class Kind { KeyboardKey, MouseButton, MouseMotion, GamepadButton, GamepadAxis };
+    enum class Kind {
+        KeyboardKey,
+        MouseButton,
+        MouseMotion,
+        MouseWheel,
+        GamepadButton,
+        GamepadAxis
+    };
     Kind kind = Kind::KeyboardKey;
 
     int keyCode = 0;                                    // KeyboardKey: SDL scancode
     int mouseButton = 0;                                // MouseButton: SDL 1=left 2=middle 3=right
     bool motionX = false;                               // MouseMotion: true=X axis, false=Y axis
+    int wheelDirection = 1;                             // MouseWheel: +1 = up / away, -1 = down
     GamepadButton gamepadButton = GamepadButton::South; // GamepadButton
     GamepadAxis gamepadAxis = GamepadAxis::LeftX;       // GamepadAxis
     // Directional filtering for gamepad axes: 0=both (analog), 1=negative-only, 2=positive-only.
@@ -108,6 +116,12 @@ struct MouseButtonEvent {
     bool down;
 };
 
+// Vertical wheel notches for this frame (positive = away from the user). ADR 0064 weapon switching.
+struct MouseWheelEvent {
+    float x = 0;
+    float y = 0;
+};
+
 struct MouseMotionEvent {
     float deltaX = 0;
     float deltaY = 0;
@@ -137,7 +151,7 @@ struct FocusEvent {
 };
 
 using InputEvent =
-    std::variant<KeyboardEvent, MouseButtonEvent, MouseMotionEvent, GamepadButtonEvent,
-                 GamepadAxisEvent, GamepadDeviceEvent, FocusEvent>;
+    std::variant<KeyboardEvent, MouseButtonEvent, MouseMotionEvent, MouseWheelEvent,
+                 GamepadButtonEvent, GamepadAxisEvent, GamepadDeviceEvent, FocusEvent>;
 
 } // namespace fps::input

@@ -82,6 +82,8 @@ std::optional<ResourceKind> kindFor(const std::filesystem::path &path) {
         return ResourceKind::Ammo;
     if (extension == ".fpsprojectile")
         return ResourceKind::Projectile;
+    if (extension == ".fpsitem")
+        return ResourceKind::Item;
     if (extension == ".fpsui")
         return ResourceKind::Widget;
     if (extension == ".fpsgamemode")
@@ -266,6 +268,8 @@ std::vector<ValidationIssue> AssetRegistry::validate(NamingRule namingRule) cons
                     referenced = scene::references(scene::parseAmmo(contents));
                 else if (asset.kind == ResourceKind::Projectile)
                     referenced = scene::references(scene::parseProjectile(contents));
+                else if (asset.kind == ResourceKind::Item)
+                    referenced = scene::references(scene::parseItem(contents));
                 else if (asset.kind == ResourceKind::Widget)
                     referenced = ui::references(ui::parseUi(contents));
                 else if (asset.kind == ResourceKind::GameMode)
@@ -376,7 +380,7 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 extension != ".fpsphysmat" && extension != ".fpsfx" && extension != ".fpscue" &&
                 extension != ".fpsdestruct" && extension != ".fpssettings" &&
                 extension != ".fpschar" && extension != ".fpsweapon" && extension != ".fpsammo" &&
-                extension != ".fpsprojectile" && extension != ".fpsui" &&
+                extension != ".fpsprojectile" && extension != ".fpsitem" && extension != ".fpsui" &&
                 extension != ".fpsgamemode" && extension != ".fpsmove" && extension != ".fpsbb" &&
                 extension != ".fpsbt")
                 continue;
@@ -437,6 +441,8 @@ void AssetRegistry::renameMove(const std::filesystem::path &from, const std::fil
                 (void)scene::parseAmmo(readText(edit.staged));
             else if (extension == ".fpsprojectile")
                 (void)scene::parseProjectile(readText(edit.staged));
+            else if (extension == ".fpsitem")
+                (void)scene::parseItem(readText(edit.staged));
             else if (extension == ".fpsui")
                 (void)ui::parseUi(readText(edit.staged));
             else if (extension == ".fpsgamemode")

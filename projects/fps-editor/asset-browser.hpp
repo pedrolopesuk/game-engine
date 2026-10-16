@@ -403,6 +403,8 @@ class AssetBrowser {
             return resources::ResourceKind::Ammo;
         if (type == "Projectile")
             return resources::ResourceKind::Projectile;
+        if (type == "Item")
+            return resources::ResourceKind::Item;
         if (type == "Widget Blueprint")
             return resources::ResourceKind::Widget;
         if (type == "Blackboard")
@@ -468,6 +470,12 @@ class AssetBrowser {
                         const auto projectile = scene::parseProjectile(text);
                         summary = projectile.name + "; " + std::to_string(projectile.speed) +
                                   " m/s, " + std::to_string(projectile.bounces) + " bounces";
+                    } else if (*kind == resources::ResourceKind::Item) {
+                        const auto item = scene::parseItem(text);
+                        summary = item.name + "; stack " + std::to_string(item.maxStack) +
+                                  (item.weaponSlot > 0
+                                       ? ", weapon slot " + std::to_string(item.weaponSlot)
+                                       : std::string("; not a weapon"));
                     } else if (*kind == resources::ResourceKind::Widget) {
                         const auto widget = fps::ui::parseUi(text);
                         summary = std::to_string(fps::ui::countWidgets(widget.root)) + " widgets" +
@@ -1003,6 +1011,8 @@ class AssetBrowser {
             return "Ammo";
         if (extension == ".fpsprojectile")
             return "Projectile";
+        if (extension == ".fpsitem")
+            return "Item";
         if (extension == ".fpsui")
             return "Widget Blueprint";
         if (extension == ".fpsbb")

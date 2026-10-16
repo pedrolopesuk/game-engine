@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,13 @@ class Combat {
     const WeaponState &weapon() const;
     const std::vector<TargetState> &targets() const;
     void reset();
+    // Swaps the active weapon (ADR 0064 loadouts). `saved` restores the magazine, reserve and
+    // spread of a weapon held earlier; without it the new weapon starts full. Targets are kept.
+    void setWeapon(const scene::WeaponComponent &weaponConfig,
+                   const std::optional<WeaponState> &saved = std::nullopt);
+    const scene::WeaponComponent &weaponConfig() const {
+        return config;
+    }
 
     // Projectile delivery hook (ADR 0064). When `fireMode` is Projectile, each round is handed
     // to this callback (origin, world direction with spread and recoil applied) instead of being

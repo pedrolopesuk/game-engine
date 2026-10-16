@@ -218,8 +218,24 @@ Combat::Combat() : targetList({{1, 100, 100, true}}) {
     reset();
 }
 
+namespace {
+
+WeaponState freshWeaponState(const scene::WeaponComponent &weapon) {
+    return {weapon.magazine, weapon.reserve, false, 0, 0, weapon.spreadBase, 0, 0, false};
+}
+
+} // namespace
+
+void Combat::setWeapon(const scene::WeaponComponent &weaponConfig,
+                       const std::optional<WeaponState> &saved) {
+    config = weaponConfig;
+    state = saved ? *saved : freshWeaponState(config);
+    triggerHeld = false;
+    pendingBurst = 0;
+}
+
 void Combat::reset() {
-    state = {config.magazine, config.reserve, false, 0, 0, config.spreadBase, 0, 0, false};
+    state = freshWeaponState(config);
     triggerHeld = false;
     pendingBurst = 0;
     randomState = 0x9E37'79B9u;

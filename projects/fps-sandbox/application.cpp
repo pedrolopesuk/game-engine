@@ -26,6 +26,7 @@
 #include "gameplay/fps/character-presentation.hpp"
 #include "gameplay/fps/player.hpp"
 #include "gameplay/fps/weapon-feedback.hpp"
+#include "gameplay/fps/weapon-loadout.hpp"
 #include "gameplay/graph-runtime.hpp"
 
 #include <algorithm>
@@ -254,6 +255,29 @@ void runApplication(const ApplicationOptions &options) {
                     return "pause";
                 case core::InputAction::ReturnToMenu:
                     return "return-to-menu";
+                case core::InputAction::WeaponNext:
+                    return "weapon-next";
+                case core::InputAction::WeaponPrevious:
+                    return "weapon-previous";
+                case core::InputAction::WeaponSlot1:
+                    return "weapon-slot-1";
+                case core::InputAction::WeaponSlot2:
+                    return "weapon-slot-2";
+                case core::InputAction::WeaponSlot3:
+                    return "weapon-slot-3";
+                case core::InputAction::WeaponSlot4:
+                    return "weapon-slot-4";
+                case core::InputAction::WeaponSlot5:
+                    return "weapon-slot-5";
+                case core::InputAction::WeaponSlot6:
+                    return "weapon-slot-6";
+                case core::InputAction::WeaponSlot7:
+                    return "weapon-slot-7";
+                case core::InputAction::WeaponSlot8:
+                    return "weapon-slot-8";
+                case core::InputAction::WeaponSlot9:
+                    return "weapon-slot-9";
+
                 default:
                     return "";
                 }
@@ -750,6 +774,17 @@ void runApplication(const ApplicationOptions &options) {
                     player = std::make_unique<gameplay::Player>(
                         runtimeEntities, playerTuning, starterWeapon, authoredScene.world().physics,
                         gameplayContent);
+                    {
+                        std::vector<std::string> loadoutDiagnostics;
+                        auto loadout = gameplay::loadWeaponLoadout(renderer->resourceManager(),
+                                                                   gameplay::starterWeaponItems,
+                                                                   loadoutDiagnostics);
+                        for (const auto &diagnostic : loadoutDiagnostics)
+                            log.info("subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                     diagnostic);
+                        if (!loadout.empty())
+                            player->setWeaponLoadout(std::move(loadout));
+                    }
                     std::vector<std::string> characterDiagnostics;
                     if (!activeGameMode ||
                         activePawnCamera.mode == scene::CameraMode::FirstPerson) {
@@ -901,6 +936,18 @@ void runApplication(const ApplicationOptions &options) {
                         player = std::make_unique<gameplay::Player>(
                             runtimeEntities, playerTuning, starterWeapon,
                             authoredScene.world().physics, gameplayContent);
+                        {
+                            std::vector<std::string> loadoutDiagnostics;
+                            auto loadout = gameplay::loadWeaponLoadout(renderer->resourceManager(),
+                                                                       gameplay::starterWeaponItems,
+                                                                       loadoutDiagnostics);
+                            for (const auto &diagnostic : loadoutDiagnostics)
+                                log.info(
+                                    "subsystem=gameplay event=weapon-item-unavailable detail=" +
+                                    diagnostic);
+                            if (!loadout.empty())
+                                player->setWeaponLoadout(std::move(loadout));
+                        }
                         renderer->setScenario(runtimeEntities);
                         cameraManager.reset();
                         return true;
@@ -1165,7 +1212,10 @@ void runApplication(const ApplicationOptions &options) {
                     .magazine = started && player ? playerFrame.weapon.magazine : -1,
                     .reserve = started && player ? playerFrame.weapon.reserve : -1,
                     .targetHealth = started && player ? targetHealth : -1,
-                    .playerHealth = started && player ? playerFrame.health : -1};
+                    .playerHealth = started && player ? playerFrame.health : -1,
+                    .weaponName =
+                        started && player ? playerFrame.equippedWeaponName : std::string{},
+                    .crosshairSpread = started && player ? playerFrame.weapon.spread : 0.f};
                 if (gameUi) {
                     gameUi->setHud(hudState, started && player);
                     ui::GameUiInput uiInput;

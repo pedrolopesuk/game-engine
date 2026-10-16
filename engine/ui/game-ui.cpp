@@ -231,6 +231,8 @@ void GameUi::setHud(const renderer::HudState &state, bool gameplayRunning) {
     ui->setGlobal("Weapon.Reserve", static_cast<std::int64_t>(std::max(state.reserve, 0)));
     ui->setGlobal("Weapon.Visible", gameplayRunning && state.magazine >= 0);
     ui->setGlobal("Weapon.OutOfAmmo", state.outOfAmmo);
+    ui->setGlobal("Weapon.Name", state.weaponName);
+    ui->setGlobal("Crosshair.Spread", static_cast<double>(std::max(state.crosshairSpread, 0.0f)));
     ui->setGlobal("Weapon.Reloading", state.reloadProgress >= 0);
     ui->setGlobal("Weapon.ReloadProgress",
                   static_cast<double>(std::max(state.reloadProgress, 0.0f)));

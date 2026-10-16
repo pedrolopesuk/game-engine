@@ -336,7 +336,8 @@ target_link_libraries(fps_audio_cues PUBLIC fps_audio fps_gameplay fps_resources
 set_target_properties(fps_audio_cues PROPERTIES CXX_EXTENSIONS OFF)
 fps_target_warnings(fps_audio_cues)
 
-add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp)
+add_library(fps_player STATIC gameplay/fps/player.cpp gameplay/fps/combat.cpp gameplay/fps/bot.cpp
+    gameplay/fps/weapon-loadout.cpp)
 target_link_libraries(fps_player PUBLIC fps_core fps_physics fps_gameplay fps_game_objects
     fps_navigation PRIVATE fps_frame_graph)
 set_target_properties(fps_player PROPERTIES CXX_EXTENSIONS OFF)

@@ -177,6 +177,8 @@ const char *resourceKindName(ResourceKind kind) noexcept {
         return "Ammo";
     case ResourceKind::Projectile:
         return "Projectile";
+    case ResourceKind::Item:
+        return "Item";
     case ResourceKind::Widget:
         return "Widget Blueprint";
     case ResourceKind::GameMode:
@@ -332,6 +334,7 @@ struct ResourceManager::Impl {
                             : kind == ResourceKind::Weapon            ? "weapon://"
                             : kind == ResourceKind::Ammo              ? "ammo://"
                             : kind == ResourceKind::Projectile        ? "projectile://"
+                            : kind == ResourceKind::Item              ? "item://"
                             : kind == ResourceKind::Widget            ? "ui://"
                             : kind == ResourceKind::GameMode          ? "gamemode://"
                             : kind == ResourceKind::MovementTuning    ? "movement://"
@@ -359,6 +362,7 @@ struct ResourceManager::Impl {
             {"weapon://", ResourceKind::Weapon},
             {"ammo://", ResourceKind::Ammo},
             {"projectile://", ResourceKind::Projectile},
+            {"item://", ResourceKind::Item},
             {"ui://", ResourceKind::Widget},
             {"gamemode://", ResourceKind::GameMode},
             {"movement://", ResourceKind::MovementTuning}};
@@ -607,6 +611,7 @@ struct ResourceManager::Impl {
             : kind == ResourceKind::Weapon            ? extension == ".fpsweapon"
             : kind == ResourceKind::Ammo              ? extension == ".fpsammo"
             : kind == ResourceKind::Projectile        ? extension == ".fpsprojectile"
+            : kind == ResourceKind::Item              ? extension == ".fpsitem"
             : kind == ResourceKind::Widget            ? extension == ".fpsui"
             : kind == ResourceKind::GameMode          ? extension == ".fpsgamemode"
             : kind == ResourceKind::MovementTuning    ? extension == ".fpsmove"

@@ -217,6 +217,16 @@ std::vector<std::string> validate(const AmmoAsset &asset) {
     return errors;
 }
 
+std::vector<std::string> validate(const ItemAsset &asset) {
+    auto copy = asset;
+    auto errors = schema::validate(copy);
+    if (asset.name.empty())
+        errors.insert(errors.begin(), "name: must not be empty");
+    if (!asset.worldObject.empty() && !validAssetReference(asset.worldObject, ".fpsobj"))
+        errors.push_back("world-object: must be a project-relative .fpsobj");
+    return errors;
+}
+
 std::vector<std::string> validate(const ProjectileAsset &asset) {
     auto copy = asset;
     auto errors = schema::validate(copy);
@@ -422,6 +432,14 @@ std::string serializeAmmo(const AmmoAsset &asset) {
     return serializeFlat(asset, "fps-ammo", ammoFormatVersion);
 }
 
+ItemAsset parseItem(std::string_view text) {
+    return parseFlat<ItemAsset>(text, "fps-item", itemFormatVersion);
+}
+
+std::string serializeItem(const ItemAsset &asset) {
+    return serializeFlat(asset, "fps-item", itemFormatVersion);
+}
+
 ProjectileAsset parseProjectile(std::string_view text) {
     return parseFlat<ProjectileAsset>(text, "fps-projectile", projectileFormatVersion);
 }
@@ -509,6 +527,9 @@ std::vector<std::pair<std::string, std::string>> references(const WeaponPresenta
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset) {
+    return collect(asset);
+}
+std::vector<std::pair<std::string, std::string>> references(const ItemAsset &asset) {
     return collect(asset);
 }
 std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset) {

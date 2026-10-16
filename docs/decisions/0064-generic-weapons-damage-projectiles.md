@@ -72,7 +72,20 @@ combat consumers for now.
 `engine/gameplay/inventory.*` is a pure, genre-neutral model: registered item definitions, stacked
 fixed-capacity slots, add/remove/drop with weapon-in-hand reconciliation, and a holster/equip state
 machine with per-item timings (retarget and cancel supported). It has no input, asset or FPS
-dependency. Not yet done: `.fpsitem` assets, pickup actors, input bindings and animation hooks.
+dependency.
+
+## Weapon switching and loadouts
+
+`.fpsitem` (`fps-item 1`) is the data-driven item definition. `gameplay::Player::setWeaponLoadout`
+installs carried weapons: each entry is an inventory item plus its resolved `WeaponComponent`.
+Switching uses `Inventory` cycling and bucket selection, driven by the new `weapon-next`,
+`weapon-previous` and `weapon-slot-1..9` actions. Holstered weapons keep their magazine and reserve,
+and fire and reload are gated while a holster or equip runs. The loadout is reinstalled on Reset.
+Input gained a `mouse-wheel-up`/`mouse-wheel-down` binding kind and digit keys. The starter loadout is
+listed in `gameplay::starterWeaponItems` and shared by sandbox and editor Play. That list is a
+stopgap: a project-settings field should replace it. Not yet done: pickup actors, equip/holster
+animation hooks, per-weapon feedback audio (WeaponFeedback still uses the starter weapon),
+grenades/throwables, and graph damage types and health events.
 
 ## Verification
 

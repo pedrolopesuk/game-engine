@@ -8,10 +8,12 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace fps::gameplay {
 namespace {
@@ -161,14 +163,27 @@ std::vector<TargetState> targetsFromScene(std::span<const scene::Entity> entitie
     return targets;
 }
 
+namespace {
+
+// Inventory slot capacity for a weapon loadout (ADR 0064). Stacks occupy one slot each.
+constexpr std::uint32_t kLoadoutSlots = 12;
+
+constexpr std::array<core::InputAction, 9> kWeaponSlotActions{
+    core::InputAction::WeaponSlot1, core::InputAction::WeaponSlot2, core::InputAction::WeaponSlot3,
+    core::InputAction::WeaponSlot4, core::InputAction::WeaponSlot5, core::InputAction::WeaponSlot6,
+    core::InputAction::WeaponSlot7, core::InputAction::WeaponSlot8, core::InputAction::WeaponSlot9};
+
+} // namespace
+
 struct Player::Impl {
     PlayerConfig config;
     CharacterMovement movement;
     physics::World world;
     Combat combat;
     gameplay::Destruction destruction{std::span<const scene::Entity>{}, nullptr};
-    float weaponDamage = 0;
-    scene::DamageType damageType = scene::DamageType::Bullet;
+    gameplay::Inventory inventory{kLoadoutSlots};
+    std::vector<WeaponLoadoutEntry> loadoutEntries; // empty = single-weapon legacy behavior
+    std::unordered_map<std::string, WeaponState> savedWeapons; // holstered magazine/reserve
     core::FixedStepper stepper;
     core::Camera camera;
     core::Vec3 previous;
@@ -190,8 +205,7 @@ struct Player::Impl {
          const scene::WeaponComponent &weapon, const scene::WorldPhysics &worldPhysics,
          const std::shared_ptr<const GameplayContent> &content)
         : config(config), movement(movementTuning(config)),
-          world(entities, characterSettings(config, worldPhysics)), destruction(entities, content),
-          weaponDamage(weapon.damage), damageType(weapon.damageType) {
+          world(entities, characterSettings(config, worldPhysics)), destruction(entities, content) {
         destruction.attach(world);
         auto targets = targetsFromScene(entities);
         if (targets.empty()) {
@@ -209,6 +223,66 @@ struct Player::Impl {
         }
         previous = world.state().feet;
         camera.position = {previous.x, previous.y + 1.6f, previous.z};
+    }
+
+    void installLoadout(const std::vector<WeaponLoadoutEntry> &entries) {
+        if (entries.empty())
+            throw std::invalid_argument("weapon loadout requires at least one weapon");
+        gameplay::Inventory fresh{kLoadoutSlots};
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto &entry = entries[i];
+            if (entry.item.weaponSlot == 0 || entry.item.weaponSlot > 9)
+                throw std::invalid_argument("loadout item '" + entry.item.id +
+                                            "' must occupy weapon slot 1..9");
+            for (std::size_t j = 0; j < i; ++j)
+                if (entries[j].item.id == entry.item.id)
+                    throw std::invalid_argument("duplicate loadout item '" + entry.item.id + "'");
+            if (!fresh.registerItem(entry.item))
+                throw std::invalid_argument("invalid loadout item '" + entry.item.id + "'");
+            if (fresh.add(entry.item.id, entry.count) != 0)
+                throw std::invalid_argument("loadout does not fit in the inventory");
+        }
+        // The inventory cycles by (bucket, registration order); the starting weapon mirrors that.
+        const auto first =
+            std::min_element(entries.begin(), entries.end(),
+                             [](const WeaponLoadoutEntry &a, const WeaponLoadoutEntry &b) {
+                                 return a.item.weaponSlot < b.item.weaponSlot;
+                             });
+        inventory = std::move(fresh);
+        loadoutEntries = entries;
+        savedWeapons.clear();
+        combat.setWeapon(first->weapon);
+        inventory.cycleWeapon(1);
+    }
+
+    void handleWeaponSwitchInput(const core::InputState &input) {
+        if (input.action(core::InputAction::WeaponNext).pressed)
+            inventory.cycleWeapon(1);
+        if (input.action(core::InputAction::WeaponPrevious).pressed)
+            inventory.cycleWeapon(-1);
+        for (std::size_t bucket = 0; bucket < kWeaponSlotActions.size(); ++bucket) {
+            if (input.action(kWeaponSlotActions[bucket]).pressed) {
+                inventory.selectWeaponSlot(static_cast<std::uint32_t>(bucket + 1));
+                break;
+            }
+        }
+    }
+
+    // A holstered weapon keeps its magazine and reserve; a raised weapon resumes from saved state.
+    void applyWeaponSwitchEvent(const gameplay::WeaponSwitchEvent &event) {
+        if (event.kind == gameplay::WeaponSwitchEvent::Kind::Holstered) {
+            savedWeapons[event.itemId] = combat.weapon();
+            return;
+        }
+        const auto entry = std::find_if(
+            loadoutEntries.begin(), loadoutEntries.end(),
+            [&](const WeaponLoadoutEntry &candidate) { return candidate.item.id == event.itemId; });
+        if (entry == loadoutEntries.end())
+            return;
+        const auto saved = savedWeapons.find(event.itemId);
+        combat.setWeapon(entry->weapon, saved == savedWeapons.end()
+                                            ? std::nullopt
+                                            : std::optional<WeaponState>(saved->second));
     }
 
     PlayerFrame advance(const core::InputState &input, double seconds) {
@@ -234,6 +308,8 @@ struct Player::Impl {
             reload =
                 reload || (config.enableCombat && input.action(core::InputAction::Reload).pressed);
         }
+        if (!loadoutEntries.empty() && config.enableCombat && input.focused())
+            handleWeaponSwitchInput(input);
         const bool fireHeld = config.enableCombat && input.action(core::InputAction::Fire).held;
         const float x = static_cast<float>(input.moveX());
         const float forward = static_cast<float>(input.moveY());
@@ -244,6 +320,8 @@ struct Player::Impl {
                 world.reset();
                 movement.reset();
                 combat.reset();
+                if (!loadoutEntries.empty())
+                    installLoadout(loadoutEntries);
                 health = 100;
                 alive = true;
                 previous = world.state().feet;
@@ -285,7 +363,13 @@ struct Player::Impl {
                     ++ticks;
                     continue;
                 }
-                const auto events = combat.tick(world, eye, aim, fireHeld, reload,
+                if (!loadoutEntries.empty()) {
+                    for (const auto &event :
+                         inventory.update(static_cast<float>(core::simulationStepSeconds)))
+                        applyWeaponSwitchEvent(event);
+                }
+                const bool armed = loadoutEntries.empty() || inventory.weaponReady();
+                const auto events = combat.tick(world, eye, aim, fireHeld && armed, reload,
                                                 static_cast<float>(core::simulationStepSeconds));
                 // Bullets push what they hit (ADR 0046): dynamic bodies only, mass-scaled.
                 applyShotImpulses(world, events);
@@ -293,8 +377,9 @@ struct Player::Impl {
                 if (!destruction.empty()) {
                     for (const auto &shot : events.shotEnds)
                         if (shot.hit && shot.entity != 0)
-                            destruction.applyDamage(shot.entity, weaponDamage * shot.damageScale,
-                                                    damageType, shot.end, shot.direction);
+                            destruction.applyDamage(
+                                shot.entity, combat.weaponConfig().damage * shot.damageScale,
+                                combat.weaponConfig().damageType, shot.end, shot.direction);
                     destruction.step(world, static_cast<float>(core::simulationStepSeconds));
                 }
                 combatEvents.dryFire = combatEvents.dryFire || events.dryFire;
@@ -340,7 +425,10 @@ struct Player::Impl {
                 health,
                 alive,
                 world.dynamicBodyTransforms(),
-                std::move(destroyed)};
+                std::move(destroyed),
+                inventory.equippedItem().value_or(std::string{}),
+                inventory.weaponReady() || loadoutEntries.empty(),
+                combat.weaponConfig().displayName};
     }
 };
 
@@ -359,6 +447,10 @@ Player::Player(std::span<const scene::Entity> entities, const PlayerConfig &conf
     impl = std::make_unique<Impl>(prepared, config, weapon, worldPhysics, content);
 }
 Player::~Player() = default;
+
+void Player::setWeaponLoadout(std::vector<WeaponLoadoutEntry> entries) {
+    impl->installLoadout(entries);
+}
 PlayerFrame Player::advance(const core::InputState &input, double clampedSeconds) {
     return impl->advance(input, clampedSeconds);
 }

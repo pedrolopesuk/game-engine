@@ -907,6 +907,38 @@ struct AmmoAsset {
     bool operator==(const AmmoAsset &) const = default;
 };
 
+// Inventory item definition (ADR 0064). Mirrors engine/gameplay/inventory.hpp ItemDefinition and
+// adds an optional world representation (.fpsobj) used when the item is dropped or picked up.
+inline constexpr std::uint32_t itemFormatVersion = 1;
+
+struct ItemAsset {
+    std::string name = "Item";
+    int maxStack = 1;            // items per inventory slot (1..1000)
+    int weaponSlot = 0;          // weapon bucket 1..9; 0 = not a weapon
+    float equipSeconds = .35f;   // raise time once selected (0..10)
+    float holsterSeconds = .25f; // lower time before a switch (0..10)
+    std::string worldObject;     // .fpsobj spawned for drops and pickups; empty = none
+
+    template <typename V> void visit(V &v) {
+        v.field("name", name, {.label = "Name"});
+        v.field("max-stack", maxStack,
+                {.label = "Max Stack", .minimum = 1, .maximum = 1000, .category = "Item"});
+        v.field("weapon-slot", weaponSlot,
+                {.label = "Weapon Slot",
+                 .tooltip = "Weapon bucket for number keys and cycling; 0 = not a weapon.",
+                 .minimum = 0,
+                 .maximum = 9,
+                 .category = "Item"});
+        v.field("equip-seconds", equipSeconds,
+                {.label = "Equip Time (s)", .minimum = 0, .maximum = 10, .category = "Timing"});
+        v.field("holster-seconds", holsterSeconds,
+                {.label = "Holster Time (s)", .minimum = 0, .maximum = 10, .category = "Timing"});
+        v.field("world-object", worldObject,
+                {.label = "World Object", .extension = ".fpsobj", .category = "Item"});
+    }
+    bool operator==(const ItemAsset &) const = default;
+};
+
 struct ProjectileAsset {
     std::string name = "Rifle Round";
     float speed = 420;          // initial speed (m/s, 1..10000)
@@ -1229,6 +1261,8 @@ std::string serializeCharacter(const CharacterAsset &asset);
 WeaponPresentationAsset parseWeaponPresentation(std::string_view text);
 std::string serializeWeaponPresentation(const WeaponPresentationAsset &asset);
 AmmoAsset parseAmmo(std::string_view text);
+ItemAsset parseItem(std::string_view text);
+std::string serializeItem(const ItemAsset &asset);
 std::string serializeAmmo(const AmmoAsset &asset);
 ProjectileAsset parseProjectile(std::string_view text);
 std::string serializeProjectile(const ProjectileAsset &asset);
@@ -1246,6 +1280,7 @@ std::vector<std::string> validate(const DestructionPresetAsset &asset);
 std::vector<std::string> validate(const CharacterAsset &asset);
 std::vector<std::string> validate(const WeaponPresentationAsset &asset);
 std::vector<std::string> validate(const AmmoAsset &asset);
+std::vector<std::string> validate(const ItemAsset &asset);
 std::vector<std::string> validate(const ProjectileAsset &asset);
 std::vector<std::string> validate(const ProjectSettingsAsset &asset);
 std::vector<std::string> validate(const MovementTuningAsset &asset);
@@ -1259,6 +1294,7 @@ std::vector<std::pair<std::string, std::string>> references(const SoundCueAsset 
 std::vector<std::pair<std::string, std::string>> references(const CharacterAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const WeaponPresentationAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const AmmoAsset &asset);
+std::vector<std::pair<std::string, std::string>> references(const ItemAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const ProjectileAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const ProjectSettingsAsset &asset);
 std::vector<std::pair<std::string, std::string>> references(const GameModeAsset &asset);
