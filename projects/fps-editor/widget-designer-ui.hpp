@@ -605,10 +605,31 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
 
     const ImVec2 base = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##designer-canvas", region,
-                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                               ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
-    const ImVec2 origin{base.x + std::max(16.f, (region.x - width * zoom) * .5f),
-                        base.y + std::max(16.f, (region.y - height * zoom) * .5f)};
+    // Canvas origin for a zoom: centred in the pane, then moved by the view pan.
+    const auto centredOrigin = [&](float z) {
+        return ImVec2{base.x + std::max(16.f, (region.x - width * z) * .5f) + document.panX,
+                      base.y + std::max(16.f, (region.y - height * z) * .5f) + document.panY};
+    };
+    const ImVec2 origin = centredOrigin(zoom);
+    ImGuiIO &viewIo = ImGui::GetIO();
+    if (hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+        document.panX += viewIo.MouseDelta.x;
+        document.panY += viewIo.MouseDelta.y;
+    }
+    if (hovered && viewIo.MouseWheel != 0) {
+        // Zoom about the cursor: the canvas point under it stays under it.
+        const float newZoom = std::clamp(zoom * std::pow(1.1f, viewIo.MouseWheel), .05f, 4.f);
+        const float ratio = newZoom / zoom;
+        const ImVec2 target{viewIo.MousePos.x - (viewIo.MousePos.x - origin.x) * ratio,
+                            viewIo.MousePos.y - (viewIo.MousePos.y - origin.y) * ratio};
+        const ImVec2 centre = centredOrigin(newZoom);
+        document.panX += target.x - centre.x;
+        document.panY += target.y - centre.y;
+        document.zoom = newZoom;
+    }
     auto *draw = ImGui::GetWindowDrawList();
     draw->PushClipRect(base, {base.x + region.x, base.y + region.y}, true);
     draw->AddRectFilled(base, {base.x + region.x, base.y + region.y}, IM_COL32(26, 26, 28, 255));
@@ -779,6 +800,19 @@ inline void drawCanvas(WidgetDesigner &designer, DesignerServices &services, ImV
             designerEdit(designer, services, [&] { document.deleteSelection(); });
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D))
             designerEdit(designer, services, [&] { document.duplicateSelection(); });
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C)) {
+            const auto text = copyWidgetsText(document.asset, document.selection);
+            if (!text.empty())
+                ImGui::SetClipboardText(text.c_str());
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V)) {
+            const std::string text = ImGui::GetClipboardText() ? ImGui::GetClipboardText() : "";
+            designerEdit(designer, services, [&] { document.pasteClipboard(text); });
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_0)) {
+            document.zoom = 0;
+            document.panX = document.panY = 0;
+        }
         const float step = io.KeyShift ? 10.f : 1.f;
         float dx = 0, dy = 0;
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))

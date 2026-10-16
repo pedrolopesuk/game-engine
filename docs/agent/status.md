@@ -1,3 +1,10 @@
+## UI Designer v2, part 13: designer copy/paste, pan and zoom (item 7, partial; ADR 0063)
+
+- Ctrl+C / Ctrl+V copy and paste widgets through the system clipboard as a `.fpsui` fragment; pasted names are unique across the subtree, canvas pastes are nudged, pastes into a full parent are refused. Undo uses the existing edit path. Wheel zoom about the cursor, middle-drag pan, Ctrl+0 resets the view. Debug 57/57, Release --gpu-tests 59/59, format pass.
+- Already present before this part: zoom field, grid snapping, coalesced drag undo, resolution presets, Ctrl+D duplicate, snapshot undo.
+- Not done: hot reload during Play, alignment guides, game-resolution preview from project settings.
+- Then, per owner decision: script::Array (graph version bump, Length/Get/Set/Add/Remove/Clear/ForEach), then ListView/TileView. Not started.
+
 ## UI Designer v2, part 12: User Widgets (ADR 0063)
 
 - Nested `.fpsui` placement (UserWidget expands to an Overlay), exposed properties as instance overrides, cycle and missing-asset diagnostics, `.fpsui` v5. Debug 57/57, Release 57/57, format pass. Not started: List/Tile views (6), designer UX (7). Pending: designer check of exposed values and self-placement.

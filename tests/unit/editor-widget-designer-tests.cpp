@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -313,6 +314,86 @@ void persistenceAndUndoTests() {
 
 } // namespace
 
+void copyPasteTests() {
+    WidgetDocument document;
+    document.id = "ui/test.fpsui";
+    document.relative = "ui/test.fpsui";
+    document.selection = {"Root"};
+    require(document.addPaletteWidget(ui::WidgetType::Text, "Root", SIZE_MAX, Vec2{10, 20}),
+            "a text widget to copy");
+    const auto source = *document.primary();
+
+    // Copy: the clipboard text is a fragment; the root cannot be copied.
+    const auto text = copyWidgetsText(document.asset, {source});
+    require(text.find(clipboardMarker) != std::string::npos, "copy writes a fragment");
+    require(copyWidgetsText(document.asset, {"Root"}).empty(), "the root is not copyable");
+    require(copyWidgetsText(document.asset, {"Missing"}).empty(), "unknown names copy nothing");
+
+    // Paste with the canvas selected: a new sibling-free copy at the root, renamed, nudged.
+    const auto before = document.asset.root.children.size();
+    document.selection = {"Root"};
+    require(document.pasteClipboard(text), "paste into the selected canvas");
+    require(document.asset.root.children.size() == before + 1, "one widget is added");
+    const auto pasted = document.selection[0];
+    require(pasted != source, "a pasted widget gets a fresh name");
+    const auto *copy = ui::findWidget(document.asset.root, pasted);
+    const auto *original = ui::findWidget(document.asset.root, source);
+    require(copy && original && copy->offsets[0] == original->offsets[0] + 16 &&
+                copy->offsets[1] == original->offsets[1] + 16,
+            "canvas pastes are nudged so they are visible");
+
+    // Paste again with a panel selected: the copy goes inside the panel.
+    require(document.addPaletteWidget(ui::WidgetType::VerticalBox, "Root", SIZE_MAX, Vec2{0, 0}),
+            "a panel to paste into");
+    const auto panel = *document.primary();
+    document.selection = {panel};
+    require(document.pasteClipboard(text), "paste into a panel");
+    require(ui::findWidget(document.asset.root, panel)->children.size() == 1,
+            "the paste lands inside the selected panel");
+
+    // Nested names stay unique across the whole pasted subtree.
+    WidgetDocument nested;
+    nested.id = "ui/nested.fpsui";
+    nested.relative = "ui/nested.fpsui";
+    nested.selection = {"Root"};
+    require(nested.addPaletteWidget(ui::WidgetType::VerticalBox, "Root", SIZE_MAX, Vec2{0, 0}),
+            "a panel with content");
+    const auto box = *nested.primary();
+    require(nested.addPaletteWidget(ui::WidgetType::Text, box), "content inside the panel");
+    const auto content = *nested.primary();
+    const auto boxText = copyWidgetsText(nested.asset, {box});
+    nested.selection = {"Root"};
+    require(nested.pasteClipboard(boxText) && nested.pasteClipboard(boxText),
+            "a subtree pastes twice");
+    std::set<std::string> names;
+    ui::forEachWidget(nested.asset.root, [&](const ui::Widget &w) { names.insert(w.name); });
+    require(names.size() == ui::countWidgets(nested.asset.root),
+            "every name in the tree is unique after pasting");
+    require(ui::findWidget(nested.asset.root, content + "_1") != nullptr ||
+                ui::findWidget(nested.asset.root, content + "_2") != nullptr,
+            "pasted content has a renamed child");
+
+    // Rejections change nothing: not a fragment, and a full parent (Border holds one child).
+    const auto snapshot = document.asset;
+    require(!document.pasteClipboard("not a fragment"), "plain text is not pasted");
+    require(!document.pasteClipboard("fps-ui 5\nwidget Text\nname \"X\"\nendwidget\n"),
+            "a non-fragment document is not pasted");
+    require(document.asset == snapshot, "rejected pastes leave the asset unchanged");
+    WidgetDocument full;
+    full.id = "ui/full.fpsui";
+    full.relative = "ui/full.fpsui";
+    full.selection = {"Root"};
+    require(full.addPaletteWidget(ui::WidgetType::Border, "Root", SIZE_MAX, Vec2{0, 0}),
+            "a border");
+    const auto border = *full.primary();
+    require(full.addPaletteWidget(ui::WidgetType::Text, border), "the border's one child");
+    const auto fullBefore = full.asset;
+    // Selecting the child pastes into the border, which is full.
+    full.selection = {*full.primary()};
+    require(!full.pasteClipboard(text) && full.asset == fullBefore,
+            "a full border takes no paste and changes nothing");
+}
+
 int main() {
     try {
         geometryTests();
@@ -320,6 +401,7 @@ int main() {
         graphTests();
         multiEditTests();
         persistenceAndUndoTests();
+        copyPasteTests();
         std::cout << "UI Designer model tests passed\n";
         return 0;
     } catch (const std::exception &error) {

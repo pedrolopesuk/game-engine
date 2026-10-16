@@ -315,6 +315,71 @@ inline std::array<HandlePoint, 8> handlePoints(const Rect &rect) {
              {DragHandle::West, rect.x, cy}}};
 }
 
+// ---- Copy and paste (ADR 0063, part 13) ------------------------------------------------------
+// The clipboard holds a `.fpsui` fragment: the copied widgets under one wrapper, so it is text
+// the editor can put on the system clipboard and read back, even in another window.
+
+inline constexpr const char *clipboardMarker = "FpsWidgetClipboard";
+
+// The selected widgets as a fragment; empty when nothing copyable is selected (the root is not).
+inline std::string copyWidgetsText(const fps::ui::UiAsset &asset,
+                                   const std::vector<std::string> &names) {
+    fps::ui::UiAsset fragment;
+    fragment.root = fps::ui::makeWidget(fps::ui::WidgetType::VerticalBox, clipboardMarker);
+    for (const auto &name : names) {
+        const auto *widget = fps::ui::findWidget(asset.root, name);
+        if (!widget || widget == &asset.root)
+            continue;
+        fragment.root.children.push_back(*widget);
+    }
+    if (fragment.root.children.empty())
+        return {};
+    return fps::ui::serializeUi(fragment);
+}
+
+// Inserts the fragment's widgets into `parent` (after `index`), renaming every widget that clashes
+// with the asset. Canvas children are nudged so a paste is visible. Returns the new names, or
+// nothing when the text is not a fragment or the parent cannot take the widgets.
+inline std::vector<std::string> pasteWidgetsText(fps::ui::UiAsset &asset, std::string_view parent,
+                                                 std::string_view text, std::size_t index) {
+    fps::ui::UiAsset fragment;
+    try {
+        fragment = fps::ui::parseUi(std::string(text));
+    } catch (const std::exception &) {
+        return {};
+    }
+    if (fragment.root.name != clipboardMarker || fragment.root.children.empty())
+        return {};
+    const auto *target = fps::ui::findWidget(asset.root, parent);
+    if (!target || target->children.size() + fragment.root.children.size() >
+                       fps::ui::maxChildren(target->type))
+        return {};
+    std::set<std::string> used;
+    fps::ui::forEachWidget(asset.root, [&](const fps::ui::Widget &w) { used.insert(w.name); });
+    // Names are unique across the whole pasted subtree, depth first.
+    const auto fresh = [&](const std::string &base) {
+        std::string candidate = base;
+        for (int n = 1; used.contains(candidate); ++n)
+            candidate = base + "_" + std::to_string(n);
+        used.insert(candidate);
+        return candidate;
+    };
+    const bool canvas = target->type == fps::ui::WidgetType::CanvasPanel;
+    std::vector<std::string> created;
+    for (auto &widget : fragment.root.children) {
+        if (canvas) {
+            widget.offsets[0] += 16;
+            widget.offsets[1] += 16;
+        }
+        fps::ui::forEachWidget(widget, [&](fps::ui::Widget &w) { w.name = fresh(w.name); });
+        created.push_back(widget.name);
+        if (!fps::ui::addChild(asset.root, parent, widget, index))
+            return {};
+        ++index;
+    }
+    return created;
+}
+
 inline float snapTo(float value, float step) {
     return step > 0 ? std::round(value / step) * step : value;
 }
@@ -384,6 +449,8 @@ class WidgetDocument {
     std::vector<std::string> selection;
     int resolution = 0;
     float zoom = 0; // 0 = fit to the pane
+    // View offset of the canvas in pixels (middle-drag pans; not part of the document, no undo).
+    float panX = 0, panY = 0;
     bool showGraphTab = false;
     // Pending Details edit (committed to undo when the field is released).
     std::optional<WidgetSnapshot> pending;
@@ -517,6 +584,35 @@ class WidgetDocument {
             any |= fps::ui::removeWidget(asset.root, name);
         pruneSelection();
         return any;
+    }
+
+    // Pastes a fragment from the clipboard next to the primary selection (inside it when it is a
+    // panel). Returns true when something was added.
+    bool pasteClipboard(std::string_view text) {
+        const auto *primaryName = primary();
+        std::string parentName = asset.root.name;
+        std::size_t index = SIZE_MAX;
+        if (primaryName) {
+            const auto *target = fps::ui::findWidget(asset.root, *primaryName);
+            const auto *parent = fps::ui::findParent(asset.root, *primaryName);
+            if (target && fps::ui::isPanel(target->type)) {
+                parentName = target->name;
+            } else if (target && parent) {
+                parentName = parent->name;
+                index = static_cast<std::size_t>(std::find_if(parent->children.begin(),
+                                                              parent->children.end(),
+                                                              [&](const fps::ui::Widget &w) {
+                                                                  return w.name == *primaryName;
+                                                              }) -
+                                                 parent->children.begin()) +
+                        1;
+            }
+        }
+        const auto created = pasteWidgetsText(asset, parentName, text, index);
+        if (created.empty())
+            return false;
+        selection = created;
+        return true;
     }
 
     bool duplicateSelection() {
