@@ -12,8 +12,9 @@
   drawing, clipping. Debug 56/56, Release 56/56, format pass.
 - Scroll Box: sandbox wheel routing and thumb drag added. Uniform Grid and Grid panels added.
   Debug 56/56, Release 56/56, format pass.
-- Not started: Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber, Named Slot,
-  styles/fonts assets, animations, User Widgets, list/tile views, designer UX.
+- Wrap Box, Widget Switcher, Named Slot, Throbber added. Debug 56/56, Release 56/56, format pass.
+- Not started: Editable Text, Rich Text, styles/fonts assets, animations, User Widgets, list/tile
+  views, designer UX.
 
 ## Post Process Volumes and project anti-aliasing (ADR 0058, 2026-10-14)
 

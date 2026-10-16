@@ -68,6 +68,11 @@ inline constexpr PaletteEntry palette[] = {
      "Equal cells; each child picks its row and column."},
     {fps::ui::WidgetType::Grid, "Panel", "Grid",
      "Tracks sized by content; children pick row, column and span."},
+    {fps::ui::WidgetType::WrapBox, "Panel", "Wrap Box", "Flows children left to right and wraps."},
+    {fps::ui::WidgetType::WidgetSwitcher, "Panel", "Widget Switcher",
+     "Shows one child at a time, by active index."},
+    {fps::ui::WidgetType::NamedSlot, "Panel", "Named Slot", "One child inset by its padding."},
+    {fps::ui::WidgetType::Throbber, "Common", "Throbber", "An animated ring of dots."},
     {fps::ui::WidgetType::Text, "Common", "Text", "A line or paragraph of text."},
     {fps::ui::WidgetType::Image, "Common", "Image", "A texture with a tint."},
     {fps::ui::WidgetType::Button, "Common", "Button", "Clickable; holds one child (usually Text)."},
@@ -108,6 +113,12 @@ inline fps::ui::Float2 defaultCanvasSize(fps::ui::WidgetType type) {
     case fps::ui::WidgetType::UniformGrid:
     case fps::ui::WidgetType::Grid:
         return {300, 200};
+    case fps::ui::WidgetType::WrapBox:
+    case fps::ui::WidgetType::WidgetSwitcher:
+    case fps::ui::WidgetType::NamedSlot:
+        return {300, 200};
+    case fps::ui::WidgetType::Throbber:
+        return {48, 48};
     }
     return {200, 40};
 }

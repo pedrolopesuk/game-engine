@@ -60,7 +60,19 @@ render transform (item 8). The other items are not started (see Limits).
   child grows the last track it spans). Slot fields `row`, `column`, `row-span`, `column-span`.
   Grid content is not stretched to a larger rectangle; it stays top-left.
 - Tests: uniform cell placement, grid track sizing with a column span, asset parse.
-- Remaining in item 1: Wrap Box, Widget Switcher, Editable Text, Rich Text, Throbber, Named Slot.
+- Remaining in item 1: Editable Text, Rich Text.
+
+## Part 4: Wrap Box, Widget Switcher, Named Slot, Throbber
+
+- `WrapBox` (`horizontal-spacing`, `vertical-spacing`): children flow left to right and wrap at the
+  box width. Measured as one row; a narrower rectangle wraps.
+- `WidgetSwitcher` (`active-index`, same field as the Combo Box selection): only the active child is
+  shown, laid out to fill. `setSelectedIndex` drives it, clamped to its children.
+- `NamedSlot`: one child inset by padding. Its name is the widget name; User Widget composition
+  (item 5) will bind to it.
+- `Throbber` (`pieces`, `speed` in turns per second, `color`, desired size): a ring of dots with a
+  fading tail. The runtime keeps the UI clock per instance (`animationSeconds`).
+- Tests: wrap placement and wrap, switcher visibility, named slot inset, asset parse.
 
 ## Consequences
 

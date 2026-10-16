@@ -307,6 +307,12 @@ bool UiManager::setChecked(const std::string &handle, const std::string &widget,
 
 bool UiManager::setSelectedIndex(const std::string &handle, const std::string &widget, int index) {
     auto *node = nodeNamed(find(handle), widget);
+    if (node && node->props.type == WidgetType::WidgetSwitcher) {
+        // The active child index of a Widget Switcher (clamped to its children).
+        const int last = static_cast<int>(node->children.size()) - 1;
+        node->props.selectedIndex = std::clamp(index, 0, std::max(0, last));
+        return true;
+    }
     if (!node || node->props.type != WidgetType::ComboBox || node->props.options.empty())
         return false;
     node->props.selectedIndex =
@@ -860,6 +866,7 @@ void UiManager::update(double deltaSeconds, Vec2 viewportPixels, const UiInputFr
         auto *instance = find(handle);
         if (!instance || !instance->inViewport)
             continue;
+        instance->animationSeconds += static_cast<float>(deltaSeconds);
         instance->scale =
             dpiScaleFor(viewportPixels.x, viewportPixels.y, instance->asset.designSize) * userScale;
         const float scale = instance->scale;

@@ -335,6 +335,26 @@ void drawNode(Frame &f, int index, float opacity) {
     const bool isFocus = f.focusVisible && f.focus == index;
     const float dim = p.enabled ? 1.0f : .45f;
     switch (p.type) {
+    case WidgetType::Throbber: {
+        // A ring of dots; the head dot runs around and the dots behind it fade out.
+        const int pieces = std::max(3, p.throbberPieces);
+        const float cx = r.x + r.w * .5f, cy = r.y + r.h * .5f;
+        const float ring = std::min(r.w, r.h) * .5f * .8f;
+        const float dot = std::max(1.0f, std::min(r.w, r.h) * .09f);
+        const float head = std::fmod(f.instance.animationSeconds * p.throbberSpeed * pieces,
+                                     static_cast<float>(pieces));
+        const float tau = 6.28318530718f;
+        for (int i = 0; i < pieces; ++i) {
+            const float behind =
+                std::fmod(head - static_cast<float>(i) + static_cast<float>(pieces),
+                          static_cast<float>(pieces));
+            const float alpha = 1.0f - .85f * behind / static_cast<float>(pieces);
+            const float angle = tau * static_cast<float>(i) / static_cast<float>(pieces);
+            painter.circle(cx + std::cos(angle) * ring, cy + std::sin(angle) * ring, dot,
+                           tint(p.color, opacity * alpha));
+        }
+        break;
+    }
     case WidgetType::ScrollBox: {
         // Scrollbar along the scroll axis, shown only when the content overflows.
         const bool vertical = p.scrollVertical;

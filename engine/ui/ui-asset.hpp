@@ -45,9 +45,13 @@ enum class WidgetType : int {
     ProgressBar,
     ScrollBox,
     UniformGrid,
-    Grid
+    Grid,
+    WrapBox,
+    WidgetSwitcher,
+    Throbber,
+    NamedSlot
 };
-inline constexpr int widgetTypeCount = 17;
+inline constexpr int widgetTypeCount = 21;
 
 std::string_view widgetTypeName(WidgetType type) noexcept; // "CanvasPanel", "Button", ...
 std::optional<WidgetType> parseWidgetType(std::string_view name) noexcept;
@@ -165,6 +169,14 @@ struct WidgetProps {
     bool checked = false;
     int selectedIndex = 0;
     std::vector<std::string> options;
+
+    // ---- Wrap Box: children flow left to right and wrap at the box width.
+    float horizontalSpacing = 0;
+    float verticalSpacing = 0;
+
+    // ---- Throbber: a ring of dots, one highlighted and chasing around (animated by the runtime).
+    int throbberPieces = 8;
+    float throbberSpeed = 1; // turns per second
 
     // ---- Scroll Box: children stacked along one axis and scrolled (ADR 0063). The offset is
     // runtime state kept per instance, not authored. The box always clips its children.
@@ -430,6 +442,37 @@ struct WidgetProps {
                     {.label = "Focus Ring", .minimum = 0, .maximum = 1, .category = "Style"});
             v.field("corner-radius", cornerRadius,
                     {.label = "Corner Radius", .minimum = 0, .maximum = 256, .category = "Style"});
+            break;
+        case WidgetType::WrapBox:
+            v.field("horizontal-spacing", horizontalSpacing,
+                    {.label = "Horizontal Spacing",
+                     .minimum = 0,
+                     .maximum = 1024,
+                     .category = "Layout"});
+            v.field(
+                "vertical-spacing", verticalSpacing,
+                {.label = "Vertical Spacing", .minimum = 0, .maximum = 1024, .category = "Layout"});
+            break;
+        case WidgetType::WidgetSwitcher:
+            v.field("active-index", selectedIndex,
+                    {.label = "Active Index",
+                     .tooltip = "Index of the one child shown; the others are hidden.",
+                     .minimum = 0,
+                     .maximum = 1024,
+                     .category = "Layout"});
+            break;
+        case WidgetType::Throbber:
+            v.field("pieces", throbberPieces,
+                    {.label = "Pieces", .minimum = 3, .maximum = 32, .category = "Style"});
+            v.field(
+                "speed", throbberSpeed,
+                {.label = "Turns Per Second", .minimum = 0, .maximum = 10, .category = "Style"});
+            v.field("size", desiredSize,
+                    {.label = "Desired Size", .minimum = 0, .maximum = 16384, .category = "Size"});
+            v.field("color", color,
+                    {.label = "Color", .minimum = 0, .maximum = 1, .category = "Style"});
+            break;
+        case WidgetType::NamedSlot:
             break;
         case WidgetType::UniformGrid:
             v.field("columns", gridColumns,

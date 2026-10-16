@@ -13,9 +13,10 @@ namespace fps::ui {
 namespace {
 
 constexpr std::string_view typeNames[widgetTypeCount] = {
-    "CanvasPanel", "VerticalBox", "HorizontalBox", "Overlay",     "Border", "SizeBox",
-    "Spacer",      "Text",        "Image",         "Button",      "Slider", "CheckBox",
-    "ComboBox",    "ProgressBar", "ScrollBox",     "UniformGrid", "Grid"};
+    "CanvasPanel",    "VerticalBox", "HorizontalBox", "Overlay",     "Border", "SizeBox",
+    "Spacer",         "Text",        "Image",         "Button",      "Slider", "CheckBox",
+    "ComboBox",       "ProgressBar", "ScrollBox",     "UniformGrid", "Grid",   "WrapBox",
+    "WidgetSwitcher", "Throbber",    "NamedSlot"};
 
 bool validName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -135,13 +136,15 @@ bool isPanel(WidgetType type) noexcept {
     return type == WidgetType::CanvasPanel || type == WidgetType::VerticalBox ||
            type == WidgetType::HorizontalBox || type == WidgetType::Overlay ||
            type == WidgetType::ScrollBox || type == WidgetType::UniformGrid ||
-           type == WidgetType::Grid;
+           type == WidgetType::Grid || type == WidgetType::WrapBox ||
+           type == WidgetType::WidgetSwitcher;
 }
 
 std::size_t maxChildren(WidgetType type) noexcept {
     if (isPanel(type))
         return 256;
-    if (type == WidgetType::Border || type == WidgetType::SizeBox || type == WidgetType::Button)
+    if (type == WidgetType::Border || type == WidgetType::SizeBox || type == WidgetType::Button ||
+        type == WidgetType::NamedSlot)
         return 1;
     return 0;
 }
@@ -218,7 +221,13 @@ Widget makeWidget(WidgetType type, std::string name) {
         break;
     case WidgetType::UniformGrid:
     case WidgetType::Grid:
+    case WidgetType::WrapBox:
+    case WidgetType::WidgetSwitcher:
+    case WidgetType::NamedSlot:
         widget.desiredSize = {300, 200};
+        break;
+    case WidgetType::Throbber:
+        widget.desiredSize = {48, 48};
         break;
     case WidgetType::ProgressBar:
         widget.desiredSize = {220, 16};

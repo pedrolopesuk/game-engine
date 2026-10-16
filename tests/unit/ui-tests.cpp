@@ -963,6 +963,69 @@ void gridTests() {
             "grid fields parse");
 }
 
+// Wrap Box, Widget Switcher, Named Slot and Throbber (ADR 0063, item 1).
+void wrapSwitcherTests() {
+    const auto services = fakeServices();
+    const auto image = [](const char *name, float w, float h) {
+        auto item = makeWidget(WidgetType::Image, name);
+        item.desiredSize = {w, h};
+        return item;
+    };
+
+    // Wrap Box: 100-wide items with a 10 gap wrap onto a second row with a 5 row gap.
+    auto wrap = canvasChild(WidgetType::WrapBox, "Wrap", {0, 0, 0, 0}, {0, 0, 250, 200});
+    wrap.horizontalSpacing = 10;
+    wrap.verticalSpacing = 5;
+    wrap.children.push_back(image("W1", 100, 20));
+    wrap.children.push_back(image("W2", 100, 20));
+    wrap.children.push_back(image("W3", 100, 20));
+    auto root = makeWidget(WidgetType::CanvasPanel, "Root");
+    root.children.push_back(wrap);
+    auto tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    const auto rectOf = [&](const char *name) {
+        return tree.nodes[static_cast<std::size_t>(tree.find(name))].rect;
+    };
+    require(rectOf("W1") == Rect{0, 0, 100, 20} && rectOf("W2") == Rect{110, 0, 100, 20},
+            "wrap box places children left to right with spacing");
+    require(rectOf("W3") == Rect{0, 25, 100, 20}, "wrap box wraps to the next row");
+
+    // Widget Switcher: only the active child is shown and laid out.
+    auto switcher =
+        canvasChild(WidgetType::WidgetSwitcher, "Switch", {0, 0, 0, 0}, {0, 0, 300, 100});
+    switcher.selectedIndex = 1;
+    switcher.children.push_back(image("Page0", 10, 10));
+    switcher.children.push_back(image("Page1", 10, 10));
+    root.children.front() = switcher;
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(!tree.nodes[static_cast<std::size_t>(tree.find("Page0"))].shown &&
+                tree.nodes[static_cast<std::size_t>(tree.find("Page1"))].shown,
+            "a switcher shows only its active child");
+    require(rectOf("Page1") == Rect{0, 0, 300, 100}, "the active child fills the switcher");
+    require(hitTest(tree, 10, 10) == tree.find("Page1"), "only the active child is hit");
+
+    // Named Slot: one child inset by its padding.
+    auto slot = canvasChild(WidgetType::NamedSlot, "Slot", {0, 0, 0, 0}, {0, 0, 200, 100});
+    slot.padding = {10, 5, 10, 5};
+    slot.children.push_back(image("Inner", 20, 20));
+    root.children.front() = slot;
+    tree = buildTree(root);
+    computeLayout(tree, {1000, 800}, services);
+    require(rectOf("Inner").x == 10 && rectOf("Inner").y == 5,
+            "a named slot insets its child by padding");
+
+    // Throbber: fixed desired size; the asset round-trips with its style fields.
+    const auto parsed =
+        parseUi("fps-ui 3\nwidget Throbber\nname \"Spin\"\npieces 12\nspeed 2\nendwidget\n");
+    require(parsed.root.type == WidgetType::Throbber && parsed.root.throbberPieces == 12 &&
+                near(parsed.root.throbberSpeed, 2),
+            "throbber fields parse");
+    const auto wrapText = parseUi("fps-ui 3\nwidget WrapBox\nname \"W\"\nhorizontal-spacing 4\n"
+                                  "widget Image\nname \"I\"\nendwidget\nendwidget\n");
+    require(near(wrapText.root.horizontalSpacing, 4), "wrap box spacing parses");
+}
+
 void nativeTests(const std::filesystem::path &assets) {
     // Settings nodes against a live VideoSettings.
     fps::renderer::VideoSettings video;
@@ -1203,6 +1266,7 @@ int main(int argc, char **argv) {
         clippingTests();
         scrollBoxTests();
         gridTests();
+        wrapSwitcherTests();
         std::cerr << "clipping ok\n";
         std::cerr << "render transform ok\n";
         runtimeTests();

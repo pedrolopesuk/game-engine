@@ -102,8 +102,12 @@ struct Measurer {
     void measure(int index, bool parentShown) {
         auto &node = tree.nodes[static_cast<std::size_t>(index)];
         node.shown = parentShown && node.props.visibility != Visibility::Collapsed;
-        for (const int child : node.children)
-            measure(child, node.shown);
+        // A Widget Switcher shows only its active child; the others are measured as hidden.
+        for (std::size_t i = 0; i < node.children.size(); ++i) {
+            const bool active = node.props.type != WidgetType::WidgetSwitcher ||
+                                static_cast<int>(i) == std::max(0, node.props.selectedIndex);
+            measure(node.children[i], node.shown && active);
+        }
         if (!node.shown) {
             node.desired = {0, 0};
             return;
@@ -147,6 +151,30 @@ struct Measurer {
                 size.y += h;
             break;
         }
+        case WidgetType::WidgetSwitcher:
+            // Sized by the active child (the others are not shown).
+            for (const int child : node.children) {
+                if (!tree.nodes[static_cast<std::size_t>(child)].shown)
+                    continue;
+                const auto s = childSize(child);
+                size.x = std::max(size.x, s.x);
+                size.y = std::max(size.y, s.y);
+            }
+            break;
+        case WidgetType::WrapBox: {
+            // One row at its content width; arrange wraps it when the box is narrower.
+            float count = 0;
+            for (const int child : node.children) {
+                if (!tree.nodes[static_cast<std::size_t>(child)].shown)
+                    continue;
+                const auto s = childSize(child);
+                size.x += s.x;
+                size.y = std::max(size.y, s.y);
+                count += 1;
+            }
+            size.x += p.horizontalSpacing * std::max(0.0f, count - 1);
+            break;
+        }
         case WidgetType::ScrollBox:
             // Content size: the scroll axis adds up, the other takes the largest child.
             for (const int child : node.children) {
@@ -183,6 +211,7 @@ struct Measurer {
             }
             break;
         case WidgetType::Border:
+        case WidgetType::NamedSlot:
         case WidgetType::Button: {
             size = {p.padding[0] + p.padding[2], p.padding[1] + p.padding[3]};
             for (const int child : node.children) {
@@ -392,7 +421,30 @@ struct Measurer {
                 arrange(child, r);
             }
             break;
+        case WidgetType::WidgetSwitcher:
+            for (const int child : node.children)
+                arrange(child, inside(rect, tree.nodes[static_cast<std::size_t>(child)]));
+            break;
+        case WidgetType::WrapBox: {
+            float x = rect.x, y = rect.y, lineHeight = 0;
+            for (const int child : node.children) {
+                const auto &c = tree.nodes[static_cast<std::size_t>(child)];
+                if (!c.shown)
+                    continue;
+                const float w = c.desired.x, h = c.desired.y;
+                if (x > rect.x && x + w > rect.right()) {
+                    x = rect.x;
+                    y += lineHeight + p.verticalSpacing;
+                    lineHeight = 0;
+                }
+                arrange(child, {x, y, w, h});
+                x += w + p.horizontalSpacing;
+                lineHeight = std::max(lineHeight, h);
+            }
+            break;
+        }
         case WidgetType::Border:
+        case WidgetType::NamedSlot:
         case WidgetType::Button:
         case WidgetType::SizeBox: {
             Rect content = rect;
